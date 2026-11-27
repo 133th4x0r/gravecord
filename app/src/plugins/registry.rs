@@ -2060,6 +2060,57 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "InviteDefaults",
+        name: "InviteDefaults",
+        description: "Allows you to edit the default values when creating server invites.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/inviteDefaults/index.ts",
+        authors: &["VillainsRule"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "inviteDuration",
+                label: "Invite Duration",
+                description: "Invite Duration",
+                kind: Kind::Select {
+                    options: &[
+                        ("30 minutes", Lit::Int(1800)),
+                        ("1 hour", Lit::Int(3600)),
+                        ("6 hours", Lit::Int(21600)),
+                        ("12 hours", Lit::Int(43200)),
+                        ("1 day", Lit::Int(86400)),
+                        ("7 days", Lit::Int(604800)),
+                        ("Forever", Lit::Int(0)),
+                    ],
+                    default: 6,
+                },
+            },
+            Setting {
+                key: "maxUses",
+                label: "Max Uses",
+                description: "Invite Use Count",
+                kind: Kind::Select {
+                    options: &[
+                        ("Infinite", Lit::Int(0)),
+                        ("1", Lit::Int(1)),
+                        ("5", Lit::Int(5)),
+                        ("10", Lit::Int(10)),
+                        ("25", Lit::Int(25)),
+                        ("50", Lit::Int(50)),
+                        ("100", Lit::Int(100)),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "temporaryMembership",
+                label: "Temporary Membership",
+                description: "Temporary Membership",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
         id: "KeywordNotify",
         name: "KeywordNotify",
         description: "Sends a notification if a given message matches certain keywords or regexes",
