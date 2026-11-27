@@ -2970,6 +2970,56 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "NoBlockedMessages",
+        name: "NoBlockedMessages",
+        description: "Hide all blocked/ignored messages from chat completely.",
+        origin: Origin::Vencord,
+        source: "src/plugins/noBlockedMessages/index.ts",
+        authors: &["rushii", "Samu", "jamesbt365", "Elvyra", "Etorix"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "alsoHideIgnoredUsers",
+                label: "Also Hide Ignored Users",
+                description: "Also hide messages from ignored users.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "disableNotifications",
+                label: "Disable Notifications",
+                description: "Hide new message notifications for blocked users. Always true if \"Default Hide Users\" is enabled below and the user triggering the notification is not exempted in \"Override Users\".",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "allowAutoModMessages",
+                label: "Allow Auto Mod Messages",
+                description: "Allow messages sent by AutoMod to bypass filtering.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "hideBlockedUserReplies",
+                label: "Hide Blocked User Replies",
+                description: "Hide replies to blocked users.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "defaultHideUsers",
+                label: "Default Hide Users",
+                description: "If enabled, messages from blocked users will be completely hidden and any messages from user IDs in the override list will be collapsed (default Discord behavior) instead. If disabled, messages from blocked users will be collapsed and any messages from user IDs in the override list will be completely hidden instead.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "overrideUsers",
+                label: "Override Users",
+                description: "Comma separated list of user IDs which will be hidden or collapsed instead of the default behavior selected above.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 10000,
+                },
+            },
+        ],
+    },
+    Def {
         id: "NoF1",
         name: "NoF1",
         description: "Disables F1 help bind.",

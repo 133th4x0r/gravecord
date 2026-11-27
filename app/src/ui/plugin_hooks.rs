@@ -86,6 +86,8 @@ mod more_commands;
 pub(crate) use more_commands::outgoing as more_commands_outgoing;
 mod mute_channel_mentions;
 mod new_guild_settings;
+mod no_blocked_messages;
+pub(in crate::ui) use no_blocked_messages::on as no_blocked_messages_on;
 mod no_reply_mention;
 mod open_in_app;
 mod permissions_viewer;

@@ -4961,10 +4961,15 @@ impl Root {
         // Not in the pinned client: MessageLogger folds deleted messages (`collapseDeleted`).
         let collapse_deleted = self.message_logger_collapses();
         let mut stretch: [Option<Id>; blocked::FOLDS] = [None; blocked::FOLDS];
+        // Not in the pinned client: NoBlockedMessages' `filterStream` (`plugin_hooks/no_blocked_messages.rs`).
+        let no_blocked = plugin_hooks::no_blocked_messages_on();
         for (index, message) in messages.iter().enumerate() {
             if let Some(cutoff) = history_cutoff
                 && message.timestamp.timestamp_millis() < cutoff as i64
             {
+                continue;
+            }
+            if no_blocked && !self.no_blocked_messages_shows(message) {
                 continue;
             }
             let local = message.local_time();
@@ -5054,6 +5059,10 @@ impl Root {
             if in_post && Some(message.id) == self.channel {
                 self.rows.push(Row::PostActions);
             }
+        }
+        // NoBlockedMessages: a date or "new" divider left last lost the messages it separated.
+        while no_blocked && matches!(self.rows.last(), Some(Row::Divider(_) | Row::NewDivider)) {
+            self.rows.pop();
         }
         if has_more_after {
             self.rows

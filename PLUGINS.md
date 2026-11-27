@@ -823,6 +823,12 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | MessageLoggerEnhanced | `openLogs` | COMPONENT | `` | ported as the plugin card's own section (Open Logs), not a setting. |
 | MessageLoggerEnhanced | `openImageCacheFolder` | COMPONENT | `` | ported as the plugin card's own section (Open Image Cache Folder), not a setting. |
 | MessageLoggerEnhanced | `clearLogs` | COMPONENT | `` | ported as the plugin card's own section (Clear Logs with its question), not a setting. |
+| NoBlockedMessages | `alsoHideIgnoredUsers` | BOOLEAN | `true` | ported |
+| NoBlockedMessages | `disableNotifications` | BOOLEAN | `false` | ported |
+| NoBlockedMessages | `allowAutoModMessages` | BOOLEAN | `true` | ported |
+| NoBlockedMessages | `hideBlockedUserReplies` | BOOLEAN | `false` | ported |
+| NoBlockedMessages | `defaultHideUsers` | BOOLEAN | `true` | ported |
+| NoBlockedMessages | `overrideUsers` | STRING | `""` | ported |
 | NoReplyMention | `userList` | STRING | `"1234567890123445` | ported |
 | NoReplyMention | `roleList` | STRING | `"1234567890123445` | ported |
 | NoReplyMention | `shouldPingListed` | SELECT | `true` | ported |
