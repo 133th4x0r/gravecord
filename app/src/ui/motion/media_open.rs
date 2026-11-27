@@ -50,13 +50,19 @@ pub fn begin(item: &str, source: Option<Bounds<Pixels>>) {
 }
 
 /// The viewer is asked to close while it shows `item`: true when it closes by running back into the thumbnail (the
-/// caller keeps it open until `frame` says it is done), false when it closes at once.
-pub fn begin_close(item: &str, reduced: bool) -> bool {
+/// caller keeps it open until `frame` says it is done), false when it closes at once. `current` is where the
+/// thumbnail is now (the chat may have moved under the viewer); the picture runs back there.
+pub fn begin_close(item: &str, reduced: bool, current: Option<Bounds<Pixels>>) -> bool {
     OPEN.with(|open| {
         let mut open = open.borrow_mut();
         match open.as_mut() {
             Some(state) if !reduced && !state.closing && state.item == item => {
                 state.closing = true;
+                if let Some(current) = current.filter(|current| {
+                    current.size.width > Pixels::ZERO && current.size.height > Pixels::ZERO
+                }) {
+                    state.source = current;
+                }
                 true
             }
             _ => {
@@ -172,7 +178,7 @@ mod tests {
         assert!(middle > 0.5 && middle < 0.9, "{middle}");
         at(300., false);
         assert_eq!(frame("a").map(|f| f.0), Some(1.));
-        assert!(begin_close("a", false));
+        assert!(begin_close("a", false, None));
         at(316., false);
         let (t, _, closing) = frame("a").expect("closing");
         assert!(closing && t == 1.);
@@ -183,16 +189,40 @@ mod tests {
     }
 
     #[test]
+    fn closing_runs_back_to_where_the_thumbnail_is_now() {
+        reset_motion();
+        reset_for_tests();
+        at(0., false);
+        begin("a", Some(thumb()));
+        at(300., false);
+        let moved = Bounds {
+            origin: point(px(100.), px(260.)),
+            size: size(px(200.), px(100.)),
+        };
+        assert!(begin_close("a", false, Some(moved)));
+        at(316., false);
+        assert_eq!(frame("a").map(|f| f.1), Some(moved));
+        let empty = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(0.), px(0.)),
+        };
+        reset_for_tests();
+        begin("b", Some(thumb()));
+        assert!(begin_close("b", false, Some(empty)));
+        assert_eq!(frame("b").map(|f| f.1), Some(thumb()));
+    }
+
+    #[test]
     fn without_a_thumbnail_or_under_reduced_motion_nothing_runs() {
         reset_motion();
         reset_for_tests();
         at(0., false);
         begin("a", None);
         assert_eq!(frame("a"), None);
-        assert!(!begin_close("a", false));
+        assert!(!begin_close("a", false, None));
         begin("b", Some(thumb()));
         assert_eq!(frame("c"), None);
-        assert!(!begin_close("b", true));
+        assert!(!begin_close("b", true, None));
         assert_eq!(frame("b"), None);
         at(0., true);
         begin("d", Some(thumb()));

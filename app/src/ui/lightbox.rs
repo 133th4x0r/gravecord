@@ -488,11 +488,16 @@ impl Root {
             .as_ref()
             .filter(|open| !open.zoomed)
             .map(|open| open.items[open.index].key.clone());
-        if let Some(item) = current
-            && super::motion::media_open::begin_close(&item, super::motion::reduced())
-        {
-            cx.notify();
-            return;
+        if let Some(item) = current {
+            let now = self
+                .tip_anchors
+                .borrow()
+                .get(source_key(&item).as_str())
+                .copied();
+            if super::motion::media_open::begin_close(&item, super::motion::reduced(), now) {
+                cx.notify();
+                return;
+            }
         }
         self.close_lightbox_now(cx);
     }

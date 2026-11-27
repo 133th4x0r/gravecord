@@ -153,7 +153,7 @@ fn connection_url(application: &Value) -> Option<String> {
 }
 
 /// The application id the account link is looked up under: `parentId ?? id` (module 591022, 724302).
-fn link_id(application: &Value) -> Option<String> {
+pub(super) fn link_id(application: &Value) -> Option<String> {
     application["parent_id"]
         .as_str()
         .or_else(|| application["id"].as_str())
@@ -161,7 +161,7 @@ fn link_id(application: &Value) -> Option<String> {
 }
 
 /// The key of the `GET /oauth2/tokens?application_ids=` that says whether an application is already linked.
-fn tokens_key(id: &str) -> String {
+pub(super) fn tokens_key(id: &str) -> String {
     format!("oauth-token:{id}")
 }
 
@@ -663,7 +663,9 @@ impl Root {
                     .and_then(|id| self.fetched.get(&format!("presence-app:{id}")))
                     .and_then(|a| a.as_array())
                     .and_then(|a| a.first());
-                let connect_url = application.and_then(|application| {
+                // `tk` leaves Connect Account out of the card of this account's own activity.
+                let own = self.stores.me().is_some_and(|me| me.id == user);
+                let connect_url = application.filter(|_| !own).and_then(|application| {
                     needs_account_link(
                         application,
                         link_id(application).and_then(|id| self.fetched.get(&tokens_key(&id))),
@@ -1037,9 +1039,9 @@ impl Root {
                             cx,
                         ));
                     }
-                    // 802880 `th`: Connect Account, when the application has a connection entry point and this
-                    // account has no linked account for it (the token fetch is not made: an unlinked account is
-                    // assumed, so the button shows).
+                    // 802880 `th`: Connect Account (`sbdnpw`), a small secondary button with
+                    // `ExperimentalGameControllerLinkIcon` (module 141628) at `xs` (module 657718), when the
+                    // application has a connection entry point and the token lookup found no linked account.
                     if let Some(url) = connect_url.clone() {
                         stack = stack.child(
                             div()
@@ -1058,14 +1060,14 @@ impl Root {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.follow_link(&url, "Connect Account", cx)
                                 }))
-                                .child(icon("activity_game", 24., "--text-strong"))
+                                .child(icon("game_controller_link", 16., "--text-strong"))
                                 .child(
                                     div()
                                         .text_size(px(14.))
                                         .line_height(px(18.))
                                         .font_weight(FontWeight(500.))
                                         .text_color(strong)
-                                        .child("Connect Account"),
+                                        .child(dc_intl::t("sbdnpw")),
                                 ),
                         );
                     }
@@ -1551,7 +1553,12 @@ impl Root {
                                     );
                                 })),
                         )
-                        .child(card.relative().occlude())
+                        // `.hasMultipleCards .firstCardContainer .card` (stylesheet 242187): `--shadow-low`.
+                        .child(
+                            card.relative()
+                                .occlude()
+                                .shadow(vec![super::hover_bar::popover_shadow(0.)]),
+                        )
                         .into_any_element()
                 } else {
                     card.into_any_element()

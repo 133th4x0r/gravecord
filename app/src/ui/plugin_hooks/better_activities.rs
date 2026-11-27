@@ -6,9 +6,10 @@
 //!   it is a GIF and `renderGifs` is off; `spotify:` on Spotify's CDN; else the application's asset), or with no
 //!   assets the application's icon (fetched when unknown) or the Xbox mark, one per picture; an activity named
 //!   "Twitch" adds the Twitch mark, first with `specialFirst`. Hovering an icon shows the activity's card in a
-//!   tooltip, without its buttons. With no icon but an activity that is not a custom status, the default activity
-//!   glyph stands there instead. Bots get nothing. `hideTooltip` drops the icons where a caller passes
-//!   `hideTooltip`; neither of these two places does.
+//!   tooltip (`ActivityTooltip`: module 802880's `UserProfileActivityCard`, whose actions `tk` come with it, so a
+//!   game with an account to link shows Connect Account). With no icon but an activity that is not a custom
+//!   status, the default activity glyph stands there instead. Bots get nothing. `hideTooltip` drops the icons where
+//!   a caller passes `hideTooltip`; neither of these two places does.
 //! - `userPopout`: the profile popout's activity cards (module 646986) become every activity, as a carousel (one
 //!   card, then the arrows and a dot for each) or a list (`allActivitiesStyle`); a card after the first has no
 //!   buttons (in the carousel: unless it is of the same application as the first).
@@ -378,7 +379,7 @@ impl Root {
             .into_any_element()
     }
 
-    /// `ActivityTooltip`: the activity's card, as the popout draws it, without its buttons.
+    /// `ActivityTooltip`: the activity's card with its actions, as the popout draws it.
     fn better_activities_card(
         &self,
         user: Id,
@@ -407,6 +408,24 @@ impl Root {
         }
         if let Some(application) = text(visible[index], "application_id") {
             self.better_activities_ask(application);
+            // 704824: the card asks the token store whether the account is linked (Connect Account).
+            let linked = self
+                .fetched
+                .get(&format!("presence-app:{application}"))
+                .and_then(|body| body.as_array())
+                .and_then(|apps| apps.first())
+                .and_then(super::super::live_activity::link_id);
+            if let Some(id) = linked {
+                let key = super::super::live_activity::tokens_key(&id);
+                if !self.fetched.contains_key(&key)
+                    && ASKED.with(|asked| asked.borrow_mut().insert(key.clone()))
+                {
+                    let _ = self.requests.send(Request::Fetch {
+                        key,
+                        route: format!("/oauth2/tokens?application_ids={id}"),
+                    });
+                }
+            }
         }
         let palette = self.profile_palette(user, guild, false);
         let card = self
@@ -415,7 +434,7 @@ impl Root {
                 Surface::Popout,
                 palette.text,
                 palette.subtle,
-                Some(&[(index, false)]),
+                Some(&[(index, true)]),
                 cx,
             )
             .into_iter()
