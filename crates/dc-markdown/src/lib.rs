@@ -734,6 +734,24 @@ fn masked_link(rest: &str) -> Option<(usize, &str, &str)> {
     valid.then_some((1 + index + 2 + close_in_after, label, address))
 }
 
+/// `iz(dn(ast, c))` of module 448767 over a message's top-level nodes (`hideSimpleEmbedContent` of module 354777):
+/// the content is one link and nothing else, as a bare `http(s)` address, one in angle brackets, or a masked link
+/// (`[label](url)`, the form a custom emoji sent as a picture link takes).
+pub fn is_lone_link(source: &str) -> bool {
+    let content = source.trim();
+    if let Some((consumed, _, _)) = masked_link(content) {
+        return consumed == content.len();
+    }
+    let link = content
+        .strip_prefix('<')
+        .and_then(|inner| inner.strip_suffix('>'))
+        .unwrap_or(content);
+    !link.is_empty()
+        && !link.contains(char::is_whitespace)
+        && !link.contains(['<', '>'])
+        && (link.starts_with("https://") || link.starts_with("http://"))
+}
+
 /// The first closing mark with text before it. As in the original `\*\*(?!\*)`, a closer cannot be followed by more of
 /// its own character, and `~~` cannot be followed by `_`.
 fn closing(body: &str, mark: &str) -> Option<usize> {
@@ -1422,6 +1440,20 @@ mod tests {
         let on = inline_reply("[label](https://example.com)", true);
         assert_eq!(on[0].text, "label");
         assert_eq!(on[0].kind, Kind::Link("https://example.com".to_owned()));
+    }
+
+    #[test]
+    fn a_lone_link_is_bare_angled_or_masked() {
+        let emoji = "https://cdn.discordapp.com/emojis/1.webp?size=48&animated=true&name=nods";
+        assert!(is_lone_link(emoji));
+        assert!(is_lone_link(&format!(" <{emoji}> ")));
+        assert!(is_lone_link(&format!("[nods]({emoji})")));
+        assert!(is_lone_link(&format!("[nods](<{emoji}>)")));
+        assert!(!is_lone_link(&format!("[nods]({emoji}) hi")));
+        assert!(!is_lone_link(&format!("[a]({emoji})[b]({emoji})")));
+        assert!(!is_lone_link(&format!("look {emoji}")));
+        assert!(!is_lone_link("[nods](notaurl)"));
+        assert!(!is_lone_link(""));
     }
 
     #[test]

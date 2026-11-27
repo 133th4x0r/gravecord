@@ -203,7 +203,9 @@ impl Root {
             |forward| !forward.attachments.is_empty() || !forward.embeds.is_empty(),
         );
         ReplyFacts {
-            empty: message.content.is_empty(),
+            // The content is rendered with `hideSimpleEmbedContent` on (module 891522 `nH`), so a lone link to its
+            // own picture renders empty.
+            empty: message.content.is_empty() || self.hides_inline_media_content(message),
             forwarded: snapshot.is_some(),
             blocked,
             ignored,

@@ -2094,25 +2094,14 @@ impl Message {
                 .any(|role| my_roles.contains(role))
     }
 
-    /// `hideSimpleEmbedContent` of module 354777 with `k5` and `iz` of module 448767: the text is not drawn when the
-    /// message has exactly one (merged) embed, an image or GIFV that draws as inline media, and the content is one
-    /// link and nothing else.
-    pub fn content_is_inline_media(&self) -> bool {
+    /// The embed half of `hideSimpleEmbedContent` (module 354777, `k5` of module 448767): the message has exactly
+    /// one (merged) embed, an image or GIFV that draws as inline media. With a lone link for content
+    /// (`dc_markdown::is_lone_link`), the text is not drawn.
+    pub fn has_lone_inline_media_embed(&self) -> bool {
         let [embed] = self.embeds.as_slice() else {
             return false;
         };
-        if !matches!(embed.kind.as_str(), "image" | "gifv") || !embed.is_inline_media() {
-            return false;
-        }
-        let content = self.content.trim();
-        let link = content
-            .strip_prefix('<')
-            .and_then(|inner| inner.strip_suffix('>'))
-            .unwrap_or(content);
-        !link.is_empty()
-            && !link.contains(char::is_whitespace)
-            && !link.contains(['<', '>'])
-            && (link.starts_with("https://") || link.starts_with("http://"))
+        matches!(embed.kind.as_str(), "image" | "gifv") && embed.is_inline_media()
     }
 
     pub fn from_value(value: &Value) -> Option<Self> {
@@ -5361,7 +5350,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_lone_link_to_one_inline_image_or_gifv_hides_the_text() {
+    fn only_one_inline_image_or_gifv_embed_can_hide_the_text() {
         let mut stores = Stores::default();
         // A 2026 id: before 2017-04-23 a video needs a listed provider.
         let mut payload = message("1438000000000000000", "https://tenor.com/view/x");
@@ -5370,17 +5359,14 @@ mod tests {
             "video": {"url": "https://t/v.mp4", "width": 498, "height": 280}}]);
         stores.dispatch("MESSAGE_CREATE", &payload);
         let known = &stores.messages[&23][0];
-        assert!(known.content_is_inline_media());
-        let mut with_text = known.clone();
-        with_text.content = "look https://tenor.com/view/x".into();
-        assert!(!with_text.content_is_inline_media());
+        assert!(known.has_lone_inline_media_embed());
         // A video embed keeps its link text.
         let mut video = known.clone();
         video.embeds[0].kind = "video".into();
-        assert!(!video.content_is_inline_media());
+        assert!(!video.has_lone_inline_media_embed());
         let mut two = known.clone();
         two.embeds.push(two.embeds[0].clone());
-        assert!(!two.content_is_inline_media());
+        assert!(!two.has_lone_inline_media_embed());
         assert_eq!(
             fit_rounded(720., 1280., 400., 300., 150., 144.),
             (169., 300.)

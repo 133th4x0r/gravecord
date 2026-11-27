@@ -526,7 +526,7 @@ impl Root {
     pub(super) fn hides_inline_media_content(&self, message: &Message) -> bool {
         self.pref_on("chat_embeds_render_embeds", true)
             && self.pref_on("chat_inline_media_links", true)
-            && message.content_is_inline_media()
+            && content_is_inline_media(message)
     }
 
     pub(super) fn embeds(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1821,10 +1821,38 @@ pub(super) fn suppress_request(message: &Message) -> crate::net::Request {
     }
 }
 
+/// `hideSimpleEmbedContent` of module 354777: one image or GIFV embed drawn as inline media, and content that is
+/// one link and nothing else (a masked link too), so only the media shows.
+pub(super) fn content_is_inline_media(message: &Message) -> bool {
+    message.has_lone_inline_media_embed() && dc_markdown::is_lone_link(&message.content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_masked_emoji_link_shows_only_its_picture() {
+        let url = "https://cdn.discordapp.com/emojis/1136168097460531220.webp?size=48&animated=true&name=nods&lossless=true";
+        let mut message = Message::from_value(&json!({
+            "id": "1438000000000000000", "channel_id": "5",
+            "content": format!("[nods]({url})"),
+            "timestamp": "2026-11-11T08:28:00+00:00",
+            "author": {"id": "10", "username": "a"},
+            "embeds": [{
+                "type": "image", "url": url,
+                "thumbnail": {"url": url, "proxy_url": "https://images-ext-1.discordapp.net/e.webp",
+                    "width": 48, "height": 48, "flags": 32}
+            }]
+        }))
+        .unwrap();
+        assert!(content_is_inline_media(&message));
+        message.content = url.to_owned();
+        assert!(content_is_inline_media(&message));
+        message.content = format!("[nods]({url}) nice");
+        assert!(!content_is_inline_media(&message));
+    }
 
     #[test]
     fn unflagged_gif_embeds_request_animation_through_the_proxy() {
@@ -1881,7 +1909,7 @@ mod tests {
         );
         assert!(wanted[0].1.contains("width=169") && wanted[0].1.contains("height=300"));
         assert!(
-            !message.content_is_inline_media(),
+            !content_is_inline_media(&message),
             "the link stays above a rich embed"
         );
         // Suppressing patches the flags with bit 4 added.
