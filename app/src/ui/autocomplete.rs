@@ -452,6 +452,10 @@ impl Root {
             if Some(guild.id) != self.guild && !premium {
                 continue;
             }
+            // Not in the pinned client: NoServerEmojis' `shouldSkip` (`plugin_hooks.rs`).
+            if super::plugin_hooks::no_server_emojis_skip(guild.id, self.guild) {
+                continue;
+            }
             for emoji in guild.emojis.iter().filter(|emoji| emoji.available) {
                 if !ac::emoji_matches(&emoji.name, query) {
                     continue;

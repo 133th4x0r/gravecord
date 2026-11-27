@@ -1018,6 +1018,8 @@ mod tests {
             assert!(!trust_every_link_in(&state));
             assert_eq!(server_delete_safety_in(&state), DeleteSafety::Official);
             assert!(!hide_count_in(&state, "hideFriendRequestsCount"));
+            assert!(!no_server_emojis_skip_in(&state, 1, Some(2)));
+            assert_eq!(invite_defaults_in(&state), None);
             assert!(!hide_count_in(&state, "hideMessageRequestsCount"));
             for def in crate::plugins::DEFS {
                 assert!(!state.is_on(def.id), "{} is off", def.id);
@@ -1147,6 +1149,29 @@ mod tests {
             );
             assert!(why.len() > 20, "{id}.{key} needs its reason");
         }
+    }
+
+    #[test]
+    fn invite_defaults_start_forever_unlimited_and_not_temporary() {
+        let mut state = with_on("InviteDefaults");
+        assert_eq!(invite_defaults_in(&state), Some((0, 0, false)));
+        state.set_value("InviteDefaults", "inviteDuration", &json!(3600));
+        state.set_value("InviteDefaults", "maxUses", &json!(5));
+        state.set_value("InviteDefaults", "temporaryMembership", &json!(true));
+        assert_eq!(invite_defaults_in(&state), Some((3600, 5, true)));
+    }
+
+    #[test]
+    fn no_server_emojis_skips_by_its_choice() {
+        let mut state = with_on("NoServerEmojis");
+        assert!(no_server_emojis_skip_in(&state, 1, Some(1)));
+        state.set_value("NoServerEmojis", "shownEmojis", &json!("currentServer"));
+        assert!(!no_server_emojis_skip_in(&state, 1, Some(1)));
+        assert!(no_server_emojis_skip_in(&state, 1, Some(2)));
+        assert!(no_server_emojis_skip_in(&state, 1, None));
+        state.set_value("NoServerEmojis", "shownEmojis", &json!("all"));
+        assert!(!no_server_emojis_skip_in(&state, 1, Some(2)));
+        assert!(!no_server_emojis_skip_in(&State::default(), 1, Some(2)));
     }
 
     #[test]
