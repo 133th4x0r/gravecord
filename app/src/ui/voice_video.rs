@@ -6,7 +6,7 @@
 //! stream can be shown, as soon as it is decoded.
 
 use super::Root;
-use super::video_tiles::{Key, Slots, render_image};
+use super::video_tiles::{Key, ShownSizes, Slots, render_image_fitted};
 use crate::net::Request;
 use dc_proto::op::Op;
 use dc_voice::{
@@ -214,6 +214,10 @@ pub(super) struct Video {
     frames: Arc<Frames>,
     /// The gpui image of every source's latest picture.
     pub(super) images: Slots<Arc<RenderImage>>,
+    /// Where the views drew each source lately, so a picture is uploaded no larger than they need.
+    pub(super) shown: std::cell::RefCell<ShownSizes>,
+    /// The main window's device pixels per logical pixel, as of its last frame.
+    pub(super) scale: std::cell::Cell<f32>,
     pumping: bool,
     streams: HashMap<StreamKey, Live>,
     /// Owners whose streams we started watching in this call, kept across server-side `STREAM_DELETE`
@@ -528,11 +532,17 @@ impl Root {
         let paused = |key: &Key| {
             pause_all || (pause_own && Some(key.0) == me && key.1 == VideoSource::Stream(key.0))
         };
+        let now = std::time::Instant::now();
         for (key, seq, picture) in self.video.frames.pending(&mut self.video.images, paused) {
+            let fit = self
+                .video
+                .shown
+                .borrow()
+                .fit(&key, picture.width, picture.height, now);
             cx.spawn(async move |this, cx| {
                 let image = cx
                     .background_executor()
-                    .spawn(async move { render_image(&picture) })
+                    .spawn(async move { render_image_fitted(&picture, fit) })
                     .await;
                 let _ = this.update(cx, |root, cx| {
                     let had_image = image.is_some();
@@ -548,6 +558,20 @@ impl Root {
             })
             .detach();
         }
+    }
+
+    /// A view draws `key`'s picture this frame: `shown` in logical pixels of the main window, scaled to device pixels.
+    pub(super) fn video_shown(&self, key: Key, shown: super::video_tiles::Shown) {
+        use super::video_tiles::Shown;
+        let scale = self.video.scale.get().max(1.);
+        let shown = match shown {
+            Shown::Contain(w, h) => Shown::Contain(w * scale, h * scale),
+            Shown::Whole => Shown::Whole,
+        };
+        self.video
+            .shown
+            .borrow_mut()
+            .note(key, shown, std::time::Instant::now());
     }
 
     /// Every image goes back to gpui (the call ended).

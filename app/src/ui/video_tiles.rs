@@ -105,6 +105,101 @@ pub(super) fn render_image(picture: &dc_media::Picture) -> Option<Arc<RenderImag
     ))
 }
 
+/// [`render_image`] at most `fit` (width, height) in pixels: a picture larger than that is converted, then shrunk to
+/// fit by an area average (`dc_media::shrink_packed`) before it reaches the atlas, where the renderer would draw it
+/// smaller with one bilinear tap per screen pixel. Measured on a 2560x1440 stream against the area average of the
+/// original (`dc-media` `quality_of_a_source_stream_drawn_into_smaller_tiles`): drawn at 1920x1080 30.4 dB before,
+/// 37.1 dB shrunk; 1600x900 23.6 and 38.5; 960x540 17.9 and 42.6; at exactly half size both are 41.5.
+pub(super) fn render_image_fitted(
+    picture: &dc_media::Picture,
+    fit: Option<(u32, u32)>,
+) -> Option<Arc<RenderImage>> {
+    let (width, height) = match fit {
+        Some((w, h)) if w < picture.width && h < picture.height => {
+            dc_media::fit_size(picture.width, picture.height, w, h)
+        }
+        _ => return render_image(picture),
+    };
+    let bgra = picture.to_bgra()?;
+    let small = dc_media::shrink_packed(
+        &bgra,
+        picture.width as usize,
+        picture.height as usize,
+        width as usize,
+        height as usize,
+    )?;
+    let buffer = image::RgbaImage::from_raw(width, height, small)?;
+    Some(Arc::new(
+        RenderImage::new(vec![image::Frame::new(buffer)]).transient(),
+    ))
+}
+
+/// How a view draws a source's picture, in device pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Shown {
+    /// Fitted inside a box (`ObjectFit::Contain`).
+    Contain(f32, f32),
+    /// At a size this bookkeeping does not know: the picture is kept whole.
+    Whole,
+}
+
+/// A view's note counts for this long; a source no view noted lately is converted whole. Longer than the 500 ms a
+/// still share repeats its picture at, so a view that repaints only when a picture comes keeps its size.
+const SHOWN_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A picture is shrunk before upload only when the largest view draws it at most this share of its size. Drawn
+/// larger, one bilinear tap per screen pixel still touches every source pixel and the picture stays whole.
+const SHRINK_BELOW: f32 = 0.75;
+
+/// Where each source was drawn in the last frames, so a picture is uploaded no larger than its largest view needs.
+#[derive(Default)]
+pub(super) struct ShownSizes {
+    notes: HashMap<Key, Vec<(Shown, std::time::Instant)>>,
+}
+
+impl ShownSizes {
+    pub fn note(&mut self, key: Key, shown: Shown, now: std::time::Instant) {
+        let notes = self.notes.entry(key).or_default();
+        notes.retain(|(_, at)| now.saturating_duration_since(*at) < SHOWN_FRESH);
+        if let Some(note) = notes.iter_mut().find(|(old, _)| *old == shown) {
+            note.1 = now;
+        } else if notes.len() < 8 {
+            notes.push((shown, now));
+        } else {
+            notes[0] = (Shown::Whole, now);
+        }
+    }
+
+    /// The size a `width` x `height` picture of `key` is uploaded at, or `None` to keep it whole.
+    pub fn fit(
+        &self,
+        key: &Key,
+        width: u32,
+        height: u32,
+        now: std::time::Instant,
+    ) -> Option<(u32, u32)> {
+        let (pw, ph) = (width as f32, height as f32);
+        let mut scale: Option<f32> = None;
+        for (shown, at) in self.notes.get(key)? {
+            if now.saturating_duration_since(*at) >= SHOWN_FRESH {
+                continue;
+            }
+            let needed = match *shown {
+                Shown::Contain(w, h) => (w / pw).min(h / ph),
+                Shown::Whole => return None,
+            };
+            scale = Some(scale.map_or(needed, |scale| scale.max(needed)));
+        }
+        let scale =
+            scale.filter(|scale| scale.is_finite() && *scale > 0. && *scale <= SHRINK_BELOW)?;
+        let out = (
+            ((pw * scale).ceil() as u32).clamp(1, width),
+            ((ph * scale).ceil() as u32).clamp(1, height),
+        );
+        (out.0 < width && out.1 < height).then_some(out)
+    }
+}
+
 // ---- which tiles ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -407,5 +502,54 @@ mod tests {
         focus.click(1, TileKind::User);
         focus.grid();
         assert_eq!(focus.tile, None);
+    }
+
+    #[test]
+    fn a_picture_is_uploaded_no_larger_than_its_largest_view() {
+        let now = std::time::Instant::now();
+        let key = (1, VideoSource::Stream(1));
+        let mut sizes = ShownSizes::default();
+        // Nothing noted: whole.
+        assert_eq!(sizes.fit(&key, 2560, 1440, now), None);
+        // A 960x540 tile shrinks a 1440p picture to it.
+        sizes.note(key, Shown::Contain(960., 540.), now);
+        assert_eq!(sizes.fit(&key, 2560, 1440, now), Some((960, 540)));
+        // A taller box than the picture's shape: the width decides.
+        sizes.note(key, Shown::Contain(960., 900.), now);
+        assert_eq!(sizes.fit(&key, 2560, 1440, now), Some((960, 540)));
+        // The largest view wins; one drawn at more than three quarters keeps it whole.
+        sizes.note(key, Shown::Contain(1280., 720.), now);
+        assert_eq!(sizes.fit(&key, 2560, 1440, now), Some((1280, 720)));
+        sizes.note(key, Shown::Contain(2000., 1125.), now);
+        assert_eq!(sizes.fit(&key, 2560, 1440, now), None);
+        // Whole and stale notes.
+        let mut sizes = ShownSizes::default();
+        sizes.note(key, Shown::Contain(640., 360.), now);
+        sizes.note(key, Shown::Whole, now);
+        assert_eq!(sizes.fit(&key, 2560, 1440, now), None);
+        let later = now + SHOWN_FRESH;
+        let mut sizes = ShownSizes::default();
+        sizes.note(key, Shown::Contain(640., 360.), now);
+        assert_eq!(sizes.fit(&key, 2560, 1440, later), None);
+        assert_eq!(sizes.fit(&(2, VideoSource::Camera), 2560, 1440, now), None);
+    }
+
+    #[test]
+    fn a_fitted_image_has_the_size_asked_for() {
+        let picture = dc_media::Picture::rgba(64, 36, vec![200; 64 * 36 * 4]).unwrap();
+        let image = render_image_fitted(&picture, Some((32, 18))).unwrap();
+        assert_eq!(
+            image.size(0),
+            gpui::size(gpui::DevicePixels(32), gpui::DevicePixels(18))
+        );
+        let whole = render_image_fitted(&picture, Some((64, 36))).unwrap();
+        assert_eq!(
+            whole.size(0),
+            gpui::size(gpui::DevicePixels(64), gpui::DevicePixels(36))
+        );
+        assert_eq!(
+            render_image_fitted(&picture, None).unwrap().size(0),
+            whole.size(0)
+        );
     }
 }
