@@ -3369,6 +3369,51 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "ReplyPingControl",
+        name: "ReplyPingControl",
+        description: "Control whether to always or never get pinged on message replies, with whitelist and blacklist features",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/replyPingControl/index.ts",
+        authors: &["ant0n", "MrDiamond", "Key"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "alwaysPingOnReply",
+                label: "Always Ping On Reply",
+                description: "Always get pinged when someone replies to your messages",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "replyPingWhitelist",
+                label: "Reply Ping Whitelist",
+                description: "Comma-separated list of User IDs to always receive reply pings from",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 10000,
+                },
+            },
+            Setting {
+                key: "replyPingBlacklist",
+                label: "Reply Ping Blacklist",
+                description: "Comma-separated list of User IDs to never receive reply pings from",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 10000,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "ReplyTimestamp",
+        name: "ReplyTimestamp",
+        description: "Shows a timestamp on replied-message previews",
+        origin: Origin::Vencord,
+        source: "src/plugins/replyTimestamp/index.tsx",
+        authors: &["Kyuuhachi"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "RevealAllSpoilers",
         name: "RevealAllSpoilers",
         description: "Ctrl-click a spoiler to open every spoiler in its message, Ctrl+Shift-click for the whole channel.",

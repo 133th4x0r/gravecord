@@ -2241,6 +2241,8 @@ impl Root {
             Update::Dispatch { name, data } => {
                 // Not in the pinned client: KeywordNotify's interceptor (`plugin_hooks/keyword_notify.rs`).
                 let data = self.keyword_notify_dispatch(&name, data);
+                // Not in the pinned client: ReplyPingControl's `modifyMentions` (`plugin_hooks/reply_ping_control.rs`).
+                let data = self.reply_ping_control_dispatch(&name, data);
                 if self.expand_voice_batch(&name, &data, cx) {
                     return;
                 }

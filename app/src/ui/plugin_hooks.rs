@@ -95,6 +95,8 @@ mod quick_reply;
 mod quoter;
 mod read_all;
 mod relationship_notifier;
+mod reply_ping_control;
+mod reply_timestamp;
 pub(in crate::ui) use relationship_notifier::relationship_removed_by_you;
 mod role_color_everywhere;
 mod search_fix;
