@@ -863,13 +863,37 @@ fn postformat(locale: &str, text: String) -> String {
         .collect()
 }
 
+/// `moment.relativeTimeRounding`: `Math.round` unless [`set_round_down`] asked for `Math.floor`.
+static ROUND_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `moment.relativeTimeRounding(down ? Math.floor : Math.round)`, for every later [`humanize_in`].
+pub fn set_round_down(down: bool) {
+    ROUND_DOWN.store(down, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `createDuration(milliseconds).humanize(with_suffix)` in `locale`.
 pub fn humanize_in(locale: &str, milliseconds: i64, with_suffix: bool) -> String {
+    humanize_rounded(
+        locale,
+        milliseconds,
+        with_suffix,
+        ROUND_DOWN.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+/// [`humanize_in`] with the rounding given: `Math.floor` when `down`, else `Math.round`.
+pub fn humanize_rounded(locale: &str, milliseconds: i64, with_suffix: bool, down: bool) -> String {
     let future = milliseconds > 0;
     let ms = milliseconds.unsigned_abs() as f64;
     // `as(unit)` of a duration made of milliseconds only: days and months by `t0` (4800 / 146097 months a day).
     let days = ms / 864e5;
-    let round = |value: f64| value.round() as u64;
+    let round = |value: f64| {
+        if down {
+            value.floor() as u64
+        } else {
+            value.round() as u64
+        }
+    };
     let seconds = round(ms / 1e3);
     let minutes = round(ms / 6e4);
     let hours = round(ms / 36e5);

@@ -33,7 +33,7 @@ pub use chunk::catalog_json;
 pub use format::{Arg, Args};
 pub use hash::message_key;
 pub use locale_data::month_names;
-pub use relative::{humanize, humanize_in};
+pub use relative::{humanize, humanize_in, humanize_rounded, set_round_down};
 
 use serde_json::value::RawValue;
 use std::borrow::Cow;

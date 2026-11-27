@@ -1523,6 +1523,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "DontRoundMyTimestamps",
+        name: "DontRoundMyTimestamps",
+        description: "Always rounds relative timestamps down, so 7.6y becomes 7y instead of 8y",
+        origin: Origin::Vencord,
+        source: "src/plugins/dontRoundMyTimestamps/index.ts",
+        authors: &["Lexi"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "DownloadAllAttachments",
         name: "DownloadAllAttachments",
         description: "Adds a popover button to download all attachments in a message at once.",
