@@ -143,8 +143,9 @@ pub fn preset_box(resolution: Resolution) -> Option<(u32, u32)> {
 /// The capture size for a choice from a source of `source_width` x `source_height`: the source scaled down, keeping
 /// its aspect ratio, until it fits the preset's [`preset_box`] (or 4K for the source's own size), both sides rounded
 /// to even. A source wider than 16:9 is limited by the box's width, so a 3440x1440 window at 1080p sends 1920x804, as
-/// the official encoder does, not 2580x1080. `None` when the source is unknown or shorter than the preset: nothing is
-/// upscaled.
+/// the official encoder does, not 2580x1080. The box is a ceiling, as `setGoLiveSource` hands it to the encoder
+/// (`maxResolution`): a source that already fits is sent at its own size, never upscaled, so a 1920x1040 window at
+/// 1080p goes out sharp at 1920x1040, not scaled down to the next preset. `None` when the source is unknown.
 pub fn output_size(
     resolution: Resolution,
     source_width: u32,
@@ -155,7 +156,11 @@ pub fn output_size(
     }
     let (width, height) = match preset_box(resolution) {
         None => (source_width, source_height),
-        Some(_) if resolution.height() > source_height => return None,
+        Some((box_width, box_height))
+            if source_width <= box_width && source_height <= box_height =>
+        {
+            (source_width, source_height)
+        }
         Some((box_width, box_height)) => {
             let (sw, sh) = (u64::from(source_width), u64::from(source_height));
             let (bw, bh) = (u64::from(box_width), u64::from(box_height));
@@ -410,7 +415,25 @@ mod tests {
             output_size(Resolution::P1440, 7000, 1500),
             Some((2560, 548))
         );
-        assert_eq!(output_size(Resolution::P1080, 1280, 720), None);
+        // A source inside the box goes at its own size: nothing is upscaled and nothing is scaled down a step.
+        assert_eq!(output_size(Resolution::P1080, 1280, 720), Some((1280, 720)));
+        assert_eq!(
+            output_size(Resolution::P1080, 1920, 1040),
+            Some((1920, 1040))
+        );
+        assert_eq!(
+            output_size(Resolution::P1440, 2560, 1392),
+            Some((2560, 1392))
+        );
+        assert_eq!(
+            output_size(Resolution::P1440, 1921, 1081),
+            Some((1920, 1080))
+        );
+        // Taller than the box but narrower: the height decides.
+        assert_eq!(
+            output_size(Resolution::P1080, 1280, 1200),
+            Some((1152, 1080))
+        );
         assert_eq!(
             output_size(Resolution::Source, 1281, 721),
             Some((1280, 720))
@@ -462,9 +485,13 @@ mod tests {
         assert_eq!(settings.clamp_bitrate(100_000), BITRATE_MIN);
         assert_eq!(settings.clamp_bitrate(20_000_000), 9_000_000);
         assert_eq!(settings.clamp_bitrate(2_000_000), 2_000_000);
-        // 5 fps at 1080p is not offered; neither is a preset larger than the source.
+        // 5 fps at 1080p is not offered. A preset larger than the source sends the source as it is, naming the box.
         assert!(Settings::new(&display(2560, 1440), Resolution::P1080, 5, true, false).is_none());
-        assert!(Settings::new(&display(1280, 720), Resolution::P1080, 30, true, false).is_none());
+        let small = Settings::new(&display(1280, 720), Resolution::P1080, 30, true, false).unwrap();
+        assert_eq!(
+            (small.width, small.height, small.max_resolution),
+            (1280, 720, Some((1920, 1080)))
+        );
     }
 
     #[test]
@@ -547,7 +574,9 @@ mod tests {
             (1280, 720, 24, BITRATE_STANDARD)
         );
         // Never upscaled, never past MAX_FPS.
-        assert!(Settings::unlocked(&source, Resolution::Custom(1440), 30, true, false).is_none());
+        let taller =
+            Settings::unlocked(&source, Resolution::Custom(1440), 30, true, false).unwrap();
+        assert_eq!((taller.width, taller.height), (1920, 1080));
         assert!(Settings::unlocked(&source, Resolution::P720, MAX_FPS + 1, true, false).is_none());
         assert_eq!(Resolution::from_height(900), None);
     }

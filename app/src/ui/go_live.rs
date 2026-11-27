@@ -437,7 +437,8 @@ pub(super) fn resolution_choice(
     (can_stream(account, Preset::Custom, resolution, fps), fps)
 }
 
-/// Capture settings for a source: the wanted pair when the source takes it, else the nearest lower offered pair.
+/// Capture settings for a source: the wanted pair when the source takes it (a source inside the preset's box at its
+/// own size), else the nearest lower offered pair.
 pub(super) fn settings_for(
     source: &Source,
     resolution: Resolution,
@@ -2815,8 +2816,12 @@ mod tests {
         let (settings, resolution, fps) =
             settings_for(&small, Resolution::P1080, 60, true).unwrap();
         assert!(settings.validate().is_ok());
-        assert!(resolution.height() <= 1080);
-        assert!(fps <= 60);
+        // A window inside the preset's box goes at its own size under the chosen preset.
+        assert_eq!((resolution, fps), (Resolution::P1080, 60));
+        assert_eq!(
+            (settings.width, settings.height, settings.max_resolution),
+            (1280, 720, Some((1920, 1080)))
+        );
         let (_, resolution, fps) =
             settings_for(&window(1920, 1080), Resolution::P720, 30, false).unwrap();
         assert_eq!((resolution, fps), (Resolution::P720, 30));

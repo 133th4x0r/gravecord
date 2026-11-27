@@ -418,6 +418,10 @@ fn run(desktop: &Desktop, case: &Case, hardware: bool) -> Option<Run> {
                     sps.and_then(|sps| sps.get(1).copied()),
                     sps.and_then(h264::video_signal)
                 );
+                if let Some(sps) = sps {
+                    let hex: String = sps.iter().map(|byte| format!("{byte:02x}")).collect();
+                    println!("    SPS bytes {hex}");
+                }
             }
         }
         let Ok(Some(picture)) = decoder.decode(&output.data) else {
