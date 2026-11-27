@@ -206,6 +206,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | MoreQuickReactions | Vencord | V, Sqaaakoi, i am me | Shows more quick reactions in the hover bar and as a scrolling grid in the message menu. |
 | MuteChannelMentions | User plugin | ShaggyLorean | Hides mention badges of channels you pick. |
 | NewGuildSettings | Vencord | Glitchy, Nuckyz, carince, Mopi, GabiRP | Applies your chosen notification settings to servers you join. |
+| NoF1 | Vencord | Cynosphere | F1 no longer opens help. |
 | NoNitroUpsell | Equicord | thororen | Hides Nitro upsells. Discord still applies your real plan. |
 | NoPendingCount | Vencord | amia | Removes the friend request and message request counts. |
 | NoTypingAnimation | Vencord | AutumnVN | Draws still typing dots. |

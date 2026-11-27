@@ -2848,6 +2848,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "NoF1",
+        name: "NoF1",
+        description: "Disables F1 help bind.",
+        origin: Origin::Vencord,
+        source: "src/plugins/noF1/index.ts",
+        authors: &["Cynosphere"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "NoNitroUpsell",
         name: "NoNitroUpsell",
         description: "Removes all of Discord's nitro upsells by tricking the client into thinking you have nitro.",
