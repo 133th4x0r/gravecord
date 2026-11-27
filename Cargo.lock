@@ -1948,6 +1948,7 @@ dependencies = [
 name = "dc-media"
 version = "0.0.0"
 dependencies = [
+ "image",
  "openh264",
  "thiserror 2.0.21",
  "tracing",

@@ -50,6 +50,8 @@ pub struct RemoteFrame {
     pub user: u64,
     pub source: VideoSource,
     pub picture: dc_media::Picture,
+    /// What the samples mean, as the stream's SPS declares it (BT.601 limited range when it declares nothing).
+    pub colour: dc_media::Colour,
 }
 
 /// Receives decoded pictures on a decoder thread. It must return quickly and never block.
@@ -424,6 +426,7 @@ mod tests {
             user: 1,
             source: VideoSource::Camera,
             picture,
+            colour: dc_media::Colour::default(),
         };
         hub.deliver(frame.clone());
         assert!(!hub.has_sink());

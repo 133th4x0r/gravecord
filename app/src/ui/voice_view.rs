@@ -2332,6 +2332,13 @@ impl Root {
                         // A stream keeps its own shape inside the tile (`fit` of module 555148). The element takes
                         // the tile's ratio, or the layout gives it the picture's and the tile crops it.
                         if key.1 == dc_voice::VideoSource::Camera {
+                            self.video_shown(
+                                key,
+                                super::video_tiles::Shown::Contain(
+                                    layout.tile_width,
+                                    layout.tile_height,
+                                ),
+                            );
                             img(image.clone())
                                 .size_full()
                                 .object_fit(gpui::ObjectFit::Contain)
@@ -2364,6 +2371,10 @@ impl Root {
                             let (width, height) = (
                                 layout.tile_width * zoom.level,
                                 layout.tile_height * zoom.level,
+                            );
+                            self.video_shown(
+                                key,
+                                super::video_tiles::Shown::Contain(width, height),
                             );
                             img(image.clone())
                                 .absolute()

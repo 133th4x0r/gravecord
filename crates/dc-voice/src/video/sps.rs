@@ -349,5 +349,41 @@ mod tests {
         let once = normalize(&frame.data).unwrap().into_owned();
         let twice = normalize(&once).unwrap().into_owned();
         assert_eq!(once, twice, "normalizing twice changes nothing");
+        // The colour description the encoder writes survives the rewrite.
+        let signal = |unit: &[u8]| {
+            dc_media::h264::nals(unit)
+                .find(|nal| nal[0] & 31 == dc_media::h264::NAL_SPS)
+                .and_then(dc_media::h264::video_signal)
+        };
+        assert!(signal(&frame.data).is_some_and(|signal| signal.matrix.is_some()));
+        assert_eq!(signal(&once), signal(&frame.data));
+    }
+
+    #[test]
+    fn a_hardware_encoders_colour_description_survives_the_rewrite() {
+        // The SPS of a Media Foundation GPU encoder at 2560x1440 with the share's colour attributes (BT.601 matrix 5,
+        // limited range, BT.709 primaries and transfer), as the quality measurement printed it.
+        let sps: Vec<u8> = (0..54)
+            .step_by(2)
+            .map(|at| {
+                u8::from_str_radix(
+                    &"674d403395a00a002d6c05a808082a000007d00003a9801e385540"[at..at + 2],
+                    16,
+                )
+                .unwrap()
+            })
+            .collect();
+        let mut unit = vec![0, 0, 0, 1];
+        unit.extend(&sps);
+        unit.extend([0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80]);
+        let before = dc_media::h264::video_signal(&sps).unwrap();
+        assert_eq!((before.matrix, before.full_range), (Some(5), false));
+        let once = normalize(&unit).unwrap().into_owned();
+        let twice = normalize(&once).unwrap().into_owned();
+        assert_eq!(once, twice);
+        let after = dc_media::h264::nals(&once)
+            .find(|nal| nal[0] & 31 == dc_media::h264::NAL_SPS)
+            .and_then(dc_media::h264::video_signal);
+        assert_eq!(after, Some(before));
     }
 }

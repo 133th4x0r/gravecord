@@ -70,6 +70,8 @@ impl Root {
     ) -> AnyElement {
         let person = self.user_of(user);
         let picture = self.video.images.image(&(user, source)).cloned();
+        // The overlay is a window of its own scale: the picture is kept whole while it shows.
+        self.video_shown((user, source), super::video_tiles::Shown::Whole);
         let fit = if cover {
             gpui::ObjectFit::Cover
         } else {

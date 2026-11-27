@@ -101,6 +101,7 @@ impl StreamSource {
                 framerate: s.fps,
                 width: s.width,
                 height: s.height,
+                resolution: s.max_resolution,
             },
             Self::Synthetic {
                 width,
@@ -112,6 +113,7 @@ impl StreamSource {
                 framerate: fps,
                 width,
                 height,
+                resolution: Some((width, height)),
             },
         }
     }
@@ -286,6 +288,7 @@ impl Capture {
                             user: owner,
                             source: VideoSource::Stream(owner),
                             picture,
+                            colour: dc_media::Colour::default(),
                         });
                     }
                 })));
@@ -300,6 +303,7 @@ impl Capture {
                             user: owner,
                             source: VideoSource::Stream(owner),
                             picture,
+                            colour: dc_media::Colour::default(),
                         });
                     }
                 })));
@@ -1039,6 +1043,7 @@ pub(crate) async fn run(
                                     user: owner,
                                     source: VideoSource::Stream(owner),
                                     picture: picture.clone(),
+                                    colour: dc_media::Colour::default(),
                                 });
                             }
                             last_preview = Some(picture);
@@ -1920,7 +1925,8 @@ mod tests {
                 bitrate: 500_000,
                 framerate: 15,
                 width: 320,
-                height: 180
+                height: 180,
+                resolution: Some((320, 180)),
             }
         );
     }

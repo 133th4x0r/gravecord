@@ -194,10 +194,7 @@ pub(crate) fn dispatch(
 
     let (shared_arc, was_vec) = match input {
         Input::Slice(slice) => {
-            let mut arc = guard
-                .staging
-                .take()
-                .unwrap_or_else(|| Arc::new(Vec::new()));
+            let mut arc = guard.staging.take().unwrap_or_else(|| Arc::new(Vec::new()));
             let staging = Arc::make_mut(&mut arc);
             staging.clear();
             staging.extend_from_slice(slice);
@@ -291,6 +288,7 @@ mod tests {
                         interleaved: true,
                         first: i * band_rows,
                         rows: band_rows,
+                        fixed: crate::picture::Colour::default().fixed(),
                     })
                 })
                 .collect();
@@ -298,9 +296,8 @@ mod tests {
             let last_rows = height - last_first;
             let mut out = vec![0u8; width * height * 4];
             let (worker_out, caller_out) = out.split_at_mut(last_first * width * 4);
-            let mut worker_slices: Vec<&mut [u8]> = worker_out
-                .chunks_exact_mut(band_rows * width * 4)
-                .collect();
+            let mut worker_slices: Vec<&mut [u8]> =
+                worker_out.chunks_exact_mut(band_rows * width * 4).collect();
             dispatch(
                 Input::Vec(&mut owned),
                 workers,
@@ -315,6 +312,7 @@ mod tests {
                             interleaved: true,
                             first: last_first,
                             rows: last_rows,
+                            fixed: crate::picture::Colour::default().fixed(),
                         },
                     );
                 },

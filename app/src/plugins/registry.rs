@@ -242,9 +242,79 @@ const fn millis(default: f64) -> Kind {
     }
 }
 
+/// FakeNitro's `mediaSizes`, as `{size}px`.
+const MEDIA_SIZES: &[(&str, Lit)] = &[
+    ("16px", Lit::Int(16)),
+    ("32px", Lit::Int(32)),
+    ("48px", Lit::Int(48)),
+    ("56px", Lit::Int(56)),
+    ("64px", Lit::Int(64)),
+    ("96px", Lit::Int(96)),
+    ("128px", Lit::Int(128)),
+    ("160px", Lit::Int(160)),
+    ("256px", Lit::Int(256)),
+    ("512px", Lit::Int(512)),
+    ("1024px", Lit::Int(1024)),
+];
+
 /// Settings of the originals that have nothing to act on in the app yet, with why. Every other setting must be read
 /// by the code (a test checks both ways), so a setting can never sit in the page doing nothing unnoticed.
 pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
+    (
+        "FakeNitro",
+        "enableEmojiBypass",
+        "only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet",
+    ),
+    (
+        "FakeNitro",
+        "emojiSize",
+        "only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet",
+    ),
+    (
+        "FakeNitro",
+        "transformEmojis",
+        "only the stream quality part of FakeNitro is built; emoji links in messages are not drawn as emojis yet",
+    ),
+    (
+        "FakeNitro",
+        "enableStickerBypass",
+        "only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet",
+    ),
+    (
+        "FakeNitro",
+        "stickerSize",
+        "only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet",
+    ),
+    (
+        "FakeNitro",
+        "transformStickers",
+        "only the stream quality part of FakeNitro is built; sticker links in messages are not drawn as stickers yet",
+    ),
+    (
+        "FakeNitro",
+        "transformCompoundSentence",
+        "only the stream quality part of FakeNitro is built; emoji and sticker links in messages are not drawn as emojis or stickers yet",
+    ),
+    (
+        "FakeNitro",
+        "useStickerHyperLinks",
+        "only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet",
+    ),
+    (
+        "FakeNitro",
+        "useEmojiHyperLinks",
+        "only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet",
+    ),
+    (
+        "FakeNitro",
+        "hyperLinkText",
+        "only the stream quality part of FakeNitro is built; fake emojis and stickers are not sent as links yet",
+    ),
+    (
+        "FakeNitro",
+        "disableEmbedPermissionCheck",
+        "only the stream quality part of FakeNitro is built; nothing sends fake emojis or stickers, so there is no embed permission to check",
+    ),
     (
         "SpotifyCrack",
         "keepSpotifyActivityOnIdle",
@@ -1495,6 +1565,98 @@ pub(crate) const DEFS: &[Def] = &[
                 label: "Recents",
                 description: "Add \"Remove from Recents\" option to the context menu of frequently used expressions",
                 kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "FakeNitro",
+        name: "FakeNitro",
+        description: "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality",
+        origin: Origin::Vencord,
+        source: "src/plugins/fakeNitro/index.tsx",
+        authors: &["ArjixWasTaken", "D3SOX", "V", "fawn", "Captain", "Nuckyz", "AutumnVN", "sadan"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "enableEmojiBypass",
+                label: "Emoji bypass",
+                description: "Allows sending fake emojis (also bypasses missing permission to use custom emojis)",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "emojiSize",
+                label: "Emoji size",
+                description: "Size of the emojis when sending",
+                kind: Kind::Select {
+                    options: MEDIA_SIZES,
+                    default: 2,
+                },
+            },
+            Setting {
+                key: "transformEmojis",
+                label: "Transform emojis",
+                description: "Whether to transform fake emojis into real ones",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "enableStickerBypass",
+                label: "Sticker bypass",
+                description: "Allows sending fake stickers (also bypasses missing permission to use stickers)",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "stickerSize",
+                label: "Sticker size",
+                description: "Size of the stickers when sending",
+                kind: Kind::Select {
+                    options: MEDIA_SIZES,
+                    default: 7,
+                },
+            },
+            Setting {
+                key: "transformStickers",
+                label: "Transform stickers",
+                description: "Whether to transform fake stickers into real ones",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "transformCompoundSentence",
+                label: "Transform compound sentences",
+                description: "Whether to transform fake stickers and emojis in compound sentences (sentences with more content than just the fake emoji or sticker link)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "enableStreamQualityBypass",
+                label: "Stream quality bypass",
+                description: "Every Go Live resolution and frame rate, Source and 1440p 60 included, whatever the account and the server's boosts.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "useStickerHyperLinks",
+                label: "Sticker hyperlinks",
+                description: "Whether to use hyperlinks when sending fake stickers",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "useEmojiHyperLinks",
+                label: "Emoji hyperlinks",
+                description: "Whether to use hyperlinks when sending fake emojis",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "hyperLinkText",
+                label: "Hyperlink text",
+                description: "What text the hyperlink should use. {{NAME}} will be replaced with the emoji/sticker name.",
+                kind: Kind::Text {
+                    default: "{{NAME}}",
+                    max_len: 200,
+                },
+            },
+            Setting {
+                key: "disableEmbedPermissionCheck",
+                label: "No embed permission check",
+                description: "Whether to disable the embed permission check when sending fake emojis and stickers",
+                kind: Kind::Switch { default: false },
             },
         ],
     },

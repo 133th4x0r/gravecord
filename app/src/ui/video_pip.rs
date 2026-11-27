@@ -629,6 +629,8 @@ impl Root {
             OnScreen::Camera(user) => (user, (user, VideoSource::Camera)),
         };
         let picture = self.video.images.image(&key).cloned();
+        // A window of its own scale: the picture is kept whole while it shows.
+        self.video_shown(key, super::video_tiles::Shown::Whole);
         let user = self.user_of(person);
         let avatar = {
             let (key, url) = avatar_source(&user);

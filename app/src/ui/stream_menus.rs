@@ -605,6 +605,7 @@ mod tests {
         Account {
             premium: Some(premium),
             guild_tier: None,
+            stream_quality_bypass: false,
         }
     }
 
@@ -681,10 +682,12 @@ mod tests {
         let boosted_t2 = go_live::Account {
             premium: Some(0),
             guild_tier: Some(2),
+            stream_quality_bypass: false,
         };
         let boosted_t3 = go_live::Account {
             premium: Some(0),
             guild_tier: Some(3),
+            stream_quality_bypass: false,
         };
 
         assert!(!frame_rate_shows_premium(&gaming, free, 30));
