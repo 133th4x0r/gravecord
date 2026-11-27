@@ -2243,6 +2243,15 @@ impl Root {
                 let data = self.keyword_notify_dispatch(&name, data);
                 // Not in the pinned client: ReplyPingControl's `modifyMentions` (`plugin_hooks/reply_ping_control.rs`).
                 let data = self.reply_ping_control_dispatch(&name, data);
+                // Not in the pinned client: NoBlockedMessages' `disableNotification`
+                // (`plugin_hooks/no_blocked_messages.rs`).
+                if self.no_blocked_messages_drops(&name, &data) {
+                    return;
+                }
+                // Not in the pinned client: BlockKeywords' `ignoreBlockedMessages` (`plugin_hooks/block_keywords.rs`).
+                if self.block_keywords_drops(&name, &data) {
+                    return;
+                }
                 if self.expand_voice_batch(&name, &data, cx) {
                     return;
                 }
@@ -4967,7 +4976,11 @@ impl Root {
                 stretch = [None; blocked::FOLDS];
             }
             // Not in the pinned client: MessageLogger's `MESSAGE_GROUP_DELETED` comes right after the blocked kind.
-            let fold = if blocked.contains(&message.author.id) {
+            // Not in the pinned client: BlockKeywords marks a matching message blocked
+            // (`plugin_hooks/block_keywords.rs`).
+            let fold = if blocked.contains(&message.author.id)
+                || plugin_hooks::block_keywords_blocks(message)
+            {
                 Some(blocked::Fold::Blocked)
             } else if collapse_deleted && plugin_hooks::message_logger_deleted(message.id) {
                 Some(blocked::Fold::Deleted)

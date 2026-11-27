@@ -21,7 +21,9 @@ mod better_role_context;
 pub(in crate::ui) use better_role_context::role_icon_format_setting;
 mod better_role_dot;
 mod bigger_stream_preview;
+mod block_keywords;
 mod bypass_status;
+pub(in crate::ui) use block_keywords::block_keywords_blocks;
 mod call_timer;
 mod clip_upload;
 pub(in crate::ui) mod clips_enhancements;
@@ -1017,6 +1019,11 @@ mod tests {
             // MessageClickActions reads no setting and so follows no key or press.
             assert!(message_clicks::Settings::read(&state).is_none());
             assert!(no_reply_mention::Settings::read(&state).is_none());
+            assert!(no_blocked_messages::Settings::read(&state).is_none());
+            assert!(character_counter::effects(&state).is_none());
+            assert!(block_keywords::read(&state).is_none());
+            assert!(auto_dnd_while_playing::status_to_set(&state).is_none());
+            assert!(!send_timestamps_on_in(&state));
             assert!(custom_idle::Settings::read(&state).is_none());
             assert!(silent_typing::Settings::read(&state).is_none());
             assert!(reply_ping_control::Settings::read(&state).is_none());

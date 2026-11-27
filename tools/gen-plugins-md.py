@@ -199,6 +199,17 @@ assert len(idle) == idle_entries, f'IDLE_SETTINGS: read {len(idle)} of {idle_ent
 
 # How each ported plugin is built here, and its proof.
 PORTED = {
+    'NotificationTitle': 'plugin_hooks/notification_title.rs, notifications.rs: a desktop notification (and the overlay\'s text toast, which takes the same title) is titled with the author\'s name (server nickname or DM name), "{author} replying to {repliedAuthor}" for a reply with its replied message, and outside a one-to-one DM a second line `(#channel, Server)`, `("thread" in #parent, Server)` or `(Group)`.',
+    'AutoDNDWhilePlaying': 'plugin_hooks/auto_dnd_while_playing.rs, running_games.rs: when the running games change (`RUNNING_GAMES_CHANGE`), with a game running and a status that is neither `statusToSet` nor Invisible the status is kept and `statusToSet` written to the account; with none running the kept status comes back. A status you change meanwhile is not overwritten (`handleUserSettingsChange`).',
+    'CopyEmojiMarkdown': 'context_menu.rs, plugin_hooks.rs: "Copy Emoji Markdown" (the copy glyph before it) at the end of the expression picker\'s menu for a server emoji copies `<:name:id>` (`<a:...>` when animated, a `~N` suffix dropped) with the toast "Success! Copied emoji markdown.". `copyUnicode` is read, but as in the original the menu only shows for emojis with an id, so it never applies.',
+    'VoiceChatDoubleClick': "plugin_hooks/voice_chat_double_click.rs: a voice or stage channel's row in the channel list joins on the second click within 500 ms (`schedule`), at once when you are already in it; the count is per channel. GAP: voice channel mentions in messages and the Active Now section's channel names.",
+    'BlockKeywords': "plugin_hooks/block_keywords.rs: a message whose text, or an embed's title or description, matches `blockedWords` (split at commas outside `[...]` and `{n,m}`; whole words, or regular expressions with `useRegex`; `caseSensitive`) folds into the blocked messages row as if its author were blocked; with `ignoreBlockedMessages` a new matching message is dropped before the stores take it (no unread, no notification). With NoBlockedMessages such messages are suppressed too. A pattern the regex engine here refuses (look-around, back-references) matches nothing, and `\\b` also counts Unicode letters.",
+    'CharacterCounter': "plugin_hooks/character_counter.rs: `count/max` (UTF-16 units, the account's limit) at the bottom right of the message box while it holds text, 12px, 4px from the bottom and 11px from the right, `selected/` in `--brand-500` before it while text is selected; `colorEffects` colours it `--text-muted`, `--yellow-330`, `--orange-330` or `--red-360` at 50, 75 and 90% of the limit (else `--primary-330`). Waiting: the second patch, which removes the Nitro message-length upsell, belongs to the Nitro surfaces another branch is changing.",
+    'SendTimestamps': 'plugins/outgoing_text.rs: with `replaceMessageContents`, a time in backticks in a message being sent (`` `17:59` ``, `` `3:51 PM` ``, `` `0:13PM` ``) becomes `<t:unix:t>` for that time today, or tomorrow once it has passed (`parseTime`), before WriteUpperCase. GAP: the chat bar button and its Timestamp Picker modal (date and time field, the nine formats, Copy and Insert).',
+    'NoBlockedMessages': "plugin_hooks/no_blocked_messages.rs: the message list (`filterStream`) leaves out messages whose author, whose command's user (`interaction.user`) or whose prefix command's author (a bot's reply) is blocked, or ignored with `alsoHideIgnoredUsers`; `defaultHideUsers` hides them and folds those of `overrideUsers` as the client does (off, the other way round); `hideBlockedUserReplies` does the same to replies to such messages; AutoMod's messages stay with `allowAutoModMessages`; a date or new-messages divider left last goes. A new message that is hidden, or suppressed with `disableNotifications`, is dropped before the stores take it (`disableNotification`), so it neither shows nor counts as unread or notifies. GAP: BlockKeywords' `ignoreBlockedMessages` (BlockKeywords not ported) and the thread starter's regrouping.",
+    'WriteUpperCase': 'plugins/outgoing_text.rs: a message being sent (not an edit) has each sentence (split after `.`, `!` or `?` and any closing quotes or brackets) start with a capital unless it starts with one of `blockedWords` (split at ", ", ignoring case).',
+    'Unindent': 'plugins/outgoing_text.rs: a code block is drawn without the indentation its lines share (tabs as four spaces), and a message being sent or edited has each fenced block of more than one line unindented below its first line (`onBeforeMessageSend`, `onBeforeMessageEdit`, after ClearURLs and MoreCommands).',
+    'UserVoiceShow': 'plugin_hooks/user_voice_show.rs: a speaker after the name of someone in a voice channel you may see, in the member list and the DM list (`showInMemberList`), message headers (`showInMessages`) and the DM sidebar\'s profile (`showInUserProfileModal`): the locked speaker where you may not connect, else deafened, muted or plain by their state, 16px in `--interactive-icon-default` (hover `-hover`); its tooltip "In Voice Chat" and the channel; a click opens the channel after 250 ms, a double click joins it (or "You cannot join the user\'s Voice Channel"). GAP: the tooltip\'s member avatars, the full profile\'s and popout\'s name, the Friends list button.',
     'InviteDefaults': "invite.rs: the Create Invite modal opens with `inviteDuration`, `maxUses` and `temporaryMembership` (the original's `maxAge`, `maxUses` and `temporary`) in place of 30 days, no limit and off, and its first link is asked with them.",
     'ReplyPingControl': "plugin_hooks/reply_ping_control.rs: a new message (`MESSAGE_CREATE`) that someone else wrote in reply to a message of yours the store holds pings you or not by the plugin's rules: never from `replyPingBlacklist`, always from `replyPingWhitelist` or with `alwaysPingOnReply`, otherwise never (you join or leave its `mentions`). The original changes the message as the MessageStore receives it; here the event is changed before every store takes it, so the highlight, the badges and the notification agree. The whitelist box is not greyed out while `alwaysPingOnReply` is on (`disabled`).",
     'PinIcon': "ui.rs (`content_colored`): a pinned message's content box gets the 16px pin glyph at its top right (`position: absolute; right: 0; top: 0` in `.messageContent`, which is `position: relative`), in the content's text colour.",
@@ -353,6 +364,17 @@ PORTED = {
                      'so the original\'s 200% cap on the sync has nothing to cap.',
 }
 TESTS = {
+    'NotificationTitle': '`the_place_line_names_the_channel_thread_and_server`',
+    'AutoDNDWhilePlaying': '`the_status_follows_the_games_and_comes_back`',
+    'CopyEmojiMarkdown': '`copy_user_urls_and_quick_mention_write_what_the_originals_write`',
+    'VoiceChatDoubleClick': '`the_second_click_within_half_a_second_joins`',
+    'BlockKeywords': '`patterns_split_at_commas_outside_classes_and_quantifiers`, `words_match_whole_and_regexes_as_written`',
+    'CharacterCounter': '`the_colour_follows_the_share_of_the_limit`; frame cc-on',
+    'SendTimestamps': '`backticked_times_become_stamps_of_their_next_occurrence`',
+    'NoBlockedMessages': '`blocked_and_ignored_messages_are_hidden_but_the_overrides_fold`, `commands_automod_and_replies_follow_their_settings`',
+    'WriteUpperCase': '`sentences_start_with_a_capital`',
+    'Unindent': '`code_blocks_lose_their_shared_indent`',
+    'UserVoiceShow': '`places_follow_their_switches_and_the_glyph_its_state`; frames uvs-off/uvs-on',
     'InviteDefaults': '`invite_defaults_start_forever_unlimited_and_not_temporary`',
     'ReplyPingControl': '`replies_ping_by_the_lists_and_the_switch`, `you_join_or_leave_the_mentions_once`',
     'PinIcon': '`switch_only_plugins_follow_their_switch_and_the_master`; frames chat-off/rt-pin-on',
@@ -481,6 +503,9 @@ TESTS = {
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
+    'BlockKeywords': {
+        'regexHelper': "not ported yet: the card's Regex Helper section (a test box listing which pattern matches).",
+    },
     'MessageLoggerEnhanced': {
         'hideMessageFromMessageLoggers': "its menu row deletes your message and at once sends a decoy message with the deleted one's nonce from your account (\"Might not be safe\"); a write from the account meant to mislead other clients is held back.",
         'hideMessageFromMessageLoggersDeletedMessage': "the decoy text of hideMessageFromMessageLoggers, held back with it.",

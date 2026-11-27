@@ -1030,6 +1030,44 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "BlockKeywords",
+        name: "BlockKeywords",
+        description: "Blocks messages containing specific user-defined keywords, as if the user sending them was blocked.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/blockKeywords/index.tsx",
+        authors: &["catcraft", "secp192k1"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "blockedWords",
+                label: "Blocked Words",
+                description: "Comma-separated list of words to block",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 10000,
+                },
+            },
+            Setting {
+                key: "useRegex",
+                label: "Use Regex",
+                description: "Use each value as a regular expression when checking message content (advanced)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "caseSensitive",
+                label: "Case Sensitive",
+                description: "Whether to use a case sensitive search or not",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "ignoreBlockedMessages",
+                label: "Ignore Blocked Messages",
+                description: "Completely ignores (recent) new messages bar",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "BypassPinPrompt",
         name: "BypassPinPrompt",
         description: "Bypass the pin prompt when using the pin functions",
