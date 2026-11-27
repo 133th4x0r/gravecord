@@ -5906,6 +5906,8 @@ impl Root {
             Target::Dm(channel) => self.dm_user(channel),
             _ => None,
         };
+        // Not in the pinned client: CopyUserMention's row comes first, in the plugins' order (`plugin_hooks.rs`).
+        let items = super::plugin_hooks::with_user_mention_row(items, user_url);
         let items = super::plugin_hooks::with_user_url_row(items, user_url);
         // Not in the pinned client: MuteChannelMentions' check (`plugin_hooks/mute_channel_mentions.rs`).
         let hide_channel = match target {
@@ -6977,6 +6979,16 @@ impl Root {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     super::chat_notices::channel_link(guild, channel, None),
                 ));
+            }
+            // Not in the pinned client: CopyUserMention's "Copy User Mention" (`plugin_hooks.rs`).
+            (
+                Act::PluginCopyUserMention,
+                Target::User { user, .. } | Target::OverlayUser { user, .. },
+            ) => super::plugin_hooks::copy_user_mention(user, cx),
+            (Act::PluginCopyUserMention, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    super::plugin_hooks::copy_user_mention(user, cx);
+                }
             }
             // Not in the pinned client: CopyUserURLs' "Copy User URL" (`plugin_hooks.rs`).
             (Act::CopyLink, Target::User { user, .. }) => {

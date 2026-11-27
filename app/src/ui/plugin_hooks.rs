@@ -257,6 +257,84 @@ pub(super) fn with_user_url_row(
     items
 }
 
+/// BetterPollDetails (Equicord `src/equicordplugins/betterPollDetails`): an open poll shows its counts before you vote
+/// (`ui/poll.rs`).
+pub(super) fn better_poll_details() -> bool {
+    crate::plugin_on!("BetterPollDetails")
+}
+
+/// InviteDefaults (Equicord `src/equicordplugins/inviteDefaults`): the Create Invite modal starts with these
+/// `maxAge`, `maxUses` and `temporary` (seconds, uses, temporary membership) in place of 30 days, no limit and off.
+fn invite_defaults_in(state: &State) -> Option<(u64, u64, bool)> {
+    if !state.is_on("InviteDefaults") {
+        return None;
+    }
+    Some((
+        state
+            .value("InviteDefaults", "inviteDuration")
+            .as_u64()
+            .unwrap_or(0),
+        state
+            .value("InviteDefaults", "maxUses")
+            .as_u64()
+            .unwrap_or(0),
+        state.value("InviteDefaults", "temporaryMembership") == Value::Bool(true),
+    ))
+}
+
+pub(super) fn invite_defaults() -> Option<(u64, u64, bool)> {
+    if crate::plugins::bypassed() {
+        return None;
+    }
+    crate::plugins::with(invite_defaults_in)
+}
+
+/// NoServerEmojis (Vencord `src/plugins/noServerEmojis`): `shouldSkip` for a server emoji (`type === 1`) of `guild`
+/// in the emoji autocomplete: `shownEmojis` "onlyUnicode" skips every one, "currentServer" the other servers' ones,
+/// "all" none.
+fn no_server_emojis_skip_in(state: &State, guild: Id, current: Option<Id>) -> bool {
+    if !state.is_on("NoServerEmojis") {
+        return false;
+    }
+    match state.value("NoServerEmojis", "shownEmojis").as_str() {
+        Some("all") => false,
+        Some("currentServer") => Some(guild) != current,
+        _ => true,
+    }
+}
+
+pub(super) fn no_server_emojis_skip(guild: Id, current: Option<Id>) -> bool {
+    !crate::plugins::bypassed()
+        && crate::plugins::with(|state| no_server_emojis_skip_in(state, guild, current))
+}
+
+/// CopyUserMention (Equicord `src/equicordplugins/copyUserMention`): "Copy User Mention" pushed onto a user's context
+/// menu, with the at-sign glyph before the label and as the row's icon.
+pub(super) fn with_user_mention_row(
+    mut items: Vec<super::context_menu::Entry>,
+    user: Option<Id>,
+) -> Vec<super::context_menu::Entry> {
+    if user.is_some() && !crate::plugins::bypassed() && crate::plugin_on!("CopyUserMention") {
+        let mut row = super::context_menu::Row::new(
+            super::context_menu::Act::PluginCopyUserMention,
+            "Copy User Mention".to_owned(),
+        )
+        .icon("plugin_mention");
+        row.trailing = Some("plugin_mention");
+        items.push(super::context_menu::Entry::Row(row));
+    }
+    items
+}
+
+/// `copyToClipboard(`<@${user.id}>`)`.
+pub(super) fn user_mention(user: Id) -> String {
+    format!("<@{user}>")
+}
+
+pub(super) fn copy_user_mention(user: Id, cx: &mut gpui::App) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(user_mention(user)));
+}
+
 /// The URL as the original copies it: in angle brackets, so a pasted link shows no embed.
 pub(super) fn user_url(user: Id) -> String {
     format!("<https://discord.com/users/{user}>")
@@ -1178,6 +1256,8 @@ mod tests {
         // Off (the unit tests' state), the menu is untouched and there is no button.
         let items = vec![super::super::context_menu::Entry::Separator];
         assert_eq!(with_user_url_row(items.clone(), Some(42)), items);
+        assert_eq!(with_user_mention_row(items.clone(), Some(42)), items);
+        assert_eq!(user_mention(42), "<@42>");
         assert!(!quick_mention(true));
         assert!(!better_upload_button());
         assert!(!color_sighted());

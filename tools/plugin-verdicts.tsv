@@ -37,7 +37,6 @@ CopyEmojiMarkdown	port	2	Context menu on an emoji copies it as <:name:id> markdo
 CopyFileContents	port	2	Text file attachments get a button that copies their contents; gravecord would add it to the attachment row, reading the cached file. No settings.
 CopyProfileColors	port	1	Context menu entry on a profile copies the gradient colours as hex; gravecord would add it to the profile context menu. Setting: contextMenus.
 CopyStatusUrls	port	1	Right clicking a custom status that has a link copies the URL; gravecord would add this to the status context menu in profiles. No settings.
-CopyUserMention	port	2	User context menu entry copies the <@id> mention; gravecord would add it to its user context menu (ui/context_menu.rs). Setting: contextMenus.
 CursorBuddy	port	1	A little animal (oneko cat or fat horse) follows the mouse cursor across the window; gravecord would draw a sprite overlay following the pointer. Settings: buddy, speed, fps, size, fade, freeroam, shake, furColor, outlineColor.
 CustomFolderIcons	port	2	Replace a server folder's icon with any PNG; gravecord would draw the picked image in the rail folder (ui/rail_folders.rs) and keep it in the local store. Setting: contextMenus.
 CustomIdle	port	3	Set the minutes before the account goes idle (0 disables it), and optionally stay idle on return until you confirm; gravecord's idle limit is a fixed 10 minutes (idle.rs IDLE_AFTER_MS), so the plugin would make it configurable. Settings: idleTimeout, remainInIdle.

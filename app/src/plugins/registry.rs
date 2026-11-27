@@ -1203,6 +1203,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "CopyUserMention",
+        name: "CopyUserMention",
+        description: "Adds a button to copy user's mention on the user context menu, works best with ValidUser.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/copyUserMention/index.tsx",
+        authors: &["Cortex", "castdrian"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "CopyUserURLs",
         name: "CopyUserURLs",
         description: "Adds a 'Copy User URL' option to the user context menu.",
