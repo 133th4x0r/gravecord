@@ -260,6 +260,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | UnlockedAvatarZoom | Vencord | nakoyasha | Lets you zoom further when cropping an avatar. |
 | UserMessagesPronouns | Vencord | Tyman, TheKodeToad, V, Elvyra | Shows people's pronouns next to their messages. |
 | UserPFP † | Equicord | Nexpid, thororen, soap phia, sketchmyname | Shows avatars from the UserPFP list, and lets you set local avatars for anyone. |
+| UserVoiceShow | Vencord | Nuckyz, LordElias, omaw | A speaker next to people in a voice channel; click to open it, double-click to join. |
 | USRBG † | Vencord | AutumnVN, katlyn, pylix, TheKodeToad | Shows profile banners from USRBG. |
 | ValidReply | Vencord | newwares | Hover a reply whose message could not be loaded to fetch it, or to see that it was deleted. |
 | ValidUser | Vencord | V, Dolfies | Fixes @unknown-user mentions when you hover them. |

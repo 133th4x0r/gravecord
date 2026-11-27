@@ -4752,6 +4752,13 @@ impl Root {
                                             user.id,
                                             plugin_hooks::PlatformPlace::MemberList,
                                             cx,
+                                        ))
+                                        // Not in the pinned client: UserVoiceShow
+                                        // (`plugin_hooks/user_voice_show.rs`).
+                                        .children(self.user_voice_indicator(
+                                            user.id,
+                                            plugin_hooks::VoicePlace::MemberList,
+                                            cx,
                                         )),
                                 )
                                 .children(activity.map(|line| {

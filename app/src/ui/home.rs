@@ -533,7 +533,13 @@ impl Root {
                                             )
                                         })
                                         // Not in the pinned client: Streaks' badge (`plugin_hooks/streaks.rs`).
-                                        .children(self.streaks_dm_badge(recipient.id, cx)),
+                                        .children(self.streaks_dm_badge(recipient.id, cx))
+                                        // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
+                                        .children(self.user_voice_indicator(
+                                            recipient.id,
+                                            super::plugin_hooks::VoicePlace::MemberList,
+                                            cx,
+                                        )),
                                 )
                                 // `activityStatusText_zln_tS` is `color: inherit`: the line takes the row's text colour.
                                 // Not in the pinned client: MessagePeek's last message in its place

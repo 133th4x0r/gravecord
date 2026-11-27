@@ -138,6 +138,8 @@ mod translate_plus;
 pub(in crate::ui) use translate_plus::translate_plus;
 mod typing_indicator;
 mod typing_tweaks;
+mod user_voice_show;
+pub(in crate::ui) use user_voice_show::Place as VoicePlace;
 mod userpfp;
 pub(in crate::ui) use userpfp::{userpfp_avatar, userpfp_live_avatar, userpfp_server_avatar};
 mod usrbg;
@@ -1114,6 +1116,10 @@ mod tests {
             assert!(custom_idle::Settings::read(&state).is_none());
             assert!(silent_typing::Settings::read(&state).is_none());
             assert!(reply_ping_control::Settings::read(&state).is_none());
+            assert!(!user_voice_show::shown_in(
+                &state,
+                user_voice_show::Place::MemberList
+            ));
             assert!(show_all_message_buttons::Settings::read(&state).is_none());
             for modifiers in held {
                 assert!(reveal_all_in(&state, 7, &[5, 7], modifiers).is_empty());

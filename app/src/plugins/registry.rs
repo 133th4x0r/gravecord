@@ -4556,6 +4556,35 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "UserVoiceShow",
+        name: "UserVoiceShow",
+        description: "Shows an indicator when a user is in a Voice Channel",
+        origin: Origin::Vencord,
+        source: "src/plugins/userVoiceShow/index.tsx",
+        authors: &["Nuckyz", "LordElias", "omaw"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showInUserProfileModal",
+                label: "Show In User Profile Modal",
+                description: "Show a user's Voice Channel indicator in their profile next to the name",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showInMemberList",
+                label: "Show In Member List",
+                description: "Show a user's Voice Channel indicator in the member and DMs list",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showInMessages",
+                label: "Show In Messages",
+                description: "Show a user's Voice Channel indicator in messages",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "USRBG",
         name: "USRBG",
         description: "Displays user banners from USRBG, allowing anyone to get a banner without Nitro",

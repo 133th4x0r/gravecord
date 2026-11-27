@@ -727,6 +727,9 @@ impl Root {
         let has_pronouns = pronouns.is_some();
         let platform =
             self.platform_icons(user.id, super::plugin_hooks::PlatformPlace::Profile, cx);
+        // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
+        let voice =
+            self.user_voice_indicator(user.id, super::plugin_hooks::VoicePlace::Profile, cx);
         let note = Some(self.stores.notes.text_of(user_id))
             .filter(|note| !note.is_empty())
             .map(str::to_owned);
