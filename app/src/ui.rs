@@ -11159,9 +11159,14 @@ impl Root {
         let more_open = self.menu.is_some_and(|open| {
             open.message == id && matches!(open.anchor, menu::Anchor::MoreButton(_))
         });
-        // `isExpanded`: Shift held, not in keyboard mode, and no picker or menu of the bar open.
-        caps.expanded =
-            hover_bar::shift_held() && !self.keyboard_mode() && !picker_open && !more_open;
+        // `isExpanded`: Shift held, not in keyboard mode, and no picker or menu of the bar open. Not in the pinned
+        // client: ShowAllMessageButtons drops the Shift (`plugin_hooks/show_all_message_buttons.rs`).
+        let show_all = plugin_hooks::show_all_message_buttons();
+        caps.expanded = plugin_hooks::show_all_expanded(
+            show_all,
+            hover_bar::shift_held(),
+            !self.keyboard_mode() && !picker_open && !more_open,
+        );
         let quick: Vec<&'static dc_tokens::emoji_data::Emoji> =
             match plugin_hooks::more_quick_grid() {
                 // Not in the pinned client: MoreQuickReactions shows `reactionCount` of them
@@ -11401,9 +11406,14 @@ impl Root {
                     };
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
                         this.tip = None;
-                        // `rS` and `RC` of module 519222: with Shift, pin and delete ask nothing.
+                        // `rS` and `RC` of module 519222: with Shift, pin and delete ask nothing. Not in the pinned
+                        // client: ShowAllMessageButtons' `noShiftPin` and `noShiftDelete` do the same.
                         if matches!(action, menu::Action::Pin | menu::Action::Delete)
-                            && hover_bar::shift_held()
+                            && plugin_hooks::show_all_unconfirmed(
+                                show_all,
+                                action == menu::Action::Pin,
+                                hover_bar::shift_held(),
+                            )
                         {
                             this.run_unconfirmed(action, id, cx);
                         } else {

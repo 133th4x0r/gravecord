@@ -107,7 +107,11 @@ pub(in crate::ui) use search_fix::search_fix;
 pub(in crate::ui) use server_info::server_info_on;
 mod server_list_indicators;
 mod service_auth;
+mod show_all_message_buttons;
 mod show_connections;
+pub(in crate::ui) use show_all_message_buttons::{
+    expanded as show_all_expanded, show_all_message_buttons, unconfirmed as show_all_unconfirmed,
+};
 mod show_hidden_things;
 pub(in crate::ui) use show_hidden_things::{
     show_hidden_invites_paused, show_hidden_mod_view, show_hidden_timeouts,

@@ -146,6 +146,9 @@ pub(super) struct Caps {
     /// a deleted one in its highlight (only that button shows, `plugin_hooks/message_logger.rs`).
     pub clear_history: bool,
     pub deleted: bool,
+    /// Not in the pinned client: ShowAllMessageButtons with `noQuickReacts` off keeps the quick reactions in the
+    /// expanded bar (`plugin_hooks/show_all_message_buttons.rs`).
+    pub quick_expanded: bool,
 }
 
 /// One button of the bar, in its order.
@@ -209,7 +212,7 @@ pub(super) fn buttons(caps: Caps) -> Vec<Button> {
             out.push(Button::Reply);
         }
     }
-    if caps.can_react && !x {
+    if caps.can_react && (!x || caps.quick_expanded) {
         out.push(Button::Quick);
     }
     // Vencord's message popover buttons sit between the quick reactions and Add Reaction, in plugin order.
@@ -374,6 +377,8 @@ impl Root {
             translate: super::plugin_hooks::translate_plus(&message.content),
             clear_history: super::plugin_hooks::message_logger_history(message),
             deleted: super::plugin_hooks::message_logger_highlight(message.id).is_some(),
+            quick_expanded: super::plugin_hooks::show_all_message_buttons()
+                .is_some_and(|settings| settings.quick_reacts),
         }
     }
 }

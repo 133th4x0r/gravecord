@@ -3561,6 +3561,35 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "ShowAllMessageButtons",
+        name: "ShowAllMessageButtons",
+        description: "Always show all message buttons no matter if you are holding the shift key or not.",
+        origin: Origin::Vencord,
+        source: "src/plugins/showAllMessageButtons/index.ts",
+        authors: &["Nuckyz"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "noShiftDelete",
+                label: "No Shift Delete",
+                description: "Remove requirement to hold shift for deleting a message.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "noShiftPin",
+                label: "No Shift Pin",
+                description: "Remove requirement to hold shift for pinning a message.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "noQuickReacts",
+                label: "No Quick Reacts",
+                description: "Hide quick reacts. By default, showing the full menu hides quick react buttons.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "ShowConnections",
         name: "ShowConnections",
         description: "Show connected accounts in user popouts and the DM sidebar.",
