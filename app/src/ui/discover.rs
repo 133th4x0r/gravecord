@@ -831,8 +831,12 @@ impl Root {
         active: bool,
         first: bool,
     ) -> gpui::Stateful<gpui::Div> {
+        // The label carries its own colour, so the tab's hover colour is a group hover on the label (with an id, so it
+        // reaches the text at layout).
+        let label_id = SharedString::from(format!("{id}-label"));
         div()
-            .id(id)
+            .id(id.clone())
+            .group(id.clone())
             .relative()
             .flex_none()
             .h_full()
@@ -851,11 +855,14 @@ impl Root {
                         "--text-subtle"
                     },
                 )
+                .id(label_id)
+                .when(!active, |this| {
+                    this.group_hover(id, |style| {
+                        style.text_color(color("--interactive-text-hover"))
+                    })
+                })
                 .child(label.to_owned()),
             )
-            .when(!active, |this| {
-                this.hover(|style| style.text_color(color("--interactive-text-hover")))
-            })
             .when(active, |this| {
                 this.child(
                     div()
