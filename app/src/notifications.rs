@@ -63,6 +63,8 @@ mod windows;
 #[cfg(any(windows, test))]
 pub use app_id::APP_ID;
 
+// Elsewhere the capture check is all there is, and its `return` ends the body.
+#[cfg_attr(not(windows), allow(clippy::needless_return))]
 pub fn configure_process() {
     if storage::is_capture_run() {
         return;

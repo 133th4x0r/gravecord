@@ -431,6 +431,24 @@ cargo build --release -p gravecord
 
 Run `target\release\gravecord.exe` from the repository root, so it finds `app\assets`.
 
+**Linux (experimental, [#2](https://github.com/LoreanXavier/gravecord/issues/2))**
+
+The workspace builds and the app runs on x86_64 Linux (X11 or Wayland through gpui). Screen sharing, the camera,
+the tray, system-wide keybinds, the overlay, game clips and web content (Activities, embedded players) are not
+available there yet. On Ubuntu 24.04:
+
+```bash
+sudo apt-get install build-essential clang libclang-dev cmake nasm pkg-config libxkbcommon-dev \
+  libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libvulkan-dev libasound2-dev libdbus-1-dev \
+  libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev libglib2.0-dev libspeechd-dev
+RUSTUP_TOOLCHAIN=1.98.1 cargo build --release -p gravecord
+```
+
+`rust-toolchain.toml` names the Windows toolchain, so `RUSTUP_TOOLCHAIN=1.98.1` picks the same Rust release for
+Linux. `cargo xtask package-linux` writes a tarball (the binary, `app/assets`, a desktop entry and `install.sh`)
+to `gravecord-dist/linux`. The sign-in token is kept in the Secret Service (GNOME Keyring, KWallet); without one it
+is kept in a file only the user can read.
+
 **Workspace commands** (`cargo xtask <command>`, an alias in `.cargo/config.toml`):
 
 | command | what it does |

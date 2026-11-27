@@ -228,6 +228,7 @@ impl Runtime {
         #[cfg(not(windows))]
         let _ = window;
     }
+    #[cfg_attr(not(windows), allow(clippy::needless_return))]
     pub fn refresh(&mut self, state: State) {
         self.state = state;
         if self.capture {

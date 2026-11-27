@@ -75,15 +75,25 @@ pub fn thread_times() -> HashMap<u32, (u64, String)> {
     out
 }
 
-/// Resident set, private (anonymous) resident bytes and the highest resident set the process has had.
+/// Resident set, private (anonymous) resident bytes and the highest resident set the process has had. A kernel or
+/// compatibility layer without `RssAnon` gives the private data size (`VmData`) instead, or failing that the size of
+/// the anonymous mappings; one that keeps no peak gives the current resident set as the peak.
 pub fn memory() -> (u64, u64, u64) {
     let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
         return (0, 0, 0);
     };
-    (
-        status_bytes(&status, "VmRSS"),
+    let resident = status_bytes(&status, "VmRSS");
+    let private = [
         status_bytes(&status, "RssAnon"),
-        status_bytes(&status, "VmHWM"),
+        status_bytes(&status, "VmData"),
+    ]
+    .into_iter()
+    .find(|bytes| *bytes > 0)
+    .unwrap_or_else(|| committed().2);
+    (
+        resident,
+        private,
+        status_bytes(&status, "VmHWM").max(resident),
     )
 }
 
@@ -186,9 +196,9 @@ mod tests {
     #[test]
     fn the_process_counters_read_something() {
         assert!(threads() >= 1);
-        assert!(thread_times().len() >= 1);
-        let (resident, _, peak) = memory();
-        assert!(resident > 0 && peak >= resident);
+        assert!(!thread_times().is_empty());
+        let (resident, private, peak) = memory();
+        assert!(resident > 0 && private > 0 && peak >= resident);
         let (image, _, private) = committed();
         assert!(image > 0 && private > 0);
         assert!(!working_set_report().is_empty());
