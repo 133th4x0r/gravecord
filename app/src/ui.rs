@@ -5307,6 +5307,10 @@ impl Root {
         if self.screening_pending() {
             return;
         }
+        // Not in the pinned client: SilentTyping's `startTyping` (`plugin_hooks/silent_typing.rs`).
+        if self.silent_typing_blocks() {
+            return;
+        }
         let due = self
             .last_typing_sent
             .is_none_or(|sent| sent.elapsed() >= TYPING_DURATION.mul_f32(0.8));
@@ -5351,6 +5355,12 @@ impl Root {
         let users = tweaks
             .clone()
             .unwrap_or_else(|| self.stores.typing_users(channel, Instant::now()));
+        // Not in the pinned client: SilentTyping's `hideChatBoxTypingIndicators` leaves the line empty.
+        let users = if plugin_hooks::silent_typing_hides_chat_bar() {
+            Default::default()
+        } else {
+            users
+        };
         // Not in the pinned client: the row fades in and out (`motion/typing.rs`), keeping its names while it goes.
         let (users, opacity) = motion::typing::row(channel, users)?;
         // TypingTweaks draws its line from the same people, the remembered ones while the row fades out.
@@ -11862,6 +11872,53 @@ impl Root {
                 cx,
             )
         });
+        // Not in the pinned client: SilentTyping's keyboard after it, 1.2 times larger, struck through in the danger
+        // colour while typing is hidden here; left, middle and right clicks run their actions
+        // (`plugin_hooks/silent_typing.rs`).
+        let silent_typing_button = self.silent_typing_button().map(|state| {
+            let button = tool_sized(
+                if state.hidden {
+                    "plugin_silent_typing_off"
+                } else {
+                    "plugin_silent_typing"
+                },
+                24.,
+                cx,
+            )
+            .relative()
+            .when(state.hidden, |this| {
+                this.child(
+                    svg()
+                        .path("icons/plugin_silent_slash.svg")
+                        .absolute()
+                        .left(px(4.))
+                        .top(px(4.))
+                        .size(px(24.))
+                        .text_color(color("--status-danger")),
+                )
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.silent_typing_click(0, cx)))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.silent_typing_click(1, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.silent_typing_click(2, cx);
+                }),
+            );
+            self.with_tip(
+                "silent-typing-toggle",
+                tooltip::Tip::body(tooltip::Body::Text(state.tooltip.into()), tooltip::Side::Top),
+                button,
+                cx,
+            )
+        });
         let sticker_button =
             tool("sticker", cx).on_click(cx.listener(move |this, _, window, cx| {
                 let composer = this.tip_anchors.borrow().get("composer-box").copied();
@@ -12079,6 +12136,7 @@ impl Root {
                                     })
                                     .children(preview_button)
                                     .children(silent_button)
+                                    .children(silent_typing_button)
                                     .when(!docked, |this| this.child(gift_button))
                                     .when(!docked && !condensed, |this| {
                                         this.child(gif_button).child(sticker_button)

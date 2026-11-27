@@ -343,10 +343,12 @@ impl Root {
         );
         // Text takes its hover colour at layout time, which gpui's `hover` cannot reach, so the row tracks it.
         let tint = look.row;
-        let typing = self
-            .stores
-            .typing_users(id, std::time::Instant::now())
-            .contains(&recipient.id);
+        // Not in the pinned client: SilentTyping's `hideDmListTypingIndicators` (`plugin_hooks/silent_typing.rs`).
+        let typing = !super::plugin_hooks::silent_typing_hides_dm_list()
+            && self
+                .stores
+                .typing_users(id, std::time::Instant::now())
+                .contains(&recipient.id);
         let group = SharedString::from(format!("dm-row-{id}"));
         // `Pinned` (flag 2048 of the "@me" channel override, `xl` of module 816662).
         let pinned = self.stores.guild_settings.channel(0, id).flags & 2048 != 0;

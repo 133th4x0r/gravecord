@@ -425,6 +425,10 @@ pub(super) enum Act {
     GdmSortOldest,
     /// Not in the pinned client: PinDMs' rows (`plugin_hooks/pin_dms.rs`).
     PluginPinDms,
+    /// Not in the pinned client: SilentTyping's submenu of the text area (`plugin_hooks/silent_typing.rs`).
+    PluginSilentTyping,
+    /// Not in the pinned client: CopyUserMention's "Copy User Mention" (`plugin_hooks.rs`).
+    PluginCopyUserMention,
     PluginPinEditCategory,
     PluginPinCategoryUp,
     PluginPinCategoryDown,
@@ -671,6 +675,8 @@ impl Act {
         Act::GdmSortNewest,
         Act::GdmSortOldest,
         Act::PluginPinDms,
+        Act::PluginSilentTyping,
+        Act::PluginCopyUserMention,
         Act::PluginPinEditCategory,
         Act::PluginPinCategoryUp,
         Act::PluginPinCategoryDown,
@@ -934,6 +940,8 @@ impl Act {
             Act::PluginDecorCopyHash => 200,
             Act::PluginDecorDelete => 201,
             Act::PluginMessageLogger => 202,
+            Act::PluginSilentTyping => 203,
+            Act::PluginCopyUserMention => 204,
         }
     }
 }
@@ -1007,6 +1015,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginServerInfo
         | Act::PluginViewStreamPreview
         | Act::PluginPinDms
+        | Act::PluginSilentTyping
+        | Act::PluginCopyUserMention
         | Act::PluginPinEditCategory
         | Act::PluginPinCategoryUp
         | Act::PluginPinCategoryDown
@@ -4950,7 +4960,11 @@ impl Root {
                         .check(self.inventory_hidden()),
                 ),
             ],
-            Target::Composer => composer_items(&self.context.composer.clone().unwrap_or_default()),
+            // Not in the pinned client: SilentTyping's submenu before Send Message Button
+            // (`plugin_hooks/silent_typing.rs`).
+            Target::Composer => self.with_silent_typing_row(composer_items(
+                &self.context.composer.clone().unwrap_or_default(),
+            )),
             Target::TextArea => text_area_items(&self.context.composer.clone().unwrap_or_default()),
             Target::AppDirectory(_) => app_directory_items(developer),
             Target::LauncherApp(_) => launcher_app_items(developer),
@@ -8317,6 +8331,7 @@ impl Root {
             Act::MoveTo => self.move_rows(target),
             // Not in the pinned client: PinDMs' submenu (`plugin_hooks/pin_dms.rs`).
             Act::PluginPinDms => self.pin_dms_sub_rows(target),
+            Act::PluginSilentTyping => self.silent_typing_sub_rows(),
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => self.message_logger_enhanced_sub_rows(target),
             Act::EditTags => match target {
@@ -8511,6 +8526,11 @@ impl Root {
             // Not in the pinned client: PinDMs' submenu (`plugin_hooks/pin_dms.rs`).
             Act::PluginPinDms => {
                 self.pin_dms_run_sub(target, index, cx);
+            }
+            // Not in the pinned client: SilentTyping's submenu (`plugin_hooks/silent_typing.rs`).
+            Act::PluginSilentTyping => {
+                self.silent_typing_menu_toggle(index);
+                cx.notify();
             }
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => {

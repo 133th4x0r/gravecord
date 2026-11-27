@@ -117,6 +117,8 @@ pub(in crate::ui) use show_hidden_things::{
     show_hidden_invites_paused, show_hidden_mod_view, show_hidden_timeouts,
 };
 mod silent_message_toggle;
+mod silent_typing;
+pub(in crate::ui) use silent_typing::{silent_typing_hides_chat_bar, silent_typing_hides_dm_list};
 mod spotify_crack;
 pub(in crate::ui) use spotify_crack::spotify_no_auto_pause;
 pub(crate) use spotify_crack::spotify_premium_forced;
@@ -1013,6 +1015,11 @@ mod tests {
             ];
             // MessageClickActions reads no setting and so follows no key or press.
             assert!(message_clicks::Settings::read(&state).is_none());
+            assert!(no_reply_mention::Settings::read(&state).is_none());
+            assert!(custom_idle::Settings::read(&state).is_none());
+            assert!(silent_typing::Settings::read(&state).is_none());
+            assert!(reply_ping_control::Settings::read(&state).is_none());
+            assert!(show_all_message_buttons::Settings::read(&state).is_none());
             for modifiers in held {
                 assert!(reveal_all_in(&state, 7, &[5, 7], modifiers).is_empty());
             }

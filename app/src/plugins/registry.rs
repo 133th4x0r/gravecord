@@ -214,6 +214,14 @@ const DOUBLE_CLICK_OTHERS_ACTIONS: &[(&str, Lit)] = &[
     ("Pin", Lit::Str("PIN")),
 ];
 
+/// SilentTyping's `chatIconLeftClickAction`, `...MiddleClickAction` and `...RightClickAction`.
+const SILENT_TYPING_CLICKS: &[(&str, Lit)] = &[
+    ("Toggle Typing Globally", Lit::Str("global")),
+    ("Toggle Typing in Channel", Lit::Str("channel")),
+    ("Toggle Typing in Guild", Lit::Str("guild")),
+    ("Open Plugin Settings", Lit::Str("settings")),
+];
+
 /// `modifiers`.
 const MODIFIERS: &[(&str, Lit)] = &[
     ("None", Lit::Str("NONE")),
@@ -3695,6 +3703,132 @@ pub(crate) const DEFS: &[Def] = &[
                 label: "Auto Disable",
                 description: "Automatically disable the silent message toggle again after sending one",
                 kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "SilentTyping",
+        name: "SilentTyping",
+        description: "Hide that you are typing",
+        origin: Origin::Vencord,
+        source: "src/plugins/silentTyping/index.tsx",
+        authors: &["V", "rini", "Im_Banana", "Etorix"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "enabledGlobally",
+                label: "Enabled Globally",
+                description: "Toggle functionality of your own typing indicator globally.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "hideChatBoxTypingIndicators",
+                label: "Hide Chat Box Typing Indicators",
+                description: "Hide other users' typing indicators from above the chat bar.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "hideMembersListTypingIndicators",
+                label: "Hide Members List Typing Indicators",
+                description: "Hide other users' typing indicators from the members list.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "hideDmListTypingIndicators",
+                label: "Hide Dm List Typing Indicators",
+                description: "Hide typing indicators on conversations in the Direct Messages list.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "chatIcon",
+                label: "Chat Icon",
+                description: "Show an icon in the chat bar for modifying the plugin on the go.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "chatIconLeftClickAction",
+                label: "Chat Icon Left Click Action",
+                description: "What to do when left clicking the chat icon.",
+                kind: Kind::Select {
+                    options: SILENT_TYPING_CLICKS,
+                    default: 1,
+                },
+            },
+            Setting {
+                key: "chatIconMiddleClickAction",
+                label: "Chat Icon Middle Click Action",
+                description: "What to do when middle clicking the chat icon.",
+                kind: Kind::Select {
+                    options: SILENT_TYPING_CLICKS,
+                    default: 3,
+                },
+            },
+            Setting {
+                key: "chatIconRightClickAction",
+                label: "Chat Icon Right Click Action",
+                description: "What to do when right clicking the chat icon.",
+                kind: Kind::Select {
+                    options: SILENT_TYPING_CLICKS,
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "chatContextMenu",
+                label: "Chat Context Menu",
+                description: "Show a dropdown in the chat context menu to modify plugin settings on the go.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "defaultHidden",
+                label: "Default Hidden",
+                description: "If enabled, the plugin will hide your typing from others in any DMs/channels/guilds not listed in \"Disabled Locations\" below. If disabled, the plugin will show your typing to others for any DMs/channels/guilds not listed in \"Enabled Locations\" below.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "alwaysEnableInActiveVoiceChat",
+                label: "Always Enable In Active Voice Chat",
+                description: "Always allow your typing indicator to show when typing in a voice channel you are connected to.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "temporaryEnableThresholdServers",
+                label: "Temporary Enable Threshold Servers",
+                description: "Temporarily allow your typing indicator to show for this many seconds after sending a message in a server channel. If the typing indicator is already visible in the channel, this setting will have no effect.",
+                kind: Kind::Number {
+                    default: 0.,
+                    min: 0.,
+                    max: 3600.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "temporaryEnableThresholdDirectMessages",
+                label: "Temporary Enable Threshold Direct Messages",
+                description: "Temporarily allow your typing indicator to show for this many seconds after sending a message in a DM or Group DM. If the typing indicator is already visible in the channel, this setting will have no effect.",
+                kind: Kind::Number {
+                    default: 0.,
+                    min: 0.,
+                    max: 3600.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "enabledLocations",
+                label: "Enabled Locations",
+                description: "Enable functionality for these IDs. Accepts a comma separated list of DM IDs, channel IDs, and guild IDs. Only used if \"Default Hidden\" is disabled.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 10000,
+                },
+            },
+            Setting {
+                key: "disabledLocations",
+                label: "Disabled Locations",
+                description: "Disable functionality for these IDs. Accepts a comma separated list of DM IDs, channel IDs, and guild IDs. Only used if \"Default Hidden\" is enabled.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 10000,
+                },
             },
         ],
     },

@@ -378,7 +378,7 @@ port in a native client, or was removed upstream.
 | SidebarChat | planned | equicordplugins/sidebarChat/index.tsx | Joona, justjxke | Open a channel or DM as a sidebar or a popout. | usefulness 2/5. Open a channel or DM in a side panel or popout next to the current chat. gravecord has call_popout windows; needs base: a second chat view panel, which does not exist yet. |  |
 | Signature | planned | equicordplugins/signature/index.tsx | V, rini, Im_Banana, krystalskullofficial | Automated fingerprint/end text | usefulness 2/5. Appends a signature line to the end of your messages with a chat bar toggle; settings name, textHeader, showIcon, contextMenu, isEnabled. gravecord applies it in the send path of the editor. |  |
 | SilenceUsers | planned | equicordplugins/silenceUsers/index.ts | DKA | Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched. | usefulness 2/5. Silences @mention pings and server unread badges from chosen users while keeping normal messages and DMs; setting mutedUserIds. gravecord applies it in its unread and mention counting and notifications. |  |
-| SilentTyping | planned | plugins/silentTyping/index.tsx | V, rini, Im_Banana, Etorix | Hide that you are typing | usefulness 3/5. Stops gravecord sending the typing event so others never see "is typing"; a composer button/menu toggles it, default hidden per setting. Carry over enabledGlobally, defaultHidden, alwaysEnableInActiveVoiceChat, chatIcon actions; hideChatBoxTypingIndicators, hideMembersListTypingIndicators and hideDmListTypingIndicators hide the incoming indicators in those surfaces. Hooks the typing send in net.rs/editor.rs and the chat typing line (typing_indicator.rs already exists for the channel list). |  |
+| SilentTyping | ported | plugins/silentTyping/index.tsx | V, rini, Im_Banana, Etorix | Hide that you are typing | plugin_hooks/silent_typing.rs: the typing notice (`startTyping`) is not sent where a location is explicitly disallowed (with `defaultHidden` everywhere but `disabledLocations`, else only `enabledLocations`; nowhere with `enabledGlobally` off) and not implicitly allowed (the voice channel you are in with `alwaysEnableInActiveVoiceChat`, or within the server or DM threshold after your last editable message). The chat bar button after SilentMessageToggle's (the keyboard at 1.2 times, struck through in `--status-danger` while typing is hidden here) shows where the rule comes from and runs the left, middle and right click actions (toggle globally, the channel or the server in the list, or open the plugin card). `chatContextMenu` adds the Silent Typing submenu before Send Message Button in the text area's menu with its six checks; `/silent-typing` toggles a location and sets the switches (its `chat-bar-indicators` option changes nothing, as in the original). `hideChatBoxTypingIndicators` empties the typing line and `hideDmListTypingIndicators` the DM and group rows' typing pills; `hideMembersListTypingIndicators` has nothing to hide, as the member list here draws no typing indicator. | `typing_is_hidden_everywhere_but_the_listed_places_by_default`, `voice_and_a_recent_message_allow_typing_for_a_while`, `the_button_and_toggles_follow_the_original`; frames st-off/st-on/st-menu |
 | Snowfall | planned | equicordplugins/snowfall/index.tsx | ZcraftElite, square | Let it snow on Discord | usefulness 1/5. Falling snow drawn over the window with gpui paint, no DOM canvas. Settings typeOfSnow, maxSize, speed, flakesPerSecond; must be cheap and stop when the window is unfocused. Needs base: a full-window decorative overlay layer drawn above the content that does not take input. |  |
 | SongLink | planned | equicordplugins/songLink.desktop/index.tsx | nin0dev, NassCT | Adds streaming service buttons below song links | usefulness 2/5. Under a message that links Spotify, Apple Music, Tidal and similar, a row of service buttons (resolved through the song.link API) opens the same song in the other services. Carry over servicesSettings, userCountry, includeMetadata. Needs base: a per-message extra row under link embeds (check how embed.rs lets plugins add rows). |  |
 | SongSpotlight | planned | equicordplugins/songSpotlight.desktop/index.tsx | Nexpid | Show off songs on your profile | usefulness 2/5. Adds a Song Spotlight section to the full profile showing songs a user picked, from the plugin's own web service (sign-in through Discord authorization), plus a chooser in your own profile settings. Needs base: a plugin-owned profile collection section in full_profile.rs; depends on a third-party service, so only worth it while that service is alive. |  |
@@ -822,3 +822,24 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | NoServerEmojis | `shownEmojis` | SELECT | `"onlyUnicode"` | ported |
 | QuickReply | `shouldMention` | SELECT | `MentionOptions.NO_REPLY_MENTION_PLUGIN` | ported |
 | QuickReply | `ignoreBlockedAndIgnored` | BOOLEAN | `true` | ported |
+| ReplyPingControl | `alwaysPingOnReply` | BOOLEAN | `false` | ported |
+| ReplyPingControl | `replyPingWhitelist` | STRING | `""` | ported |
+| ReplyPingControl | `replyPingBlacklist` | STRING | `""` | ported |
+| ShowAllMessageButtons | `noShiftDelete` | BOOLEAN | `true` | ported |
+| ShowAllMessageButtons | `noShiftPin` | BOOLEAN | `true` | ported |
+| ShowAllMessageButtons | `noQuickReacts` | BOOLEAN | `true` | ported |
+| SilentTyping | `enabledGlobally` | BOOLEAN | `true` | ported |
+| SilentTyping | `hideChatBoxTypingIndicators` | BOOLEAN | `false` | ported |
+| SilentTyping | `hideMembersListTypingIndicators` | BOOLEAN | `false` | ported |
+| SilentTyping | `hideDmListTypingIndicators` | BOOLEAN | `false` | ported |
+| SilentTyping | `chatIcon` | BOOLEAN | `true` | ported |
+| SilentTyping | `chatIconLeftClickAction` | SELECT | `"channel"` | ported |
+| SilentTyping | `chatIconMiddleClickAction` | SELECT | `"settings"` | ported |
+| SilentTyping | `chatIconRightClickAction` | SELECT | `"global"` | ported |
+| SilentTyping | `chatContextMenu` | BOOLEAN | `true` | ported |
+| SilentTyping | `defaultHidden` | BOOLEAN | `true` | ported |
+| SilentTyping | `alwaysEnableInActiveVoiceChat` | BOOLEAN | `false` | ported |
+| SilentTyping | `temporaryEnableThresholdServers` | NUMBER | `0` | ported |
+| SilentTyping | `temporaryEnableThresholdDirectMessages` | NUMBER | `0` | ported |
+| SilentTyping | `enabledLocations` | STRING | `""` | ported |
+| SilentTyping | `disabledLocations` | STRING | `""` | ported |
