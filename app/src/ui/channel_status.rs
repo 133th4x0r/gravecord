@@ -322,6 +322,7 @@ impl Root {
         let group = SharedString::from(format!("voice-status-{target}"));
         let tint = |name: &'static str| color(name);
         let text = div()
+            .id(SharedString::from(format!("{group}-text")))
             .min_w(px(0.))
             .text_size(px(12.))
             .line_height(px(16.))

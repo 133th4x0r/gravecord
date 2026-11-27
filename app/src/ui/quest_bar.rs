@@ -696,6 +696,7 @@ impl Root {
                 }))
                 .child(
                     text(11., 14., 500., "--text-link")
+                        .id("quest-bar-show-connections-label")
                         .hover(|s| s.underline())
                         .child(dc_intl::t("qiS+xj")),
                 )

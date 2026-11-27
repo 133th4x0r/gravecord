@@ -6503,6 +6503,7 @@ impl Root {
                 }))
                 .child(
                     div()
+                        .id(("category-name", category))
                         .h(px(24.))
                         .flex()
                         .items_center()
@@ -9784,6 +9785,7 @@ impl Root {
                     .child(self.reaction_emoji(reaction, image))
                     .child(
                         div()
+                            .id(SharedString::from(format!("{group}-count")))
                             .ml(px(6.))
                             .min_w(px(12.))
                             .flex()

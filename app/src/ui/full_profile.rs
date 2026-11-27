@@ -1576,6 +1576,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .id("full-profile-add-status-label")
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .text_color(subtle)

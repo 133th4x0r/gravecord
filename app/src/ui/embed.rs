@@ -608,6 +608,7 @@ impl Root {
             }))
             .child(
                 div()
+                    .id(SharedString::from(format!("{group}-spoiler-label")))
                     .when(card_embed, |this| this.ml(px(4.)))
                     .py(px(8.))
                     .px(px(12.))
