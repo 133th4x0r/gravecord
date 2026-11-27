@@ -1515,6 +1515,42 @@ impl Element for Inline {
             let mut recolored: Option<Hsla> = None;
             let (text_origin, text_height): (Point<Pixels>, Pixels) = match &piece.boxed {
                 Some(style) => {
+                    // The box goes under its icon: `.interactive:hover` paints an opaque `--brand-500`.
+                    let (background, text) = match piece.hover {
+                        Some((hover_background, hover_text)) => {
+                            let key = hover_key(piece, fragment);
+                            let target = crate::ui::motion::hovered(key);
+                            let ease =
+                                crate::ui::motion::css(50., crate::ui::motion::Ease::EaseOut);
+                            let shade = |base: Hsla, over: Hsla, tag: u64| {
+                                let shown = crate::ui::motion::color(
+                                    key ^ tag,
+                                    gpui::Rgba::from(if target { over } else { base }),
+                                    ease,
+                                );
+                                Hsla::from(shown)
+                            };
+                            (
+                                shade(style.background, hover_background, 0x11),
+                                shade(piece.color, hover_text, 0x12),
+                            )
+                        }
+                        None => (style.background, piece.color),
+                    };
+                    if text != piece.color {
+                        recolored = Some(text);
+                    }
+                    window.paint_quad(quad(
+                        Bounds::new(
+                            point(left, top + style.top),
+                            size(fragment.width, style.height),
+                        ),
+                        style.corners(),
+                        Background::from(background),
+                        Edges::all(px(1.)),
+                        style.border,
+                        BorderStyle::Solid,
+                    ));
                     if let Some((path, icon_size, _)) = &style.icon {
                         let at = point(
                             left + style.paddings().0 + style.icon_inset,
@@ -1580,47 +1616,13 @@ impl Element for Inline {
                                     path.clone(),
                                     None,
                                     TransformationMatrix::unit(),
-                                    piece.color,
+                                    // `color: currentColor` (module 232042): the icon takes the text's colour.
+                                    text,
                                     cx,
                                 );
                             }
                         }
                     }
-                    let (background, text) = match piece.hover {
-                        Some((hover_background, hover_text)) => {
-                            let key = hover_key(piece, fragment);
-                            let target = crate::ui::motion::hovered(key);
-                            let ease =
-                                crate::ui::motion::css(50., crate::ui::motion::Ease::EaseOut);
-                            let shade = |base: Hsla, over: Hsla, tag: u64| {
-                                let shown = crate::ui::motion::color(
-                                    key ^ tag,
-                                    gpui::Rgba::from(if target { over } else { base }),
-                                    ease,
-                                );
-                                Hsla::from(shown)
-                            };
-                            (
-                                shade(style.background, hover_background, 0x11),
-                                shade(piece.color, hover_text, 0x12),
-                            )
-                        }
-                        None => (style.background, piece.color),
-                    };
-                    if text != piece.color {
-                        recolored = Some(text);
-                    }
-                    window.paint_quad(quad(
-                        Bounds::new(
-                            point(left, top + style.top),
-                            size(fragment.width, style.height),
-                        ),
-                        style.corners(),
-                        Background::from(background),
-                        Edges::all(px(1.)),
-                        style.border,
-                        BorderStyle::Solid,
-                    ));
                     if let Some((image, image_size)) = &style.picture
                         && let Some(data) = image.clone().use_render_image(window, cx)
                     {
