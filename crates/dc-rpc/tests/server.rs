@@ -1,5 +1,5 @@
-//! The server end to end: the connection logic over an in-memory stream, and the Windows pipe with a test-only name
-//! (never `discord-ipc-*`: a game may be using those).
+//! The server end to end: the connection logic over an in-memory stream, and the Windows pipe or the Unix socket with a
+//! test-only name (never `discord-ipc-*`: a game may be using those).
 
 use dc_rpc::{BoxFuture, Config, Decoder, Directory, Event, Opcode, Shared, encode, serve};
 use serde_json::{Value, json};
@@ -576,5 +576,109 @@ mod pipe {
         // The names are free again.
         let (again, _events) = start(&names);
         again.shutdown().await;
+    }
+}
+
+#[cfg(unix)]
+mod socket {
+    use super::*;
+    use dc_rpc::Server;
+    use std::path::PathBuf;
+    use tokio::net::UnixStream;
+
+    fn names(tag: &str) -> (PathBuf, Vec<String>) {
+        let dir =
+            std::env::temp_dir().join(format!("gravecord-rpc-test-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = (0..2)
+            .map(|index| {
+                dir.join(format!("ipc-{index}"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        (dir, names)
+    }
+
+    fn start(names: &[String]) -> (Server, mpsc::UnboundedReceiver<Event>) {
+        let (events_tx, events) = mpsc::unbounded_channel();
+        let config = Config {
+            pipe_names: names.to_vec(),
+            ..Config::default()
+        };
+        (
+            Server::start(Arc::new(Games), events_tx, config).unwrap(),
+            events,
+        )
+    }
+
+    #[test]
+    fn the_default_sockets_live_in_the_runtime_dir() {
+        let names = Config::default().pipe_names;
+        assert_eq!(names.len(), 10);
+        assert!(names[0].ends_with("/discord-ipc-0"), "{}", names[0]);
+        assert!(names[9].ends_with("/discord-ipc-9"), "{}", names[9]);
+    }
+
+    #[tokio::test]
+    async fn a_game_sets_and_clears_its_activity_over_a_real_socket() {
+        let (dir, names) = names("single");
+        let (server, mut events) = start(&names);
+        assert_eq!(server.pipe_name(), names[0]);
+        let mut game = Client::new(UnixStream::connect(&names[0]).await.unwrap());
+        assert_eq!(game.handshake().await["evt"], "READY");
+        let set = game
+            .command("SET_ACTIVITY", json!({"pid": 77, "activity": {"state": "Chapter 1", "assets": {"large_image": "pt"}}}))
+            .await;
+        assert_eq!(set["data"]["assets"]["large_image"], "555");
+        game.command("SET_ACTIVITY", json!({"pid": 77, "activity": null}))
+            .await;
+        drop(game);
+        let mut kinds = Vec::new();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+            {
+                Some(Event::Connected { .. }) => kinds.push("connected"),
+                Some(Event::Activity {
+                    activity: Some(_), ..
+                }) => kinds.push("set"),
+                Some(Event::Activity { activity: None, .. }) => kinds.push("clear"),
+                Some(Event::Disconnected { .. }) => {
+                    kinds.push("gone");
+                    break;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(kinds, ["connected", "set", "clear", "gone"]);
+        server.shutdown().await;
+        assert!(!std::path::Path::new(&names[0]).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_served_socket_is_skipped_and_a_stale_one_is_reused() {
+        let (dir, names) = names("pair");
+        // A socket file nobody serves, as a process that died leaves it.
+        drop(std::os::unix::net::UnixListener::bind(&names[0]).unwrap());
+        assert!(std::path::Path::new(&names[0]).exists());
+        let (first, _first_events) = start(&names);
+        assert_eq!(first.pipe_name(), names[0]);
+        let (second, _second_events) = start(&names);
+        assert_eq!(second.pipe_name(), names[1]);
+        let (events_tx, _events) = mpsc::unbounded_channel();
+        let config = Config {
+            pipe_names: names.clone(),
+            ..Config::default()
+        };
+        assert!(Server::start(Arc::new(Games), events_tx, config).is_err());
+        let mut a = Client::new(UnixStream::connect(&names[1]).await.unwrap());
+        a.handshake().await;
+        second.shutdown().await;
+        assert_eq!(a.closed_with().await, (1000, "User logged out".into()));
+        first.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

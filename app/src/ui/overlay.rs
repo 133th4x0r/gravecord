@@ -3356,6 +3356,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), allow(clippy::field_reassign_with_default))]
     fn overlay_gate_runs_capture_and_normal_desktop_unless_disabled() {
         assert!(gate_on(true, false, None));
         assert!(gate_on(true, true, None));
@@ -3367,6 +3368,7 @@ mod tests {
         if !crate::storage::is_capture_run() {
             assert!(!gate());
             let mut overlay = Overlay::default();
+            #[cfg(windows)]
             assert!(overlay.watcher.is_none());
             overlay.locked = false;
             assert!(!overlay.locked);

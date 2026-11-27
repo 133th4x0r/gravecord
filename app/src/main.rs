@@ -1,4 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Elsewhere the Windows integrations (tray, taskbar, overlay, game capture, registry) are not built, and the
+// platform-neutral parts that only they call go unused.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod autostart;
 mod branding;
@@ -514,8 +517,10 @@ fn run() -> Result<()> {
     // The Run value's arguments (`--start-minimized`, `--start-inactive`). Minimized only means anything with a signed
     // in session: the tray icon that brings the window back exists from then on, and the login screen has none.
     let flags = autostart::LaunchFlags::parse(std::env::args());
-    let hidden =
-        flags.minimized && !storage::is_capture_run() && matches!(start, shell::Start::Token(_));
+    let hidden = flags.minimized
+        && tray::AVAILABLE
+        && !storage::is_capture_run()
+        && matches!(start, shell::Start::Token(_));
     autostart::refresh_at_launch();
 
     application()

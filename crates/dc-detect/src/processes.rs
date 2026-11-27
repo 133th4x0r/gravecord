@@ -335,7 +335,93 @@ mod native {
     }
 }
 
-#[cfg(not(windows))]
+/// Linux: the process table is `/proc`. A process's image is where its `exe` link points (a kernel thread or another
+/// user's process has none readable, and keeps the short `comm` name); windows are the display server's, so the window
+/// questions have no answer here.
+#[cfg(target_os = "linux")]
+mod native {
+    use super::{MAX_PROCESSES, Process};
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    pub fn running_processes() -> std::io::Result<Vec<Process>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir("/proc")?.flatten() {
+            if found.len() >= MAX_PROCESSES {
+                break;
+            }
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let dir = entry.path();
+            let (name, path) = match std::fs::read_link(dir.join("exe")) {
+                Ok(exe) => {
+                    let path = exe
+                        .to_string_lossy()
+                        .trim_end_matches(" (deleted)")
+                        .to_owned();
+                    let name = Path::new(&path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone());
+                    (name, path)
+                }
+                Err(_) => {
+                    let Ok(comm) = std::fs::read_to_string(dir.join("comm")) else {
+                        continue;
+                    };
+                    let name = comm.trim_end().to_owned();
+                    (name.clone(), name)
+                }
+            };
+            if name.is_empty() {
+                continue;
+            }
+            found.push(Process {
+                pid,
+                name,
+                path,
+                elevated: false,
+            });
+        }
+        Ok(found)
+    }
+
+    pub fn visible_window_pids() -> HashSet<u32> {
+        HashSet::new()
+    }
+
+    pub fn foreground_pid() -> Option<u32> {
+        None
+    }
+
+    pub fn main_window(_pid: u32) -> Option<u64> {
+        None
+    }
+
+    /// `/proc/<pid>` is made when the process starts.
+    pub fn process_age(pid: u32) -> Option<std::time::Duration> {
+        std::fs::metadata(format!("/proc/{pid}"))
+            .and_then(|meta| meta.modified())
+            .ok()?
+            .elapsed()
+            .ok()
+    }
+
+    pub fn is_process_elevated(_pid: u32) -> bool {
+        false
+    }
+
+    pub fn is_current_process_elevated() -> bool {
+        false
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod native {
     use super::Process;
     use std::collections::HashSet;
@@ -369,7 +455,7 @@ mod native {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
 

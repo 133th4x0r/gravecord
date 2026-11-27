@@ -3,6 +3,10 @@
 mod windows;
 #[cfg(windows)]
 pub(crate) use windows::{Instance, claim};
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub(crate) use unix::{Instance, claim};
 
 pub enum Launch {
     Primary(Option<Instance>),
@@ -16,16 +20,16 @@ pub enum Launch {
 pub const NOT_RESPONDING: &str =
     "gravecord is already running but is not responding. Wait a moment and start it again.";
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub struct Instance;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 #[derive(Clone)]
 pub struct Acknowledger;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 impl Acknowledger {
     pub fn acknowledge(&self) {}
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 impl Instance {
     pub fn take_requests(&mut self) -> Option<tokio::sync::mpsc::Receiver<()>> {
         None
@@ -34,7 +38,7 @@ impl Instance {
         Acknowledger
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub fn claim() -> anyhow::Result<Launch> {
     Ok(Launch::Primary(None))
 }

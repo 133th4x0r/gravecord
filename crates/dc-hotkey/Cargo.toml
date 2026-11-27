@@ -14,3 +14,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The X server's screen saver extension answers how long ago the user last gave input (`idle.rs`); already in the tree
+# through gpui_linux.
+x11rb = { version = "0.13", features = ["screensaver"] }

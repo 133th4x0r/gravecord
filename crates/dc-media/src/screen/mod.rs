@@ -118,9 +118,31 @@ impl Worker {
     }
 
     pub fn set_bitrate(&self, _bitrate: u32) {}
+    pub fn hold(&self, _held: bool) {}
     pub fn force_keyframe(&self) {}
     pub fn set_local_sink(&self, _sink: Option<LocalSink>) {}
     pub fn take_preview(&self) -> Option<Picture> {
+        None
+    }
+    pub fn backend(&self) -> Option<crate::Backend> {
+        None
+    }
+    pub fn fell_back(&self) -> bool {
+        false
+    }
+    pub fn soundshare_failed(&self) -> bool {
+        false
+    }
+    pub fn captured(&self) -> u64 {
+        0
+    }
+    pub fn encoded(&self) -> u64 {
+        0
+    }
+    pub fn finished(&self) -> bool {
+        true
+    }
+    pub fn error(&self) -> Option<String> {
         None
     }
 }

@@ -1,22 +1,31 @@
-//! gravecord's Windows installer. See `docs/installer.md`.
+//! gravecord's Windows installer. See `docs/installer.md`. Elsewhere only the platform-neutral parts build (the payload
+//! format `cargo xtask package` writes, the paths and the wording) and the program says it is Windows only.
 #![deny(unsafe_code)]
 
 pub mod app_id;
+#[cfg(windows)]
 mod dialog;
+#[cfg(windows)]
 mod draw;
 pub mod elide;
 pub mod icon_gen;
+#[cfg(windows)]
 pub mod install;
 pub mod paths;
 pub mod payload;
+#[cfg(windows)]
 mod ui;
+#[cfg(windows)]
 mod winsys;
 pub mod wording;
 
+#[cfg(windows)]
 use paths::Options;
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
 
 /// The process exit code: 0 done, 1 failed, 2 bad command line.
+#[cfg(windows)]
 pub fn run() -> i32 {
     let options = match paths::parse_args(std::env::args().skip(1)) {
         Ok(options) => options,
@@ -62,11 +71,13 @@ pub fn run() -> i32 {
     }
 }
 
+#[cfg(windows)]
 fn log_failure(message: &str) {
     let path = std::env::temp_dir().join("gravecord-setup.log");
     let _ = std::fs::write(path, message);
 }
 
+#[cfg(windows)]
 fn setup(options: Options, exe: &Path) -> anyhow::Result<i32> {
     // Verified before anything else: a damaged setup refuses here, in the window and in silent mode alike.
     let payload::Loaded { archive, stub } = payload::load(exe)?;
@@ -114,6 +125,7 @@ fn setup(options: Options, exe: &Path) -> anyhow::Result<i32> {
     }))
 }
 
+#[cfg(windows)]
 fn uninstall(options: &Options, exe: &Path) -> anyhow::Result<i32> {
     let dir: PathBuf = match &options.dir {
         Some(dir) => dir.clone(),
@@ -155,6 +167,7 @@ fn uninstall(options: &Options, exe: &Path) -> anyhow::Result<i32> {
     Ok(0)
 }
 
+#[cfg(windows)]
 fn close_running(exe: &Path, silent: bool) -> anyhow::Result<()> {
     if silent {
         anyhow::ensure!(
@@ -165,4 +178,13 @@ fn close_running(exe: &Path, silent: bool) -> anyhow::Result<()> {
     } else {
         ui::close_running(exe, None)
     }
+}
+
+/// The installer exists for Windows only.
+#[cfg(not(windows))]
+pub fn run() -> i32 {
+    eprintln!(
+        "gravecord-setup installs gravecord on Windows; on this platform use the release archive."
+    );
+    1
 }

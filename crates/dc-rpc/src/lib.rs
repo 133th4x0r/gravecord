@@ -1,4 +1,5 @@
-//! The local RPC server games talk to: the named pipe `\\.\pipe\discord-ipc-N` (the first free `N` of 0 to 9),
+//! The local RPC server games talk to: the named pipe `\\.\pipe\discord-ipc-N` on Windows, the Unix socket
+//! `$XDG_RUNTIME_DIR/discord-ipc-N` elsewhere (the first free `N` of 0 to 9),
 //! the frame protocol, the handshake, `SET_ACTIVITY` and the removal of a client's activity when its pipe closes.
 //! Follows the official client's RPC server (modules 998921, 223769, 596339, 90924, 913659) and the desktop side
 //! (`discord_rpc` `RPCIPC.js`). No UI: the host reads `Event`s and answers the REST questions through `Directory`.
@@ -10,6 +11,8 @@ mod frame;
 #[cfg(windows)]
 mod pipe;
 mod session;
+#[cfg(unix)]
+mod socket;
 mod validate;
 
 pub use activity::{Outcome, activity_flags, activity_join_dispatch_frame, flags};
@@ -92,15 +95,37 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            pipe_names: (0..10)
-                .map(|index| format!(r"\\.\pipe\discord-ipc-{index}"))
-                .collect(),
+            pipe_names: default_names(),
             max_connections: 100,
             handshake_timeout: HANDSHAKE_TIMEOUT,
             throttle_capacity: 2,
             throttle_window: Duration::from_secs(60),
         }
     }
+}
+
+#[cfg(windows)]
+fn default_names() -> Vec<String> {
+    (0..10)
+        .map(|index| format!(r"\\.\pipe\discord-ipc-{index}"))
+        .collect()
+}
+
+#[cfg(unix)]
+fn default_names() -> Vec<String> {
+    let base = socket::base_dir();
+    (0..10)
+        .map(|index| {
+            base.join(format!("discord-ipc-{index}"))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+#[cfg(not(any(windows, unix)))]
+fn default_names() -> Vec<String> {
+    Vec::new()
 }
 
 /// Module 898467: a token bucket per client id. A handshake waits for a token instead of failing.
@@ -209,12 +234,19 @@ impl Server {
             let (name, task) = pipe::bind(shared, watcher)?;
             Ok(Self { name, stop, task })
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            let shared = Arc::new(Shared::new(dir, events, config));
+            let (stop, watcher) = watch::channel(false);
+            let (name, task) = socket::bind(shared, watcher)?;
+            Ok(Self { name, stop, task })
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = (dir, events, config);
             Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "the RPC pipe is only served on Windows",
+                "the RPC server needs named pipes or Unix sockets",
             ))
         }
     }

@@ -25,12 +25,19 @@ pub fn real_calls() -> bool {
 }
 
 /// The handle of the window the system prompt belongs to (0 when the window has none, as in the test platform).
+#[cfg(windows)]
 pub fn parent(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
         _ => 0,
     }
+}
+
+/// Only the Windows prompt takes a parent window.
+#[cfg(not(windows))]
+pub fn parent(_: &Window) -> isize {
+    0
 }
 
 /// Starts the call; the receiver gets the credential JSON or the reason there is none.

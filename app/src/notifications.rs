@@ -47,8 +47,11 @@ impl SoundThrottle {
 }
 
 /// The application identity, from the one file the installer's shortcut uses as well.
+#[cfg(any(windows, test))]
 #[path = "../../crates/dc-setup/src/app_id.rs"]
 mod app_id;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 pub(crate) mod native_icon;
 #[cfg(windows)]
@@ -57,8 +60,11 @@ pub(crate) mod taskbar;
 mod window_hook;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(windows, test))]
 pub use app_id::APP_ID;
 
+// Elsewhere the capture check is all there is, and its `return` ends the body.
+#[cfg_attr(not(windows), allow(clippy::needless_return))]
 pub fn configure_process() {
     if storage::is_capture_run() {
         return;
@@ -166,7 +172,20 @@ impl Runtime {
                 taskbar_generation,
             };
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        if std::thread::Builder::new()
+            .name("gravecord-notifications".to_owned())
+            .spawn(move || linux::run(receiver, updates))
+            .is_err()
+        {
+            tracing::warn!("could not start the notification worker");
+            return Self {
+                sender: None,
+                capture,
+                badge: None,
+            };
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = (receiver, updates);
         Self {
             sender: Some(sender),

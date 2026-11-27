@@ -29,6 +29,7 @@ pub(super) fn decode(data_url: &str) -> Option<Arc<RenderImage>> {
 }
 
 /// Whether `clip` belongs to `game` (`e.applicationId === visibleGame.id`; a game with no id is told by its name).
+#[cfg(windows)]
 fn belongs(clip: &Clip, game: &crate::clips_capture::Game) -> bool {
     clip.meta.application_id == game.application_id
         && (game.application_id.is_some() || clip.meta.application_name == game.name)
@@ -37,6 +38,7 @@ fn belongs(clip: &Clip, game: &crate::clips_capture::Game) -> bool {
 impl Root {
     /// The new clips of the visible game, newest first (`getLastClipsSession().clipIds` of that application, sorted
     /// `MOST_RECENT`).
+    #[cfg(windows)]
     fn clips_quick_bar_clips(&self) -> Vec<&Clip> {
         let engine = &self.clips.engine;
         let Some(game) = engine.game.as_ref() else {
@@ -50,6 +52,12 @@ impl Root {
             .collect();
         clips.sort_by_key(|clip| std::cmp::Reverse(clip.meta.created_at));
         clips
+    }
+
+    /// Without game capture there is no visible game, so no clip of one.
+    #[cfg(not(windows))]
+    fn clips_quick_bar_clips(&self) -> Vec<&Clip> {
+        Vec::new()
     }
 
     /// `canShowReminders()` and a clip of the visible game in this session.
@@ -71,6 +79,7 @@ impl Root {
         }
         let clips = self.clips_quick_bar_clips();
         let more = clips.len() > SLOTS;
+        #[cfg(windows)]
         let game_facet = self
             .clips
             .engine
@@ -78,6 +87,8 @@ impl Root {
             .as_ref()
             .and_then(|game| game.application_id.clone())
             .map_or(super::Facet::All, super::Facet::Game);
+        #[cfg(not(windows))]
+        let game_facet = super::Facet::All;
         let mut slots = Vec::with_capacity(SLOTS);
         for index in 0..SLOTS {
             // `.WK`: flex 1 1 0, 47px, `--radius-sm` (8px, module 952007), `--background-mod-subtle`, opacity .9.

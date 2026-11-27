@@ -345,9 +345,24 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let decoded = decode.await;
             let _ = this.update(cx, |this, cx| {
+                #[cfg(windows)]
                 let written = decoded
                     .ok_or("the picture could not be decoded")
                     .and_then(|picture| crate::clipboard_image::write(&picture));
+                // Elsewhere gpui's clipboard offers the picture as `image/png`, the type X11 and Wayland programs read.
+                #[cfg(not(windows))]
+                let written = decoded
+                    .ok_or("the picture could not be decoded")
+                    .and_then(|picture| {
+                        crate::clipboard_image::png(&picture).ok_or("PNG encoding failed")
+                    })
+                    .map(|png| {
+                        if !crate::inert::on() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_image(
+                                &gpui::Image::from_bytes(gpui::ImageFormat::Png, png),
+                            ));
+                        }
+                    });
                 match written {
                     Ok(()) => this.show_success_toast("Image Copied!".into(), cx),
                     Err(reason) => {

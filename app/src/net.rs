@@ -3794,8 +3794,7 @@ pub fn is_fetch_failure(body: &Value) -> bool {
 
 /// Fetches `url` and writes it into the Downloads folder under a free name; returns the saved file name on success.
 async fn save_download(url: &str, filename: &str) -> Option<String> {
-    let folder = std::env::var_os("USERPROFILE")
-        .map(|home| std::path::PathBuf::from(home).join("Downloads"))?;
+    let folder = crate::storage::home_dir().map(|home| home.join("Downloads"))?;
     let _ = std::fs::create_dir_all(&folder);
     let bytes = match dc_http::download::get(url, dc_http::download::Fetch::default()).await {
         Ok(file) => file.bytes,
@@ -3834,9 +3833,7 @@ async fn fetch_first(sources: &[String]) -> Option<Vec<u8>> {
 /// `downloadAll` of DownloadAllAttachments after its size check: the files four at a time (`pLimit(4)`), then one
 /// file or the stored ZIP into Downloads. The number saved; 0 when nothing could be fetched or written.
 async fn save_all(files: Vec<(Vec<String>, String)>, archive: &str) -> usize {
-    let Some(folder) = std::env::var_os("USERPROFILE")
-        .map(|home| std::path::PathBuf::from(home).join("Downloads"))
-    else {
+    let Some(folder) = crate::storage::home_dir().map(|home| home.join("Downloads")) else {
         return 0;
     };
     save_all_into(&folder, files, archive).await

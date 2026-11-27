@@ -34,9 +34,39 @@ pub fn settings_writes_blocked() -> bool {
     cfg!(feature = "capture") && std::env::var_os("GRAVECORD_NO_SETTINGS_WRITE").is_some()
 }
 
+/// The per-user folder the data folder sits in: `%LOCALAPPDATA%` on Windows; elsewhere `$XDG_CONFIG_HOME`, else
+/// `~/.config`, where Electron keeps the official client's data on Linux.
+pub fn local_app_data() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home_dir().map(|home| home.join(".config")))
+    }
+}
+
+/// The user's home folder: `%USERPROFILE%` on Windows, `$HOME` elsewhere.
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
 /// `%LOCALAPPDATA%\gravecord` (or `gravecord-capture`): where this run keeps its files.
 pub fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join(folder(is_capture_run())))
+    local_app_data().map(|dir| dir.join(folder(is_capture_run())))
 }
 
 /// Where the start cache and the picture cache live: the data folder, or in a capture build the folder
@@ -51,7 +81,7 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 fn path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| file_in(Path::new(&dir), is_capture_run()))
+    local_app_data().map(|dir| file_in(&dir, is_capture_run()))
 }
 
 fn cell() -> &'static Mutex<Map<String, Value>> {

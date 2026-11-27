@@ -8,13 +8,17 @@
 //! [--start-minimized]"` because Squirrel owns its install; gravecord has no launcher, so its value runs the exe with
 //! the same two arguments directly. The value name is gravecord's own, never Discord's.
 //!
+//! On Linux the entry is a desktop file in the XDG autostart folder, as the official Linux module writes it.
+//!
 //! A capture run never touches the registry (`allowed`), and the tests work on a scratch key and value name.
 
 use std::path::Path;
 
 /// The Run value's name: the exe's file name without `.exe`, as the official `appName` is.
 pub const VALUE_NAME: &str = "gravecord";
+#[cfg(not(unix))]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(not(unix))]
 const APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
@@ -32,6 +36,7 @@ pub struct Entry {
 }
 
 impl Entry {
+    #[cfg(not(unix))]
     pub fn real() -> Self {
         Self {
             run_key: RUN_KEY.to_owned(),
@@ -40,8 +45,39 @@ impl Entry {
         }
     }
 
+    /// The XDG autostart folder (`$XDG_CONFIG_HOME/autostart`, else `~/.config/autostart`); the entry is
+    /// `gravecord.desktop` in it.
+    #[cfg(unix)]
+    pub fn real() -> Self {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))
+            .unwrap_or_default();
+        let dir = config.join("autostart").to_string_lossy().into_owned();
+        Self {
+            run_key: dir.clone(),
+            approved_key: dir,
+            name: VALUE_NAME.to_owned(),
+        }
+    }
+
+    /// A folder of its own under the temporary folder, for tests.
+    #[cfg(all(test, unix))]
+    fn scratch(tag: &str) -> Self {
+        let dir = std::env::temp_dir()
+            .join(format!("gravecord-test-{tag}-{}", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        Self {
+            run_key: dir.clone(),
+            approved_key: dir,
+            name: "gravecord-test-value".to_owned(),
+        }
+    }
+
     /// A key tree of its own under `HKCU\Software`, for tests.
-    #[cfg(test)]
+    #[cfg(all(test, not(unix)))]
     fn scratch(tag: &str) -> Self {
         let root = format!(r"Software\gravecord-test-{tag}-{}", std::process::id());
         Self {
@@ -237,7 +273,70 @@ mod registry {
     }
 }
 
-#[cfg(not(windows))]
+/// The autostart entry (desktop bootstrap's Linux `autoStart`, module 53657): a desktop file in the XDG autostart
+/// folder. Its `Exec` line plays the Run value; `Hidden=true` or `X-GNOME-Autostart-enabled=false`, which session
+/// settings write when the user turns the entry off, read as not installed.
+#[cfg(unix)]
+mod registry {
+    use super::{Entry, VALUE_NAME};
+    use std::path::{Path, PathBuf};
+
+    fn file(entry: &Entry) -> PathBuf {
+        Path::new(&entry.run_key).join(format!("{}.desktop", entry.name))
+    }
+
+    /// The file the official module writes, with gravecord's name and icon and `command` as the `Exec` line.
+    pub fn desktop_entry(command: &str, exe_dir: &Path) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nExec={command}\nHidden=false\nNoDisplay=false\n\
+             Name={VALUE_NAME}\nIcon={}\nComment=Text and voice chat for gamers.\n\
+             X-GNOME-Autostart-enabled=true\n",
+            exe_dir.join("gravecord.png").display()
+        )
+    }
+
+    fn key(text: &str, name: &str) -> Option<String> {
+        text.lines()
+            .map(str::trim)
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .map(|value| value.trim().to_owned())
+    }
+
+    pub fn run_value(entry: &Entry) -> Option<String> {
+        let text = std::fs::read_to_string(file(entry)).ok()?;
+        let off = key(&text, "Hidden").as_deref() == Some("true")
+            || key(&text, "X-GNOME-Autostart-enabled").as_deref() == Some("false");
+        if off {
+            return None;
+        }
+        key(&text, "Exec")
+    }
+    pub fn approved_record(_: &Entry) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn write_run(entry: &Entry, command: &str) -> std::io::Result<()> {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_owned))
+            .unwrap_or_default();
+        std::fs::create_dir_all(&entry.run_key)?;
+        let target = file(entry);
+        let scratch = target.with_extension(format!("desktop.{}.tmp", std::process::id()));
+        std::fs::write(&scratch, desktop_entry(command, &exe_dir))?;
+        std::fs::rename(&scratch, &target).inspect_err(|_| {
+            let _ = std::fs::remove_file(&scratch);
+        })
+    }
+    pub fn delete_run(entry: &Entry) {
+        let _ = std::fs::remove_file(file(entry));
+    }
+    #[cfg(test)]
+    pub fn delete_tree(root: &str) {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 mod registry {
     use super::Entry;
     pub fn run_value(_: &Entry) -> Option<String> {
@@ -459,7 +558,10 @@ mod tests {
 
     fn scratch(tag: &str) -> (Entry, Cleanup) {
         let entry = Entry::scratch(tag);
+        #[cfg(not(unix))]
         let root = entry.run_key.rsplit_once('\\').unwrap().0.to_owned();
+        #[cfg(unix)]
+        let root = entry.run_key.clone();
         (entry, Cleanup(root))
     }
 
@@ -579,5 +681,41 @@ mod tests {
         assert!(!is_installed(&entry));
         install(&entry, exe, false).unwrap();
         assert!(is_installed(&entry));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_autostart_file_reads_back_and_a_switched_off_entry_reads_as_off() {
+        let (entry, _cleanup) = scratch("desktop");
+        let exe = Path::new("/opt/gravecord/gravecord");
+        assert!(!is_installed(&entry));
+        install(&entry, exe, true).unwrap();
+        assert!(is_installed(&entry));
+        assert_eq!(
+            registry::run_value(&entry).as_deref(),
+            Some("\"/opt/gravecord/gravecord\" --start-inactive --start-minimized")
+        );
+        let file = Path::new(&entry.run_key).join(format!("{}.desktop", entry.name));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.starts_with("[Desktop Entry]\nType=Application\n"),
+            "{text}"
+        );
+        // What a session's startup settings write when the user turns the entry off.
+        std::fs::write(
+            &file,
+            text.replace(
+                "X-GNOME-Autostart-enabled=true",
+                "X-GNOME-Autostart-enabled=false",
+            ),
+        )
+        .unwrap();
+        assert!(!is_installed(&entry));
+        refresh(&entry, exe, false);
+        assert!(!is_installed(&entry));
+        install(&entry, exe, false).unwrap();
+        assert!(is_installed(&entry));
+        uninstall(&entry);
+        assert!(!file.exists());
     }
 }

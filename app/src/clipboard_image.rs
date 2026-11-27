@@ -65,11 +65,6 @@ pub(crate) fn write(picture: &RgbaImage) -> Result<(), &'static str> {
     unsafe { set(&[(CF_DIB, &dib), (png_format()?, &png)]) }
 }
 
-#[cfg(not(windows))]
-pub(crate) fn write(_picture: &RgbaImage) -> Result<(), &'static str> {
-    Err("clipboard images are written on Windows only")
-}
-
 #[cfg(windows)]
 const CF_DIB: u32 = 8;
 
