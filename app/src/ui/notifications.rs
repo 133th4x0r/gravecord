@@ -165,7 +165,10 @@ impl Root {
         let requests = dc_state::unread::desktop_requests(&self.stores);
         let count =
             dc_state::unread::badge_count(counts.high_mentions, requests, counts.unread, disabled);
-        self.notification_runtime.badge(count);
+        // Not in the pinned client: NoSystemBadge makes `setBadge` do nothing.
+        if !crate::plugin_on!("NoSystemBadge") {
+            self.notification_runtime.badge(count);
+        }
         self.refresh_tray(dc_state::unread::tray_unread(
             counts.high_mentions,
             requests,

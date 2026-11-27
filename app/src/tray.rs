@@ -22,6 +22,8 @@ pub struct State {
     pub unread: bool,
     pub icons: IconSet,
     pub close_to_tray: bool,
+    /// The icon never changes from the plain one (the NoSystemBadge plugin's `setSystemTrayIcon(){}`).
+    pub still_icon: bool,
 }
 impl Default for State {
     fn default() -> Self {
@@ -30,6 +32,7 @@ impl Default for State {
             unread: false,
             icons: IconSet::default(),
             close_to_tray: true,
+            still_icon: false,
         }
     }
 }
@@ -95,6 +98,9 @@ impl MenuItem {
 
 impl State {
     pub fn icon(self) -> Icon {
+        if self.still_icon {
+            return Icon::Default;
+        }
         let v = self.voice;
         if !v.connected {
             return if self.unread {
@@ -258,6 +264,9 @@ mod tests {
         assert_eq!(state.icon(), Icon::Muted);
         state.voice.server_deaf = true;
         assert_eq!(state.icon(), Icon::Deafened);
+        state.still_icon = true;
+        assert_eq!(state.icon(), Icon::Default);
+        state.still_icon = false;
         state.voice.connected = false;
         assert_eq!(state.icon(), Icon::Unread);
         state.unread = false;
