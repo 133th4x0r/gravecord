@@ -114,25 +114,20 @@ fn claim_at(
     ack_wait: Duration,
     before_signal: impl FnOnce(),
 ) -> anyhow::Result<Launch> {
-    let mut before_signal = Some(before_signal);
-    for _ in 0..3 {
-        if let Some(launch) = forward(path, ack_wait, || {
-            if let Some(run) = before_signal.take() {
-                run();
-            }
-        }) {
-            return Ok(launch);
-        }
-        // Nobody answers: a socket file left by an instance that died is removed before binding.
-        let _ = std::fs::remove_file(path);
-        match UnixListener::bind(path) {
-            Ok(listener) => return Ok(Launch::Primary(Some(serve(path, listener)?))),
-            // Another launch bound it between the two steps: ask that one.
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
-            Err(error) => return Err(error.into()),
-        }
+    // Launches take turns: between finding nobody listening and binding, no other launch may remove the socket.
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    if let Some(launch) = forward(path, ack_wait, before_signal) {
+        return Ok(launch);
     }
-    Ok(Launch::Unresponsive)
+    // Nobody answers: a socket file left by an instance that died is removed before binding.
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    Ok(Launch::Primary(Some(serve(path, listener)?)))
 }
 
 fn serve(path: &Path, listener: UnixListener) -> anyhow::Result<Instance> {
@@ -225,6 +220,28 @@ mod tests {
         let later = claim_at(&path, Duration::from_millis(200), || {}).unwrap();
         assert!(matches!(later, Launch::Unresponsive));
         drop(first);
+    }
+
+    #[test]
+    fn launches_at_the_same_moment_make_one_primary() {
+        let path = temp("race");
+        let launches: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    claim_at(&path, Duration::from_millis(100), || {}).unwrap()
+                })
+            })
+            .collect();
+        let outcomes: Vec<Launch> = launches
+            .into_iter()
+            .map(|launch| launch.join().unwrap())
+            .collect();
+        let primaries = outcomes
+            .iter()
+            .filter(|launch| matches!(launch, Launch::Primary(Some(_))))
+            .count();
+        assert_eq!(primaries, 1);
     }
 
     #[test]

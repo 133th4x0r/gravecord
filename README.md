@@ -433,7 +433,8 @@ Run `target\release\gravecord.exe` from the repository root, so it finds `app\as
 
 **Linux (experimental, [#2](https://github.com/LoreanXavier/gravecord/issues/2))**
 
-The workspace builds and the app runs on x86_64 Linux (X11 or Wayland through gpui). Screen sharing, the camera,
+The workspace builds on x86_64 Linux and the app has run there under X11; Wayland and Vulkan rendering, which gpui
+supports, are not tested yet. Screen sharing, the camera,
 the tray, system-wide keybinds, the overlay, game clips and web content (Activities, embedded players) are not
 available there yet. On Ubuntu 24.04:
 
