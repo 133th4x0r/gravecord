@@ -171,6 +171,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ColorSighted | Vencord | lewisakura | Draws status dots as plain coloured circles, without the colourblind shapes. |
 | CopyUserMention | Equicord | Cortex, castdrian | Adds Copy User Mention to user menus. |
 | CopyUserURLs | Vencord | castdrian | Adds Copy User URL to user menus. |
+| CustomIdle | Vencord | newwares | Sets how long until you go idle, or turns auto-idle off, and keeps you idle until you confirm. |
 | CustomRPC | Vencord | Captain, AutumnVN, nin0dev, c0nnorgg | Sets a fully custom Rich Presence activity on your profile. |
 | Decor † | Vencord | Fiery | Custom avatar decorations made by the community, and your own. |
 | DisableCallIdle | Vencord | Nuckyz | Stops a DM call from disconnecting you after three minutes alone. |

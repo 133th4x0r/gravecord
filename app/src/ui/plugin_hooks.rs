@@ -24,6 +24,8 @@ mod bypass_status;
 mod call_timer;
 mod clip_upload;
 pub(in crate::ui) mod clips_enhancements;
+mod custom_idle;
+pub(in crate::ui) use custom_idle::custom_idle_limit;
 mod custom_rpc;
 mod decor;
 pub(in crate::ui) use decor::{decor_decoration, decor_tag};

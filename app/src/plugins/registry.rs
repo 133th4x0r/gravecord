@@ -1223,6 +1223,34 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "CustomIdle",
+        name: "CustomIdle",
+        description: "Allows you to set the time before Discord goes idle (or disable auto-idle)",
+        origin: Origin::Vencord,
+        source: "src/plugins/customIdle/index.ts",
+        authors: &["newwares"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "idleTimeout",
+                label: "Idle Timeout",
+                description: "Minutes before Discord goes idle (0 to disable auto-idle)",
+                kind: Kind::Number {
+                    default: 10.,
+                    min: 0.,
+                    max: 60.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "remainInIdle",
+                label: "Remain In Idle",
+                description: "When you come back to Discord, remain idle until you confirm you want to go online",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "CustomRPC",
         name: "CustomRPC",
         description: "Add a fully customisable Rich Presence (Game status) to your Discord profile",

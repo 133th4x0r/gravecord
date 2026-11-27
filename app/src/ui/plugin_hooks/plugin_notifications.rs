@@ -30,6 +30,14 @@ const TIMEOUT: Duration = Duration::from_millis(5000);
 /// Desktop notifications of plugins carry a channel id from here down, so their click finds its action.
 const NATIVE_BASE: Id = u64::MAX - 1_000_000;
 
+/// What a notice's button does besides dismissing it (`callback`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum NoticeAction {
+    Dismiss,
+    /// CustomIdle's "Exit idle": `dispatch({type: "IDLE", idle: false})`.
+    ExitIdle,
+}
+
 /// What a click on a notification does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Action {
@@ -64,8 +72,8 @@ struct Queue {
     native: Vec<(Id, Action)>,
     next_native: u64,
     ticking: bool,
-    /// `noticesQueue`: the message and the button's text; the first is shown.
-    notices: VecDeque<(String, String)>,
+    /// `noticesQueue`: the message, the button's text and what the button does; the first is shown.
+    notices: VecDeque<(String, String, NoticeAction)>,
     /// A desktop notification's action, run on the next frame.
     clicked: Option<Action>,
 }
@@ -363,13 +371,41 @@ impl Root {
         button: String,
         cx: &mut Context<Self>,
     ) {
-        QUEUE.with(|queue| queue.borrow_mut().notices.push_back((message, button)));
+        self.plugin_notice_with(message, button, NoticeAction::Dismiss, cx);
+    }
+
+    /// `showNotice` with a `callback`.
+    pub(in crate::ui) fn plugin_notice_with(
+        &mut self,
+        message: String,
+        button: String,
+        action: NoticeAction,
+        cx: &mut Context<Self>,
+    ) {
+        QUEUE.with(|queue| {
+            queue
+                .borrow_mut()
+                .notices
+                .push_back((message, button, action))
+        });
         cx.notify();
+    }
+
+    /// `currentNotice?.message === message || noticesQueue.some(notice => notice.message === message)`.
+    pub(in crate::ui) fn plugin_notice_queued(&self, message: &str) -> bool {
+        QUEUE.with(|queue| {
+            queue
+                .borrow()
+                .notices
+                .iter()
+                .any(|(queued, _, _)| queued == message)
+        })
     }
 
     /// The `GENERIC` notice at the head of the queue, as the notice bar draws it.
     pub(in crate::ui) fn plugin_notice_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (message, button) = QUEUE.with(|queue| queue.borrow().notices.front().cloned())?;
+        let (message, button, action) =
+            QUEUE.with(|queue| queue.borrow().notices.front().cloned())?;
         let text = color("--status-positive-text");
         let dismiss = |this: &mut Root, cx: &mut Context<Root>| {
             QUEUE.with(|queue| queue.borrow_mut().notices.pop_front());
@@ -416,7 +452,12 @@ impl Root {
                                 .bg(color("--status-positive-text"))
                                 .text_color(color("--status-positive-background"))
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| dismiss(this, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            dismiss(this, cx);
+                            if action == NoticeAction::ExitIdle {
+                                this.custom_idle_exit(cx);
+                            }
+                        }))
                         .child(button),
                 )
                 .child(
