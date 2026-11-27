@@ -183,6 +183,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         match action {
+            // Not in the pinned client: BypassPinPrompt (Equicord `src/equicordplugins/bypassPinPrompt`) pins and
+            // unpins without the question (`confirmPin`/`confirmUnpin` become `pinMessage`/`unpinMessage`).
+            Action::Pin if crate::plugin_on!("BypassPinPrompt") => {
+                self.run_unconfirmed(Action::Pin, message.id, cx)
+            }
             Action::Pin if message.pinned => self.confirm_unpin = Some(message),
             Action::Pin => self.confirm_pin = Some(message),
             Action::MarkUnread => self.mark_unread(message.channel_id, message.id),

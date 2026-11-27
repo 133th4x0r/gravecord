@@ -161,6 +161,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BetterRoleDot | Vencord | V, AutumnVN | Click a role dot to copy its colour; show role dots and coloured names together. |
 | BetterUploadButton | Vencord | fawn, V | Click the upload button to pick a file at once; right-click for its menu. |
 | BiggerStreamPreview | Vencord | phil | View a stream's preview picture at full size from the streamer's menu. |
+| BypassPinPrompt | Equicord | thororen | Pins and unpins messages without the confirmation. |
 | BypassStatus | Equicord | Inbestigator | Still get notifications from chosen people, channels and servers while on Do Not Disturb. |
 | CallTimer | Vencord | V, MaxHerbold, D3SOX | Shows how long you, and optionally everyone, have been in the call. |
 | CancelFriendRequest | Equicord | omaw | Cancel an outgoing friend request from the person's profile or DM. |

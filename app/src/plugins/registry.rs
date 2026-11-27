@@ -999,6 +999,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "BypassPinPrompt",
+        name: "BypassPinPrompt",
+        description: "Bypass the pin prompt when using the pin functions",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/bypassPinPrompt/index.ts",
+        authors: &["thororen"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "BypassStatus",
         name: "BypassStatus",
         description: "Still get notifications from specific sources when in do not disturb mode. Right-click on users/channels/guilds to set them to bypass do not disturb mode.",
