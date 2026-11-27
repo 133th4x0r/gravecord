@@ -475,6 +475,7 @@ impl Root {
                         ))
                         .child(
                             div()
+                                .id("channel-browser-link-label")
                                 .flex_1()
                                 .text_size(px(16.))
                                 .line_height(px(24.))

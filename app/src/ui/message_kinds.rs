@@ -255,6 +255,10 @@ impl Root {
                         format!("system-{}-{index}", message.id),
                         user.id,
                         div()
+                            .id(SharedString::from(format!(
+                                "system-name-{}-{index}",
+                                message.id
+                            )))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--interactive-text-active"))
                             .hover(|style| style.underline())

@@ -4470,6 +4470,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .id("voice-invite-row-label")
                         .flex_1()
                         .text_size(px(14.))
                         .line_height(px(18.))

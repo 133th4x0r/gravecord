@@ -260,6 +260,7 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
     };
     cover.child(
         div()
+            .id(SharedString::from(format!("{id}-label")))
             .px(px(12.))
             .py(px(8.))
             .rounded(px(20.))

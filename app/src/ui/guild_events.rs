@@ -205,6 +205,7 @@ impl Root {
                     .child(icon("events", 20., "--channels-default"))
                     .child(
                         div()
+                            .id("guild-events-row-name")
                             .flex_1()
                             .truncate()
                             .text_size(px(16.))

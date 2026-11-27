@@ -831,6 +831,7 @@ impl Root {
                         .gap(px(4.))
                         .child(
                             div()
+                                .id("custom-range-label")
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
@@ -843,6 +844,7 @@ impl Root {
                         .children(subtext.map(|text| {
                             // `footnote/medium` in `text-muted`.
                             div()
+                                .id("custom-range-subtext")
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .font_weight(FontWeight(500.))

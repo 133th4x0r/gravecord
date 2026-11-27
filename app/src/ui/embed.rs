@@ -608,6 +608,7 @@ impl Root {
             }))
             .child(
                 div()
+                    .id(SharedString::from(format!("{group}-spoiler-label")))
                     .when(card_embed, |this| this.ml(px(4.)))
                     .py(px(8.))
                     .px(px(12.))
@@ -714,6 +715,8 @@ impl Root {
         key: (u64, u32),
         interactive: bool,
     ) -> AnyElement {
+        // Links inside are turned off only for a title that is a link itself, which underlines on hover.
+        let hover_underline = !allow_links && interactive;
         let lines: Vec<&str> = text.split('\n').collect();
         div()
             .flex()
@@ -741,13 +744,17 @@ impl Root {
                             }
                             inert
                         };
-                        self.piece_with_spoiler(
+                        let mut piece = self.piece_with_spoiler(
                             &rendered,
                             *start,
                             row_key,
                             base,
                             (size, 600., line),
-                        )
+                        );
+                        // A title that is a link is an `anchorUnderlineOnHover_R6ReNl`; the pieces draw their own
+                        // decoration, so the wrapper's hover style cannot reach them.
+                        piece.hover_underline |= hover_underline;
+                        piece
                     })
                     .collect();
                 let element = crate::inline::inline(pieces, px(line)).selectable(

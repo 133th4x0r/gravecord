@@ -879,6 +879,7 @@ impl Root {
                             }))
                             .child(
                                 text(12., 16., 600., "--text-overlay-light")
+                                    .id("quest-console-link")
                                     .hover(|s| s.underline())
                                     .child(dc_intl::t("yKJi+/")),
                             ),

@@ -1389,6 +1389,12 @@ pub struct Root {
     pending_files: Vec<uploads::Pending>,
     /// The upload row's horizontal scroll (`channelAttachmentArea_iH8bsl`).
     upload_scroll: gpui::ScrollHandle,
+    /// The composer's text row (`scrollableContainer_2x8-Qn`) and the caret it last followed.
+    composer_scroll: gpui::ScrollHandle,
+    composer_caret_seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
+    /// The same for the inline edit box of a message.
+    edit_scroll: gpui::ScrollHandle,
+    edit_caret_seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
     /// This view, for handlers built while rendering that have no context of their own.
     weak: WeakEntity<Root>,
     /// Spoilers opened by a click: message, block and the first span of the spoiler.
@@ -1991,6 +1997,10 @@ impl Root {
             texts: HashMap::new(),
             pending_files: Vec::new(),
             upload_scroll: gpui::ScrollHandle::new(),
+            composer_scroll: gpui::ScrollHandle::new(),
+            composer_caret_seen: Rc::default(),
+            edit_scroll: gpui::ScrollHandle::new(),
+            edit_caret_seen: Rc::default(),
             revealed: HashSet::new(),
             weak: cx.weak_entity(),
             settings: None,
@@ -6493,6 +6503,7 @@ impl Root {
                 }))
                 .child(
                     div()
+                        .id(("category-name", category))
                         .h(px(24.))
                         .flex()
                         .items_center()
@@ -6769,8 +6780,10 @@ impl Root {
                         .gap(px(8.))
                         .child(glyph)
                         .child(
-                            // `name_TNyK-N`: `flex: 1 1 auto`, one line cut with an ellipsis.
+                            // `name_TNyK-N`: `flex: 1 1 auto`, one line cut with an ellipsis. The id lets gpui
+                            // keep the row's hover state, so the text is laid out in the hovered colour.
                             div()
+                                .id(("channel-name", channel.id))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
@@ -6950,6 +6963,7 @@ impl Root {
                     .child(icon(icon_name, 20., "--channels-default"))
                     .child(
                         div()
+                            .id(SharedString::from(format!("{group}-name")))
                             .text_size(px(16.))
                             .line_height(px(24.))
                             .font_weight(FontWeight(500.))
@@ -7911,7 +7925,7 @@ impl Root {
                 .flex()
                 .items_center()
                 .min_w(px(0.))
-                .flex_shrink(1.)
+                .flex_1()
                 .child(
                     div()
                         .flex_none()
@@ -7997,6 +8011,8 @@ impl Root {
                 (forum.name.clone(), channel_icon::name(&facts))
             });
         let dm_channel = self.current_dm().map(|channel| channel.id);
+        let topic = self.header_topic(cx);
+        let has_topic = topic.is_some();
         let dm_user = self
             .current_dm()
             .and_then(|channel| self.stores.dm_recipient(channel))
@@ -8090,8 +8106,9 @@ impl Root {
                     )
                 })
         };
-        // `children_ybUK7Z`: a server channel's icon and title are one clipped box (chat-200 dump: 10 device px wide
-        // after the search box has shrunk to its 64px minimum, the icon cut to a sliver and the title gone).
+        // `children_ybUK7Z` (`flex: 1 1 0; min-width: 0; overflow: hidden`) holds the icon, the title and the topic:
+        // the toolbar keeps its own width and the title is clipped to what is left (zoom/chat-200 dump: the toolbar at
+        // its full 236px, the box 5px). Here the title box gives up its width before the toolbar does.
         let one_box = self.guild.is_some()
             && post_forum.is_none()
             && dm_user.is_none()
@@ -8141,7 +8158,7 @@ impl Root {
                 if one_box {
                     // Icon, 9px, then the nowrap title, all inside the box that clips (`children_ybUK7Z`).
                     let mut boxed = div();
-                    boxed.style().flex_shrink = Some(0.001);
+                    boxed.style().flex_shrink = Some(TITLE_SHRINK);
                     let title_channel = self.current_channel().map(|channel| channel.id);
                     return this.child(
                         boxed
@@ -8258,11 +8275,10 @@ impl Root {
                 )
             })
             .when(group_channel.is_none() && !one_box, |this| {
-                // At a high zoom the search box gives its width up first (down to 64px, chat-200 and chat-150
-                // dumps), and only then the nowrap title clips: its shrink is near zero, so the search takes
-                // the deficit until its minimum freezes it.
+                // The title clips before the toolbar gives up width (`children_ybUK7Z` is `flex: 1 1 0`). The search
+                // box narrows at a high zoom by its own `clamp(64px, 100cqi - 320px, 244px)`, not by flex.
                 let mut title = div();
-                title.style().flex_shrink = Some(0.001);
+                title.style().flex_shrink = Some(TITLE_SHRINK);
                 this.child(
                     title
                         // Without the avatar a system DM's title takes its place.
@@ -8318,7 +8334,9 @@ impl Root {
                         self.presence_line_with(user, None, false, 18., "--text-default")
                     })
                     .map(|line| {
-                        div().ml(px(8.)).min_w(px(0.)).flex().items_center().child(
+                        let mut status = div();
+                        status.style().flex_shrink = Some(TITLE_SHRINK);
+                        status.ml(px(8.)).min_w(px(0.)).flex().items_center().child(
                             div()
                                 .min_w(px(0.))
                                 .px(px(4.))
@@ -8328,20 +8346,25 @@ impl Root {
                         )
                     }),
             )
-            .children(self.header_topic(cx))
-            .child(div().flex_1().h_full().when_some(dm_channel, |d, channel| {
-                d.on_mouse_up(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.open_context_menu(
-                            context_menu::Target::Dm(channel),
-                            event.position,
-                            cx,
-                        );
-                    }),
-                )
-            }))
+            .children(topic)
+            // With a topic the topic takes the free space (`children_ybUK7Z` is `flex: 1 1 0`), so it is cut before the
+            // toolbar gives up any width.
+            .child(div().when(!has_topic, |d| d.flex_1()).h_full().when_some(
+                dm_channel,
+                |d, channel| {
+                    d.on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_context_menu(
+                                context_menu::Target::Dm(channel),
+                                event.position,
+                                cx,
+                            );
+                        }),
+                    )
+                },
+            ))
             .when(dm_user.is_some() && !system_dm, |this| {
                 let shown = self.show_dm_profile;
                 // `l2` of module 289287: the button is disabled while the call panel shows, joined or not, and in a
@@ -9771,6 +9794,7 @@ impl Root {
                     .child(self.reaction_emoji(reaction, image))
                     .child(
                         div()
+                            .id(SharedString::from(format!("{group}-count")))
                             .ml(px(6.))
                             .min_w(px(12.))
                             .flex()
@@ -10317,9 +10341,10 @@ impl Root {
                                         .bg(color("--spine-default")),
                                 )
                                 .child(
+                                    // `.markup blockquote`: as wide as its text, at most 90% of the container.
                                     div()
-                                        .flex_1()
                                         .min_w(px(0.))
+                                        .max_w(gpui::relative(0.9))
                                         .pl(px(12.))
                                         .pr(px(8.))
                                         .child(self.spans(&spans, hsla("--text-subtle"), key)),
@@ -11462,12 +11487,26 @@ impl Root {
                             .rounded(px(7.))
                             .bg(color("--chat-background-default")),
                     )
-                    .pl(px(15.))
-                    // `buttons_2x8-Qn` of the edit box (frame channel/editing): the 32px Add Emoji button 12px from
-                    // the right edge and the top; the text stops at it.
-                    .pr(px(56.))
-                    .py(px(17.))
-                    .child(editor.clone())
+                    // `scrollableContainer_2x8-Qn`, as in the composer: at most `50vh`, then it scrolls and follows
+                    // the caret. `buttons_2x8-Qn` of the edit box (frame channel/editing): the 32px Add Emoji button
+                    // 12px from the right edge and the top; the text stops at it.
+                    .child(
+                        div()
+                            .id("edit-scroll")
+                            .relative()
+                            .max_h(px(composer_max_height(self.viewport.1)))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.edit_scroll)
+                            .pl(px(15.))
+                            .pr(px(56.))
+                            .py(px(17.))
+                            .child(editor.clone())
+                            .child(caret_follow(
+                                editor.clone(),
+                                self.edit_scroll.clone(),
+                                self.edit_caret_seen.clone(),
+                            )),
+                    )
                     .child({
                         let root = self.weak.clone();
                         let field = editor.clone();
@@ -11982,6 +12021,13 @@ impl Root {
                                     .min_w(px(0.))
                                     .py(px(17.))
                                     .parity("composer-text")
+                                    // `scrollableContainer_2x8-Qn`: at most `50vh`
+                                    // (`--custom-channel-textarea-text-area-max-height`), then the text scrolls and
+                                    // follows the caret while the buttons (`position: sticky; top: 0`) stay at the top.
+                                    .id("composer-scroll")
+                                    .max_h(px(composer_max_height(self.viewport.1)))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.composer_scroll)
                                     // The padding above and under the text belongs to the text area: a press there
                                     // focuses it like one on the text.
                                     .cursor(gpui::CursorStyle::IBeam)
@@ -12025,7 +12071,12 @@ impl Root {
                                                 ),
                                             )
                                             .child(self.composer.clone()),
-                                    ),
+                                    )
+                                    .child(caret_follow(
+                                        self.composer.clone(),
+                                        self.composer_scroll.clone(),
+                                        self.composer_caret_seen.clone(),
+                                    )),
                             )
                             .child(
                                 div()
@@ -12050,6 +12101,52 @@ impl Root {
                     }),
             )
     }
+}
+
+/// Keeps the caret of `editor` in view inside the scrolling box `handle` follows after the caret moved or the text
+/// changed, as a browser does for a focused text field; a wheel scroll is left alone while the caret stays put. Painted
+/// after the editor, whose paint lays the caret's line out for the frame.
+fn caret_follow(
+    editor: Entity<Editor>,
+    handle: gpui::ScrollHandle,
+    seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            let Some(line) = editor.read(cx).caret_line() else {
+                return;
+            };
+            if seen.replace(Some((line.caret, line.len))) == Some((line.caret, line.len)) {
+                return;
+            }
+            let view = handle.bounds();
+            let offset = handle.offset();
+            if let Some(next) = crate::editor::scroll_to_caret(
+                f32::from(offset.y),
+                f32::from(view.top()),
+                f32::from(view.bottom()),
+                f32::from(line.top),
+                f32::from(line.height),
+            ) {
+                handle.set_offset(gpui::point(offset.x, px(next)));
+                window.refresh();
+            }
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// How much faster than the toolbar the header's title, status and topic give up width: they sit in
+/// `children_ybUK7Z` (`flex: 1 1 0`), so the toolbar keeps its width until they are gone.
+const TITLE_SHRINK: f32 = 10_000.;
+
+/// The composer's text row is at most `--custom-channel-textarea-text-area-max-height: 50vh` of a window `height` tall,
+/// inside the composer's 1px border (design/dom/channel/text: the 360px `scrollableContainer_2x8-Qn` at 384,655 in the
+/// border box at 383,654).
+fn composer_max_height(height: f32) -> f32 {
+    (height * 0.5).max(56.)
 }
 
 /// `ChannelTextAreaContainer` (module 989161) shows every button while the text area's border box is wider than 450
@@ -15455,6 +15552,16 @@ mod tests {
         // A DM with a bot condenses at any width.
         assert!(composer_buttons_condensed(true, Some(874.)));
         assert!(composer_buttons_condensed(true, None));
+    }
+
+    #[test]
+    fn composer_stops_growing_at_half_the_window() {
+        use super::composer_max_height;
+        // design/dom/channel/text: `scrollableContainer_2x8-Qn` has `max-height: 360px` in the 720px window.
+        assert_eq!(composer_max_height(720.), 360.);
+        assert_eq!(composer_max_height(1080.), 540.);
+        // A window shorter than two composer rows keeps one row.
+        assert_eq!(composer_max_height(100.), 56.);
     }
 
     #[test]

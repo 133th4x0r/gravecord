@@ -397,7 +397,7 @@ impl Root {
         } else {
             div()
                 .id("pins-list")
-                .max_h(px(f32::from(viewport.height) - top - 80.))
+                .max_h(px(list_max_height(f32::from(viewport.height))))
                 .overflow_y_scroll()
                 .pt(px(8.))
                 .pl(px(8.))
@@ -518,5 +518,21 @@ impl Root {
             },
             cx,
         ))
+    }
+}
+
+/// `.messagesPopoutWrap_6bgemo { max-height: 80vh !important }` less its 57px header: the tallest the list of pins grows
+/// in a window `height` tall before it scrolls.
+fn list_max_height(height: f32) -> f32 {
+    (height * 0.8 - 57.).max(100.)
+}
+
+#[cfg(test)]
+mod height_tests {
+    #[test]
+    fn the_popout_stops_at_eighty_percent_of_the_window() {
+        assert_eq!(super::list_max_height(720.), 519.);
+        assert_eq!(super::list_max_height(1080.), 807.);
+        assert_eq!(super::list_max_height(100.), 100.);
     }
 }

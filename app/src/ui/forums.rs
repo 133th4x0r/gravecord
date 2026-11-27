@@ -1373,13 +1373,16 @@ impl Root {
                                                     .flex()
                                                     .flex_none()
                                                     .font_weight(FontWeight(600.))
-                                                    .child(self.anchor_probe(author_anchor))
                                                     .child(
                                                         div()
+                                                            .id(SharedString::from(format!(
+                                                                "{author_anchor}-name"
+                                                            )))
                                                             .text_color(author_color)
                                                             .hover(|s| s.underline())
                                                             .child(name_element),
                                                     )
+                                                    .child(self.anchor_probe(author_anchor))
                                                     .child(
                                                         div()
                                                             .text_color(color("--text-default"))

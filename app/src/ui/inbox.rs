@@ -18,7 +18,17 @@ const WIDTH: f32 = 560.;
 const BOOKMARKS_PICTURE: &str = "https://cdn.discordapp.com/assets/content/bd0327359da757ec3765798e53afa43e172da33e2255bf985c3667f9ff57c8cb.svg";
 const SCHEDULED_PICTURE: &str = "https://cdn.discordapp.com/assets/content/c5582c3bbb97001b8a0f4686a09a93c734eef416f3d0e3c83eba4b6e8bbee2c2.svg";
 const WUMPUS_AVATAR: &str = "https://cdn.discordapp.com/assets/content/2532e8cd0600ccfbc61ff81c21959bde90a6645d0e71644a92f6cde5bfc48439.png";
-const MAX_HEIGHT: f32 = 576.;
+/// `.container_uTMZTY`: `max-height: 70vh`, `80vh` in a window 800px tall or less, `85vh` at 700px or less.
+fn max_height(window_height: f32) -> f32 {
+    window_height
+        * if window_height <= 700. {
+            0.85
+        } else if window_height <= 800. {
+            0.8
+        } else {
+            0.7
+        }
+}
 pub(super) const MENTIONS_KEY: &str = "inbox-mentions";
 
 /// RecentMentionsStore's filter (`recentMentionFilterSettings` in local storage): @everyone and role mentions on by
@@ -84,6 +94,8 @@ const TUTORIAL_SEEN: &str = "inbox-unreads-tutorial-seen";
 const JOIN_ARROW: &str = "https://discordapp.com/assets/8b9de960da063cb9.svg";
 /// USER_JOIN.
 const USER_JOIN: u64 = 7;
+/// THREAD_CREATED: no Jump button on its row (`n0` of module 713024).
+const THREAD_CREATED: u64 = 18;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum InboxTab {
@@ -1122,8 +1134,65 @@ impl Root {
             .into_any_element()
     }
 
-    /// A message of an unread card: a join line with the green arrow, or the message as the list draws it.
+    /// A message of an unread card: a join line with the green arrow, or the message as the list draws it, with the
+    /// Jump button (`messageContainer_gtuI7R`, module 713024 `n1`) on every message but a thread's start (`n0`).
     fn unread_message(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
+        let row = self.unread_message_body(message, cx);
+        if message.kind == THREAD_CREATED {
+            return row;
+        }
+        let jump = message.clone();
+        let group = SharedString::from(format!("inbox-unread-{}", message.id));
+        div()
+            .id(group.clone())
+            .group(group.clone())
+            .relative()
+            .child(row)
+            .child(
+                // `.jumpButton_gduzfv` (design/dom/popouts/inbox: 47x26 at 8px from the message's top and end): 4px 8px,
+                // a 1px `--border-subtle` edge, 4px corners, `--background-surface-high` (`-higher` on hover) and
+                // `--shadow-medium`; the text is `body-xs/medium` in `--text-default`, `--interactive-text-hover` on
+                // hover. The row's top margin collapses through this box, as it does in the official list, so the
+                // 8px are measured from the message itself.
+                div()
+                    .id(SharedString::from(format!(
+                        "inbox-unread-jump-{}",
+                        message.id
+                    )))
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(color("--border-subtle"))
+                    .bg(color("--background-surface-high"))
+                    .shadow(vec![super::shadow_medium()])
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-default"))
+                    .hover(|style| {
+                        style
+                            .bg(color("--background-surface-higher"))
+                            .text_color(color("--interactive-text-hover"))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.inbox = None;
+                        this.jump_to_message_checked(&jump, cx);
+                    }))
+                    .child(dc_intl::t("k5WiPf")),
+            )
+            .into_any_element()
+    }
+
+    /// The row of `unread_message`.
+    fn unread_message_body(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
         if message.kind == USER_JOIN {
             let (before, after) = Self::join_line(message);
             let arrow = self.images.get("inbox:join").cloned();
@@ -1678,7 +1747,7 @@ impl Root {
         })
         .collect();
         let page = self.inbox_page(tab, cx);
-        let max_h = MAX_HEIGHT.min((self.viewport.1 - 52.).max(240.));
+        let max_h = max_height(self.viewport.1);
         let popout = div()
             .parity("inbox")
             .id("inbox")
@@ -1923,6 +1992,15 @@ fn drop_mentions(list: &mut Vec<Value>, ids: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_inbox_height_follows_the_window_breakpoints() {
+        // design/dom/popouts/inbox: 576 in the 720px window.
+        assert_eq!(max_height(720.), 576.);
+        assert_eq!(max_height(800.), 640.);
+        assert_eq!(max_height(1080.), 756.);
+        assert_eq!(max_height(500.), 425.);
+    }
 
     #[test]
     fn deleted_messages_leave_the_mentions_list() {
