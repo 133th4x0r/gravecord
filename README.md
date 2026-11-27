@@ -172,6 +172,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ClipsEnhancements | Equicord | niko, Joona, Key | Adds more clip lengths, resolutions and frame rates, and tags clips with your game. |
 | ClipUpload | Equicord | qdnx, BachLe2000, pandaptable, zeyno36, jahsohsani | Uploads a local MP4 file as a Discord clip, with its metadata. |
 | ColorSighted | Vencord | lewisakura | Draws status dots as plain coloured circles, without the colourblind shapes. |
+| CopyEmojiMarkdown | Vencord | Happy enderman, Vishnya | Copy a server emoji as <:name:id> from the emoji picker's menu. |
 | CopyUserMention | Equicord | Cortex, castdrian | Adds Copy User Mention to user menus. |
 | CopyUserURLs | Vencord | castdrian | Adds Copy User URL to user menus. |
 | CustomIdle | Vencord | newwares | Sets how long until you go idle, or turns auto-idle off, and keeps you idle until you confirm. |

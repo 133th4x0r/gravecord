@@ -1287,6 +1287,21 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "CopyEmojiMarkdown",
+        name: "CopyEmojiMarkdown",
+        description: "Allows you to copy emojis as formatted string (<:blobcatcozy:1026533070955872337>)",
+        origin: Origin::Vencord,
+        source: "src/plugins/copyEmojiMarkdown/index.tsx",
+        authors: &["Happy enderman", "Vishnya"],
+        default_on: false,
+        settings: &[Setting {
+            key: "copyUnicode",
+            label: "Copy Unicode",
+            description: "Copy the raw unicode character instead of :name: for default emojis (👽)",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
         id: "CopyUserMention",
         name: "CopyUserMention",
         description: "Adds a button to copy user's mention on the user context menu, works best with ValidUser.",

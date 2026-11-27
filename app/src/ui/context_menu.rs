@@ -429,6 +429,8 @@ pub(super) enum Act {
     PluginSilentTyping,
     /// Not in the pinned client: CopyUserMention's "Copy User Mention" (`plugin_hooks.rs`).
     PluginCopyUserMention,
+    /// Not in the pinned client: CopyEmojiMarkdown's "Copy Emoji Markdown" (`plugin_hooks.rs`).
+    PluginCopyEmojiMarkdown,
     PluginPinEditCategory,
     PluginPinCategoryUp,
     PluginPinCategoryDown,
@@ -677,6 +679,7 @@ impl Act {
         Act::PluginPinDms,
         Act::PluginSilentTyping,
         Act::PluginCopyUserMention,
+        Act::PluginCopyEmojiMarkdown,
         Act::PluginPinEditCategory,
         Act::PluginPinCategoryUp,
         Act::PluginPinCategoryDown,
@@ -942,6 +945,7 @@ impl Act {
             Act::PluginMessageLogger => 202,
             Act::PluginSilentTyping => 203,
             Act::PluginCopyUserMention => 204,
+            Act::PluginCopyEmojiMarkdown => 205,
         }
     }
 }
@@ -1017,6 +1021,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginPinDms
         | Act::PluginSilentTyping
         | Act::PluginCopyUserMention
+        | Act::PluginCopyEmojiMarkdown
         | Act::PluginPinEditCategory
         | Act::PluginPinCategoryUp
         | Act::PluginPinCategoryDown
@@ -5160,10 +5165,14 @@ impl Root {
                     return;
                 };
                 let key = super::picker::item_favorite_key(&item);
-                picker_emoji_items(
-                    self.emoji_favorited(&key),
-                    matches!(item, super::picker::Item::Custom { .. }),
-                    developer,
+                // Not in the pinned client: CopyEmojiMarkdown's row (`plugin_hooks.rs`).
+                super::plugin_hooks::with_copy_emoji_markdown_row(
+                    picker_emoji_items(
+                        self.emoji_favorited(&key),
+                        matches!(item, super::picker::Item::Custom { .. }),
+                        developer,
+                    ),
+                    &item,
                 )
             }
             Target::PickerSound => {
@@ -6422,6 +6431,15 @@ impl Root {
                 if let Some(known) = self.stores.stickers.sticker(sticker) {
                     let link = super::stickers::image_link(known, self.ui_scale.get());
                     cx.write_to_clipboard(ClipboardItem::new_string(link));
+                }
+            }
+            // Not in the pinned client: CopyEmojiMarkdown (`plugin_hooks.rs`).
+            (Act::PluginCopyEmojiMarkdown, Target::PickerEmoji) => {
+                if let Some(item) = self.context.picker_emoji.take()
+                    && let Some(text) = super::plugin_hooks::emoji_markdown(&item)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.put_app_toast("Success! Copied emoji markdown.".to_owned(), true, cx);
                 }
             }
             (Act::CopyEmoji, Target::PickerEmoji) => {

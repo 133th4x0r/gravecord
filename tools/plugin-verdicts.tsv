@@ -30,7 +30,6 @@ CommandPalette	port	3	Raycast style command palette that runs actions anywhere: 
 ConsoleJanitor	n/a	-	Silences Discord's console loggers and the Spotify logger that leaks a token into the devtools console; gravecord has no devtools console or JS loggers.
 ConsoleShortcuts	n/a	-	Adds short aliases on window for the devtools console (webpack finders and stores); a dev tool for the mod, gravecord has no JS window or console.
 ContentWarning	port	2	Blurs messages that contain your trigger words until hovered or clicked; gravecord would blur those message bodies in the renderer. Settings: flagged (word list), onClick.
-CopyEmojiMarkdown	port	2	Context menu on an emoji copies it as <:name:id> markdown, or the unicode character for default emoji; gravecord would add the entry to its emoji context menu. Settings: copyUnicode, contextMenus.
 CopyFileContents	port	2	Text file attachments get a button that copies their contents; gravecord would add it to the attachment row, reading the cached file. No settings.
 CopyProfileColors	port	1	Context menu entry on a profile copies the gradient colours as hex; gravecord would add it to the profile context menu. Setting: contextMenus.
 CopyStatusUrls	port	1	Right clicking a custom status that has a link copies the URL; gravecord would add this to the status context menu in profiles. No settings.

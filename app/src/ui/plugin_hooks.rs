@@ -324,6 +324,61 @@ pub(super) fn no_server_emojis_skip(guild: Id, current: Option<Id>) -> bool {
         && crate::plugins::with(|state| no_server_emojis_skip_in(state, guild, current))
 }
 
+/// CopyEmojiMarkdown (Vencord `src/plugins/copyEmojiMarkdown`): "Copy Emoji Markdown" (the copy glyph before it) at
+/// the end of the expression picker's menu for a server emoji. The original's menu returns for an emoji without an id,
+/// so `copyUnicode` (the character or `:name:` for a default emoji) never comes into play there.
+pub(super) fn with_copy_emoji_markdown_row(
+    mut items: Vec<super::context_menu::Entry>,
+    item: &super::picker::Item,
+) -> Vec<super::context_menu::Entry> {
+    if emoji_markdown(item).is_some() {
+        items.push(super::context_menu::Entry::Row(
+            super::context_menu::Row::new(
+                super::context_menu::Act::PluginCopyEmojiMarkdown,
+                "Copy Emoji Markdown".to_owned(),
+            )
+            .icon("menu_copy_text"),
+        ));
+    }
+    items
+}
+
+/// `getEmojiMarkdown` while the plugin is on, for a server emoji (see [`with_copy_emoji_markdown_row`]).
+pub(super) fn emoji_markdown(item: &super::picker::Item) -> Option<String> {
+    if crate::plugins::bypassed() {
+        return None;
+    }
+    let copy_unicode = crate::plugins::with(|state| {
+        state
+            .is_on("CopyEmojiMarkdown")
+            .then(|| state.value("CopyEmojiMarkdown", "copyUnicode") == Value::Bool(true))
+    })?;
+    emoji_markdown_of(item, copy_unicode)
+}
+
+/// `<a:name:id>` or `<:name:id>`, the name without a `~N` suffix; nothing for a default emoji, which the menu does not
+/// offer (`copy_unicode` would choose between its character and `:name:`).
+fn emoji_markdown_of(item: &super::picker::Item, copy_unicode: bool) -> Option<String> {
+    let _ = copy_unicode;
+    match item {
+        super::picker::Item::Custom { id, name, animated } => {
+            let name = match name.rsplit_once('~') {
+                Some((base, number))
+                    if !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()) =>
+                {
+                    base
+                }
+                _ => name.as_str(),
+            };
+            Some(format!(
+                "<{}:{name}:{id}>",
+                if *animated { "a" } else { "" }
+            ))
+        }
+        super::picker::Item::Unicode(_) => None,
+    }
+}
+
 /// CopyUserMention (Equicord `src/equicordplugins/copyUserMention`): "Copy User Mention" pushed onto a user's context
 /// menu, with the at-sign glyph before the label and as the row's icon.
 pub(super) fn with_user_mention_row(
@@ -1324,6 +1379,20 @@ mod tests {
         assert_eq!(with_user_url_row(items.clone(), Some(42)), items);
         assert_eq!(with_user_mention_row(items.clone(), Some(42)), items);
         assert_eq!(user_mention(42), "<@42>");
+        let custom = |name: &str, animated| super::super::picker::Item::Custom {
+            id: 7,
+            name: name.to_owned(),
+            animated,
+        };
+        assert_eq!(
+            emoji_markdown_of(&custom("blob~1", false), true).as_deref(),
+            Some("<:blob:7>")
+        );
+        assert_eq!(
+            emoji_markdown_of(&custom("cat", true), true).as_deref(),
+            Some("<a:cat:7>")
+        );
+        assert_eq!(emoji_markdown(&custom("cat", true)), None, "off");
         assert!(!quick_mention(true));
         assert!(!better_upload_button());
         assert!(!color_sighted());
