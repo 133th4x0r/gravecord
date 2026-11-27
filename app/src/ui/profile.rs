@@ -154,6 +154,12 @@ impl Root {
         left: bool,
         cx: &mut Context<Self>,
     ) {
+        // Not in the pinned client: AlwaysExpandProfiles (Equicord `src/equicordplugins/alwaysExpandProfiles`) opens
+        // the full profile in place of the popout (the popout's `openUserProfileModal` is called at once).
+        if crate::plugin_on!("AlwaysExpandProfiles") {
+            self.open_full_profile_modal(user, cx);
+            return;
+        }
         let me = self.stores.current_user.as_ref().map(|current| current.id);
         let other = Some(user) != me;
         self.close_competing_popouts(super::keyboard::Layer::Profile);

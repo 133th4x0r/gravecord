@@ -144,6 +144,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | AccountPanelServerProfile | Vencord | Nuckyz, Relitrix | Right-click your account panel to view your profile in the current server. |
 | AltKrispSwitch | Equicord | newwares | The voice panel's noise suppression switch turns suppression off instead of falling back to Standard. |
 | AlwaysAnimate | Vencord | Fiery | Plays animated avatars, server icons, nameplates and gradient role names without hovering. |
+| AlwaysExpandProfiles | Equicord | thororen | Opens the full profile wherever a profile popout would open. |
 | AlwaysTrust | Vencord | zt, trey | Opens links without the "Leaving Discord" prompt; deleting a server asks a simple confirmation instead of its typed name. |
 | AnonymiseFileNames | Vencord | fawn | Renames uploaded files as they are sent, with a per-file switch. |
 | BetterActivities † | Equicord | D3SOX, ArjixWasTaken, AutumnVN, thororen | Shows activity icons in the member and DM lists, and every activity in profiles. |

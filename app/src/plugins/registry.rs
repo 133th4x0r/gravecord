@@ -463,6 +463,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "AlwaysExpandProfiles",
+        name: "AlwaysExpandProfiles",
+        description: "Always expands profile popouts to the full modal",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/alwaysExpandProfiles/index.ts",
+        authors: &["thororen"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "AlwaysTrust",
         name: "AlwaysTrust",
         description: "Removes the annoying untrusted domain and suspicious file popup.",

@@ -1085,6 +1085,12 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let _ = window;
+        self.open_full_profile_modal(user, cx);
+    }
+
+    /// [`Self::open_full_profile`] where no window is at hand (it needs none).
+    pub(super) fn open_full_profile_modal(&mut self, user: Id, cx: &mut Context<Self>) {
         self.status_popout = None;
         self.profile = None;
         if self.own_profile_edits_in_place(user) {
@@ -1174,7 +1180,6 @@ impl Root {
         self.request_profile_images(user);
         self.request_profile_cards(user);
         self.prefetch_known_wishlist(user);
-        let _ = window;
         cx.notify();
     }
 
