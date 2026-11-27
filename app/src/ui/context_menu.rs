@@ -528,7 +528,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 205] = [
+    pub(super) const ALL: [Act; 206] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,

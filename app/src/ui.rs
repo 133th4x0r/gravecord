@@ -12414,22 +12414,29 @@ fn relative_time(seconds_ago: i64) -> String {
 /// not part of the pinned client), else every unit is rounded.
 fn relative_time_rounded(seconds_ago: i64, down: bool) -> String {
     let (seconds, past) = (seconds_ago.abs(), seconds_ago >= 0);
-    let minutes = (seconds + 30) / 60;
-    let hours = (seconds + 1800) / 3600;
-    let days = (seconds + 43200) / 86400;
-    let months = (days as f64 / 30.4).round() as i64;
-    let years = (days as f64 / 365.).round() as i64;
+    let round = |value: f64| {
+        if down {
+            value.floor() as i64
+        } else {
+            value.round() as i64
+        }
+    };
+    let minutes = round(seconds as f64 / 60.);
+    let hours = round(seconds as f64 / 3600.);
+    let days = round(seconds as f64 / 86400.);
+    let months = round(seconds as f64 / 86400. / 30.4);
+    let years = round(seconds as f64 / 86400. / 365.);
     let span = match () {
         () if seconds < 45 => dc_intl::tr("a few seconds").to_owned(),
-        () if seconds < 90 => "a minute".to_owned(),
+        () if minutes <= 1 => "a minute".to_owned(),
         () if minutes < 45 => format!("{minutes} minutes"),
-        () if minutes < 90 => "an hour".to_owned(),
+        () if hours <= 1 => "an hour".to_owned(),
         () if hours < 22 => format!("{hours} hours"),
-        () if hours < 36 => "a day".to_owned(),
+        () if days <= 1 => "a day".to_owned(),
         () if days < 26 => format!("{days} days"),
-        () if days < 46 => "a month".to_owned(),
-        () if days < 320 => format!("{months} months"),
-        () if days < 548 => "a year".to_owned(),
+        () if months <= 1 => "a month".to_owned(),
+        () if months < 11 => format!("{months} months"),
+        () if years <= 1 => "a year".to_owned(),
         () => format!("{years} years"),
     };
     if past {

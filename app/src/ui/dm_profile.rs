@@ -856,6 +856,7 @@ impl Root {
                     })
                     // Not in the pinned client: PlatformIndicators' icons before the pronouns, which then show
                     // even without pronouns (`plugin_hooks/platform_indicators.rs`).
+                    .children(voice)
                     .when_some(platform, |this, icons| {
                         if pronouns.is_none() {
                             this.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(default))
