@@ -10383,6 +10383,13 @@ impl Root {
                                 )
                                 .into_any_element(),
                             Block::Code { language, text } => {
+                                // Not in the pinned client: Unindent draws the block without its shared
+                                // indentation (`plugins/outgoing_text.rs`).
+                                let text = if crate::plugin_on!("Unindent") {
+                                    crate::plugins::outgoing_text::unindent(&text)
+                                } else {
+                                    text
+                                };
                                 self.code_block(key, gap, language.as_deref(), &text)
                             }
                         }

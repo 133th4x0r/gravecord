@@ -4442,6 +4442,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "Unindent",
+        name: "Unindent",
+        description: "Trims leading indentation from codeblocks",
+        origin: Origin::Vencord,
+        source: "src/plugins/unindent/index.ts",
+        authors: &["V"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "UnlimitedAccounts",
         name: "UnlimitedAccounts",
         description: "Lets the account switcher hold more than five accounts.",

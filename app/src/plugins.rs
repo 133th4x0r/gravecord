@@ -219,6 +219,10 @@ pub(crate) fn outgoing(content: &str) -> String {
     if !bypassed() {
         content = crate::ui::more_commands_outgoing(content);
     }
+    // Unindent's pre-send and pre-edit listeners.
+    if !bypassed() && on("Unindent") {
+        content = outgoing_text::unindent_message(&content);
+    }
     content
 }
 

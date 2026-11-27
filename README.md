@@ -255,6 +255,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | Translate+ † | Equicord | V, Prince527 | Translates messages, including Toki Pona, sitelen pona and Shavian. |
 | TypingIndicator | Vencord | Nuckyz, fawn, Sqaaakoi | Shows who is typing next to the channel's name. |
 | TypingTweaks | Vencord | zt, sadan, MrDiamond | Shows avatars and role colours in the typing line. |
+| Unindent | Vencord | V | Removes the indentation code blocks share, when shown and when sent. |
 | UnlimitedAccounts | Equicord | thororen | Raises the number of accounts in Switch Accounts. |
 | UnlockedAvatarZoom | Vencord | nakoyasha | Lets you zoom further when cropping an avatar. |
 | UserMessagesPronouns | Vencord | Tyman, TheKodeToad, V, Elvyra | Shows people's pronouns next to their messages. |
