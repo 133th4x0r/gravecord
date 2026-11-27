@@ -7925,7 +7925,7 @@ impl Root {
                 .flex()
                 .items_center()
                 .min_w(px(0.))
-                .flex_shrink(1.)
+                .flex_1()
                 .child(
                     div()
                         .flex_none()
@@ -8011,6 +8011,8 @@ impl Root {
                 (forum.name.clone(), channel_icon::name(&facts))
             });
         let dm_channel = self.current_dm().map(|channel| channel.id);
+        let topic = self.header_topic(cx);
+        let has_topic = topic.is_some();
         let dm_user = self
             .current_dm()
             .and_then(|channel| self.stores.dm_recipient(channel))
@@ -8104,8 +8106,9 @@ impl Root {
                     )
                 })
         };
-        // `children_ybUK7Z`: a server channel's icon and title are one clipped box (chat-200 dump: 10 device px wide
-        // after the search box has shrunk to its 64px minimum, the icon cut to a sliver and the title gone).
+        // `children_ybUK7Z` (`flex: 1 1 0; min-width: 0; overflow: hidden`) holds the icon, the title and the topic:
+        // the toolbar keeps its own width and the title is clipped to what is left (zoom/chat-200 dump: the toolbar at
+        // its full 236px, the box 5px). Here the title box gives up its width before the toolbar does.
         let one_box = self.guild.is_some()
             && post_forum.is_none()
             && dm_user.is_none()
@@ -8155,7 +8158,7 @@ impl Root {
                 if one_box {
                     // Icon, 9px, then the nowrap title, all inside the box that clips (`children_ybUK7Z`).
                     let mut boxed = div();
-                    boxed.style().flex_shrink = Some(0.001);
+                    boxed.style().flex_shrink = Some(TITLE_SHRINK);
                     let title_channel = self.current_channel().map(|channel| channel.id);
                     return this.child(
                         boxed
@@ -8272,11 +8275,10 @@ impl Root {
                 )
             })
             .when(group_channel.is_none() && !one_box, |this| {
-                // At a high zoom the search box gives its width up first (down to 64px, chat-200 and chat-150
-                // dumps), and only then the nowrap title clips: its shrink is near zero, so the search takes
-                // the deficit until its minimum freezes it.
+                // The title clips before the toolbar gives up width (`children_ybUK7Z` is `flex: 1 1 0`). The search
+                // box narrows at a high zoom by its own `clamp(64px, 100cqi - 320px, 244px)`, not by flex.
                 let mut title = div();
-                title.style().flex_shrink = Some(0.001);
+                title.style().flex_shrink = Some(TITLE_SHRINK);
                 this.child(
                     title
                         // Without the avatar a system DM's title takes its place.
@@ -8332,7 +8334,9 @@ impl Root {
                         self.presence_line_with(user, None, false, 18., "--text-default")
                     })
                     .map(|line| {
-                        div().ml(px(8.)).min_w(px(0.)).flex().items_center().child(
+                        let mut status = div();
+                        status.style().flex_shrink = Some(TITLE_SHRINK);
+                        status.ml(px(8.)).min_w(px(0.)).flex().items_center().child(
                             div()
                                 .min_w(px(0.))
                                 .px(px(4.))
@@ -8342,20 +8346,25 @@ impl Root {
                         )
                     }),
             )
-            .children(self.header_topic(cx))
-            .child(div().flex_1().h_full().when_some(dm_channel, |d, channel| {
-                d.on_mouse_up(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.open_context_menu(
-                            context_menu::Target::Dm(channel),
-                            event.position,
-                            cx,
-                        );
-                    }),
-                )
-            }))
+            .children(topic)
+            // With a topic the topic takes the free space (`children_ybUK7Z` is `flex: 1 1 0`), so it is cut before the
+            // toolbar gives up any width.
+            .child(div().when(!has_topic, |d| d.flex_1()).h_full().when_some(
+                dm_channel,
+                |d, channel| {
+                    d.on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_context_menu(
+                                context_menu::Target::Dm(channel),
+                                event.position,
+                                cx,
+                            );
+                        }),
+                    )
+                },
+            ))
             .when(dm_user.is_some() && !system_dm, |this| {
                 let shown = self.show_dm_profile;
                 // `l2` of module 289287: the button is disabled while the call panel shows, joined or not, and in a
@@ -12129,10 +12138,15 @@ fn caret_follow(
     .size_0()
 }
 
+/// How much faster than the toolbar the header's title, status and topic give up width: they sit in
+/// `children_ybUK7Z` (`flex: 1 1 0`), so the toolbar keeps its width until they are gone.
+const TITLE_SHRINK: f32 = 10_000.;
+
 /// The composer's text row is at most `--custom-channel-textarea-text-area-max-height: 50vh` of a window `height` tall,
-/// less the composer's 1px border above and under it.
+/// inside the composer's 1px border (design/dom/channel/text: the 360px `scrollableContainer_2x8-Qn` at 384,655 in the
+/// border box at 383,654).
 fn composer_max_height(height: f32) -> f32 {
-    (height * 0.5 - 2.).max(56.)
+    (height * 0.5).max(56.)
 }
 
 /// `ChannelTextAreaContainer` (module 989161) shows every button while the text area's border box is wider than 450
@@ -15543,8 +15557,8 @@ mod tests {
     fn composer_stops_growing_at_half_the_window() {
         use super::composer_max_height;
         // design/dom/channel/text: `scrollableContainer_2x8-Qn` has `max-height: 360px` in the 720px window.
-        assert_eq!(composer_max_height(720.), 358.);
-        assert_eq!(composer_max_height(1080.), 538.);
+        assert_eq!(composer_max_height(720.), 360.);
+        assert_eq!(composer_max_height(1080.), 540.);
         // A window shorter than two composer rows keeps one row.
         assert_eq!(composer_max_height(100.), 56.);
     }
