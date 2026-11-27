@@ -143,13 +143,13 @@ for dp, dn, fn in os.walk(ROOT):
             desc = re.search(r'\n(?: {4}| {2})description:\s*"([^"]*)"', block)
             settings = []
             holder = text
-            s = re.search(r'definePluginSettings\(\{', holder)
+            s = re.search(r'definePluginSettings\(\s*\{', holder)
             # Some plugins keep their settings in a file of their own beside the index (`settings.ts`).
             if not s:
                 for other in sorted(fn):
                     if other != f and other.endswith(('.ts', '.tsx')):
                         holder = open(os.path.join(dp, other), encoding='utf-8', errors='replace').read()
-                        s = re.search(r'definePluginSettings\(\{', holder)
+                        s = re.search(r'definePluginSettings\(\s*\{', holder)
                         if s:
                             break
             # Settings made from a table of switches (`definePluginSettings(Object.entries(Rules).reduce(...))`,
