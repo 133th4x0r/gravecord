@@ -2385,7 +2385,16 @@ pub(crate) const DEFS: &[Def] = &[
         description: "Temporarily logs deleted and edited messages.",
         origin: Origin::Vencord,
         source: "src/plugins/messageLogger/index.tsx",
-        authors: &["rushii", "V", "AutumnVN", "Nickyux", "Kyuuhachi", "sadan", "justjxke", "f3tch"],
+        authors: &[
+            "rushii",
+            "V",
+            "AutumnVN",
+            "Nickyux",
+            "Kyuuhachi",
+            "sadan",
+            "justjxke",
+            "f3tch",
+        ],
         default_on: false,
         settings: &[
             Setting {
@@ -2733,7 +2742,21 @@ pub(crate) const DEFS: &[Def] = &[
         description: "Adds various fun and useful commands",
         origin: Origin::Equicord,
         source: "src/equicordplugins/moreCommands/index.ts",
-        authors: &["ArjixWasTaken", "Amy", "Samu", "zyqunix", "Shady Goat", "thororen", "Korbo", "verticalsync.", "Amy", "Samwich", "Fafa", "Jacob.Tm", "voidbbg"],
+        authors: &[
+            "ArjixWasTaken",
+            "Amy",
+            "Samu",
+            "zyqunix",
+            "Shady Goat",
+            "thororen",
+            "Korbo",
+            "verticalsync.",
+            "Amy",
+            "Samwich",
+            "Fafa",
+            "Jacob.Tm",
+            "voidbbg",
+        ],
         default_on: false,
         settings: &[
             Setting {
@@ -3447,7 +3470,13 @@ pub(crate) const DEFS: &[Def] = &[
         description: "Adds the top role color anywhere possible",
         origin: Origin::Vencord,
         source: "src/plugins/roleColorEverywhere/index.tsx",
-        authors: &["King Fish", "lewisakura", "AutumnVN", "Kyuuhachi", "jamesbt365"],
+        authors: &[
+            "King Fish",
+            "lewisakura",
+            "AutumnVN",
+            "Kyuuhachi",
+            "jamesbt365",
+        ],
         default_on: false,
         settings: &[
             Setting {
@@ -4499,8 +4528,14 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "Model size.",
                 kind: Kind::Select {
                     options: &[
-                        ("Tiny (Fastest, lowest accuracy)", Lit::Str("onnx-community/whisper-tiny")),
-                        ("Base (Recommended)", Lit::Str("onnx-community/whisper-base")),
+                        (
+                            "Tiny (Fastest, lowest accuracy)",
+                            Lit::Str("onnx-community/whisper-tiny"),
+                        ),
+                        (
+                            "Base (Recommended)",
+                            Lit::Str("onnx-community/whisper-base"),
+                        ),
                         ("Small", Lit::Str("onnx-community/whisper-small")),
                         (
                             "Large v3 Turbo (Best accuracy, GPU recommended)",

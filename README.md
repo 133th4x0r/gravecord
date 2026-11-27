@@ -132,12 +132,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 96 plugins are ported. 12 more are things gravecord already does without a plugin, and 239 are
+**Coverage:** 122 plugins are ported. 13 more are things gravecord already does without a plugin, and 215 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 96 ported plugins</b></summary>
+<summary><b>The 122 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |

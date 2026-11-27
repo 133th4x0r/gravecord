@@ -1232,7 +1232,8 @@ mod tests {
         assert!(!trust_every_link_in(&state));
     }
 
-    /// GifPaste, DisableCallIdle and NoTypingAnimation have no settings: their sites ask `plugin_on!` alone.
+    /// GifPaste, DisableCallIdle, NoTypingAnimation and the others listed have no settings: their sites ask
+    /// `plugin_on!` alone.
     #[test]
     fn switch_only_plugins_follow_their_switch_and_the_master() {
         for id in [
