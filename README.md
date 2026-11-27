@@ -217,6 +217,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | OpenInApp † | Vencord | V, Chloe | Opens Spotify, Steam, Epic, Tidal, Apple Music, VRChat and Telegram links in their apps. |
 | PermissionsViewer | Vencord | Nuckyz, V | Shows the permissions of a member, a channel or a server's roles. |
 | PinDMs | Vencord | V, Syncxv | Pin DMs into categories at the top of the DM list. |
+| PinIcon | Equicord | i am me | Shows a pin on pinned messages. |
 | PlatformIndicators | Equicord | kemo, sunnie, Nuckyz, V, neoarz | Shows which clients people are on: desktop, mobile, web and others. |
 | PreviewMessage | Vencord | Syncxv | Shows your message as it will look before you send it. |
 | QuickMention | Vencord | kemo | A hover bar button that mentions the message's author. |

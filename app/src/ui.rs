@@ -10226,10 +10226,22 @@ impl Root {
                     &[mark],
                 ))
             });
+        // Not in the pinned client: PinIcon (Equicord `src/equicordplugins/pinIcon`): a pinned message's content box
+        // (`.messageContent { position: relative }`) gets the 16px pin glyph at its top right, in the text colour.
+        let pin_icon = (message.pinned && crate::plugin_on!("PinIcon")).then(|| {
+            svg()
+                .path("icons/menu_pin_message.svg")
+                .absolute()
+                .top(px(0.))
+                .right(px(0.))
+                .size(px(16.))
+                .text_color(text)
+        });
         div()
             .flex()
             .flex_col()
             .pb(px(trailing))
+            .when(pin_icon.is_some(), |content| content.relative())
             .children(
                 blocks
                     .into_iter()
@@ -10332,6 +10344,7 @@ impl Root {
                     }),
             )
             .children(reverted_alone)
+            .children(pin_icon)
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {

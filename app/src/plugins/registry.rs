@@ -3155,6 +3155,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "PinIcon",
+        name: "PinIcon",
+        description: "Adds a pin icon to pinned messages",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/pinIcon/index.tsx",
+        authors: &["i am me"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "PlatformIndicators",
         name: "PlatformIndicators",
         description: "Adds platform indicators (Desktop, Mobile, Web...) to users.",
