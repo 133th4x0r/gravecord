@@ -12361,7 +12361,14 @@ fn format_timestamp(unix: i64, style: char) -> String {
 }
 
 /// moment's relative time with its default thresholds, which is what `R` uses.
+/// moment's `fromNow` with the rounding of the moment (`dc_intl::round_down`).
 fn relative_time(seconds_ago: i64) -> String {
+    relative_time_rounded(seconds_ago, dc_intl::round_down())
+}
+
+/// `<t:...:R>`: moment's `fromNow`. `down` is `relativeTimeRounding(Math.floor)` (the DontRoundMyTimestamps plugin,
+/// not part of the pinned client), else every unit is rounded.
+fn relative_time_rounded(seconds_ago: i64, down: bool) -> String {
     let (seconds, past) = (seconds_ago.abs(), seconds_ago >= 0);
     let minutes = (seconds + 30) / 60;
     let hours = (seconds + 1800) / 3600;
@@ -15571,6 +15578,12 @@ mod tests {
         assert_eq!(relative_time(10), "a few seconds ago");
         assert_eq!(relative_time(3 * 3600), "3 hours ago");
         assert_eq!(relative_time(-600), "in 10 minutes");
+        // DontRoundMyTimestamps: 7.6 years reads 7, 2.6 hours 2.
+        let years = (7.6 * 365. * 86400.) as i64;
+        assert_eq!(super::relative_time_rounded(years, false), "8 years ago");
+        assert_eq!(super::relative_time_rounded(years, true), "7 years ago");
+        assert_eq!(super::relative_time_rounded(9360, true), "2 hours ago");
+        assert_eq!(super::relative_time_rounded(9360, false), "3 hours ago");
     }
 
     #[test]

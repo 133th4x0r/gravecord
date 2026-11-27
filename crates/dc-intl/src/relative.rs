@@ -871,6 +871,11 @@ pub fn set_round_down(down: bool) {
     ROUND_DOWN.store(down, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether relative times round down (see [`set_round_down`]).
+pub fn round_down() -> bool {
+    ROUND_DOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `createDuration(milliseconds).humanize(with_suffix)` in `locale`.
 pub fn humanize_in(locale: &str, milliseconds: i64, with_suffix: bool) -> String {
     humanize_rounded(

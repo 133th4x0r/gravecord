@@ -332,8 +332,7 @@ PORTED = {
     'ReplyTimestamp': 'plugin_hooks/reply_timestamp.rs: a loaded reply preview starts, after its spine, with the '
                       'replied message\'s time in 12px `--text-muted` with an 8px gap: the time alone on the reply\'s '
                       'day (`LT`), the calendar otherwise ("Yesterday at", `L LT`).',
-    'DontRoundMyTimestamps': 'dc-intl `set_round_down`: every relative time (`humanize`, as `<t:R>` stamps and '
-                             'durations write them) floors instead of rounding, `moment.relativeTimeRounding'
+    'DontRoundMyTimestamps': 'dc-intl `set_round_down`, ui.rs `relative_time`: relative times (`<t:R>` stamps, `humanize` durations) floor every unit instead of rounding it, `moment.relativeTimeRounding'
                              '(Math.floor)`, while on.',
     'NoF1': 'keyboard.rs: F1 no longer toggles help (`TOGGLE_HELP` keeps Ctrl+Shift+H).',
     'MessageClickActions': 'plugin_hooks/message_clicks.rs: the original\'s click state machine (single, double, '
@@ -356,14 +355,14 @@ PORTED = {
 TESTS = {
     'InviteDefaults': '`invite_defaults_start_forever_unlimited_and_not_temporary`',
     'ReplyPingControl': '`replies_ping_by_the_lists_and_the_switch`, `you_join_or_leave_the_mentions_once`',
-    'PinIcon': '`switch_only_plugins_follow_their_switch_and_the_master`; frames pin-off/pin-on',
-    'NoServerEmojis': '`no_server_emojis_skips_by_its_choice`; frames nse-off/nse-on',
+    'PinIcon': '`switch_only_plugins_follow_their_switch_and_the_master`; frames chat-off/rt-pin-on',
+    'NoServerEmojis': '`no_server_emojis_skips_by_its_choice`; no frame (the capture server has no custom emoji)',
     'NoSystemBadge': '`switch_only_plugins_follow_their_switch_and_the_master`, tray `connected_voice_overrides_unread_with_deaf_mute_speaking_priority`',
-    'CopyUserMention': '`copy_user_urls_and_quick_mention_write_what_the_originals_write`; frames cum-menu',
-    'SilentTyping': '`typing_is_hidden_everywhere_but_the_listed_places_by_default`, `voice_and_a_recent_message_allow_typing_for_a_while`, `the_button_and_toggles_follow_the_original`; frames st-off/st-on/st-menu',
+    'CopyUserMention': '`copy_user_urls_and_quick_mention_write_what_the_originals_write`; frames cum-off/cum-on',
+    'SilentTyping': '`typing_is_hidden_everywhere_but_the_listed_places_by_default`, `voice_and_a_recent_message_allow_typing_for_a_while`, `the_button_and_toggles_follow_the_original`; frames st-on (the struck-through button), st-menu (the text area submenu)',
     'CustomIdle': '`the_limit_follows_idle_timeout_and_zero_never_idles`, `coming_back_stays_idle_while_remain_in_idle_is_on`',
     'BetterPollDetails': '`an_open_poll_before_voting_takes_clicks`; frames bpd-off/bpd-on',
-    'AlwaysExpandProfiles': '`switch_only_plugins_follow_their_switch_and_the_master`; frames aep-off/aep-on',
+    'AlwaysExpandProfiles': '`switch_only_plugins_follow_their_switch_and_the_master`; frame aep-on (a profile popout opens the full profile)',
     'MessageLoggerEnhanced': "plugins: `should_ignore_follows_its_priorities`, `deleted_messages_rejoin_their_stretch`, `the_query_reads_filters_and_words`, `attachments_are_saved_by_size_and_type`, `saved_addresses_stay_in_the_folder`, `ghost_pings_and_statuses`; replay by use with injected messages, an edit and deletes: deleted, edited and ghost-pinged messages kept in the chat and in the log (with the saved picture) and restored after a restart; the log view's tabs, filter, row menu, Delete Log, Load More and Jump To Message; the message and channel menus' rows; Blacklist User, Sort and Clear Logs; Clear Message History with permanentlyRemoveLogByDefault and Remove Message (Permanent); the plugin with MessageLogger off; no logged message drawn with the master switch off. Not by use: Import and Export (system file dialogs), Browse, Open Image Cache Folder, Clear Visible/All confirmed, the time and count limits, muted switches, MESSAGE_DELETE_BULK.",
     'KeywordNotify': "plugins: `lists_follow_apply_keyword_entries`, `content_and_embeds_are_matched_with_the_flags`, `stored_entries_read_their_old_form_and_defaults`, `the_log_keeps_the_newest_once`; replay by use with injected messages: a matching message plain while off; with an entry (`deploy|fail`, Ignore Case) the mention highlight, the Keywords tab with its match highlighted, Jump and Mark As Read; the entry and the log kept after a restart; a matching DM raising the DM's mention badge while a bot's matching message stays plain; Mark As Read and Clear All. Not by use: the desktop notification itself (the fixture account is on Do Not Disturb), MESSAGE_UPDATE and loaded pages, the whitelist and blacklist boxes.",
     'QuickReply': "`the_keys_follow_the_original`, `steps_start_at_the_newest_and_end_past_either_side`, `should_mention_follows_its_three_choices`; replay by use with three injected messages: Ctrl+Up does nothing off; on it replies to the newest and then the one before, two Ctrl+Down cancel past the newest, Ctrl+Shift+Up edits your own message, shouldMention Disabled replies without the mention; the settings kept after a restart. Not by use: skipping blocked or ignored people's messages, the key in a channel without Send Messages.",
@@ -468,8 +467,8 @@ TESTS = {
     'ShowAllMessageButtons': '`the_bar_is_expanded_and_its_buttons_ask_nothing`; frames sam-off/sam-on',
     'BetterGifPicker': '`switch_only_plugins_follow_their_switch_and_the_master`; frames bgp-off/bgp-on',
     'BypassPinPrompt': '`switch_only_plugins_follow_their_switch_and_the_master`',
-    'ReplyTimestamp': '`the_same_day_shows_the_time_and_others_the_calendar`; frames rt-off/rt-on',
-    'DontRoundMyTimestamps': '`dont_round_my_timestamps_floors_relative_times`',
+    'ReplyTimestamp': '`the_same_day_shows_the_time_and_others_the_calendar`; frames chat-off/rt-pin-on',
+    'DontRoundMyTimestamps': '`dont_round_my_timestamps_floors_relative_times`, `relative_time_follows_the_captured_wording`',
     'NoF1': '`switch_only_plugins_follow_their_switch_and_the_master`',
     'MessageClickActions': '`plugin_hooks::message_clicks::tests` (11); frames mca-backspace (Delete sent), '
                            'mca-plain-click (nothing), mca-on/off, mca-settings; plugins-off double-click and its control',
