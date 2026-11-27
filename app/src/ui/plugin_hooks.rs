@@ -276,6 +276,34 @@ pub(super) fn with_user_url_row(
     items
 }
 
+/// SendTimestamps (Vencord `src/plugins/sendTimestamps`): `replaceMessageContents` while it is on
+/// (`plugins::outgoing_send`).
+pub(crate) fn send_timestamps_on() -> bool {
+    !crate::plugins::bypassed() && crate::plugins::with(send_timestamps_on_in)
+}
+
+fn send_timestamps_on_in(state: &State) -> bool {
+    state.is_on("SendTimestamps")
+        && state.value("SendTimestamps", "replaceMessageContents") == Value::Bool(true)
+}
+
+/// WriteUpperCase (Equicord `src/equicordplugins/writeUpperCase`): its `blockedWords`, while it is on
+/// (`plugins::outgoing_send`).
+pub(crate) fn write_upper_case_words() -> Option<String> {
+    if crate::plugins::bypassed() {
+        return None;
+    }
+    crate::plugins::with(|state| {
+        state.is_on("WriteUpperCase").then(|| {
+            state
+                .value("WriteUpperCase", "blockedWords")
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+    })
+}
+
 /// BetterPollDetails (Equicord `src/equicordplugins/betterPollDetails`): an open poll shows its counts before you vote
 /// (`ui/poll.rs`).
 pub(super) fn better_poll_details() -> bool {

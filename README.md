@@ -238,6 +238,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | RoleColorEverywhere | Vencord | King Fish, lewisakura, AutumnVN, Kyuuhachi, jamesbt365 | Uses role colours on mentions, role headers, voice channels and reaction lists. |
 | SearchFix | Equicord | Jaxx | Lets search go past Discord's 5,000-result limit by flipping the sort order. |
 | SedEnhanced | Equicord | dawn, Willow, kat | Lets `s/find/replace` edits use more separators, regular expressions and replace-all. |
+| SendTimestamps | Vencord | V, \\GGTyler\\, Grzesiek11 | Turns a time in backticks, like `17:59`, into a timestamp when you send it. |
 | ServerInfo | Vencord | V, Nuckyz, Z1xus | A Server Info dialog with friends, mutual, blocked and ignored members. |
 | ServerListIndicators | Vencord | rini, Panniku | Shows how many friends are online or how many servers you are in, under Home. |
 | ShowAllMessageButtons | Vencord | Nuckyz | Shows every message button without holding Shift. |

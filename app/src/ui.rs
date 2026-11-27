@@ -354,7 +354,7 @@ mod third_party_promos;
 mod video_pip;
 pub(crate) use gift_embed::GIFT_BOX_KEY;
 pub(crate) use plugin_hooks::expression_sticker_url;
-pub(crate) use plugin_hooks::more_commands_outgoing;
+pub(crate) use plugin_hooks::{more_commands_outgoing, send_timestamps_on, write_upper_case_words};
 pub(crate) use plugin_hooks::spotify_premium_forced;
 #[cfg(feature = "capture")]
 pub(crate) use server_discovery::FORCE_ELIGIBLE;

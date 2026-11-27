@@ -3705,6 +3705,21 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "SendTimestamps",
+        name: "SendTimestamps",
+        description: "Send timestamps easily via chat box button & text shortcuts. Read the extended description!",
+        origin: Origin::Vencord,
+        source: "src/plugins/sendTimestamps/index.tsx",
+        authors: &["V", "\\GGTyler\\\\", "Grzesiek11"],
+        default_on: false,
+        settings: &[Setting {
+            key: "replaceMessageContents",
+            label: "Replace Message Contents",
+            description: "Replace timestamps in message contents",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
         id: "ServerInfo",
         name: "ServerInfo",
         description: "Allows you to view info about a server",

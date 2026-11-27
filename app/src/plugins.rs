@@ -222,6 +222,19 @@ pub(crate) fn outgoing(content: &str) -> String {
     content
 }
 
+/// The text sent for a new message: [`outgoing`], then the plugins that only listen before a send
+/// (`onBeforeMessageSend` alone), in their order: SendTimestamps, WriteUpperCase.
+pub(crate) fn outgoing_send(content: &str) -> String {
+    let mut content = outgoing(content);
+    if crate::ui::send_timestamps_on() {
+        content = outgoing_text::send_timestamps(&content, chrono::Local::now());
+    }
+    match crate::ui::write_upper_case_words() {
+        Some(blocked) => outgoing_text::write_upper_case(&content, &blocked),
+        None => content,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
