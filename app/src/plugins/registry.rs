@@ -3154,6 +3154,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "NotificationTitle",
+        name: "NotificationTitle",
+        description: "Makes desktop notifications more informative",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/notificationTitle.discordDesktop/index.tsx",
+        authors: &["Kyuuhachi"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "NoTypingAnimation",
         name: "NoTypingAnimation",
         description: "Shows the typing dots still instead of pulsing.",

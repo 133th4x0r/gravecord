@@ -302,7 +302,10 @@ impl Root {
             ))
         });
         let name = self.dm_display_name(&author);
-        let title = if let Some(title) = guild_title {
+        // Not in the pinned client: NotificationTitle's `makeTitle` (`plugin_hooks/notification_title.rs`).
+        let title = if let Some(title) = self.notification_title(message, channel, &author) {
+            title
+        } else if let Some(title) = guild_title {
             title
         } else if let Some(group) = self
             .stores

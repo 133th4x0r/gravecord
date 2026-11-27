@@ -89,6 +89,7 @@ mod new_guild_settings;
 mod no_blocked_messages;
 pub(in crate::ui) use no_blocked_messages::on as no_blocked_messages_on;
 mod no_reply_mention;
+mod notification_title;
 mod open_in_app;
 mod permissions_viewer;
 pub(in crate::ui) use permissions_viewer::{permissions_viewer, permissions_viewer_popout_open};
@@ -1316,6 +1317,9 @@ mod tests {
             "CopyUserMention",
             "NoSystemBadge",
             "PinIcon",
+            "Unindent",
+            "VoiceChatDoubleClick",
+            "NotificationTitle",
         ] {
             assert!(!State::default().is_on(id), "{id} is off by default");
             let mut state = with_on(id);
