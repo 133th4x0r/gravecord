@@ -505,8 +505,8 @@ impl Root {
         if crate::inert::on() {
             return;
         }
-        let saved = std::env::var_os("USERPROFILE").and_then(|home| {
-            let folder = std::path::PathBuf::from(home).join("Downloads");
+        let saved = crate::storage::home_dir().and_then(|home| {
+            let folder = home.join("Downloads");
             std::fs::create_dir_all(&folder).ok()?;
             let target = free_name(&folder, FILE_NAME);
             std::fs::write(&target, &bytes[..]).ok()?;

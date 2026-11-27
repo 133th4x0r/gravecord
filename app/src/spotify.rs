@@ -341,6 +341,8 @@ async fn play_verified(api: &mut Spotify, plan: &dc_state::spotify::Play) -> Res
     let uri = format!("spotify:track:{}", plan.track_id);
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(&uri).spawn();
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(&uri).spawn();
     if plays(api, &plan.track_id).await {
         let _ = api.seek(position(started), Some(&plan.device_id)).await;
     }

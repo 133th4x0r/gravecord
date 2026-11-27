@@ -900,6 +900,13 @@ pub fn attach(sender: UnboundedSender<Update>) {
     if crate::storage::is_capture_run() {
         return;
     }
+    // The releases carry a Windows setup only: elsewhere the app is updated by replacing its archive or package, and
+    // nothing is checked or downloaded.
+    if !cfg!(windows) {
+        let _ = sender;
+        set_status(|status| status.not_installed = true);
+        return;
+    }
     if let Ok(mut slot) = SENDER.lock() {
         *slot = Some(sender);
     }

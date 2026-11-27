@@ -5,6 +5,10 @@ use tokio::sync::mpsc::UnboundedSender;
 #[cfg(windows)]
 mod windows;
 
+/// Whether this platform has a tray icon. Without one the window is never hidden to it: closing the main window quits
+/// and `--start-minimized` opens the window as usual.
+pub const AVAILABLE: bool = cfg!(windows);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Voice {
     pub connected: bool,

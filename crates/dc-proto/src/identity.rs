@@ -313,6 +313,7 @@ mod tests {
         assert_eq!(value["qos_token"], "CgA=");
     }
 
+    #[cfg(windows)]
     #[test]
     fn detects_a_plausible_windows_version() {
         let system = System::detect();

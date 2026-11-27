@@ -535,8 +535,7 @@ impl Root {
             3 => cx.open_url(&entry.outlook_url()),
             _ => {
                 let text = entry.ics(&event.id.to_string(), chrono::Local::now().naive_local());
-                if let Some(folder) = std::env::var_os("USERPROFILE")
-                    .map(|home| std::path::PathBuf::from(home).join("Downloads"))
+                if let Some(folder) = crate::storage::home_dir().map(|home| home.join("Downloads"))
                 {
                     let target = free_name(&folder, "discord-event.ics");
                     if let Err(error) = std::fs::write(&target, text) {

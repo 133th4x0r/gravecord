@@ -737,9 +737,7 @@ impl Root {
     }
 
     fn save_backup(&mut self, cx: &mut Context<Self>) {
-        let directory = std::env::var_os("USERPROFILE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default();
+        let directory = crate::storage::home_dir().unwrap_or_default();
         let name = format!(
             "gravecord-plugins-{}.json",
             chrono::Local::now().format("%Y-%m-%d")

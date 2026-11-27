@@ -13,7 +13,9 @@
 //!   yesterday, `L LT` before that, `nextDay` / `sameElse` ahead.
 //! - The date divider (module 891522): `i$(timestamp, "LL")`.
 
-use super::settings::prefs::{clock, clock_seconds, hour_cycle};
+#[cfg(windows)]
+use super::settings::prefs::hour_cycle;
+use super::settings::prefs::{clock, clock_seconds};
 use chrono::{DateTime, Local, Timelike};
 
 /// How long the pointer rests on the time before the tooltip opens.

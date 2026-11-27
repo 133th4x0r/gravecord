@@ -27,7 +27,7 @@ use std::process::Command;
 
 const TARGET_DIR: &str = "target/dist";
 
-fn dist_dir(repo: &Path) -> PathBuf {
+pub(crate) fn dist_dir(repo: &Path) -> PathBuf {
     if let Some(dir) = std::env::var_os("GRAVECORD_DIST_DIR") {
         return PathBuf::from(dir);
     }
@@ -36,7 +36,7 @@ fn dist_dir(repo: &Path) -> PathBuf {
         .join("gravecord-dist")
 }
 
-fn app_version(repo: &Path) -> Result<String> {
+pub(crate) fn app_version(repo: &Path) -> Result<String> {
     let manifest = std::fs::read_to_string(repo.join("app/Cargo.toml"))?;
     manifest
         .lines()
@@ -53,8 +53,8 @@ const RELEASE_BRANCHES: &[&str] = &["integration", "main"];
 
 /// The source a package is made from, as git reports it.
 #[derive(Debug)]
-struct Source {
-    commit: String,
+pub(crate) struct Source {
+    pub(crate) commit: String,
     /// `git status --porcelain` lines: changed, staged and untracked (not ignored) paths.
     changes: Vec<String>,
     /// The release branches HEAD is on.
@@ -69,7 +69,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<std::process::Output> {
         .with_context(|| format!("could not run git {}", args.join(" ")))
 }
 
-fn read_source(repo: &Path) -> Result<Source> {
+pub(crate) fn read_source(repo: &Path) -> Result<Source> {
     let head = git(repo, &["rev-parse", "HEAD"])?;
     let commit = String::from_utf8_lossy(&head.stdout).trim().to_owned();
     if !head.status.success() || commit.len() != 40 {
@@ -130,7 +130,7 @@ fn problems(source: &Source) -> Vec<String> {
 
 /// Whether the build is dirty, or the refusal: a source with problems is packaged only with `--allow-dirty`, and every
 /// `--allow-dirty` package, even one from a clean tree, is stamped dirty.
-fn verdict(source: &Source, allow_dirty: bool) -> Result<bool> {
+pub(crate) fn verdict(source: &Source, allow_dirty: bool) -> Result<bool> {
     let problems = problems(source);
     if allow_dirty {
         // A test package is stamped dirty even from a clean tree: the flag says it is not a release.
@@ -151,7 +151,7 @@ fn verdict(source: &Source, allow_dirty: bool) -> Result<bool> {
 }
 
 /// The commit line of the package output, for the release notes.
-fn commit_line(commit: &str, dirty: bool) -> String {
+pub(crate) fn commit_line(commit: &str, dirty: bool) -> String {
     if dirty {
         format!("commit: {commit} (dirty)")
     } else {
@@ -345,7 +345,7 @@ fn sign(
 }
 
 /// Makes `to` hold exactly the files of `from`.
-fn mirror(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn mirror(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     let mut wanted = Vec::new();
     for item in std::fs::read_dir(from)? {
@@ -524,6 +524,7 @@ pub fn run(repo: &Path, nightly: bool, allow_dirty: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
 
     fn tree(changes: &[&str], branches: &[&str]) -> Source {
@@ -683,6 +684,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_locked_exe_leaves_the_folder_alone_and_writes_a_complete_next_folder() {
         let base = scratch("locked");

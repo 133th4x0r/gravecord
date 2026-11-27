@@ -457,10 +457,53 @@ pub fn register_protocol() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+/// The desktop entry that hands `<protocol>://` links to `exe` on Linux: what a package's `.desktop` file declares
+/// (`MimeType=x-scheme-handler/<protocol>`), with the same `--url -- <link>` arguments as the Windows command.
+#[cfg(unix)]
+pub fn desktop_entry(protocol: &str, exe: &Path) -> String {
+    let dir = exe.parent().unwrap_or(Path::new(""));
+    format!(
+        "[Desktop Entry]\nType=Application\nName=gravecord\nComment=Text and voice chat for gamers.\n\
+         Exec=\"{}\" --url -- %u\nIcon={}\nTerminal=false\nCategories=Network;InstantMessaging;\n\
+         MimeType=x-scheme-handler/{protocol};\nStartupWMClass=gravecord\n",
+        exe.display(),
+        dir.join("gravecord.png").display(),
+    )
+}
+
+/// The desktop entry's file name under `applications`.
+#[cfg(unix)]
+pub const DESKTOP_FILE: &str = "gravecord.desktop";
+
+/// Writes [`desktop_entry`] for the running executable to `$XDG_DATA_HOME/applications` (else
+/// `~/.local/share/applications`) and makes it the handler of the scheme with `xdg-mime`. Never called from a capture
+/// run or a test.
+#[cfg(unix)]
+pub fn register_protocol() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
+        .ok_or_else(|| std::io::Error::other("no home folder"))?;
+    let dir = data.join("applications");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(DESKTOP_FILE), desktop_entry(PROTOCOL, &exe))?;
+    let scheme = format!("x-scheme-handler/{PROTOCOL}");
+    // Both are optional parts of a desktop: without them the file alone is still found by most launchers.
+    let _ = std::process::Command::new("xdg-mime")
+        .args(["default", DESKTOP_FILE, &scheme])
+        .status();
+    let _ = std::process::Command::new("update-desktop-database")
+        .arg(&dir)
+        .status();
+    Ok(())
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn register_protocol() -> std::io::Result<()> {
     Err(std::io::Error::other(
-        "protocol registration is Windows only",
+        "protocol registration is not available on this platform",
     ))
 }
 
@@ -749,6 +792,27 @@ mod tests {
         );
         assert_eq!(url_from_args(args(&["discord://-/users/3"])), None);
         assert_eq!(url_from_args(args(&["g.exe", "--start-minimized"])), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_desktop_entry_hands_the_scheme_to_the_executable() {
+        let entry = desktop_entry("discord", Path::new("/opt/gravecord/gravecord"));
+        assert!(entry.starts_with("[Desktop Entry]\n"));
+        assert!(entry.contains("\nExec=\"/opt/gravecord/gravecord\" --url -- %u\n"));
+        assert!(entry.contains("\nMimeType=x-scheme-handler/discord;\n"));
+        assert!(entry.contains("\nIcon=/opt/gravecord/gravecord.png\n"));
+        // What the launch reads back from `Exec`.
+        let args = [
+            "/opt/gravecord/gravecord",
+            "--url",
+            "--",
+            "discord://-/channels/1/2",
+        ];
+        assert_eq!(
+            url_from_args(args.map(str::to_owned)).as_deref(),
+            Some("discord://-/channels/1/2")
+        );
     }
 
     #[test]

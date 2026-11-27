@@ -400,6 +400,8 @@ mod tests {
         }
     }
 
+    // Windows paths: drive letters, backslashes and the system folders.
+    #[cfg(windows)]
     #[test]
     fn default_location_is_under_programs() {
         assert_eq!(
@@ -419,6 +421,8 @@ mod tests {
         assert_eq!(resolve_install_dir(docs, true, true), docs);
     }
 
+    // Windows paths: drive letters, backslashes and the system folders.
+    #[cfg(windows)]
     #[test]
     fn install_dir_checks() {
         assert!(check_install_dir(Path::new(r"C:\Users\x\Apps\gravecord")).is_ok());
@@ -521,6 +525,7 @@ mod tests {
         assert!(!plain_name(""));
     }
 
+    #[cfg(windows)]
     fn protected() -> Protected {
         Protected {
             data_dirs: vec![PathBuf::from(r"C:\Users\x\AppData\Local\gravecord")],
@@ -529,6 +534,8 @@ mod tests {
         }
     }
 
+    // Windows paths: drive letters, backslashes and the system folders.
+    #[cfg(windows)]
     #[test]
     fn data_folder_profile_root_drives_and_system_folders_are_refused() {
         let protected = protected();
@@ -562,6 +569,8 @@ mod tests {
         }
     }
 
+    // Windows paths: drive letters, backslashes and the system folders.
+    #[cfg(windows)]
     #[test]
     fn silent_style_resolution_appends_gravecord_to_a_busy_folder_and_refuses_the_rest() {
         let base = std::env::temp_dir().join(format!("gc-resolve-{}", std::process::id()));
@@ -598,6 +607,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    // Windows paths: drive letters, backslashes and the system folders.
+    #[cfg(windows)]
     #[test]
     fn paths_compare_by_place_not_spelling() {
         let base = std::env::temp_dir().join(format!("gc-same-{}", std::process::id()));

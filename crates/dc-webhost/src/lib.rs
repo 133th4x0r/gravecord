@@ -11,19 +11,27 @@
 //! its own overlays (a menu, a modal, a tooltip) is open and shows it again afterwards. The surface is cut to the
 //! visible part of its box and follows the app window by itself ([`surface`]).
 
+// Without WebView2 the surface's thread is not built: what only it reads stays unread.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 pub mod sdk;
 pub mod surface;
 
 pub use surface::{Area, Layout, Placement, Px, layout};
 
-use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
+use raw_window_handle::HasWindowHandle;
+#[cfg(windows)]
+use raw_window_handle::{HandleError, RawWindowHandle, WindowHandle};
 use serde_json::{Value, json};
+#[cfg(windows)]
 use std::num::NonZeroIsize;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(windows)]
 use wry::dpi::{PhysicalPosition, PhysicalSize};
+#[cfg(windows)]
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 /// The relay page: frames the activity with the attributes the official client gives its iframe (358415 `em`) and
@@ -175,8 +183,10 @@ enum Command {
 }
 
 /// The parent's `HWND`, passed to the surface's thread.
+#[cfg(windows)]
 struct Parent(NonZeroIsize);
 
+#[cfg(windows)]
 impl HasWindowHandle for Parent {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         let handle = raw_window_handle::Win32WindowHandle::new(self.0);
@@ -294,6 +304,7 @@ pub struct WebHost {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(windows)]
 fn physical(rect: Px) -> Rect {
     Rect {
         position: PhysicalPosition::new(rect.left, rect.top).into(),
@@ -320,11 +331,6 @@ fn pump() -> bool {
     true
 }
 
-#[cfg(not(windows))]
-fn pump() -> bool {
-    true
-}
-
 /// Sleeps until a message arrives for the thread, a command is sent, or `timeout` passes.
 #[cfg(windows)]
 fn wait(waker: &Waker, timeout: Duration) {
@@ -344,12 +350,8 @@ fn wait(waker: &Waker, timeout: Duration) {
     }
 }
 
-#[cfg(not(windows))]
-fn wait(_: &Waker, timeout: Duration) {
-    std::thread::sleep(timeout.min(Duration::from_millis(8)));
-}
-
 /// How often the surface checks its owner window without being told to: a net under the owner's own events.
+#[cfg(windows)]
 const RECHECK: Duration = Duration::from_millis(250);
 /// How often a provider player on screen takes a picture of itself ([`WebHost::take_still`]).
 pub const STILL_EVERY: Duration = Duration::from_secs(2);
@@ -716,6 +718,7 @@ impl Drop for Popup {
 }
 
 /// What one surface thread keeps between turns.
+#[cfg(windows)]
 struct Surface {
     placement: Placement,
     /// The app wants it shown (no overlay of its own over it).
@@ -726,9 +729,9 @@ struct Surface {
     shown: Arc<Mutex<Shown>>,
 }
 
+#[cfg(windows)]
 impl Surface {
     /// Makes the window and the view match the placement, the app's wish and the owner's state.
-    #[cfg(windows)]
     fn apply(&mut self, popup: &mut Popup, view: &WebView) {
         let target = popup.target(self.placement, self.wanted);
         if let Some(layout) = target
@@ -753,17 +756,9 @@ impl Surface {
             };
         }
     }
-
-    #[cfg(not(windows))]
-    fn apply(&mut self, view: &WebView) {
-        let target = layout(self.placement, (i32::MAX, i32::MAX)).filter(|_| self.wanted);
-        if let Some(layout) = target {
-            let _ = view.set_bounds(physical(layout.window));
-        }
-        let _ = view.set_visible(target.is_some());
-    }
 }
 
+#[cfg(windows)]
 fn run(
     parent: Parent,
     data_dir: PathBuf,
@@ -775,8 +770,6 @@ fn run(
 ) {
     #[cfg(windows)]
     let stills = matches!(page, Page::Url { .. });
-    #[cfg(not(windows))]
-    let _ = (&still, matches!(page, Page::Url { .. }));
     #[cfg(windows)]
     // SAFETY: once per thread, before any COM use.
     unsafe {
@@ -896,8 +889,6 @@ fn run(
         if dirty {
             #[cfg(windows)]
             surface.apply(&mut popup, &view);
-            #[cfg(not(windows))]
-            surface.apply(&view);
             dirty = false;
             checked = std::time::Instant::now();
         }
@@ -966,6 +957,19 @@ impl WebHost {
         Self::with_page_kind(window, data_dir, placement, Page::Html(html))
     }
 
+    /// Only WebView2 hosts a surface: elsewhere no surface is made and the caller keeps its fallback.
+    #[cfg(not(windows))]
+    fn with_page_kind(
+        window: &impl HasWindowHandle,
+        data_dir: PathBuf,
+        placement: Placement,
+        page: Page,
+    ) -> Result<Self, Error> {
+        let _ = (window, data_dir, placement, page);
+        Err(Error::NoHandle)
+    }
+
+    #[cfg(windows)]
     fn with_page_kind(
         window: &impl HasWindowHandle,
         data_dir: PathBuf,

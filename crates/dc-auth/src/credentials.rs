@@ -1,9 +1,9 @@
-//! The OS credential store holds the login token, never a file. Windows Credential Manager, generic credentials.
+//! The OS credential store holds the login token. Windows Credential Manager, generic credentials; on Linux the Secret
+//! Service, or a sealed file when the session has none (`credentials/linux.rs`).
 //!
 //! Adapted from Serein (MIT OR Apache-2.0): `apps/desktop/src/credentials.rs` and `crates/platform/src/login_keyring.rs`.
 //! Kept from there: one worker thread orders every read, write and delete, each waits at most five seconds, a late
-//! answer is dropped, and a token read back is validated before it is used. Left out: the plaintext fallback and the
-//! Linux secret-service paths (gravecord is Windows only).
+//! answer is dropped, and a token read back is validated before it is used. Left out: the plaintext fallback.
 
 use dc_proto::secrets::Token;
 use std::sync::mpsc;
@@ -218,7 +218,12 @@ mod native {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as native;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod native {
     use super::CredentialError;
 

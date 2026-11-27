@@ -143,7 +143,7 @@ fn export_folder() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("GRAVECORD_EXPORT_DIR") {
         return Some(PathBuf::from(dir));
     }
-    std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads"))
+    crate::storage::home_dir().map(|home| home.join("Downloads"))
 }
 
 impl Root {

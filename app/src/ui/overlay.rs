@@ -3367,6 +3367,7 @@ mod tests {
         if !crate::storage::is_capture_run() {
             assert!(!gate());
             let mut overlay = Overlay::default();
+            #[cfg(windows)]
             assert!(overlay.watcher.is_none());
             overlay.locked = false;
             assert!(!overlay.locked);
