@@ -1137,6 +1137,7 @@ mod tests {
             assert!(!hide_count_in(&state, "hideFriendRequestsCount"));
             assert!(!no_server_emojis_skip_in(&state, 1, Some(2)));
             assert_eq!(invite_defaults_in(&state), None);
+            assert!(!state.is_on("WriteUpperCase"));
             assert!(!hide_count_in(&state, "hideMessageRequestsCount"));
             for def in crate::plugins::DEFS {
                 assert!(!state.is_on(def.id), "{} is off", def.id);

@@ -5478,8 +5478,8 @@ impl Root {
         if self.screening_pending() {
             return;
         }
-        // Built-in plugins that rewrite outgoing text (ClearURLs).
-        let content = crate::plugins::outgoing(&content);
+        // Built-in plugins that rewrite outgoing text (ClearURLs, WriteUpperCase).
+        let content = crate::plugins::outgoing_send(&content);
         if self.intercept_content_warning(&content) {
             return;
         }

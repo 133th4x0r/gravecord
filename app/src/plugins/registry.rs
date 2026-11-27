@@ -4820,6 +4820,24 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "WriteUpperCase",
+        name: "WriteUpperCase",
+        description: "Changes the first Letter of each Sentence in Message Inputs to Uppercase",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/writeUpperCase/index.ts",
+        authors: &["Samwich", "krystalskullofficial"],
+        default_on: false,
+        settings: &[Setting {
+            key: "blockedWords",
+            label: "Blocked Words",
+            description: "Strings not to capitilise (seperate with a comma)",
+            kind: Kind::Text {
+                default: "http, https, ok",
+                max_len: 10000,
+            },
+        }],
+    },
+    Def {
         id: "ZipPreview",
         name: "ZipPreview",
         description: "Previews ZIP contents inside file attachments.",

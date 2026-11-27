@@ -272,6 +272,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | VoiceStats | Equicord | Moowi | Shows how long you have spent in voice with each person. |
 | VolumeBooster | Vencord | Nuckyz, sadan | Lets user and stream volume go past 200%. |
 | WhoReacted | Vencord | V, Kanna, newwares, paige | Shows the avatars of who reacted next to each reaction. |
+| WriteUpperCase | Equicord | Samwich, krystalskullofficial | Starts each sentence you send with a capital letter. |
 | ZipPreview † | Equicord | justjxke | Lists the files inside a ZIP attachment. |
 
 </details>
