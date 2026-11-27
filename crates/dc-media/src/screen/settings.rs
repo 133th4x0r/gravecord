@@ -224,6 +224,9 @@ pub struct Settings {
     pub cursor: bool,
     /// Share system audio with the screen; never the microphone.
     pub audio: bool,
+    /// What the stream says it sends at most (`maxResolution` of the stream parameters): the preset's
+    /// [`preset_box`], or `None` for the source's own size (`type: "source"`, 0 x 0).
+    pub max_resolution: Option<(u32, u32)>,
 }
 
 impl Settings {
@@ -245,6 +248,7 @@ impl Settings {
             bitrate: max_bitrate(resolution, fps),
             cursor,
             audio,
+            max_resolution: preset_box(resolution),
         })
     }
 
@@ -269,6 +273,7 @@ impl Settings {
             bitrate: max_bitrate(resolution, fps),
             cursor,
             audio,
+            max_resolution: preset_box(resolution),
         })
     }
 
@@ -440,6 +445,20 @@ mod tests {
             (1920, 1080, 60, 9_000_000)
         );
         settings.validate().unwrap();
+        // The stream names the preset's box, not the letterboxed size, and no box for the source's own size.
+        assert_eq!(settings.max_resolution, Some((1920, 1080)));
+        let ultrawide =
+            Settings::new(&display(3440, 1440), Resolution::P1080, 60, true, false).unwrap();
+        assert_eq!(
+            (ultrawide.width, ultrawide.height, ultrawide.max_resolution),
+            (1920, 804, Some((1920, 1080)))
+        );
+        let source =
+            Settings::new(&display(2560, 1440), Resolution::Source, 60, true, false).unwrap();
+        assert_eq!(
+            (source.width, source.height, source.max_resolution),
+            (2560, 1440, None)
+        );
         assert_eq!(settings.clamp_bitrate(100_000), BITRATE_MIN);
         assert_eq!(settings.clamp_bitrate(20_000_000), 9_000_000);
         assert_eq!(settings.clamp_bitrate(2_000_000), 2_000_000);
@@ -458,6 +477,7 @@ mod tests {
             bitrate: 3_500_000,
             cursor: true,
             audio: true,
+            max_resolution: Some((1280, 720)),
         };
         good.validate().unwrap();
         let bad = [

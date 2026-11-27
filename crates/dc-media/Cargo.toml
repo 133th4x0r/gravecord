@@ -48,5 +48,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# PNG crops of the quality measurement (`src/quality.rs`).
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [lints.rust]
 unsafe_code = "deny"

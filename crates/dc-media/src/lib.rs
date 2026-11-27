@@ -26,10 +26,12 @@ mod encode;
 #[cfg(windows)]
 mod mfrt;
 mod picture;
+#[cfg(all(test, windows))]
+mod quality;
 
 pub use convert::fit_size;
 pub use encode::Backend;
-pub use picture::{Layout, Picture};
+pub use picture::{Layout, Picture, shrink_packed};
 
 /// One encoded H.264 access unit in Annex B form, as the encoders hand it over.
 #[derive(Clone, Debug, PartialEq, Eq)]

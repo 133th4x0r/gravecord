@@ -161,6 +161,98 @@ const FIXED_CB_B: i32 = 33_050;
 const FIXED_CB_G: i32 = 6_419;
 const FIXED_CR_G: i32 = 13_320;
 
+/// Shrinks packed 4-byte pixels (BGRA or RGBA, the order is kept) from `width` x `height` to `out_width` x
+/// `out_height` by averaging every source pixel each destination pixel covers, weighted by how much of it it covers
+/// (an area average, in two separable passes of 12-bit weights). A renderer that draws a picture smaller than its size
+/// with one bilinear tap per screen pixel weighs one-pixel strokes by where they fall between its taps and past 2:1
+/// skips source pixels, so small text breaks up and shimmers; drawing the averaged picture at its own size does not.
+/// `None` when a size is zero, `out` is larger than the source on a side or `pixels` has the wrong length.
+pub fn shrink_packed(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    out_width: usize,
+    out_height: usize,
+) -> Option<Vec<u8>> {
+    shrink::<4>(pixels, width, height, out_width, out_height)
+}
+
+/// [`shrink_packed`] for samples of `C` interleaved channels.
+fn shrink<const C: usize>(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    out_width: usize,
+    out_height: usize,
+) -> Option<Vec<u8>> {
+    if out_width == 0 || out_height == 0 || out_width > width || out_height > height {
+        return None;
+    }
+    if pixels.len() != width.checked_mul(height)?.checked_mul(C)? {
+        return None;
+    }
+    let columns = area_taps(width, out_width);
+    let rows = area_taps(height, out_height);
+    let mut out = vec![0u8; out_width * out_height * C];
+    // Per destination row: the covered source rows summed by weight over the full width (contiguous, so it
+    // vectorizes), then that one row shrunk across. 8 fractional bits are kept between the passes.
+    let mut down = vec![0u32; width * C];
+    let mut kept = vec![0u16; width * C];
+    for ((first, weights), line) in rows.iter().zip(out.chunks_exact_mut(out_width * C)) {
+        down.fill(0);
+        for (row, weight) in pixels[first * width * C..]
+            .chunks_exact(width * C)
+            .zip(weights)
+        {
+            for (total, sample) in down.iter_mut().zip(row) {
+                *total += u32::from(*sample) * weight;
+            }
+        }
+        for (value, total) in kept.iter_mut().zip(&down) {
+            *value = ((total + (1 << 3)) >> 4) as u16;
+        }
+        for ((first, weights), out) in columns.iter().zip(line.as_chunks_mut::<C>().0) {
+            let mut sum = [0u32; C];
+            for (sample, weight) in kept[first * C..].as_chunks::<C>().0.iter().zip(weights) {
+                for channel in 0..C {
+                    sum[channel] += u32::from(sample[channel]) * weight;
+                }
+            }
+            for channel in 0..C {
+                out[channel] = ((sum[channel] + (1 << 19)) >> 20).min(255) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// For each of `out` destination samples over `source` ones: the first source sample it covers and the 12-bit weights
+/// (summing to 4096) of the samples from there on.
+fn area_taps(source: usize, out: usize) -> Vec<(usize, Vec<u32>)> {
+    let ratio = source as f64 / out as f64;
+    (0..out)
+        .map(|index| {
+            let (from, to) = (
+                index as f64 * ratio,
+                ((index + 1) as f64 * ratio).min(source as f64),
+            );
+            let first = from.floor() as usize;
+            let mut weights: Vec<u32> = (first..(to.ceil() as usize).min(source))
+                .map(|pixel| {
+                    let cover = to.min(pixel as f64 + 1.0) - from.max(pixel as f64);
+                    (cover.max(0.0) / ratio * 4096.0).round() as u32
+                })
+                .collect();
+            // Rounding may leave the weights a little off 4096: the largest takes the difference.
+            let total: u32 = weights.iter().sum();
+            if let Some(largest) = weights.iter_mut().max() {
+                *largest = (*largest + 4096).saturating_sub(total);
+            }
+            (first, weights)
+        })
+        .collect()
+}
+
 impl Picture {
     /// Packed BGRA pixels (what gpui's atlas takes), or `None` for an invalid picture. Same colours as
     /// [`Picture::to_rgba`] within one level, at a fraction of its cost: see [`Picture::write_bgra`].
@@ -572,6 +664,41 @@ mod tests {
         assert_eq!(rgba.to_bgra().unwrap(), [3, 2, 1, 255]);
         let mut short = vec![0; 3];
         assert!(rgba.write_bgra(&mut short).is_none());
+    }
+
+    #[test]
+    fn shrinking_averages_what_each_pixel_covers() {
+        // A one-pixel black and white column pattern shrunk 2:1 is an even grey, not every other column.
+        let (width, height) = (8, 4);
+        let pixels: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                if i % 2 == 0 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255, 255, 255, 255]
+                }
+            })
+            .collect();
+        let half = shrink_packed(&pixels, width, height, 4, 2).unwrap();
+        assert!(half.chunks_exact(4).all(|p| p == [128, 128, 128, 255]));
+        // 3:1 and odd ratios keep the size asked for, the colour of a flat picture and the channel order.
+        let red: Vec<u8> = [10u8, 20, 200, 255].repeat(9 * 6);
+        let third = shrink_packed(&red, 9, 6, 3, 2).unwrap();
+        assert_eq!(third, [10u8, 20, 200, 255].repeat(6));
+        assert_eq!(
+            shrink_packed(&red, 9, 6, 4, 5).unwrap(),
+            [10u8, 20, 200, 255].repeat(20)
+        );
+        // 3:2 splits the middle pixel between both sides: black, white, black becomes two equal greys.
+        let thirds: Vec<u8> = [[0u8, 0, 0, 255], [255, 255, 255, 255], [0, 0, 0, 255]].concat();
+        assert_eq!(
+            shrink_packed(&thirds, 3, 1, 2, 1).unwrap(),
+            [[85u8, 85, 85, 255], [85, 85, 85, 255]].concat()
+        );
+        // Never enlarged, never empty, and the length must match.
+        assert!(shrink_packed(&red, 9, 6, 10, 6).is_none());
+        assert!(shrink_packed(&red, 9, 6, 0, 1).is_none());
+        assert!(shrink_packed(&red[4..], 9, 6, 3, 2).is_none());
     }
 
     #[test]

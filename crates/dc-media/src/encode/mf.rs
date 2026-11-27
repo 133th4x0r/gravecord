@@ -781,6 +781,18 @@ unsafe fn video_type(config: Config, subtype: windows::core::GUID) -> Result<IMF
         media_type
             .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
             .map_err(|e| unavailable("interlace", e))?;
+        // What the pictures are (`convert.rs`): BT.601 limited range, BT.709 (sRGB) primaries. An encoder that writes a
+        // VUI colour description takes it from here, so a viewer that reads it converts back with the same matrix.
+        // The transfer is BT.709's: `MFVideoTransFunc_sRGB` came out as the reserved value 0 in the SPS. Advisory: an
+        // encoder that rejects them writes none, as before.
+        for (key, value) in [
+            (&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0),
+            (&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0),
+            (&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0),
+            (&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0),
+        ] {
+            let _ = media_type.SetUINT32(key, value as u32);
+        }
         Ok(media_type)
     }
 }

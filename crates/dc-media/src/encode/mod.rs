@@ -11,8 +11,9 @@ use crate::{Error, Result};
 use openh264::{
     OpenH264API,
     encoder::{
-        BitRate, Complexity, Encoder as SoftwareEncoder, EncoderConfig, FrameRate, FrameType,
-        IntraFramePeriod, Profile as SoftwareProfile, RateControlMode, UsageType,
+        BitRate, ColorPrimaries, Complexity, Encoder as SoftwareEncoder, EncoderConfig, FrameRate,
+        FrameType, IntraFramePeriod, MatrixCoefficients, Profile as SoftwareProfile,
+        RateControlMode, TransferCharacteristics, UsageType, VuiConfig,
     },
     formats::YUVSlices,
 };
@@ -69,9 +70,25 @@ impl Config {
         Ok(())
     }
 
+    /// Pictures from one keyframe to the next when nothing asks for one: two seconds, our own rule. Measured against
+    /// one keyframe a minute (`quality::quality_of_a_long_group_of_pictures`, hardware encoder, 9 Mb/s): without the
+    /// periodic ones the 4-second mean is 2 to 3 dB higher at 1440p 60 (each periodic keyframe comes out about 11 dB
+    /// below the pictures before it), but when the share opens at 2 Mb/s and then climbs, as a real one does, still
+    /// text in the last second is 0.7 to 1.2 dB lower: the encoder leaves unchanged blocks alone, so only a keyframe
+    /// redraws a page at the higher rate. The clip buffer also cuts its windows at keyframes. So they stay.
     fn gop(&self) -> u32 {
+        #[cfg(test)]
+        if LONG_GOP.with(std::cell::Cell::get) {
+            return self.fps * 60;
+        }
         self.fps * 2
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Encoders opened on this thread make a keyframe a minute instead of every two seconds (the quality comparison).
+    pub(crate) static LONG_GOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The hardware encoder has stalled when it took this many pictures in a row and gave nothing back for
@@ -625,7 +642,15 @@ fn retry_due(
 }
 
 fn software_encoder(config: Config, bitrate: u32) -> Result<SoftwareEncoder> {
+    // The colour of the pictures (`convert.rs`), written into the SPS as the hardware encoder writes it: BT.601 limited
+    // range, BT.709 (sRGB) primaries and transfer, so a viewer that reads the VUI converts back with the same matrix.
+    let colour = VuiConfig::new()
+        .color_primaries(ColorPrimaries::Bt709)
+        .transfer_characteristics(TransferCharacteristics::Bt709)
+        .matrix_coefficients(MatrixCoefficients::Smpte170M)
+        .full_range(false);
     let settings = EncoderConfig::new()
+        .vui(colour)
         .bitrate(BitRate::from_bps(bitrate))
         .max_frame_rate(FrameRate::from_hz(config.fps as f32))
         .rate_control_mode(RateControlMode::Bitrate)

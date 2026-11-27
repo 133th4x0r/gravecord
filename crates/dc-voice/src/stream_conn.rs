@@ -101,6 +101,7 @@ impl StreamSource {
                 framerate: s.fps,
                 width: s.width,
                 height: s.height,
+                resolution: s.max_resolution,
             },
             Self::Synthetic {
                 width,
@@ -112,6 +113,7 @@ impl StreamSource {
                 framerate: fps,
                 width,
                 height,
+                resolution: Some((width, height)),
             },
         }
     }
@@ -1920,7 +1922,8 @@ mod tests {
                 bitrate: 500_000,
                 framerate: 15,
                 width: 320,
-                height: 180
+                height: 180,
+                resolution: Some((320, 180)),
             }
         );
     }
