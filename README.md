@@ -86,6 +86,7 @@ analytics service, so there is nothing of yours that we receive, keep or could s
 | hCaptcha, Activities (`*.discordsays.com`) | Captcha when Discord asks for one; an Activity you launch | When needed |
 | YouTube, Twitch, TikTok players | A video embed you press Play on | When you press Play |
 | Equicord badges, UserPFP, USRBG | GlobalBadges, UserPFP and USRBG plugins | No, plugin only |
+| Decor, Streaks | Decor and Streaks plugins (Streaks only after you sign in to it) | No, plugin only |
 | Google Translate, serversmp (Toki Pona) | Translate+ plugin, on click | No, plugin only |
 | Tenor or Giphy | GifProviderSwitcher plugin | No, plugin only |
 | The Dog API, The Cat API, nekos.best, Reddit | MoreCommands plugin, when you run its commands | No, plugin only |
@@ -149,6 +150,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BetterAudioPlayer | Equicord | creations | Draws a waveform and frequency bars over audio players while they play. |
 | BetterBlockedUsers | Equicord | TheArmagan | Groups blocked and ignored messages and opens a blocked person's profile without the prompt. |
 | BetterCommands | Equicord | thororen | Adds /refresh to reload the command list of the open channel or server. |
+| BetterFolders | Vencord | Juby210, AutumnVN, Nuckyz | Shows open server folders in a sidebar of their own, with folder rules. |
 | BetterForwards | Equicord | thororen, sadan, nin0dev, VillainsRule, Davri | Lets you choose which attachments and embeds to forward, and shows where a forward came from. |
 | BetterGifAltText | Vencord | V | Gives GIFs without a description an alt text made from the words of their file name. |
 | BetterPlusReacts | Equicord | Joona | Each extra plus in `+:emoji:` reacts to a message one further back. |
@@ -165,6 +167,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ColorSighted | Vencord | lewisakura | Draws status dots as plain coloured circles, without the colourblind shapes. |
 | CopyUserURLs | Vencord | castdrian | Adds Copy User URL to user menus. |
 | CustomRPC | Vencord | Captain, AutumnVN, nin0dev, c0nnorgg | Sets a fully custom Rich Presence activity on your profile. |
+| Decor † | Vencord | Fiery | Custom avatar decorations made by the community, and your own. |
 | DisableCallIdle | Vencord | Nuckyz | Stops a DM call from disconnecting you after three minutes alone. |
 | DownloadAllAttachments | Equicord | dhopcs, sprxsheep | A hover bar button that saves every attachment of a message at once. |
 | Experiments | Vencord | Megumin, V, Nickyux, BanTheNons, Nuckyz | Adds a Staff Only Experiments page where you can override experiment buckets and variants. |
@@ -176,6 +179,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | FullSearchContext | Vencord | V, Syncxv | Right-click a search result for the full message menu instead of the short one. |
 | FullVCPFP | Equicord | mochie | Makes avatars fill the whole call tile. |
 | GameActivityToggle | Vencord | Nuckyz, RuukuLada | A panel button that turns sharing your activity on and off. |
+| GifMaker | Equicord | Leon135, Benjii | Makes and captions GIFs from media in chat. |
 | GifPaste | Vencord | V | Picking a GIF puts its link in the message box instead of sending it. |
 | GifProviderSwitcher † | Vencord | Lunascape, V | Uses Tenor or Giphy for GIF search instead of Discord's provider. |
 | GlobalBadges † | Equicord | HypedDomi, wolfieeeeeeee, thororen, August (auggeeo) | Shows badges from other client mods on profiles. |
@@ -185,6 +189,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | MemberCount | Vencord | V, Commandtechno, Apexo | Shows online, total and in-voice member counts in the member list and server tooltip. |
 | MessageClickActions | Vencord | V, Key, ZcraftElite, omaw | Double-click to edit or reply, and other click and key actions on messages. On by default. |
 | MessageLogger | Vencord | rushii, V, AutumnVN, Nickyux, Kyuuhachi, sadan, justjxke, f3tch | Keeps deleted messages visible in red and shows the edit history of edited ones. |
+| MessageLoggerEnhanced | Equicord | Syncxv, Key | Keeps deleted and edited messages and ghost pings in a log across restarts. |
 | MessagePeek | Equicord | prism, justjxke | Shows the last message and its time under each DM. |
 | MessageTags | Vencord | V, Luny | Saved text snippets you send with your own slash commands. |
 | MoreCommands † | Equicord | ArjixWasTaken, Amy, Samu, zyqunix, Shady Goat, thororen, Korbo, verticalsync., Amy, Samwich, Fafa, Jacob.Tm, voidbbg | Fifty extra slash commands: dice, coin flip, text transforms, random pictures and more. |
@@ -201,6 +206,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | PlatformIndicators | Equicord | kemo, sunnie, Nuckyz, V, neoarz | Shows which clients people are on: desktop, mobile, web and others. |
 | PreviewMessage | Vencord | Syncxv | Shows your message as it will look before you send it. |
 | QuickMention | Vencord | kemo | A hover bar button that mentions the message's author. |
+| QuickReply | Vencord | fawn, V, pylix | Reply and edit with Ctrl+Up and Ctrl+Down. |
 | Quoter | Equicord | Samwich, thororen, neoarz, prism | Turns a message into a quote picture you can save or send. |
 | ReadAllNotificationsButton | Vencord | kemo, krystalskullofficial | A button that marks every server as read. |
 | RelationshipNotifier | Vencord | nick | Tells you when a friend, group DM or server removes you. |
@@ -217,6 +223,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | SpotifyCrack | Vencord | Cynosphere, Nuckyz | Lets Listen Along work without Spotify Premium and keeps Spotify playing while you talk. |
 | SpotifyShareCommands | Vencord | katlyn | /track, /album and /artist share what you are listening to. |
 | SteamStatusSync | Equicord | niko | Mirrors your Discord status to Steam through the Steam client. |
+| Streaks † | Equicord | Moowi, thororen | Shows DM streaks with people you talk to on consecutive days. |
 | StreamingCodecDisabler | Equicord | davidkra230 | Can turn off H.264 encoding for streaming and camera. |
 | SuperReactionTweaks | Vencord | Fiery, ant0n | Opens the reaction picker with Super Reactions on. |
 | Translate+ † | Equicord | V, Prince527 | Translates messages, including Toki Pona, sitelen pona and Shavian. |
@@ -232,6 +239,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ViewIcons | Vencord | V, TheKodeToad, Nuckyz, verticalsync. | View avatars, banners, decorations and server icons at full size. |
 | VoiceDownload | Vencord | puv | A download button on voice messages. |
 | VoiceMessages | Vencord | V, Vap0r1ze, Nickyux | Send voice messages from desktop, recorded or from an audio file. |
+| VoiceMessageTranscriber | Equicord | sunnie, _.tt | Transcribes voice messages on your PC. |
 | VoiceStats | Equicord | Moowi | Shows how long you have spent in voice with each person. |
 | VolumeBooster | Vencord | Nuckyz, sadan | Lets user and stream volume go past 200%. |
 | WhoReacted | Vencord | V, Kanna, newwares, paige | Shows the avatars of who reacted next to each reaction. |

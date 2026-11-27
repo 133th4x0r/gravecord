@@ -112,7 +112,7 @@ DEVS = {'Devs': dev_names('Devs'), 'EquicordDevs': dev_names('EquicordDevs')}
 
 def authors_of(block):
     """The names in a plugin's `authors: [...]`: `Devs.x`, `EquicordDevs.x`, `Devs["x"]` or an inline `{ name }`."""
-    listed = re.search(r'\n\s{4}authors:\s*\[([^\]]*)\]', block)
+    listed = re.search(r'\n(?: {4}| {2})authors:\s*\[([^\]]*)\]', block)
     if not listed:
         return []
     names = []
