@@ -790,6 +790,8 @@ impl Decoders {
                 // waitable timer so waits don't round up to Windows' 15.6 ms system clock tick.
                 let mut held: std::collections::VecDeque<Job> = std::collections::VecDeque::new();
                 let mut cost = Duration::from_millis(5);
+                // The colour the latest SPS of the stream declared.
+                let mut colour = dc_media::Colour::default();
                 loop {
                     loop {
                         match receive.try_recv() {
@@ -817,6 +819,11 @@ impl Decoders {
                         continue;
                     };
                     let decoding = std::time::Instant::now();
+                    if let Some(sps) = dc_media::h264::nals(&job.data)
+                        .find(|nal| nal[0] & 31 == dc_media::h264::NAL_SPS)
+                    {
+                        colour = dc_media::Colour::from_signal(dc_media::h264::video_signal(sps));
+                    }
                     match decoder.decode(&job.data) {
                         Ok(Some(picture)) => {
                             decoder_stats.width.store(picture.width, Ordering::Relaxed);
@@ -833,6 +840,7 @@ impl Decoders {
                                 user,
                                 source,
                                 picture,
+                                colour,
                             });
                         }
                         Ok(None) => {}

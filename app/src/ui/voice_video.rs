@@ -63,10 +63,13 @@ fn synthetic_spec(text: &str) -> Option<(u32, u32, u32, u64)> {
     .then_some((width, height, fps, seconds))
 }
 
+/// A source's latest picture: its sequence number, the picture and the colour its stream declares.
+type Latest = (u64, Arc<dc_media::Picture>, dc_media::Colour);
+
 /// The latest picture of every source, written by decoder threads, with a sequence number per picture.
 #[derive(Default)]
 pub(super) struct Frames {
-    latest: Mutex<HashMap<Key, (u64, Arc<dc_media::Picture>)>>,
+    latest: Mutex<HashMap<Key, Latest>>,
     dirty: AtomicBool,
     seen: AtomicU64,
     /// Wakes the picture task. A wake with nobody waiting is kept for the next wait, so none is lost.
@@ -79,7 +82,10 @@ impl Frames {
         self.latest
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert((frame.user, frame.source), (seq, Arc::new(frame.picture)));
+            .insert(
+                (frame.user, frame.source),
+                (seq, Arc::new(frame.picture), frame.colour),
+            );
         if !self.dirty.swap(true, Ordering::AcqRel) {
             self.wake.notify_one();
         }
@@ -97,6 +103,22 @@ impl Frames {
             }
         })
         .await;
+    }
+
+    /// The size of the latest picture of a source.
+    fn size_of(&self, key: &Key) -> Option<(u32, u32)> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .map(|(_, picture, _)| (picture.width, picture.height))
+    }
+
+    /// Wakes the picture task as a new picture would.
+    fn poke(&self) {
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            self.wake.notify_one();
+        }
     }
 
     /// A picture arrived since the last call.
@@ -120,13 +142,13 @@ impl Frames {
         &self,
         slots: &mut Slots<Arc<RenderImage>>,
         paused: impl Fn(&Key) -> bool,
-    ) -> Vec<(Key, u64, Arc<dc_media::Picture>)> {
+    ) -> Vec<(Key, u64, Arc<dc_media::Picture>, dc_media::Colour)> {
         self.latest
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|(key, (seq, _))| !paused(key) && slots.wanted(**key, *seq))
-            .map(|(key, (seq, picture))| (*key, *seq, picture.clone()))
+            .filter(|(key, (seq, ..))| !paused(key) && slots.wanted(**key, *seq))
+            .map(|(key, (seq, picture, colour))| (*key, *seq, picture.clone(), *colour))
             .collect()
     }
 
@@ -145,7 +167,7 @@ impl Frames {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&(user, source))
-            .map(|(_, picture)| picture.clone())
+            .map(|(_, picture, _)| picture.clone())
     }
 }
 
@@ -218,6 +240,8 @@ pub(super) struct Video {
     pub(super) shown: std::cell::RefCell<ShownSizes>,
     /// The main window's device pixels per logical pixel, as of its last frame.
     pub(super) scale: std::cell::Cell<f32>,
+    /// Sources a view now draws larger than their image was made for: their latest picture is converted again.
+    regrow: std::cell::RefCell<std::collections::HashSet<Key>>,
     pumping: bool,
     streams: HashMap<StreamKey, Live>,
     /// Owners whose streams we started watching in this call, kept across server-side `STREAM_DELETE`
@@ -532,8 +556,12 @@ impl Root {
         let paused = |key: &Key| {
             pause_all || (pause_own && Some(key.0) == me && key.1 == VideoSource::Stream(key.0))
         };
+        for key in self.video.regrow.take() {
+            self.video.images.redo(&key);
+        }
         let now = std::time::Instant::now();
-        for (key, seq, picture) in self.video.frames.pending(&mut self.video.images, paused) {
+        for (key, seq, picture, colour) in self.video.frames.pending(&mut self.video.images, paused)
+        {
             let fit = self
                 .video
                 .shown
@@ -542,7 +570,7 @@ impl Root {
             cx.spawn(async move |this, cx| {
                 let image = cx
                     .background_executor()
-                    .spawn(async move { render_image_fitted(&picture, fit) })
+                    .spawn(async move { render_image_fitted(&picture, fit, colour) })
                     .await;
                 let _ = this.update(cx, |root, cx| {
                     let had_image = image.is_some();
@@ -561,17 +589,37 @@ impl Root {
     }
 
     /// A view draws `key`'s picture this frame: `shown` in logical pixels of the main window, scaled to device pixels.
+    /// A popped-out call is another window, whose scale is not known here: its pictures stay whole. When the view
+    /// now needs more pixels than the shown image has (the tile grew, the stream was zoomed or focused), the latest
+    /// picture is converted again at once rather than with the next one, which a paused stream never sends.
     pub(super) fn video_shown(&self, key: Key, shown: super::video_tiles::Shown) {
         use super::video_tiles::Shown;
         let scale = self.video.scale.get().max(1.);
         let shown = match shown {
+            _ if self.call_popped_out() => Shown::Whole,
             Shown::Contain(w, h) => Shown::Contain(w * scale, h * scale),
             Shown::Whole => Shown::Whole,
         };
-        self.video
-            .shown
-            .borrow_mut()
-            .note(key, shown, std::time::Instant::now());
+        let now = std::time::Instant::now();
+        let mut sizes = self.video.shown.borrow_mut();
+        sizes.note(key, shown, now);
+        let (Some((width, height)), Some(image)) = (
+            self.video.frames.size_of(&key),
+            self.video.images.image(&key),
+        ) else {
+            return;
+        };
+        let wanted = sizes
+            .fit(&key, width, height, now)
+            .unwrap_or((width, height));
+        let has = image.size(0);
+        // A pixel or two of rounding is not a size change.
+        if (has.width.0 as u32) + 2 < wanted.0 && (has.height.0 as u32) + 2 < wanted.1 {
+            drop(sizes);
+            if self.video.regrow.borrow_mut().insert(key) {
+                self.video.frames.poke();
+            }
+        }
     }
 
     /// Every image goes back to gpui (the call ended).
@@ -1058,6 +1106,7 @@ impl Root {
                     layout: dc_media::Layout::Rgba,
                     data,
                 },
+                colour: dc_media::Colour::default(),
             });
         }
         cx.notify();
@@ -1822,6 +1871,7 @@ mod tests {
                 layout: dc_media::Layout::Rgba,
                 data: vec![0; 16],
             },
+            colour: dc_media::Colour::default(),
         }
     }
 

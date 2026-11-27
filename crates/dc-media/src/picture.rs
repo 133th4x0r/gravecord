@@ -153,13 +153,62 @@ impl Picture {
     }
 }
 
-/// [`COEFFICIENTS`] in 14-bit fixed point for the integer path of [`Picture::write_bgra`]: luma scale, Cr into red, Cb
-/// into blue, Cb and Cr out of green.
-const FIXED_LUMA: i32 = 19_077;
-const FIXED_CR_R: i32 = 26_149;
-const FIXED_CB_B: i32 = 33_050;
-const FIXED_CB_G: i32 = 6_419;
-const FIXED_CR_G: i32 = 13_320;
+/// What a decoded picture's samples mean, as its SPS declares it (`h264::video_signal`): the matrix and the range.
+/// The default, also for a stream that declares nothing or something else, is BT.601 limited range, what this client
+/// and WebRTC assume.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Colour {
+    /// `matrix_coefficients` 1 (BT.709); otherwise BT.601.
+    pub bt709: bool,
+    /// `video_full_range_flag`: luma and chroma use 0 to 255 instead of 16 to 235 and 16 to 240.
+    pub full_range: bool,
+}
+
+impl Colour {
+    /// The colour an SPS declares; BT.601 limited range when it declares none.
+    pub fn from_signal(signal: Option<crate::h264::VideoSignal>) -> Self {
+        signal.map_or_else(Self::default, |signal| Self {
+            bt709: signal.matrix == Some(1),
+            full_range: signal.full_range,
+        })
+    }
+
+    /// The matrix in 14-bit fixed point for the integer path of [`Picture::write_bgra`].
+    pub(crate) fn fixed(self) -> Fixed {
+        let (kr, kb) = if self.bt709 {
+            (0.2126, 0.0722)
+        } else {
+            (0.299, 0.114)
+        };
+        let kg = 1.0 - kr - kb;
+        let (luma_scale, chroma_scale) = if self.full_range {
+            (1.0, 1.0)
+        } else {
+            (255.0 / 219.0, 255.0 / 224.0)
+        };
+        let fixed = |value: f64| (value * 16384.0).round() as i32;
+        Fixed {
+            black: if self.full_range { 0 } else { 16 },
+            luma: fixed(luma_scale),
+            cr_r: fixed(2.0 * (1.0 - kr) * chroma_scale),
+            cb_b: fixed(2.0 * (1.0 - kb) * chroma_scale),
+            cb_g: fixed(2.0 * kb * (1.0 - kb) / kg * chroma_scale),
+            cr_g: fixed(2.0 * kr * (1.0 - kr) / kg * chroma_scale),
+        }
+    }
+}
+
+/// A [`Colour`] in 14-bit fixed point: the luma of black, the luma scale, Cr into red, Cb into blue, Cb and Cr out of
+/// green.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fixed {
+    black: i32,
+    luma: i32,
+    cr_r: i32,
+    cb_b: i32,
+    cb_g: i32,
+    cr_g: i32,
+}
 
 /// Shrinks packed 4-byte pixels (BGRA or RGBA, the order is kept) from `width` x `height` to `out_width` x
 /// `out_height` by averaging every source pixel each destination pixel covers, weighted by how much of it it covers
@@ -257,8 +306,13 @@ impl Picture {
     /// Packed BGRA pixels (what gpui's atlas takes), or `None` for an invalid picture. Same colours as
     /// [`Picture::to_rgba`] within one level, at a fraction of its cost: see [`Picture::write_bgra`].
     pub fn to_bgra(&self) -> Option<Vec<u8>> {
+        self.to_bgra_in(Colour::default())
+    }
+
+    /// [`Picture::to_bgra`] for samples in `colour` (what the stream's SPS declares).
+    pub fn to_bgra_in(&self, colour: Colour) -> Option<Vec<u8>> {
         let mut out = vec![0; Layout::Rgba.len(self.width, self.height)?];
-        self.write_bgra(&mut out)?;
+        self.write_bgra_in(&mut out, colour)?;
         Some(out)
     }
 
@@ -270,6 +324,12 @@ impl Picture {
     /// so the result is the same up to the rounding of the fixed-point matrix. A 2560x1440 picture costs about a
     /// tenth of `to_rgba` plus the byte swap the call view used to do. Odd sizes go through `to_rgba`.
     pub fn write_bgra(&self, out: &mut [u8]) -> Option<()> {
+        self.write_bgra_in(out, Colour::default())
+    }
+
+    /// [`Picture::write_bgra`] for samples in `colour`. Odd-sized pictures, which no decoder hands over, are converted
+    /// as BT.601 limited range whatever `colour` says.
+    pub fn write_bgra_in(&self, out: &mut [u8], colour: Colour) -> Option<()> {
         if !self.is_valid() {
             return None;
         }
@@ -302,6 +362,7 @@ impl Picture {
         }
         let luma_len = width * height;
         let interleaved = self.layout == Layout::Nv12;
+        let fixed = colour.fixed();
         let bands = crate::band_pool::band_count(height);
         let band_rows = height.div_ceil(bands);
         let mut worker_tasks = Vec::with_capacity(bands.saturating_sub(1));
@@ -324,6 +385,7 @@ impl Picture {
                     interleaved,
                     first,
                     rows: count,
+                    fixed,
                 }));
             }
             first += count;
@@ -339,6 +401,7 @@ impl Picture {
                     width,
                     height,
                     interleaved,
+                    fixed,
                 }
                 .rows_into(caller_first, caller_band, &mut scratch.chroma_line);
             },
@@ -355,6 +418,7 @@ pub(crate) struct BgraBand {
     pub(crate) interleaved: bool,
     pub(crate) first: usize,
     pub(crate) rows: usize,
+    pub(crate) fixed: Fixed,
 }
 
 impl BgraBand {
@@ -376,6 +440,7 @@ pub(crate) fn run_band(
         width: job.width,
         height: job.height,
         interleaved: job.interleaved,
+        fixed: job.fixed,
     }
     .rows_into(job.first, out, &mut scratch.chroma_line);
 }
@@ -387,6 +452,7 @@ struct Planes<'a> {
     width: usize,
     height: usize,
     interleaved: bool,
+    fixed: Fixed,
 }
 
 impl Planes<'_> {
@@ -443,12 +509,13 @@ impl Planes<'_> {
                 // Chroma times 16, centred.
                 let cb = 3 * line[j].0 + line[other].0 - 128 * 16;
                 let cr = 3 * line[j].1 + line[other].1 - 128 * 16;
-                let luma = (i32::from(value) - 16) * FIXED_LUMA + (1 << 13);
+                let fixed = &self.fixed;
+                let luma = (i32::from(value) - fixed.black) * fixed.luma + (1 << 13);
                 let channel = |sum: i32| (sum >> 14).clamp(0, 255) as u8;
                 *pixel = [
-                    channel(luma + ((cb * FIXED_CB_B) >> 4)),
-                    channel(luma - ((cb * FIXED_CB_G + cr * FIXED_CR_G) >> 4)),
-                    channel(luma + ((cr * FIXED_CR_R) >> 4)),
+                    channel(luma + ((cb * fixed.cb_b) >> 4)),
+                    channel(luma - ((cb * fixed.cb_g + cr * fixed.cr_g) >> 4)),
+                    channel(luma + ((cr * fixed.cr_r) >> 4)),
                     255,
                 ];
             }
@@ -699,6 +766,75 @@ mod tests {
         assert!(shrink_packed(&red, 9, 6, 10, 6).is_none());
         assert!(shrink_packed(&red, 9, 6, 0, 1).is_none());
         assert!(shrink_packed(&red[4..], 9, 6, 3, 2).is_none());
+    }
+
+    #[test]
+    fn the_declared_colour_decides_the_matrix_and_range() {
+        // BT.601 limited range is what the fixed-point path always used.
+        let fixed = Colour::default().fixed();
+        assert_eq!(
+            (
+                fixed.black,
+                fixed.luma,
+                fixed.cr_r,
+                fixed.cb_b,
+                fixed.cb_g,
+                fixed.cr_g
+            ),
+            (16, 19_077, 26_149, 33_050, 6_419, 13_320)
+        );
+        let bgra = |picture: &Picture, colour| picture.to_bgra_in(colour).unwrap()[..4].to_vec();
+        // BT.709 limited red (Y 63, Cb 102, Cr 240) is red only read as BT.709.
+        let red = flat(4, 2, Layout::I420, 63, 102, 240);
+        let bt709 = Colour {
+            bt709: true,
+            full_range: false,
+        };
+        let shown = bgra(&red, bt709);
+        assert!(
+            shown[2] >= 253 && shown[1] <= 2 && shown[0] <= 2,
+            "{shown:?}"
+        );
+        let as_601 = bgra(&red, Colour::default());
+        assert!(
+            as_601[2] <= 240,
+            "read as BT.601 the same red comes out darker: {as_601:?}"
+        );
+        // Full range: 0 and 255 are black and white; limited range clips them to the same.
+        let full = Colour {
+            bt709: false,
+            full_range: true,
+        };
+        assert_eq!(
+            bgra(&flat(4, 2, Layout::Nv12, 0, 128, 128), full),
+            [0, 0, 0, 255]
+        );
+        assert_eq!(
+            bgra(&flat(4, 2, Layout::Nv12, 255, 128, 128), full),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(
+            bgra(&flat(4, 2, Layout::Nv12, 128, 128, 128), full),
+            [128, 128, 128, 255]
+        );
+        assert_eq!(
+            bgra(&flat(4, 2, Layout::Nv12, 126, 128, 128), Colour::default()),
+            [128, 128, 128, 255]
+        );
+        // What an SPS says, and the default when it says nothing.
+        let signal = |matrix, full_range| crate::h264::VideoSignal {
+            full_range,
+            primaries: Some(1),
+            transfer: Some(1),
+            matrix,
+        };
+        assert_eq!(Colour::from_signal(None), Colour::default());
+        assert_eq!(Colour::from_signal(Some(signal(Some(1), false))), bt709);
+        assert_eq!(Colour::from_signal(Some(signal(Some(6), true))), full);
+        assert_eq!(
+            Colour::from_signal(Some(signal(None, false))),
+            Colour::default()
+        );
     }
 
     #[test]

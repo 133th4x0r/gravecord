@@ -1335,7 +1335,7 @@ pub(crate) async fn run(
                                 dims.0.store(frame.preview.width, Ordering::Relaxed);
                                 dims.1.store(frame.preview.height, Ordering::Relaxed);
                                 frames_count.fetch_add(1, Ordering::Relaxed);
-                                hub.deliver(RemoteFrame { user: own, source: VideoSource::Camera, picture: frame.preview });
+                                hub.deliver(RemoteFrame { user: own, source: VideoSource::Camera, picture: frame.preview, colour: dc_media::Colour::default() });
                                 if let Some(encoded) = frame.encoded
                                     && frames.try_send(encoded).is_err()
                                 {

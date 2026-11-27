@@ -67,6 +67,13 @@ impl<T> Slots<T> {
         slot.image.replace(image)
     }
 
+    /// The image of `key` is converted again from its latest picture, even when it already shows it (a view grew).
+    pub fn redo(&mut self, key: &Key) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            slot.shown = 0;
+        }
+    }
+
     pub fn image(&self, key: &Key) -> Option<&T> {
         self.slots.get(key)?.image.as_ref()
     }
@@ -105,7 +112,8 @@ pub(super) fn render_image(picture: &dc_media::Picture) -> Option<Arc<RenderImag
     ))
 }
 
-/// [`render_image`] at most `fit` (width, height) in pixels: a picture larger than that is converted, then shrunk to
+/// [`render_image`] for samples in `colour` (what the stream's SPS declares), at most `fit` (width, height) in pixels:
+/// a picture larger than that is converted, then shrunk to
 /// fit by an area average (`dc_media::shrink_packed`) before it reaches the atlas, where the renderer would draw it
 /// smaller with one bilinear tap per screen pixel. Measured on a 2560x1440 stream against the area average of the
 /// original (`dc-media` `quality_of_a_source_stream_drawn_into_smaller_tiles`): drawn at 1920x1080 30.4 dB before,
@@ -113,14 +121,20 @@ pub(super) fn render_image(picture: &dc_media::Picture) -> Option<Arc<RenderImag
 pub(super) fn render_image_fitted(
     picture: &dc_media::Picture,
     fit: Option<(u32, u32)>,
+    colour: dc_media::Colour,
 ) -> Option<Arc<RenderImage>> {
+    let bgra = picture.to_bgra_in(colour)?;
     let (width, height) = match fit {
         Some((w, h)) if w < picture.width && h < picture.height => {
             dc_media::fit_size(picture.width, picture.height, w, h)
         }
-        _ => return render_image(picture),
+        _ => {
+            let buffer = image::RgbaImage::from_raw(picture.width, picture.height, bgra)?;
+            return Some(Arc::new(
+                RenderImage::new(vec![image::Frame::new(buffer)]).transient(),
+            ));
+        }
     };
-    let bgra = picture.to_bgra()?;
     let small = dc_media::shrink_packed(
         &bgra,
         picture.width as usize,
@@ -537,18 +551,22 @@ mod tests {
     #[test]
     fn a_fitted_image_has_the_size_asked_for() {
         let picture = dc_media::Picture::rgba(64, 36, vec![200; 64 * 36 * 4]).unwrap();
-        let image = render_image_fitted(&picture, Some((32, 18))).unwrap();
+        let image =
+            render_image_fitted(&picture, Some((32, 18)), dc_media::Colour::default()).unwrap();
         assert_eq!(
             image.size(0),
             gpui::size(gpui::DevicePixels(32), gpui::DevicePixels(18))
         );
-        let whole = render_image_fitted(&picture, Some((64, 36))).unwrap();
+        let whole =
+            render_image_fitted(&picture, Some((64, 36)), dc_media::Colour::default()).unwrap();
         assert_eq!(
             whole.size(0),
             gpui::size(gpui::DevicePixels(64), gpui::DevicePixels(36))
         );
         assert_eq!(
-            render_image_fitted(&picture, None).unwrap().size(0),
+            render_image_fitted(&picture, None, dc_media::Colour::default())
+                .unwrap()
+                .size(0),
             whole.size(0)
         );
     }

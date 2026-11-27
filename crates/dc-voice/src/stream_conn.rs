@@ -288,6 +288,7 @@ impl Capture {
                             user: owner,
                             source: VideoSource::Stream(owner),
                             picture,
+                            colour: dc_media::Colour::default(),
                         });
                     }
                 })));
@@ -302,6 +303,7 @@ impl Capture {
                             user: owner,
                             source: VideoSource::Stream(owner),
                             picture,
+                            colour: dc_media::Colour::default(),
                         });
                     }
                 })));
@@ -1041,6 +1043,7 @@ pub(crate) async fn run(
                                     user: owner,
                                     source: VideoSource::Stream(owner),
                                     picture: picture.clone(),
+                                    colour: dc_media::Colour::default(),
                                 });
                             }
                             last_preview = Some(picture);
