@@ -154,6 +154,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BetterFolders | Vencord | Juby210, AutumnVN, Nuckyz | Shows open server folders in a sidebar of their own, with folder rules. |
 | BetterForwards | Equicord | thororen, sadan, nin0dev, VillainsRule, Davri | Lets you choose which attachments and embeds to forward, and shows where a forward came from. |
 | BetterGifAltText | Vencord | V | Gives GIFs without a description an alt text made from the words of their file name. |
+| BetterGifPicker | Vencord | Samwich | Opens the GIF picker on Favorites. |
 | BetterPlusReacts | Equicord | Joona | Each extra plus in `+:emoji:` reacts to a message one further back. |
 | BetterRoleContext | Vencord | V, goodbee, NightmareSan | Right-click a role header to edit the role, copy its colour, view its icon or members, or copy its id. |
 | BetterRoleDot | Vencord | V, AutumnVN | Click a role dot to copy its colour; show role dots and coloured names together. |

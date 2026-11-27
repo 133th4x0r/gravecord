@@ -842,6 +842,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "BetterGifPicker",
+        name: "BetterGifPicker",
+        description: "Makes the gif picker open the favorite category by default",
+        origin: Origin::Vencord,
+        source: "src/plugins/betterGifPicker/index.ts",
+        authors: &["Samwich"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "BetterPlusReacts",
         name: "BetterPlusReacts",
         description: "The amount of plus before :emoji: is the message to add it to",
