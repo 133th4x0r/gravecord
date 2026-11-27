@@ -1158,10 +1158,12 @@ impl Root {
     ) -> Option<AnyElement> {
         let browser = self.thread_browser.as_ref()?;
         let anchor = self.tip_anchors.borrow().get("header-threads").copied();
+        let (width, list_max) = browser_size(self.viewport);
         // The popout's right edge meets the Threads button's.
         let left = anchor
-            .map_or(416., |bounds| f32::from(bounds.right()) - 480.)
+            .map_or(416., |bounds| f32::from(bounds.right()) - width)
             .max(8.);
+        let card = width - 40.;
         let search_focused =
             gpui::Focusable::focus_handle(browser.search.read(cx), cx).is_focused(window);
         let query = browser.query.trim().to_lowercase();
@@ -1215,7 +1217,7 @@ impl Root {
             list.extend(
                 joined
                     .iter()
-                    .map(|thread| self.thread_card(thread, false, 440., window, cx)),
+                    .map(|thread| self.thread_card(thread, false, card, window, cx)),
             );
         }
         if !others.is_empty() {
@@ -1223,7 +1225,7 @@ impl Root {
             list.extend(
                 others
                     .iter()
-                    .map(|thread| self.thread_card(thread, false, 440., window, cx)),
+                    .map(|thread| self.thread_card(thread, false, card, window, cx)),
             );
         }
         if !archived.is_empty() {
@@ -1232,7 +1234,7 @@ impl Root {
             list.extend(
                 archived
                     .iter()
-                    .map(|thread| self.thread_card(thread, false, 440., window, cx)),
+                    .map(|thread| self.thread_card(thread, false, card, window, cx)),
             );
         }
         let scroll = browser.scroll.clone();
@@ -1301,10 +1303,12 @@ impl Root {
                 )
                 .into_any_element()
         } else {
-            // With threads the popout is 400 tall: the 49px header and the list.
+            // With threads the list fills the popout's `min-height: 400px` under the 49px header and grows with its
+            // rows up to `max-height: 80vh`.
             div()
                 .id("threads-list")
-                .h(px(351.))
+                .min_h(px(351.))
+                .max_h(px(list_max))
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 // `j`: the next page is asked for when less than 200 px of the list remain below the view.
@@ -1328,7 +1332,7 @@ impl Root {
             .parity("thread-browser")
             .id("thread-browser")
             .occlude()
-            .w(px(480.))
+            .w(px(width))
             .rounded(px(8.))
             .bg(color("--background-surface-high"))
             .shadow(vec![gpui::BoxShadow {
@@ -1831,6 +1835,15 @@ impl Root {
     }
 }
 
+/// The thread browser's width and its list's tallest height for a window of `viewport` (width, height).
+/// `.browser_l-3BKx`: `width: 35vw` between `min-width: 480px` and `max-width: 600px`, and `max-height: 80vh`, of which
+/// the 49px header takes its share.
+fn browser_size(viewport: (f32, f32)) -> (f32, f32) {
+    let width = (viewport.0 * 0.35).clamp(480., 600.);
+    let list = (viewport.1 * 0.8 - 49.).max(351.);
+    (width, list)
+}
+
 /// The server a created thread belongs to: its own `guild_id`, else the one selected.
 fn created_thread_guild(body: &serde_json::Value, selected: Option<Id>) -> Option<Id> {
     body["guild_id"]
@@ -1848,6 +1861,21 @@ mod created_tests {
         let body = json!({"id": "9", "guild_id": "55"});
         assert_eq!(created_thread_guild(&body, Some(7)), Some(55));
         assert_eq!(created_thread_guild(&json!({"id": "9"}), Some(7)), Some(7));
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::browser_size;
+
+    #[test]
+    fn the_browser_follows_the_window_between_its_limits() {
+        assert_eq!(browser_size((940., 500.)).0, 480.);
+        assert_eq!(browser_size((1280., 720.)), (480., 527.));
+        assert_eq!(browser_size((1600., 1000.)).0, 560.);
+        assert_eq!(browser_size((1920., 1080.)), (600., 815.));
+        // A short window keeps the list at the popout's 400px minimum.
+        assert_eq!(browser_size((940., 450.)).1, 351.);
     }
 }
 

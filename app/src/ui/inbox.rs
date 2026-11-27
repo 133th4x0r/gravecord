@@ -18,7 +18,17 @@ const WIDTH: f32 = 560.;
 const BOOKMARKS_PICTURE: &str = "https://cdn.discordapp.com/assets/content/bd0327359da757ec3765798e53afa43e172da33e2255bf985c3667f9ff57c8cb.svg";
 const SCHEDULED_PICTURE: &str = "https://cdn.discordapp.com/assets/content/c5582c3bbb97001b8a0f4686a09a93c734eef416f3d0e3c83eba4b6e8bbee2c2.svg";
 const WUMPUS_AVATAR: &str = "https://cdn.discordapp.com/assets/content/2532e8cd0600ccfbc61ff81c21959bde90a6645d0e71644a92f6cde5bfc48439.png";
-const MAX_HEIGHT: f32 = 576.;
+/// `.container_uTMZTY`: `max-height: 70vh`, `80vh` in a window 800px tall or less, `85vh` at 700px or less.
+fn max_height(window_height: f32) -> f32 {
+    window_height
+        * if window_height <= 700. {
+            0.85
+        } else if window_height <= 800. {
+            0.8
+        } else {
+            0.7
+        }
+}
 pub(super) const MENTIONS_KEY: &str = "inbox-mentions";
 
 /// RecentMentionsStore's filter (`recentMentionFilterSettings` in local storage): @everyone and role mentions on by
@@ -1678,7 +1688,7 @@ impl Root {
         })
         .collect();
         let page = self.inbox_page(tab, cx);
-        let max_h = MAX_HEIGHT.min((self.viewport.1 - 52.).max(240.));
+        let max_h = max_height(self.viewport.1);
         let popout = div()
             .parity("inbox")
             .id("inbox")
@@ -1923,6 +1933,15 @@ fn drop_mentions(list: &mut Vec<Value>, ids: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_inbox_height_follows_the_window_breakpoints() {
+        // design/dom/popouts/inbox: 576 in the 720px window.
+        assert_eq!(max_height(720.), 576.);
+        assert_eq!(max_height(800.), 640.);
+        assert_eq!(max_height(1080.), 756.);
+        assert_eq!(max_height(500.), 425.);
+    }
 
     #[test]
     fn deleted_messages_leave_the_mentions_list() {
