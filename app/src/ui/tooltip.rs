@@ -29,6 +29,17 @@ pub(super) enum Side {
     Right,
 }
 
+impl Side {
+    fn opposite(self) -> Self {
+        match self {
+            Side::Top => Side::Bottom,
+            Side::Bottom => Side::Top,
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Body {
     Text(SharedString),
@@ -295,6 +306,11 @@ struct Placed {
     scale: f32,
     /// Optional shake offset (`568602.b`).
     shake: (f32, f32),
+    /// The caret for the opposite side, when the tooltip may turn to it where its own side has no room (module
+    /// 508382's `autoFlip`: floating-ui's `flip` with `viewportPadding` as its padding).
+    inverted: Option<AnyElement>,
+    /// Set in prepaint: the tooltip turned to the opposite side.
+    flipped: bool,
 }
 
 impl IntoElement for Placed {
@@ -306,7 +322,7 @@ impl IntoElement for Placed {
 }
 
 impl Element for Placed {
-    type RequestLayoutState = (LayoutId, LayoutId);
+    type RequestLayoutState = (LayoutId, LayoutId, Option<LayoutId>);
     type PrepaintState = gpui::Point<Pixels>;
 
     fn id(&self) -> Option<ElementId> {
@@ -326,13 +342,17 @@ impl Element for Placed {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let body = self.body.request_layout(window, cx);
         let caret = self.caret.request_layout(window, cx);
+        let inverted = self
+            .inverted
+            .as_mut()
+            .map(|inverted| inverted.request_layout(window, cx));
         let style = Style {
             position: Position::Absolute,
             display: Display::Flex,
             ..Style::default()
         };
-        let layout = window.request_layout(style, [body, caret], cx);
-        (layout, (body, caret))
+        let layout = window.request_layout(style, [body, caret].into_iter().chain(inverted), cx);
+        (layout, (body, caret, inverted))
     }
 
     fn prepaint(
@@ -340,16 +360,30 @@ impl Element for Placed {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        (body, caret): &mut Self::RequestLayoutState,
+        (body, caret, inverted): &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
         let laid_body = window.layout_bounds(*body);
-        let laid_caret = window.layout_bounds(*caret);
+        let room = match self.side {
+            Side::Top => {
+                self.anchor.top() - self.spacing - laid_body.size.height >= px(VIEWPORT_PADDING)
+            }
+            Side::Bottom => {
+                self.anchor.bottom() + self.spacing + laid_body.size.height
+                    <= window.viewport_size().height - px(VIEWPORT_PADDING)
+            }
+            Side::Left | Side::Right => true,
+        };
+        self.flipped = !room && self.inverted.is_some();
+        let (side, laid_caret) = match (self.flipped, *inverted) {
+            (true, Some(inverted)) => (self.side.opposite(), window.layout_bounds(inverted)),
+            _ => (self.side, window.layout_bounds(*caret)),
+        };
         let origin = place(
             self.anchor,
             laid_body.size,
-            self.side,
+            side,
             self.spacing,
             window.viewport_size(),
         );
@@ -358,12 +392,16 @@ impl Element for Placed {
         let placed = Bounds::new(origin, laid_body.size);
         // A web view under the tooltip steps aside while it shows (`web_frames.rs`).
         super::web_frames::cover(window.window_handle().window_id(), placed);
-        let caret_at = caret_origin(self.anchor, placed, self.side);
+        let caret_at = caret_origin(self.anchor, placed, side);
         window.with_element_offset(origin - laid_body.origin, |window| {
             self.body.prepaint(window, cx);
         });
+        let shown = match self.inverted.as_mut() {
+            Some(inverted) if self.flipped => inverted,
+            _ => &mut self.caret,
+        };
         window.with_element_offset(caret_at - laid_caret.origin, |window| {
-            self.caret.prepaint(window, cx);
+            shown.prepaint(window, cx);
         });
         placed.center()
     }
@@ -378,15 +416,20 @@ impl Element for Placed {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let flipped = self.flipped;
         window.with_paint_scale(self.scale, *centre, |window| {
             self.body.paint(window, cx);
-            self.caret.paint(window, cx);
+            match self.inverted.as_mut() {
+                Some(inverted) if flipped => inverted.paint(window, cx),
+                _ => self.caret.paint(window, cx),
+            }
         });
     }
 }
 
 /// Not in the pinned client: a tooltip over `anchor` whose content its caller draws (BetterActivities' activity card,
-/// `plugin_hooks/better_activities.rs`), in the tooltip's box and caret, opening at once without the spring.
+/// `plugin_hooks/better_activities.rs`), in the tooltip's box and caret, opening at once without the spring. It
+/// opens below the anchor when there is no room above (`autoFlip` of module 508382).
 pub(super) fn placed_content(anchor: Bounds<Pixels>, content: AnyElement) -> AnyElement {
     deferred(Placed {
         anchor,
@@ -396,6 +439,8 @@ pub(super) fn placed_content(anchor: Bounds<Pixels>, content: AnyElement) -> Any
         caret: caret(Side::Top).into_any_element(),
         scale: 1.,
         shake: (0., 0.),
+        inverted: Some(caret(Side::Bottom).into_any_element()),
+        flipped: false,
     })
     .with_priority(10)
     .into_any_element()
@@ -1054,6 +1099,8 @@ impl Root {
                             0.95 + 0.05 * progress
                         },
                         shake: active.tip.shake,
+                        inverted: None,
+                        flipped: false,
                     })
                     .with_priority(10)
                     .into_any_element(),
