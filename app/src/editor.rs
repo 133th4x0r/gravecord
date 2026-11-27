@@ -190,6 +190,33 @@ struct VerticalMove {
     width: Pixels,
 }
 
+/// Where the caret's line was drawn (`Editor::caret_line`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaretLine {
+    pub top: Pixels,
+    pub height: Pixels,
+    pub caret: usize,
+    pub len: usize,
+}
+
+/// The scroll offset (negative, as gpui keeps it) that brings a caret line spanning `top..top + height` into a view
+/// spanning `view_top..view_bottom` scrolled to `offset`; `None` while the line is already in view.
+pub fn scroll_to_caret(
+    offset: f32,
+    view_top: f32,
+    view_bottom: f32,
+    top: f32,
+    height: f32,
+) -> Option<f32> {
+    if top < view_top {
+        Some((offset + (view_top - top)).min(0.))
+    } else if top + height > view_bottom {
+        Some(offset - (top + height - view_bottom))
+    } else {
+        None
+    }
+}
+
 /// The bullet a masked field shows for each character.
 const MASK: char = '\u{2022}';
 
@@ -721,6 +748,21 @@ impl Editor {
 
     pub fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    /// The caret's line at the last layout, in window coordinates: its top and its height. With the caret offset and
+    /// the text length, so a caller can tell a moved caret from a still one.
+    pub fn caret_line(&self) -> Option<CaretLine> {
+        let laid = self.laid.borrow();
+        let bounds = laid.bounds?;
+        let caret = self.buffer.caret();
+        let at = laid.position(caret)?;
+        Some(CaretLine {
+            top: bounds.origin.y + at.y,
+            height: laid.line_height(),
+            caret,
+            len: self.buffer.text().len(),
+        })
     }
 
     /// The selected text, empty without a selection.
@@ -1842,6 +1884,22 @@ fn paint_squiggles(
                 window.paint_path(path, color);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::scroll_to_caret;
+
+    #[test]
+    fn the_view_moves_only_as_far_as_the_caret_needs() {
+        // In view: nothing to do.
+        assert_eq!(scroll_to_caret(0., 100., 400., 200., 22.), None);
+        // Below the view: scroll down until the line's bottom meets the view's bottom.
+        assert_eq!(scroll_to_caret(0., 100., 400., 390., 22.), Some(-12.));
+        // Above the view: scroll up until the line's top meets the view's top, never past the start.
+        assert_eq!(scroll_to_caret(-50., 100., 400., 80., 22.), Some(-30.));
+        assert_eq!(scroll_to_caret(-10., 100., 400., 60., 22.), Some(0.));
     }
 }
 

@@ -1389,6 +1389,12 @@ pub struct Root {
     pending_files: Vec<uploads::Pending>,
     /// The upload row's horizontal scroll (`channelAttachmentArea_iH8bsl`).
     upload_scroll: gpui::ScrollHandle,
+    /// The composer's text row (`scrollableContainer_2x8-Qn`) and the caret it last followed.
+    composer_scroll: gpui::ScrollHandle,
+    composer_caret_seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
+    /// The same for the inline edit box of a message.
+    edit_scroll: gpui::ScrollHandle,
+    edit_caret_seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
     /// This view, for handlers built while rendering that have no context of their own.
     weak: WeakEntity<Root>,
     /// Spoilers opened by a click: message, block and the first span of the spoiler.
@@ -1991,6 +1997,10 @@ impl Root {
             texts: HashMap::new(),
             pending_files: Vec::new(),
             upload_scroll: gpui::ScrollHandle::new(),
+            composer_scroll: gpui::ScrollHandle::new(),
+            composer_caret_seen: Rc::default(),
+            edit_scroll: gpui::ScrollHandle::new(),
+            edit_caret_seen: Rc::default(),
             revealed: HashSet::new(),
             weak: cx.weak_entity(),
             settings: None,
@@ -10317,9 +10327,10 @@ impl Root {
                                         .bg(color("--spine-default")),
                                 )
                                 .child(
+                                    // `.markup blockquote`: as wide as its text, at most 90% of the container.
                                     div()
-                                        .flex_1()
                                         .min_w(px(0.))
+                                        .max_w(gpui::relative(0.9))
                                         .pl(px(12.))
                                         .pr(px(8.))
                                         .child(self.spans(&spans, hsla("--text-subtle"), key)),
@@ -11462,12 +11473,26 @@ impl Root {
                             .rounded(px(7.))
                             .bg(color("--chat-background-default")),
                     )
-                    .pl(px(15.))
-                    // `buttons_2x8-Qn` of the edit box (frame channel/editing): the 32px Add Emoji button 12px from
-                    // the right edge and the top; the text stops at it.
-                    .pr(px(56.))
-                    .py(px(17.))
-                    .child(editor.clone())
+                    // `scrollableContainer_2x8-Qn`, as in the composer: at most `50vh`, then it scrolls and follows
+                    // the caret. `buttons_2x8-Qn` of the edit box (frame channel/editing): the 32px Add Emoji button
+                    // 12px from the right edge and the top; the text stops at it.
+                    .child(
+                        div()
+                            .id("edit-scroll")
+                            .relative()
+                            .max_h(px(composer_max_height(self.viewport.1)))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.edit_scroll)
+                            .pl(px(15.))
+                            .pr(px(56.))
+                            .py(px(17.))
+                            .child(editor.clone())
+                            .child(caret_follow(
+                                editor.clone(),
+                                self.edit_scroll.clone(),
+                                self.edit_caret_seen.clone(),
+                            )),
+                    )
                     .child({
                         let root = self.weak.clone();
                         let field = editor.clone();
@@ -11982,6 +12007,13 @@ impl Root {
                                     .min_w(px(0.))
                                     .py(px(17.))
                                     .parity("composer-text")
+                                    // `scrollableContainer_2x8-Qn`: at most `50vh`
+                                    // (`--custom-channel-textarea-text-area-max-height`), then the text scrolls and
+                                    // follows the caret while the buttons (`position: sticky; top: 0`) stay at the top.
+                                    .id("composer-scroll")
+                                    .max_h(px(composer_max_height(self.viewport.1)))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.composer_scroll)
                                     // The padding above and under the text belongs to the text area: a press there
                                     // focuses it like one on the text.
                                     .cursor(gpui::CursorStyle::IBeam)
@@ -12025,7 +12057,12 @@ impl Root {
                                                 ),
                                             )
                                             .child(self.composer.clone()),
-                                    ),
+                                    )
+                                    .child(caret_follow(
+                                        self.composer.clone(),
+                                        self.composer_scroll.clone(),
+                                        self.composer_caret_seen.clone(),
+                                    )),
                             )
                             .child(
                                 div()
@@ -12050,6 +12087,47 @@ impl Root {
                     }),
             )
     }
+}
+
+/// Keeps the caret of `editor` in view inside the scrolling box `handle` follows after the caret moved or the text
+/// changed, as a browser does for a focused text field; a wheel scroll is left alone while the caret stays put. Painted
+/// after the editor, whose paint lays the caret's line out for the frame.
+fn caret_follow(
+    editor: Entity<Editor>,
+    handle: gpui::ScrollHandle,
+    seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            let Some(line) = editor.read(cx).caret_line() else {
+                return;
+            };
+            if seen.replace(Some((line.caret, line.len))) == Some((line.caret, line.len)) {
+                return;
+            }
+            let view = handle.bounds();
+            let offset = handle.offset();
+            if let Some(next) = crate::editor::scroll_to_caret(
+                f32::from(offset.y),
+                f32::from(view.top()),
+                f32::from(view.bottom()),
+                f32::from(line.top),
+                f32::from(line.height),
+            ) {
+                handle.set_offset(gpui::point(offset.x, px(next)));
+                window.refresh();
+            }
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// The composer's text row is at most `--custom-channel-textarea-text-area-max-height: 50vh` of a window `height` tall,
+/// less the composer's 1px border above and under it.
+fn composer_max_height(height: f32) -> f32 {
+    (height * 0.5 - 2.).max(56.)
 }
 
 /// `ChannelTextAreaContainer` (module 989161) shows every button while the text area's border box is wider than 450
@@ -15454,6 +15532,16 @@ mod tests {
         // A DM with a bot condenses at any width.
         assert!(composer_buttons_condensed(true, Some(874.)));
         assert!(composer_buttons_condensed(true, None));
+    }
+
+    #[test]
+    fn composer_stops_growing_at_half_the_window() {
+        use super::composer_max_height;
+        // design/dom/channel/text: `scrollableContainer_2x8-Qn` has `max-height: 360px` in the 720px window.
+        assert_eq!(composer_max_height(720.), 358.);
+        assert_eq!(composer_max_height(1080.), 538.);
+        // A window shorter than two composer rows keeps one row.
+        assert_eq!(composer_max_height(100.), 56.);
     }
 
     #[test]
