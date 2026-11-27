@@ -151,12 +151,19 @@ const RULES: [Rule; 18] = {
 pub(super) struct Account {
     pub premium: Option<u64>,
     pub guild_tier: Option<u64>,
+    /// Not in the pinned client: FakeNitro's `enableStreamQualityBypass` (`plugin_hooks/fake_nitro.rs`), with which
+    /// `canStreamQuality` answers yes.
+    pub stream_quality_bypass: bool,
 }
 
 impl Account {
     /// `canStreamQuality` of module 722178: Mid with `STREAM_MID_QUALITY` (Classic, Nitro), High with
     /// `STREAM_HIGH_QUALITY` (Nitro).
     fn can(self, need: Need) -> bool {
+        // Not in the pinned client: FakeNitro's stream quality bypass (`plugin_hooks/fake_nitro.rs`).
+        if self.stream_quality_bypass {
+            return true;
+        }
         let tier = PremiumType::from_wire(self.premium);
         match need {
             Need::Mid => tier.has(Feature::StreamMidQuality),
@@ -736,6 +743,7 @@ impl Root {
         Account {
             premium: self.premium_wire(),
             guild_tier,
+            stream_quality_bypass: super::plugin_hooks::fake_nitro_stream_quality(),
         }
     }
 
@@ -2543,6 +2551,7 @@ mod tests {
         Account {
             premium: Some(premium),
             guild_tier: None,
+            stream_quality_bypass: false,
         }
     }
 
@@ -2611,6 +2620,7 @@ mod tests {
         let tier = |tier| Account {
             premium: Some(0),
             guild_tier: Some(tier),
+            stream_quality_bypass: false,
         };
         assert!(can_stream(tier(1), Preset::Custom, P720, 60));
         assert!(!can_stream(tier(1), Preset::Custom, P1080, 30));
@@ -2618,6 +2628,54 @@ mod tests {
         assert!(can_stream(tier(3), Preset::Custom, P1080, 60));
         // Source stays Nitro's.
         assert!(!can_stream(tier(3), Preset::Custom, Source, 30));
+    }
+
+    #[test]
+    fn fake_nitro_opens_every_pair_to_a_free_account() {
+        use Resolution::*;
+        let free = Account {
+            stream_quality_bypass: true,
+            ..account(0)
+        };
+        assert!(!can_stream(account(0), Preset::Custom, P1440, 60));
+        for (resolution, fps) in [
+            (P720, 60),
+            (P1080, 60),
+            (P1440, 60),
+            (Source, 60),
+            (Source, 15),
+        ] {
+            assert!(
+                can_stream(free, Preset::Custom, resolution, fps),
+                "{resolution:?} {fps}"
+            );
+        }
+        // The preset's own rows still belong to it, and pairs outside the table stay closed.
+        assert!(!can_stream(free, Preset::Custom, Source, 5));
+        assert!(!can_stream(free, Preset::Custom, P1080, 5));
+        assert!(!free.needs_hd_upsell());
+        assert_eq!(preset_settings(Preset::Video, free), Some((P1440, 60)));
+        assert_eq!(preset_settings(Preset::Documents, free), Some((Source, 15)));
+        // 2K 60 from a 1440p display is sent as the pinned client sends it for Nitro.
+        let display = dc_media::screen::Source {
+            id: SourceId::Display(1),
+            name: "d".into(),
+            width: 2560,
+            height: 1440,
+            refresh_hz: 144,
+            icon: None,
+        };
+        let (settings, ..) = settings_for(&display, P1440, 60, false).unwrap();
+        assert_eq!(
+            (
+                settings.width,
+                settings.height,
+                settings.fps,
+                settings.bitrate
+            ),
+            (2560, 1440, 60, 9_000_000)
+        );
+        assert_eq!(settings.max_resolution, Some((2560, 1440)));
     }
 
     #[test]
@@ -2827,10 +2885,12 @@ mod tests {
         let boosted_t2 = Account {
             premium: Some(0),
             guild_tier: Some(2),
+            stream_quality_bypass: false,
         };
         let boosted_t3 = Account {
             premium: Some(0),
             guild_tier: Some(3),
+            stream_quality_bypass: false,
         };
 
         // Free user: 720p/30fps has no Nitro wheel; 1080p, 1440p, Source, and 60fps show it.
