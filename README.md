@@ -265,6 +265,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ValidReply | Vencord | newwares | Hover a reply whose message could not be loaded to fetch it, or to see that it was deleted. |
 | ValidUser | Vencord | V, Dolfies | Fixes @unknown-user mentions when you hover them. |
 | ViewIcons | Vencord | V, TheKodeToad, Nuckyz, verticalsync. | View avatars, banners, decorations and server icons at full size. |
+| VoiceChatDoubleClick | Vencord | V, D3SOX, sadan | Voice channels join on a double click instead of a single one. |
 | VoiceDownload | Vencord | puv | A download button on voice messages. |
 | VoiceMessages | Vencord | V, Vap0r1ze, Nickyux | Send voice messages from desktop, recorded or from an audio file. |
 | VoiceMessageTranscriber | Equicord | sunnie, _.tt | Transcribes voice messages on your PC. |

@@ -151,6 +151,8 @@ mod valid_user;
 mod view_icons;
 mod voice_message_transcriber;
 pub(in crate::ui) use voice_message_transcriber::{transcriber_button, transcriber_embed};
+mod voice_chat_double_click;
+pub(in crate::ui) use voice_chat_double_click::voice_chat_double_click;
 mod voice_messages;
 mod voice_stats;
 mod who_reacted;

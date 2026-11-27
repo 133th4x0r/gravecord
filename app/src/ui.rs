@@ -6771,6 +6771,12 @@ impl Root {
                     if voice {
                         // The clicked row keeps its action icons until a press lands elsewhere (`:focus-within`).
                         this.vv.row_focus = true;
+                        // Not in the pinned client: VoiceChatDoubleClick joins on the second click
+                        // (`plugin_hooks/voice_chat_double_click.rs`).
+                        let connected = this.call.as_ref().is_some_and(|call| call.channel == target);
+                        if !plugin_hooks::voice_chat_double_click(target, connected) {
+                            return;
+                        }
                         if let Some(guild) = this.guild {
                             this.request_join_voice(guild, target, cx);
                         }

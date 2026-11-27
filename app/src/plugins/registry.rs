@@ -4674,6 +4674,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "VoiceChatDoubleClick",
+        name: "VoiceChatDoubleClick",
+        description: "Join voice chats via double click instead of single click",
+        origin: Origin::Vencord,
+        source: "src/plugins/vcDoubleClick/index.ts",
+        authors: &["V", "D3SOX", "sadan"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "VoiceDownload",
         name: "VoiceDownload",
         description: "Adds a download to voice messages. (Opens a new browser tab)",
