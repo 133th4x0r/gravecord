@@ -306,6 +306,26 @@ PORTED = {
                        '(`handleIdleUpdate`: leave voice after 5 h idle, move to the AFK channel) is not in the app '
                        'yet, so there is nothing more to disable.',
     'GifPaste': 'gifs.rs: picking a GIF inserts its link and a space in the composer and closes the picker.',
+    'NoReplyMention': 'plugin_hooks/no_reply_mention.rs: the hover bar\'s Reply (`source:"message-actions"`) asks '
+                      '`shouldMention`: the author is listed when `userList` holds their id or, in a server, '
+                      '`roleList` one of their roles (text searched as the original\'s `includes`); '
+                      '`shouldPingListed` pings only the listed or everyone else, and `inverseShiftReply` makes '
+                      'Shift add the mention instead of removing it. Off, a Shift click replies without the mention.',
+    'ShowAllMessageButtons': 'plugin_hooks/show_all_message_buttons.rs, hover_bar.rs: the hover bar is the expanded '
+                             'one without Shift (`isExpanded` keeps its other conditions: no keyboard mode, no '
+                             'picker or menu of the bar open); `noShiftDelete` and `noShiftPin` make its Delete and '
+                             'Pin act at once, and `noQuickReacts` off keeps the quick reactions in it.',
+    'BetterGifPicker': 'gifs.rs: opening the GIF picker shows Favorites (`state={resultType:"Favorites"}`) instead '
+                       'of the categories; a search typed before stays.',
+    'BypassPinPrompt': 'actions.rs, pins.rs: Pin and Unpin from the message menu and the hover bar, and the pins '
+                       'popout\'s unpin, act without the question, as the three patched modules do.',
+    'ReplyTimestamp': 'plugin_hooks/reply_timestamp.rs: a loaded reply preview starts, after its spine, with the '
+                      'replied message\'s time in 12px `--text-muted` with an 8px gap: the time alone on the reply\'s '
+                      'day (`LT`), the calendar otherwise ("Yesterday at", `L LT`).',
+    'DontRoundMyTimestamps': 'dc-intl `set_round_down`: every relative time (`humanize`, as `<t:R>` stamps and '
+                             'durations write them) floors instead of rounding, `moment.relativeTimeRounding'
+                             '(Math.floor)`, while on.',
+    'NoF1': 'keyboard.rs: F1 no longer toggles help (`TOGGLE_HELP` keeps Ctrl+Shift+H).',
     'MessageClickActions': 'plugin_hooks/message_clicks.rs: the original\'s click state machine (single, double, '
                            'triple click; keys held incl. Backspace and Delete; the three timeouts) and all 13 '
                            'actions with the app\'s own Edit, Reply, Delete and Pin (without their dialogs, as the '
@@ -424,6 +444,13 @@ TESTS = {
     'ClearURLs': '`plugins::clear_urls::tests` (6); frames clearurls-off/on; plugins-off send-link',
     'DisableCallIdle': '`switch_only_plugins_follow_their_switch_and_the_master`; frames idle-off/on (195 s alone)',
     'GifPaste': '`switch_only_plugins_follow_their_switch_and_the_master`; frames gifpaste-off/on; plugins-off gif-picker',
+    'NoReplyMention': '`replies_ping_only_the_listed_people_by_default`, `the_behaviour_and_shift_follow_their_settings`',
+    'ShowAllMessageButtons': '`the_bar_is_expanded_and_its_buttons_ask_nothing`; frames sam-off/sam-on',
+    'BetterGifPicker': '`switch_only_plugins_follow_their_switch_and_the_master`; frames bgp-off/bgp-on',
+    'BypassPinPrompt': '`switch_only_plugins_follow_their_switch_and_the_master`',
+    'ReplyTimestamp': '`the_same_day_shows_the_time_and_others_the_calendar`; frames rt-off/rt-on',
+    'DontRoundMyTimestamps': '`dont_round_my_timestamps_floors_relative_times`',
+    'NoF1': '`switch_only_plugins_follow_their_switch_and_the_master`',
     'MessageClickActions': '`plugin_hooks::message_clicks::tests` (11); frames mca-backspace (Delete sent), '
                            'mca-plain-click (nothing), mca-on/off, mca-settings; plugins-off double-click and its control',
     'NoPendingCount': '`no_pending_count_hides_each_badge_by_its_setting`; frames pending-off/on; plugins-off requests',

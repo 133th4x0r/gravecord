@@ -2897,6 +2897,91 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "NoReplyMention",
+        name: "NoReplyMention",
+        description: "Disables reply pings by default",
+        origin: Origin::Vencord,
+        source: "src/plugins/noReplyMention/index.tsx",
+        authors: &["DustyAngel47", "rae", "pylix", "outfoxxed"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "userList",
+                label: "User List",
+                description: "List of user ids to allow or exempt pings for (separated by commas or spaces)",
+                kind: Kind::Text {
+                    default: "1234567890123445,1234567890123445",
+                    max_len: 10000,
+                },
+            },
+            Setting {
+                key: "roleList",
+                label: "Role List",
+                description: "List of role ids to allow or exempt pings for (separated by commas or spaces)",
+                kind: Kind::Text {
+                    default: "1234567890123445,1234567890123445",
+                    max_len: 10000,
+                },
+            },
+            Setting {
+                key: "shouldPingListed",
+                label: "Should Ping Listed",
+                description: "Behaviour",
+                kind: Kind::Select {
+                    options: &[
+                        ("Do not ping the listed users / roles", Lit::Bool(false)),
+                        ("Only ping the listed users / roles", Lit::Bool(true)),
+                    ],
+                    default: 1,
+                },
+            },
+            Setting {
+                key: "inverseShiftReply",
+                label: "Inverse Shift Reply",
+                description: "Invert Discord's shift replying behaviour (enable to make shift reply mention user)",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "NoServerEmojis",
+        name: "NoServerEmojis",
+        description: "Do not show server emojis in the autocomplete menu.",
+        origin: Origin::Vencord,
+        source: "src/plugins/noServerEmojis/index.ts",
+        authors: &["UlyssesZhan"],
+        default_on: false,
+        settings: &[Setting {
+            key: "shownEmojis",
+            label: "Shown Emojis",
+            description: "The types of emojis to show in the autocomplete menu.",
+            kind: Kind::Select {
+                options: &[
+                    ("Only unicode emojis", Lit::Str("onlyUnicode")),
+                    (
+                        "Unicode emojis and server emojis from current server",
+                        Lit::Str("currentServer"),
+                    ),
+                    (
+                        "Unicode emojis and all server emojis (Discord default)",
+                        Lit::Str("all"),
+                    ),
+                ],
+                default: 0,
+            },
+        }],
+    },
+    Def {
+        id: "NoSystemBadge",
+        name: "NoSystemBadge",
+        description: "Disables the taskbar and system tray unread count badge.",
+        origin: Origin::Vencord,
+        source: "src/plugins/noSystemBadge.discordDesktop/index.ts",
+        authors: &["rushii"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "NoTypingAnimation",
         name: "NoTypingAnimation",
         description: "Shows the typing dots still instead of pulsing.",

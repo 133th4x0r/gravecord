@@ -209,6 +209,9 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | NoF1 | Vencord | Cynosphere | F1 no longer opens help. |
 | NoNitroUpsell | Equicord | thororen | Hides Nitro upsells. Discord still applies your real plan. |
 | NoPendingCount | Vencord | amia | Removes the friend request and message request counts. |
+| NoReplyMention | Vencord | DustyAngel47, rae, pylix, outfoxxed | Replies don't ping by default, with lists of people and roles who still get pinged. |
+| NoServerEmojis | Vencord | UlyssesZhan | Keeps server emojis out of the emoji autocomplete. |
+| NoSystemBadge | Vencord | rushii | No unread count on the taskbar icon and no changing tray icon. |
 | NoTypingAnimation | Vencord | AutumnVN | Draws still typing dots. |
 | OnePingPerDM | Vencord | ProffDea | Plays one sound per DM until you read it, not one per message. |
 | OpenInApp † | Vencord | V, Chloe | Opens Spotify, Steam, Epic, Tidal, Apple Music, VRChat and Telegram links in their apps. |

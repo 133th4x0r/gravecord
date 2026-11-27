@@ -82,6 +82,7 @@ mod more_commands;
 pub(crate) use more_commands::outgoing as more_commands_outgoing;
 mod mute_channel_mentions;
 mod new_guild_settings;
+mod no_reply_mention;
 mod open_in_app;
 mod permissions_viewer;
 pub(in crate::ui) use permissions_viewer::{permissions_viewer, permissions_viewer_popout_open};

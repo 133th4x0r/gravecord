@@ -11317,10 +11317,10 @@ impl Root {
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
                         this.tip = None;
                         this.begin_reply(found.clone(), window, cx);
-                        // `$b` of module 519222: a Shift click replies without the mention.
-                        if hover_bar::shift_held() {
-                            this.reply_ping = false;
-                        }
+                        // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
+                        // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
+                        let shift = hover_bar::shift_held();
+                        this.reply_ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
                     })))
                 }
                 Button::Forward => {

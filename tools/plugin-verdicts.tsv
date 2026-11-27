@@ -137,7 +137,6 @@ NoMiddleClickPaste	n/a	-	Disables the Linux-only middle-click paste of the prima
 NoMosaic	port	2	Shows each attached image at full size in a column instead of the mosaic grid, and optionally plays video inline instead of in the carousel; gravecord changes the ui/mosaic.rs layout. Settings: inlineVideo.
 NoOnboardingDelay	port	1	The server onboarding screen holds Next for 3 seconds; the plugin removes the wait, in ui/member_onboarding.rs. No settings.
 NoProfileThemes	port	2	Ignores other users' Nitro profile theme colors and draws their profiles with the normal theme, in ui/full_profile.rs and dm_profile.rs; your own stays. No settings.
-NoReplyMention	port	3	Replies do not ping the author by default (allowed_mentions replied_user false), with user and role lists and an inverted shift behaviour; gravecord sets it at the reply send in net.rs. Settings: userList, roleList, shouldPingListed, inverseShiftReply.
 NoRoleHeaders	port	2	The member list shows members in one flat online/offline list without role group headers; gravecord changes the member list grouping in ui.rs. No settings.
 NoRPC	port	1	Stops the local Discord RPC server so games and apps cannot connect to it, through a switch that keeps gravecord's own RPC server (rpc.rs, dc-rpc) from starting. No settings.
 NoServerEmojis	port	2	Hides server emojis from the emoji autocomplete, setting shownEmojis (only unicode / plus current server / all). gravecord filters its own autocomplete list by the setting; the editor autocomplete is native, no base needed.
