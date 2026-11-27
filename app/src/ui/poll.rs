@@ -125,6 +125,14 @@ struct Model {
     interaction: Interaction,
 }
 
+/// Not in the pinned client: BetterPollDetails (Equicord `src/equicordplugins/betterPollDetails`) returns
+/// `canShowVoteCounts:true` from the model after `canTapAnswers` was worked out, so the counts show before voting or
+/// the end while the answers keep their radio buttons or checkboxes.
+fn with_vote_counts(mut model: Model) -> Model {
+    model.show_counts = true;
+    model
+}
+
 fn model(poll: &Poll, view: &View, now: chrono::DateTime<chrono::Utc>) -> Model {
     let expired = poll.is_expired(now);
     let time_left = poll.time_left(now);
@@ -470,7 +478,12 @@ impl Root {
         }
         let view = self.poll_view(message);
         let now = chrono::Utc::now();
-        let model = model(&poll, &view, now);
+        let vote_counts = super::plugin_hooks::better_poll_details();
+        let model = if vote_counts {
+            with_vote_counts(model(&poll, &view, now))
+        } else {
+            model(&poll, &view, now)
+        };
         let (channel, id) = (message.channel_id, message.id);
         let animate = view.submitting && !motion::reduced();
         let answers: Vec<AnyElement> = if poll.layout == LAYOUT_IMAGE_ONLY_ANSWERS {
@@ -519,7 +532,8 @@ impl Root {
 
         // The bottom bar: details on the left, then the link, then the button (`bottomBar_HOJNvw`).
         let details = self.poll_details(message, &poll, &model, cx);
-        let show_link = !model.expired && !model.has_voted && !model.show_results;
+        // BetterPollDetails drops the Show results link (`tertiaryAction` undefined).
+        let show_link = !vote_counts && !model.expired && !model.has_voted && !model.show_results;
         let link = show_link.then(|| {
             text_button(
                 SharedString::from(format!("poll-show-results-{id}")),
@@ -1983,6 +1997,10 @@ mod tests {
         assert!(!model.show_counts && !model.can_submit && !model.expired);
         let multi = self::model(&self::poll(true), &view, now());
         assert_eq!(multi.interaction, Interaction::Checkboxes);
+        // BetterPollDetails: the counts show and the answers still take votes.
+        let details = with_vote_counts(self::model(&poll, &view, now()));
+        assert!(details.show_counts && details.can_tap);
+        assert_eq!(details.interaction, Interaction::RadioButtons);
         // Something ticked: Vote is on.
         let ticked = View {
             selected: vec![2],

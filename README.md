@@ -156,6 +156,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BetterGifAltText | Vencord | V | Gives GIFs without a description an alt text made from the words of their file name. |
 | BetterGifPicker | Vencord | Samwich | Opens the GIF picker on Favorites. |
 | BetterPlusReacts | Equicord | Joona | Each extra plus in `+:emoji:` reacts to a message one further back. |
+| BetterPollDetails | Equicord | lethied | Shows a poll's votes and percentages before you vote, without blocking the vote. |
 | BetterRoleContext | Vencord | V, goodbee, NightmareSan | Right-click a role header to edit the role, copy its colour, view its icon or members, or copy its id. |
 | BetterRoleDot | Vencord | V, AutumnVN | Click a role dot to copy its colour; show role dots and coloured names together. |
 | BetterUploadButton | Vencord | fawn, V | Click the upload button to pick a file at once; right-click for its menu. |

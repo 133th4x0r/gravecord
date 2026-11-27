@@ -862,6 +862,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "BetterPollDetails",
+        name: "BetterPollDetails",
+        description: "Shows poll percentages and vote counts before voting or expiration without disabling the ability to vote",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/betterPollDetails/index.ts",
+        authors: &["lethied"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "BetterQuickReact",
         name: "MoreQuickReactions",
         description: "Improves the quick react buttons in the message context menu.",
