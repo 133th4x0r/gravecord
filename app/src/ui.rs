@@ -12029,6 +12029,8 @@ impl Root {
                     .children(self.option_popup(cx))
                     .children(self.launcher_popup(cx))
                     .children(self.length_counter(cx))
+                    // Not in the pinned client: CharacterCounter (`plugin_hooks/character_counter.rs`).
+                    .children(self.character_counter(cx))
                     .min_h(px(58.))
                     .rounded(px(8.))
                     .when(settings::client_theme::active().is_none(), |composer| {

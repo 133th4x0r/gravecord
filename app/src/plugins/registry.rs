@@ -1217,6 +1217,21 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "CharacterCounter",
+        name: "CharacterCounter",
+        description: "Adds a character counter to the chat input",
+        origin: Origin::Vencord,
+        source: "src/plugins/characterCounter/index.tsx",
+        authors: &["thororen", "creations"],
+        default_on: false,
+        settings: &[Setting {
+            key: "colorEffects",
+            label: "Color Effects",
+            description: "Enable yellow/red colouring as you get closer to the character limit",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
         id: "ClearURLs",
         name: "ClearURLs",
         description: "Removes tracking parameters from links in the messages you send and edit.",

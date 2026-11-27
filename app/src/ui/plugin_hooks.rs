@@ -25,6 +25,7 @@ mod block_keywords;
 mod bypass_status;
 pub(in crate::ui) use block_keywords::block_keywords_blocks;
 mod call_timer;
+mod character_counter;
 mod clip_upload;
 pub(in crate::ui) mod clips_enhancements;
 mod custom_idle;
