@@ -94,6 +94,8 @@ const TUTORIAL_SEEN: &str = "inbox-unreads-tutorial-seen";
 const JOIN_ARROW: &str = "https://discordapp.com/assets/8b9de960da063cb9.svg";
 /// USER_JOIN.
 const USER_JOIN: u64 = 7;
+/// THREAD_CREATED: no Jump button on its row (`n0` of module 713024).
+const THREAD_CREATED: u64 = 18;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum InboxTab {
@@ -1132,8 +1134,65 @@ impl Root {
             .into_any_element()
     }
 
-    /// A message of an unread card: a join line with the green arrow, or the message as the list draws it.
+    /// A message of an unread card: a join line with the green arrow, or the message as the list draws it, with the
+    /// Jump button (`messageContainer_gtuI7R`, module 713024 `n1`) on every message but a thread's start (`n0`).
     fn unread_message(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
+        let row = self.unread_message_body(message, cx);
+        if message.kind == THREAD_CREATED {
+            return row;
+        }
+        let jump = message.clone();
+        let group = SharedString::from(format!("inbox-unread-{}", message.id));
+        div()
+            .id(group.clone())
+            .group(group.clone())
+            .relative()
+            .child(row)
+            .child(
+                // `.jumpButton_gduzfv` (design/dom/popouts/inbox: 47x26 at 8px from the message's top and end): 4px 8px,
+                // a 1px `--border-subtle` edge, 4px corners, `--background-surface-high` (`-higher` on hover) and
+                // `--shadow-medium`; the text is `body-xs/medium` in `--text-default`, `--interactive-text-hover` on
+                // hover. The row's top margin collapses through this box, as it does in the official list, so the
+                // 8px are measured from the message itself.
+                div()
+                    .id(SharedString::from(format!(
+                        "inbox-unread-jump-{}",
+                        message.id
+                    )))
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(color("--border-subtle"))
+                    .bg(color("--background-surface-high"))
+                    .shadow(vec![super::shadow_medium()])
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-default"))
+                    .hover(|style| {
+                        style
+                            .bg(color("--background-surface-higher"))
+                            .text_color(color("--interactive-text-hover"))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.inbox = None;
+                        this.jump_to_message_checked(&jump, cx);
+                    }))
+                    .child(dc_intl::t("k5WiPf")),
+            )
+            .into_any_element()
+    }
+
+    /// The row of `unread_message`.
+    fn unread_message_body(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
         if message.kind == USER_JOIN {
             let (before, after) = Self::join_line(message);
             let arrow = self.images.get("inbox:join").cloned();
