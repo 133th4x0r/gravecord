@@ -831,6 +831,7 @@ impl Root {
                         .gap(px(4.))
                         .child(
                             div()
+                                .id("custom-range-label")
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))

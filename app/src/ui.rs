@@ -6779,8 +6779,10 @@ impl Root {
                         .gap(px(8.))
                         .child(glyph)
                         .child(
-                            // `name_TNyK-N`: `flex: 1 1 auto`, one line cut with an ellipsis.
+                            // `name_TNyK-N`: `flex: 1 1 auto`, one line cut with an ellipsis. The id lets gpui
+                            // keep the row's hover state, so the text is laid out in the hovered colour.
                             div()
+                                .id(("channel-name", channel.id))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
@@ -6960,6 +6962,7 @@ impl Root {
                     .child(icon(icon_name, 20., "--channels-default"))
                     .child(
                         div()
+                            .id(SharedString::from(format!("{group}-name")))
                             .text_size(px(16.))
                             .line_height(px(24.))
                             .font_weight(FontWeight(500.))

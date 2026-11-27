@@ -184,6 +184,10 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "thread-embed-cta-{}",
+                                            thread.id
+                                        )))
                                         .flex_none()
                                         .text_color(color("--text-link"))
                                         .group_hover(group, |cta| cta.underline())

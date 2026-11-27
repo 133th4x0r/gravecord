@@ -940,6 +940,10 @@ impl Root {
                                             format!("system-name-{}", message.id),
                                             message.author.id,
                                             div()
+                                                .id(SharedString::from(format!(
+                                                    "system-name-link-{}",
+                                                    message.id
+                                                )))
                                                 .font_weight(FontWeight(500.))
                                                 .text_color(color("--text-strong"))
                                                 .hover(|style| style.underline())

@@ -643,6 +643,7 @@ impl Root {
                 })
                 .child(
                     div()
+                        .id(("voice-speed-label", salt))
                         .w(px(32.))
                         .rounded(px(4.))
                         .text_center()
