@@ -582,6 +582,29 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "AutoDNDWhilePlaying",
+        name: "AutoDNDWhilePlaying",
+        description: "Automatically updates your online status (online, idle, dnd) when launching games",
+        origin: Origin::Vencord,
+        source: "src/plugins/autoDndWhilePlaying.discordDesktop/index.ts",
+        authors: &["thororen"],
+        default_on: false,
+        settings: &[Setting {
+            key: "statusToSet",
+            label: "Status To Set",
+            description: "Status to set while playing a game",
+            kind: Kind::Select {
+                options: &[
+                    ("Online", Lit::Str("online")),
+                    ("Idle", Lit::Str("idle")),
+                    ("Do Not Disturb", Lit::Str("dnd")),
+                    ("Invisible", Lit::Str("invisible")),
+                ],
+                default: 2,
+            },
+        }],
+    },
+    Def {
         id: "BetterActivities",
         name: "BetterActivities",
         description: "Shows activity icons in the member list and allows showing all activities",

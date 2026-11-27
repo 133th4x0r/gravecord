@@ -234,7 +234,13 @@ impl Root {
             })
             .collect();
         self.detect.store.set_candidates(candidates);
-        self.detect.store.set_running(games, now);
+        let change = self.detect.store.set_running(games, now);
+        // Not in the pinned client: AutoDNDWhilePlaying listens to `RUNNING_GAMES_CHANGE`
+        // (`plugin_hooks/auto_dnd_while_playing.rs`).
+        if !change.added.is_empty() || !change.removed.is_empty() {
+            let playing = !self.detect.store.running_games().is_empty();
+            self.auto_dnd_games_changed(playing, cx);
+        }
         self.detect_changed(cx);
     }
 

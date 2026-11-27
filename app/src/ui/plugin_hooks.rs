@@ -4,6 +4,7 @@ mod account_panel;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
 mod always_animate;
+mod auto_dnd_while_playing;
 mod better_activities;
 mod better_audio_player;
 mod better_folders;

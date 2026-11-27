@@ -198,6 +198,16 @@ impl Root {
         cx.notify();
     }
 
+    /// `StatusSettings.updateSetting(status)` without touching the status popout (the AutoDNDWhilePlaying plugin).
+    pub(super) fn set_status_quietly(&mut self, status: &str, cx: &mut Context<Self>) {
+        let now = now_ms();
+        let patch = self.stores.set_status(status, expires_at(now, None), now);
+        self.patch_settings(patch);
+        self.refresh_own_presence();
+        self.ring_reconcile(cx);
+        cx.notify();
+    }
+
     fn patch_settings(&mut self, patch: String) {
         // Headless runs set this so a scripted click can never change the account's visible status.
         #[cfg(feature = "capture")]
