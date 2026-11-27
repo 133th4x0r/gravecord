@@ -98,6 +98,7 @@ mod relationship_notifier;
 mod reply_ping_control;
 mod reply_timestamp;
 pub(in crate::ui) use relationship_notifier::relationship_removed_by_you;
+pub(in crate::ui) use reply_timestamp::reply_timestamp;
 mod role_color_everywhere;
 mod search_fix;
 mod sed_enhanced;
@@ -1223,7 +1224,21 @@ mod tests {
     /// GifPaste, DisableCallIdle and NoTypingAnimation have no settings: their sites ask `plugin_on!` alone.
     #[test]
     fn switch_only_plugins_follow_their_switch_and_the_master() {
-        for id in ["GifPaste", "DisableCallIdle", "NoTypingAnimation"] {
+        for id in [
+            "GifPaste",
+            "DisableCallIdle",
+            "NoTypingAnimation",
+            "BetterGifPicker",
+            "BypassPinPrompt",
+            "DontRoundMyTimestamps",
+            "NoF1",
+            "ReplyTimestamp",
+            "AlwaysExpandProfiles",
+            "BetterPollDetails",
+            "CopyUserMention",
+            "NoSystemBadge",
+            "PinIcon",
+        ] {
             assert!(!State::default().is_on(id), "{id} is off by default");
             let mut state = with_on(id);
             assert!(state.is_on(id));

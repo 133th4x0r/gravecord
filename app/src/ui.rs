@@ -5620,11 +5620,13 @@ impl Root {
     /// The official preview: a spine into the avatar, 16px avatar, name, and one line of the text.
     /// `mention`: the reply pings the author it answers (module 697474: the reply's `mentions` hold that author), so
     /// the name reads `@name` (module 315934 `withMentionPrefix`: `"@" + nick` in the same span).
+    /// `stamp`: ReplyTimestamp's time of the replied message, first after the spine (not in the pinned client).
     fn reply_preview(
         &self,
         referenced: &Message,
         mention: bool,
         compact: bool,
+        stamp: Option<String>,
     ) -> impl IntoElement {
         let (margin_left, spine_left, spine_width) = self.reply_spine_geometry(compact);
         let avatar = self
@@ -5673,6 +5675,15 @@ impl Root {
                     .border_color(spine)
                     .child(motion::hover_probe(spine_key)),
             )
+            .children(stamp.map(|stamp| {
+                div()
+                    .flex_none()
+                    .mr(px(8.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-muted"))
+                    .child(stamp)
+            }))
             .child(if badge {
                 reply_badge()
             } else if poll_result {
@@ -10737,8 +10748,13 @@ impl Root {
                 let preview = reference.map(|reference| match reference {
                     Reference::Loaded(target) => {
                         let mention = message.mention_user_ids.contains(&target.author.id);
+                        // Not in the pinned client: ReplyTimestamp (`plugin_hooks/reply_timestamp.rs`).
+                        let stamp = plugin_hooks::reply_timestamp(
+                            target.local_time(),
+                            message.local_time(),
+                        );
                         let preview = self
-                            .reply_preview(&target, mention, compact)
+                            .reply_preview(&target, mention, compact, stamp)
                             .into_any_element();
                         div()
                             .id(SharedString::from(format!("reply-jump-{}", message.id)))
