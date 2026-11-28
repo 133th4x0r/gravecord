@@ -18,8 +18,53 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 use std::marker::PhantomData;
 
+mod av1;
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+mod mf_codec;
+
+/// Video codecs handled by [`VodDecoder`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+    Vp8,
+    Vp9,
+    Av1,
+}
+
+impl VideoCodec {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::Hevc => "HEVC",
+            Self::Vp8 => "VP8",
+            Self::Vp9 => "VP9",
+            Self::Av1 => "AV1",
+        }
+    }
+}
+
+/// Stream parameters passed when opening a [`VodDecoder`].
+#[derive(Clone, Debug)]
+pub struct VodConfig {
+    pub codec: VideoCodec,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub extra_data: Vec<u8>,
+}
+
+impl VodConfig {
+    pub fn new(codec: VideoCodec) -> Self {
+        Self {
+            codec,
+            width: None,
+            height: None,
+            extra_data: Vec::new(),
+        }
+    }
+}
 
 /// Pictures larger than this many pixels are refused: a corrupt stream must not make the decoder allocate gigabytes.
 pub const MAX_PICTURE_PIXELS: usize = 7680 * 4320;
@@ -493,6 +538,300 @@ fn yuv_to_picture(decoded: openh264::decoder::DecodedYUV<'_>) -> Result<Picture>
         layout: Layout::I420,
         data,
     })
+}
+
+enum VodInner {
+    H264(Decoder),
+    #[cfg(windows)]
+    MfCodec(mf_codec::MfCodecDecoder),
+    Av1Software(av1::Av1SoftwareDecoder),
+}
+
+/// Multi-codec VOD decoder for chat attachments, embeds, GIFV clips, and thumbnails.
+///
+/// Prefers hardware/platform Media Foundation decoding where available and falls back to software decoding
+/// (`openh264` for H.264, `rav1d` for AV1). For AV1, if the hardware path fails before producing its first frame,
+/// the decoder transparently falls back to `rav1d` and retries the packet.
+pub struct VodDecoder {
+    inner: VodInner,
+    config: VodConfig,
+    backend: Backend,
+    backend_name: &'static str,
+    reorder: VodReorder,
+    produced_frame: bool,
+    _thread: PhantomData<*const ()>,
+}
+
+impl VodDecoder {
+    /// Opens the best available decoder for `config` (hardware/MF first, software fallback for H.264 and AV1).
+    pub fn new(config: VodConfig) -> Result<Self> {
+        match config.codec {
+            VideoCodec::H264 => {
+                // Microsoft's H.264 Media Foundation MFT rejects dimensions smaller than 48x48;
+                // open openh264 directly for tiny clips/thumbnails.
+                let below_mf_min =
+                    config.width.is_some_and(|w| w < 48) || config.height.is_some_and(|h| h < 48);
+                let dec = if below_mf_min {
+                    Decoder::software_vod()?
+                } else {
+                    Decoder::new_vod()?
+                };
+                let backend = dec.backend();
+                let backend_name = match backend {
+                    Backend::Hardware => "MF H.264",
+                    Backend::Software => "openh264",
+                };
+                Ok(Self::wrap(
+                    VodInner::H264(dec),
+                    config,
+                    backend,
+                    backend_name,
+                ))
+            }
+            VideoCodec::Av1 => {
+                #[cfg(windows)]
+                {
+                    match mf_codec::MfCodecDecoder::open(&config) {
+                        Ok(dec) => {
+                            let backend = dec.backend();
+                            let name = dec.backend_name();
+                            return Ok(Self::wrap(VodInner::MfCodec(dec), config, backend, name));
+                        }
+                        Err(error) => {
+                            tracing::debug!(
+                                "hardware AV1 decoder unavailable, using rav1d: {error}"
+                            );
+                        }
+                    }
+                }
+                Self::software(VideoCodec::Av1)
+            }
+            VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Hevc => Self::hardware(config),
+        }
+    }
+
+    /// Opens the hardware / Media Foundation decoder only; fails when unavailable.
+    pub fn hardware(config: VodConfig) -> Result<Self> {
+        match config.codec {
+            VideoCodec::H264 => {
+                let dec = Decoder::hardware_vod()?;
+                Ok(Self::wrap(
+                    VodInner::H264(dec),
+                    config,
+                    Backend::Hardware,
+                    "MF H.264",
+                ))
+            }
+            #[cfg(windows)]
+            VideoCodec::Av1 | VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Hevc => {
+                let dec = mf_codec::MfCodecDecoder::open(&config)?;
+                let backend = dec.backend();
+                let name = dec.backend_name();
+                Ok(Self::wrap(VodInner::MfCodec(dec), config, backend, name))
+            }
+            #[cfg(not(windows))]
+            _ => Err(Error::Unsupported("the hardware video decoder")),
+        }
+    }
+
+    /// Opens the software decoder directly (`openh264` for H.264, `rav1d` for AV1).
+    pub fn software(codec: VideoCodec) -> Result<Self> {
+        let config = VodConfig::new(codec);
+        match codec {
+            VideoCodec::H264 => {
+                let dec = Decoder::software_vod()?;
+                Ok(Self::wrap(
+                    VodInner::H264(dec),
+                    config,
+                    Backend::Software,
+                    "openh264",
+                ))
+            }
+            VideoCodec::Av1 => {
+                let dec = av1::Av1SoftwareDecoder::new()?;
+                Ok(Self::wrap(
+                    VodInner::Av1Software(dec),
+                    config,
+                    Backend::Software,
+                    "rav1d",
+                ))
+            }
+            VideoCodec::Hevc | VideoCodec::Vp8 | VideoCodec::Vp9 => Err(Error::unavailable(
+                format!("no software decoder for {}", codec.label()),
+            )),
+        }
+    }
+
+    fn wrap(
+        inner: VodInner,
+        config: VodConfig,
+        backend: Backend,
+        backend_name: &'static str,
+    ) -> Self {
+        Self {
+            inner,
+            config,
+            backend,
+            backend_name,
+            reorder: VodReorder::new(0),
+            produced_frame: false,
+            _thread: PhantomData,
+        }
+    }
+
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        self.backend_name
+    }
+
+    pub fn set_reorder(&mut self, max_reorder: usize) {
+        self.reorder.max_reorder = max_reorder.min(VOD_MAX_REORDER);
+        if let VodInner::H264(dec) = &mut self.inner {
+            dec.set_vod_reorder(max_reorder);
+        }
+    }
+
+    pub fn decode(
+        &mut self,
+        packet: &[u8],
+        pts_100ns: i64,
+        is_keyframe: bool,
+    ) -> std::result::Result<Vec<(i64, Picture)>, DecodeError> {
+        if packet.is_empty() || packet.len() > h264::MAX_VOD_ACCESS_UNIT {
+            return Err(DecodeError::Invalid);
+        }
+        match &mut self.inner {
+            VodInner::H264(dec) => match dec.decode_vod(packet, pts_100ns) {
+                Ok(frames) => {
+                    if !frames.is_empty() {
+                        self.produced_frame = true;
+                    }
+                    Ok(frames)
+                }
+                Err(error) => {
+                    if self.backend == Backend::Hardware && !self.produced_frame {
+                        tracing::debug!(
+                            "MF H.264 decode failed before first frame, falling back to openh264: {error:?}"
+                        );
+                        if let Ok(mut sw) = Decoder::software_vod() {
+                            sw.set_vod_reorder(self.reorder.max_reorder);
+                            self.inner = VodInner::H264(sw);
+                            self.backend = Backend::Software;
+                            self.backend_name = "openh264";
+                            return self.decode(packet, pts_100ns, is_keyframe);
+                        }
+                    }
+                    Err(error)
+                }
+            },
+            #[cfg(windows)]
+            VodInner::MfCodec(dec) => match dec.decode_vod(packet, pts_100ns, is_keyframe) {
+                Ok(frames) => {
+                    if !frames.is_empty() {
+                        self.produced_frame = true;
+                    }
+                    for (pts, pic) in frames {
+                        self.reorder.push_ready(pts, pic);
+                    }
+                    let mut out = Vec::new();
+                    self.reorder.drain_excess(&mut out);
+                    Ok(out)
+                }
+                Err(error) => {
+                    if self.config.codec == VideoCodec::Av1 && !self.produced_frame {
+                        tracing::debug!(
+                            "MF AV1 decode failed before first frame, falling back to rav1d: {error}"
+                        );
+                        if let Ok(sw) = av1::Av1SoftwareDecoder::new() {
+                            self.inner = VodInner::Av1Software(sw);
+                            self.backend = Backend::Software;
+                            self.backend_name = "rav1d";
+                            self.reorder.clear();
+                            return self.decode(packet, pts_100ns, is_keyframe);
+                        }
+                    }
+                    tracing::debug!("MF {} decode failed: {error}", self.config.codec.label());
+                    Err(DecodeError::Failed)
+                }
+            },
+            VodInner::Av1Software(dec) => match dec.decode(packet, pts_100ns) {
+                Ok(frames) => {
+                    if !frames.is_empty() {
+                        self.produced_frame = true;
+                    }
+                    for (pts, pic) in frames {
+                        self.reorder.push_ready(pts, pic);
+                    }
+                    let mut out = Vec::new();
+                    self.reorder.drain_excess(&mut out);
+                    Ok(out)
+                }
+                Err(error) => {
+                    tracing::debug!("rav1d decode failed: {error}");
+                    Err(DecodeError::Failed)
+                }
+            },
+        }
+    }
+
+    pub fn finish(&mut self) -> std::result::Result<Vec<(i64, Picture)>, DecodeError> {
+        match &mut self.inner {
+            VodInner::H264(dec) => dec.finish_vod(),
+            #[cfg(windows)]
+            VodInner::MfCodec(dec) => {
+                if let Ok(frames) = dec.drain_eos() {
+                    if !frames.is_empty() {
+                        self.produced_frame = true;
+                    }
+                    for (pts, pic) in frames {
+                        self.reorder.push_ready(pts, pic);
+                    }
+                }
+                let mut out = Vec::new();
+                self.reorder.drain_all(&mut out);
+                Ok(out)
+            }
+            VodInner::Av1Software(dec) => {
+                if let Ok(frames) = dec.drain() {
+                    if !frames.is_empty() {
+                        self.produced_frame = true;
+                    }
+                    for (pts, pic) in frames {
+                        self.reorder.push_ready(pts, pic);
+                    }
+                }
+                let mut out = Vec::new();
+                self.reorder.drain_all(&mut out);
+                Ok(out)
+            }
+        }
+    }
+
+    pub fn flush(&mut self) -> Result<()> {
+        self.reorder.clear();
+        match &mut self.inner {
+            VodInner::H264(dec) => dec.flush_vod(),
+            #[cfg(windows)]
+            VodInner::MfCodec(dec) => {
+                if let Err(error) = dec.flush() {
+                    tracing::debug!(
+                        "MF {} flush failed, reopening: {error}",
+                        self.config.codec.label()
+                    );
+                    let replacement = mf_codec::MfCodecDecoder::open(&self.config)?;
+                    self.inner = VodInner::MfCodec(replacement);
+                }
+                Ok(())
+            }
+            VodInner::Av1Software(dec) => {
+                dec.flush();
+                Ok(())
+            }
+        }
+    }
 }
 
 #[cfg(test)]

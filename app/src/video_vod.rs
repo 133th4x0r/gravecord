@@ -1,13 +1,16 @@
-//! Progressive VOD MP4 decoding and A/V-synchronized playback for attached and proxied videos.
+//! Progressive VOD video decoding and A/V-synchronized playback for attached and proxied videos.
 //!
-//! Each started [`VodPlayer`] runs H.264 decoding on its own worker thread so COM / Media Foundation (`!Send`
-//! [`dc_media::decode::Decoder`]) stays pinned to that thread and the UI thread never blocks on frame decode or I/O.
+//! Each started [`VodPlayer`] runs decoding on its own worker thread so COM / Media Foundation (`!Send`
+//! [`dc_media::decode::VodDecoder`]) stays pinned to that thread and the UI thread never blocks on frame decode or I/O.
 //! Audio (when present) is decoded once with [`dc_voice::voice_player::Clip::from_file`] and played through the shared
 //! voice player engine so video PTS slaves tightly to the live audio playhead and honors `MediaPlayerVolume`. Videos
 //! without an audio stream advance cleanly on a monotonic [`Instant`] clock.
 
-use crate::spinner::H264Track;
-use dc_media::{Picture, decode::Decoder};
+use crate::video_container::{ContainerError, VideoTrack};
+use dc_media::{
+    Picture,
+    decode::{VodConfig, VodDecoder},
+};
 use dc_voice::voice_player::{self, Clip};
 use gpui::RenderImage;
 use std::collections::VecDeque;
@@ -423,6 +426,29 @@ impl VodPlayer {
     pub(crate) fn play(&mut self, volume: f32, muted: bool) {
         self.volume = volume.clamp(0.0, 1.0);
         self.muted = muted;
+        let failed = self
+            .sync
+            .shared
+            .lock()
+            .ok()
+            .and_then(|shared| match &shared.status {
+                LoadStatus::Failed(reason) => Some(reason.clone()),
+                _ => None,
+            });
+        if let Some(reason) = failed {
+            let unrecoverable = reason.starts_with("unsupported")
+                || reason.starts_with("container")
+                || reason.starts_with("MP4")
+                || reason.starts_with("WebM")
+                || reason.starts_with("MKV")
+                || reason.starts_with("decoder");
+            if unrecoverable {
+                self.playing = false;
+                self.clock_anchor = None;
+                return;
+            }
+            self.started = false;
+        }
         self.start_load();
         let (audio, duration) = self
             .sync
@@ -681,8 +707,11 @@ impl VodPlayer {
             }
         };
 
-        // Start delayed audio playback once the worker finishes loading while waiting in playing state.
-        if self.playing && has_audio {
+        if matches!(status, LoadStatus::Failed(_)) {
+            self.playing = false;
+            self.clock_anchor = None;
+            self.av.reset();
+        } else if self.playing && has_audio {
             let engine_status = self.audio_engine().status();
             let waiting_for_engine = match self.engine_asked {
                 Some((seq, _)) if engine_status.play_seq >= seq => {
@@ -920,35 +949,56 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             return;
         }
     }
-    let track = match H264Track::read(&bytes) {
+    let track = match VideoTrack::read(&bytes) {
         Ok(track) => track,
         Err(error) => {
+            let reason = match error {
+                ContainerError::UnsupportedCodec { container, codec } => {
+                    format!("unsupported codec ({codec}) in {}", container.label())
+                }
+                ContainerError::NoVideoTrack(container) => {
+                    format!("{} parse error ({key}): no video track", container.label())
+                }
+                ContainerError::Malformed(msg) => format!("container error ({key}): {msg}"),
+            };
             if let Ok(mut shared) = sync.shared.lock() {
-                shared.status = LoadStatus::Failed(format!("MP4 parse error ({key}): {error}"));
+                shared.status = LoadStatus::Failed(reason);
             }
             return;
         }
     };
-    let (samples, total_100ns, reorder_depth) = match track.vod_timing() {
-        Ok(timing) => timing,
-        Err(error) => {
-            if let Ok(mut shared) = sync.shared.lock() {
-                shared.status = LoadStatus::Failed(format!("timing error ({key}): {error}"));
-            }
-            return;
-        }
+    let (samples, total_100ns, reorder_depth) = {
+        let (samples, total_100ns, reorder_depth) = track.vod_timing();
+        (samples.to_vec(), total_100ns, reorder_depth)
     };
-    let mut decoder = match Decoder::new_vod() {
+    let mut dimensions = track.dimensions();
+    let config = VodConfig {
+        codec: track.codec(),
+        width: dimensions.map(|(w, _)| w),
+        height: dimensions.map(|(_, h)| h),
+        extra_data: track.extra_data(),
+    };
+    let mut decoder = match VodDecoder::new(config) {
         Ok(decoder) => decoder,
         Err(error) => {
             if let Ok(mut shared) = sync.shared.lock() {
-                shared.status = LoadStatus::Failed(format!("decoder init failed: {error}"));
+                shared.status = LoadStatus::Failed(format!(
+                    "unsupported codec ({}): {error}",
+                    track.codec().label()
+                ));
             }
             return;
         }
     };
-    decoder.set_vod_reorder(reorder_depth);
-    let mut dimensions = track.dimensions();
+    decoder.set_reorder(reorder_depth);
+    debug!(
+        key,
+        container = track.container().label(),
+        codec = track.codec().label(),
+        backend = decoder.backend_name(),
+        samples = samples.len(),
+        "VOD video decoder started"
+    );
     let video_secs = (total_100ns as f64) / 10_000_000.0;
     let audio = dc_clips::mp4::read_clip(&mut std::io::Cursor::new(bytes.as_slice()))
         .ok()
@@ -1023,8 +1073,8 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
 
         if let Some(target_secs) = seek_req {
             let target_100ns = (target_secs * 10_000_000.0).round() as i64;
-            let key_idx = track.keyframe_before(&samples, target_100ns);
-            if let Err(error) = decoder.flush_vod() {
+            let key_idx = track.keyframe_before(target_100ns);
+            if let Err(error) = decoder.flush() {
                 warn!("VOD flush failed on {key}: {error}");
             }
             decode_idx = key_idx;
@@ -1047,7 +1097,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     let sample = &samples[decode_idx];
                     decode_idx += 1;
                     match track.vod_sample(sample.index) {
-                        Ok(au) => decoder.decode_vod(&au, sample.pts_100ns),
+                        Ok(au) => decoder.decode(&au, sample.pts_100ns, sample.is_sync),
                         Err(error) => {
                             debug!("VOD sample error at {}: {error}", sample.index);
                             continue;
@@ -1055,7 +1105,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     }
                 } else {
                     decode_idx += 1;
-                    decoder.finish_vod()
+                    decoder.finish()
                 };
                 let frames = match batch {
                     Ok(frames) => frames,
@@ -1136,7 +1186,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             let sample = &samples[decode_idx];
             decode_idx += 1;
             match track.vod_sample(sample.index) {
-                Ok(au) => decoder.decode_vod(&au, sample.pts_100ns),
+                Ok(au) => decoder.decode(&au, sample.pts_100ns, sample.is_sync),
                 Err(error) => {
                     debug!("VOD sample read error: {error}");
                     continue;
@@ -1144,13 +1194,23 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             }
         } else {
             decode_idx += 1;
-            decoder.finish_vod()
+            decoder.finish()
         };
 
         let frames = match batch {
             Ok(frames) => frames,
             Err(error) => {
                 debug!("VOD sample decode error: {error}");
+                if decode_idx > samples.len()
+                    && let Ok(mut shared) = sync.shared.lock()
+                    && shared.decoded_frames == 0
+                {
+                    shared.status = LoadStatus::Failed(format!(
+                        "decoder error ({}): {error}",
+                        track.codec().label()
+                    ));
+                    return;
+                }
                 continue;
             }
         };
@@ -1205,6 +1265,13 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             }
             if decode_idx > samples.len() {
                 shared.eof_decoded = true;
+                if shared.decoded_frames == 0 {
+                    shared.status = LoadStatus::Failed(format!(
+                        "decoder error ({}): no decodable video frames",
+                        track.codec().label()
+                    ));
+                    return;
+                }
             }
         }
     }
@@ -1704,5 +1771,274 @@ mod tests {
         assert_eq!(player.last_applied_output, Some((0.7, false)));
         player.audio_engine().stop();
         let _ = player.take_all_images();
+    }
+
+    #[test]
+    fn decodes_av1_mp4_10bit_webm_and_mkv_with_audio_and_seeking() {
+        voice_player::set_silent(true);
+        let cases: &[(&str, &[u8], bool)] = &[
+            (
+                "av1.mp4",
+                include_bytes!("../../tests/fixtures/av1_clip.mp4"),
+                true,
+            ),
+            (
+                "av1_10bit.mp4",
+                include_bytes!("../../tests/fixtures/av1_10bit.mp4"),
+                false,
+            ),
+            (
+                "av1.webm",
+                include_bytes!("../../tests/fixtures/av1_clip.webm"),
+                true,
+            ),
+            (
+                "av1.mkv",
+                include_bytes!("../../tests/fixtures/av1_clip.mkv"),
+                true,
+            ),
+        ];
+        for (name, raw, expect_audio) in cases {
+            let mut player = VodPlayer::new(
+                format!("video:test-{name}"),
+                format!("https://example.invalid/{name}"),
+                Some(Arc::new(raw.to_vec())),
+            );
+            player.start_load();
+            let tick = wait_ready(&mut player);
+            assert_eq!(tick.dimensions, Some((64, 48)), "{name}");
+            assert!(
+                tick.duration.is_some_and(|d| d > 1.0),
+                "{name} duration {:?}",
+                tick.duration
+            );
+            assert_eq!(tick.has_audio, *expect_audio, "{name} audio");
+            let frame = tick.frame.expect("first frame decoded");
+            assert_eq!(
+                frame.size(0),
+                gpui::size(gpui::DevicePixels(64), gpui::DevicePixels(48)),
+                "{name}"
+            );
+
+            // Seek into the second scene and confirm a decoded frame arrives cleanly.
+            player.seek(0.75);
+            let mut seek_frame = false;
+            for _ in 0..100 {
+                let st = player.tick();
+                if st.frame.is_some() && (st.position - 0.75).abs() < 0.05 {
+                    seek_frame = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(seek_frame, "{name} seek should yield a decoded frame");
+            let _ = player.take_all_images();
+        }
+    }
+
+    #[test]
+    fn av1_software_rav1d_decodes_8bit_and_10bit_directly() {
+        use crate::video_container::VideoTrack;
+        use dc_media::decode::VideoCodec;
+
+        for (name, raw) in [
+            (
+                "av1_clip.mp4",
+                include_bytes!("../../tests/fixtures/av1_clip.mp4").as_slice(),
+            ),
+            (
+                "av1_10bit.mp4",
+                include_bytes!("../../tests/fixtures/av1_10bit.mp4").as_slice(),
+            ),
+            (
+                "av1_clip.webm",
+                include_bytes!("../../tests/fixtures/av1_clip.webm").as_slice(),
+            ),
+        ] {
+            let track = VideoTrack::read(raw).unwrap();
+            let (samples, _, reorder) = track.vod_timing();
+            let mut decoder = VodDecoder::software(VideoCodec::Av1).unwrap();
+            assert_eq!(decoder.backend_name(), "rav1d");
+            decoder.set_reorder(reorder);
+            let mut frames = Vec::new();
+            for sample in samples {
+                let au = track.vod_sample(sample.index).unwrap();
+                frames.extend(
+                    decoder
+                        .decode(&au, sample.pts_100ns, sample.is_sync)
+                        .unwrap(),
+                );
+            }
+            frames.extend(decoder.finish().unwrap());
+            assert_eq!(frames.len(), 6, "{name}: expected 6 decoded AV1 frames");
+            assert_eq!((frames[0].1.width, frames[0].1.height), (64, 48), "{name}");
+            // Verify distinct red -> green -> blue scenes survive 8-bit and 10-bit decode.
+            let first = frames[0].1.to_rgba().unwrap();
+            let mid = frames[2].1.to_rgba().unwrap();
+            let last = frames[4].1.to_rgba().unwrap();
+            let px = |buf: &[u8]| [buf[0], buf[1], buf[2]];
+            let (p0, p2, p4) = (px(&first), px(&mid), px(&last));
+            assert!(p0[0] > 180 && p0[1] < 80, "{name} frame 0 not red: {p0:?}");
+            // CSS/ffmpeg "green" is #008000 (0, 128, 0).
+            assert!(
+                p2[1] > 100 && p2[0] < 40 && p2[2] < 40,
+                "{name} frame 2 not green: {p2:?}"
+            );
+            assert!(p4[2] > 180 && p4[0] < 80, "{name} frame 4 not blue: {p4:?}");
+        }
+    }
+
+    #[test]
+    fn vod_decoder_matrix_reports_and_decodes_all_supported_codecs() {
+        use crate::video_container::VideoTrack;
+
+        let cases: &[(&str, &[u8])] = &[
+            (
+                "av1.mp4",
+                include_bytes!("../../tests/fixtures/av1_clip.mp4"),
+            ),
+            (
+                "av1_10bit.mp4",
+                include_bytes!("../../tests/fixtures/av1_10bit.mp4"),
+            ),
+            (
+                "av1.webm",
+                include_bytes!("../../tests/fixtures/av1_clip.webm"),
+            ),
+            (
+                "av1.mkv",
+                include_bytes!("../../tests/fixtures/av1_clip.mkv"),
+            ),
+            (
+                "vp9.webm",
+                include_bytes!("../../tests/fixtures/vp9_clip.webm"),
+            ),
+            (
+                "vp8.webm",
+                include_bytes!("../../tests/fixtures/vp8_clip.webm"),
+            ),
+            (
+                "hevc.mp4",
+                include_bytes!("../../tests/fixtures/hevc_clip.mp4"),
+            ),
+        ];
+        for (name, raw) in cases {
+            let track = VideoTrack::read(raw).unwrap();
+            let dims = track.dimensions();
+            let (samples, _, reorder) = track.vod_timing();
+            let cfg = VodConfig {
+                codec: track.codec(),
+                width: dims.map(|(w, _)| w),
+                height: dims.map(|(_, h)| h),
+                extra_data: track.extra_data(),
+            };
+            match VodDecoder::new(cfg) {
+                Ok(mut dec) => {
+                    dec.set_reorder(reorder);
+                    let mut frames = Vec::new();
+                    for sample in samples {
+                        let au = track.vod_sample(sample.index).unwrap();
+                        frames.extend(dec.decode(&au, sample.pts_100ns, sample.is_sync).unwrap());
+                    }
+                    frames.extend(dec.finish().unwrap());
+                    eprintln!(
+                        "DECODE_MATRIX {name}: codec={} backend={} ({:?}) frames={}",
+                        track.codec().label(),
+                        dec.backend_name(),
+                        dec.backend(),
+                        frames.len()
+                    );
+                    assert_eq!(frames.len(), 6, "{name}: expected 6 frames");
+                    assert_eq!((frames[0].1.width, frames[0].1.height), (64, 48), "{name}");
+                    let first = frames[0].1.to_rgba().unwrap();
+                    assert!(
+                        first[0] > 180 && first[1] < 80,
+                        "{name} ({}) frame 0 not red: {:?}",
+                        dec.backend_name(),
+                        &first[..4]
+                    );
+                }
+                Err(err) => {
+                    // Only VP8/VP9/HEVC may be absent on machines without Windows video extensions; AV1 always has rav1d.
+                    assert_ne!(
+                        track.codec(),
+                        dc_media::decode::VideoCodec::Av1,
+                        "AV1 must always decode via hardware or rav1d: {err}"
+                    );
+                    eprintln!(
+                        "DECODE_MATRIX {name}: codec={} unavailable ({err})",
+                        track.codec().label()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vp9_webm_and_hevc_mp4_follow_platform_codec_support() {
+        voice_player::set_silent(true);
+        // On Windows 11 with VP9VideoExtensions, VP9 WebM decodes cleanly; if absent, fails cleanly without hanging.
+        for (name, raw) in [
+            (
+                "vp9_clip.webm",
+                include_bytes!("../../tests/fixtures/vp9_clip.webm").as_slice(),
+            ),
+            (
+                "hevc_clip.mp4",
+                include_bytes!("../../tests/fixtures/hevc_clip.mp4").as_slice(),
+            ),
+        ] {
+            let mut player = VodPlayer::new(
+                format!("video:test-{name}"),
+                format!("https://example.invalid/{name}"),
+                Some(Arc::new(raw.to_vec())),
+            );
+            player.start_load();
+            let mut settled = None;
+            for _ in 0..200 {
+                let tick = player.tick();
+                if (matches!(tick.status, LoadStatus::Ready) && tick.frame.is_some())
+                    || matches!(tick.status, LoadStatus::Failed(_))
+                {
+                    settled = Some(tick);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let tick =
+                settled.unwrap_or_else(|| panic!("{name} neither decoded nor failed cleanly"));
+            if matches!(tick.status, LoadStatus::Ready) {
+                assert_eq!(tick.dimensions, Some((64, 48)), "{name}");
+                assert!(tick.frame.is_some(), "{name}");
+            } else {
+                assert!(!tick.playing, "{name}: failed player must not stay playing");
+            }
+            let _ = player.take_all_images();
+        }
+    }
+
+    #[test]
+    fn undecodable_video_transitions_to_failed_and_stops_playing() {
+        let mut player = VodPlayer::new(
+            "video:test-corrupt",
+            "https://example.invalid/corrupt.mp4",
+            Some(Arc::new(b"not a valid video".to_vec())),
+        );
+        player.play(1.0, false);
+        let mut failed_tick = None;
+        for _ in 0..100 {
+            let tick = player.tick();
+            if matches!(tick.status, LoadStatus::Failed(_)) {
+                failed_tick = Some(tick);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let tick = failed_tick.expect("corrupt video reaches Failed state");
+        assert!(!tick.playing, "failed video must stop playing");
+        assert!(!tick.needs_redraw, "failed video must not spin redraws");
+        // Clicking play again on an unrecoverable format error must not get stuck playing.
+        player.play(1.0, false);
+        assert!(!player.playing());
     }
 }

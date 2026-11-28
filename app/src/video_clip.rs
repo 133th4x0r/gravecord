@@ -1,7 +1,10 @@
-//! Bounded, silent H.264 clips for GIFV. Audio tracks are never opened.
-use crate::spinner::H264Track;
+//! Bounded, silent video clips for GIFV and first-frame thumbnails. Audio tracks are never opened.
+use crate::video_container::VideoTrack;
+use dc_media::{
+    Picture,
+    decode::{VodConfig, VodDecoder},
+};
 use image::RgbaImage;
-use openh264::formats::YUVSource;
 use std::time::Duration;
 
 pub const MAX_ENCODED: usize = 16 * 1024 * 1024;
@@ -30,31 +33,48 @@ fn fitted(width: u32, height: u32, count: usize, maximum: (u32, u32)) -> Option<
     ))
 }
 
+fn picture_to_rgba(picture: &Picture) -> Option<RgbaImage> {
+    let pixels = (picture.width as usize).checked_mul(picture.height as usize)?;
+    if pixels == 0 || pixels > 4096 * 4096 {
+        return None;
+    }
+    let rgba = picture.to_rgba()?;
+    RgbaImage::from_raw(picture.width, picture.height, rgba)
+}
+
 pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
     if bytes.len() > MAX_ENCODED {
         return Err("encoded clip exceeds budget".into());
     }
-    let track = H264Track::read(bytes)?;
+    let track = VideoTrack::read(bytes).map_err(|e| e.to_string())?;
     if track.len() == 0 || track.len() > MAX_FRAMES {
         return Err("clip exceeds frame budget".into());
     }
     let durations = track.durations().ok_or("invalid clip timing")?;
-    let mut decoder = openh264::decoder::Decoder::new().map_err(|error| error.to_string())?;
+    let dims = track.dimensions();
+    let mut decoder = VodDecoder::new(VodConfig {
+        codec: track.codec(),
+        width: dims.map(|(w, _)| w),
+        height: dims.map(|(_, h)| h),
+        extra_data: track.extra_data(),
+    })
+    .map_err(|error| error.to_string())?;
+    let (samples, _, reorder_depth) = track.vod_timing();
+    decoder.set_reorder(reorder_depth);
+
     let mut frames = Vec::new();
     let mut total = 0usize;
-    let mut keep = |yuv: &openh264::decoder::DecodedYUV<'_>| -> Result<(), String> {
-        let (width, height) = yuv.dimensions();
-        let pixels = width.checked_mul(height).ok_or("frame size overflow")?;
+    let mut keep = |picture: &Picture| -> Result<(), String> {
+        let pixels = (picture.width as usize)
+            .checked_mul(picture.height as usize)
+            .ok_or("frame size overflow")?;
         if pixels > 4096 * 4096 {
             return Err("decoded frame exceeds canvas budget".into());
         }
         let (out_width, out_height) =
-            fitted(width as u32, height as u32, track.len(), maximum).ok_or("empty frame")?;
-        let mut rgba = vec![0; pixels.checked_mul(4).ok_or("frame size overflow")?];
-        yuv.write_rgba8(&mut rgba);
-        let frame =
-            RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or("invalid frame")?;
-        let frame = if (out_width, out_height) == (width as u32, height as u32) {
+            fitted(picture.width, picture.height, track.len(), maximum).ok_or("empty frame")?;
+        let frame = picture_to_rgba(picture).ok_or("invalid frame")?;
+        let frame = if (out_width, out_height) == (picture.width, picture.height) {
             frame
         } else {
             image::imageops::resize(
@@ -73,22 +93,18 @@ pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
         frames.push(frame);
         Ok(())
     };
-    for index in 0..track.len() {
-        let unit = track.sample(index)?;
-        let options = openh264::decoder::DecodeOptions::new()
-            .flush_after_decode(openh264::decoder::Flush::NoFlush);
-        if let Some(yuv) = decoder
-            .decode_with_options(&unit, options)
-            .map_err(|error| error.to_string())?
-        {
-            keep(&yuv)?;
+
+    for sample in samples {
+        let unit = track.vod_sample(sample.index)?;
+        let decoded = decoder
+            .decode(&unit, sample.pts_100ns, sample.is_sync)
+            .map_err(|error| error.to_string())?;
+        for (_, picture) in decoded {
+            keep(&picture)?;
         }
     }
-    for yuv in decoder
-        .flush_remaining()
-        .map_err(|error| error.to_string())?
-    {
-        keep(&yuv)?;
+    for (_, picture) in decoder.finish().map_err(|error| error.to_string())? {
+        keep(&picture)?;
     }
     if frames.len() != durations.len() {
         return Err("decoded frame count differs from timing table".into());
@@ -99,44 +115,41 @@ pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
     })
 }
 
-fn yuv_to_rgba(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<RgbaImage> {
-    let (width, height) = yuv.dimensions();
-    let pixels = width.checked_mul(height)?;
-    if pixels == 0 || pixels > 4096 * 4096 {
-        return None;
-    }
-    let mut rgba = vec![0; pixels.checked_mul(4)?];
-    yuv.write_rgba8(&mut rgba);
-    RgbaImage::from_raw(width as u32, height as u32, rgba)
-}
-
-/// Decodes the first H.264 video frame from an MP4 payload into RGBA pixels.
+/// Decodes the first video frame from an MP4, WebM, or MKV payload into RGBA pixels.
 pub(crate) fn mp4_first_frame_rgba(bytes: &[u8]) -> Option<RgbaImage> {
-    let track = H264Track::read(bytes).ok()?;
-    let limit = track.len().min(16);
+    let track = VideoTrack::read(bytes).ok()?;
+    let (samples, _, reorder_depth) = track.vod_timing();
+    let limit = samples.len().min(16);
     if limit == 0 {
         return None;
     }
-    let mut decoder = openh264::decoder::Decoder::new().ok()?;
-    for index in 0..limit {
-        let unit = track.sample(index).ok()?;
-        let options = openh264::decoder::DecodeOptions::new()
-            .flush_after_decode(openh264::decoder::Flush::NoFlush);
-        if let Ok(Some(yuv)) = decoder.decode_with_options(&unit, options)
-            && let Some(frame) = yuv_to_rgba(&yuv)
+    let dims = track.dimensions();
+    let mut decoder = VodDecoder::new(VodConfig {
+        codec: track.codec(),
+        width: dims.map(|(w, _)| w),
+        height: dims.map(|(_, h)| h),
+        extra_data: track.extra_data(),
+    })
+    .ok()?;
+    decoder.set_reorder(reorder_depth);
+    for sample in &samples[..limit] {
+        let unit = track.vod_sample(sample.index).ok()?;
+        if let Ok(decoded) = decoder.decode(&unit, sample.pts_100ns, sample.is_sync)
+            && let Some((_, picture)) = decoded.into_iter().next()
+            && let Some(frame) = picture_to_rgba(&picture)
         {
             return Some(frame);
         }
     }
-    if let Ok(remaining) = decoder.flush_remaining()
-        && let Some(yuv) = remaining.into_iter().next()
+    if let Ok(remaining) = decoder.finish()
+        && let Some((_, picture)) = remaining.into_iter().next()
     {
-        return yuv_to_rgba(&yuv);
+        return picture_to_rgba(&picture);
     }
     None
 }
 
-/// Decodes the first H.264 video frame from an MP4 payload as a bounded PNG thumbnail.
+/// Decodes the first video frame from an MP4, WebM, or MKV payload as a bounded PNG thumbnail.
 pub(crate) fn mp4_first_frame_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let rgba = mp4_first_frame_rgba(bytes)?;
     let image = image::DynamicImage::ImageRgba8(rgba);
@@ -178,6 +191,19 @@ mod tests {
                 .all(|(duration, _)| *duration == Duration::from_millis(100))
         );
         assert_eq!(mp4_first_frame_rgba(bytes).unwrap().dimensions(), (64, 48));
+    }
+
+    #[test]
+    fn av1_mp4_and_webm_clips_and_thumbnails_decode() {
+        for bytes in [
+            include_bytes!("../../tests/fixtures/av1_clip.mp4").as_slice(),
+            include_bytes!("../../tests/fixtures/av1_clip.webm").as_slice(),
+            include_bytes!("../../tests/fixtures/av1_10bit.mp4").as_slice(),
+        ] {
+            let clip = decode(bytes, (64, 48)).unwrap();
+            assert_eq!(clip.frames.len(), 6);
+            assert_eq!(mp4_first_frame_rgba(bytes).unwrap().dimensions(), (64, 48));
+        }
     }
 
     #[test]
