@@ -540,6 +540,11 @@ impl Root {
                                                     )),
                                             ),
                                     )
+                                    .children(self.copy_file_contents_button(
+                                        attachment,
+                                        "file-expanded",
+                                        cx,
+                                    ))
                                     .child(div().flex_none().child(icon(
                                         "file_language",
                                         18.,

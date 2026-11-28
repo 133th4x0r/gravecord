@@ -264,7 +264,7 @@ impl ContentImageSize {
     }
 }
 
-fn metadata_route(user: Id, activity: &Value) -> Option<String> {
+pub(super) fn metadata_route(user: Id, activity: &Value) -> Option<String> {
     Some(format!(
         "/users/{user}/sessions/{}/activities/{}/metadata",
         component(field(activity, "session_id")?),
@@ -272,7 +272,7 @@ fn metadata_route(user: Id, activity: &Value) -> Option<String> {
     ))
 }
 
-fn button_url(metadata: &Value, index: usize) -> Option<String> {
+pub(super) fn button_url(metadata: &Value, index: usize) -> Option<String> {
     let url = reqwest::Url::parse(metadata["button_urls"].get(index)?.as_str()?).ok()?;
     url.host_str()?;
     Some(url.into())
@@ -947,6 +947,7 @@ impl Root {
                             } else {
                                 label.as_str()?.to_owned()
                             };
+                            let activity_right_click = activity.clone();
                             let activity = activity.clone();
                             Some(
                                 div()
@@ -972,6 +973,23 @@ impl Root {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.live_button_clicked(user, &activity, button_index, cx);
                                     }))
+                                    .on_mouse_up(
+                                        gpui::MouseButton::Right,
+                                        cx.listener({
+                                            let activity = activity_right_click.clone();
+                                            move |this, _, _, cx| {
+                                                if super::plugin_hooks::copy_status_urls::on() {
+                                                    cx.stop_propagation();
+                                                    this.live_button_right_clicked(
+                                                        user,
+                                                        &activity,
+                                                        button_index,
+                                                        cx,
+                                                    );
+                                                }
+                                            }
+                                        }),
+                                    )
                                     .child(label),
                             )
                         });

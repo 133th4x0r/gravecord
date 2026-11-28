@@ -2884,6 +2884,17 @@ impl Root {
         } else {
             tab_list.first().copied().unwrap_or(Tab::Activity)
         };
+        if tab == Tab::Servers {
+            let server_guild_ids: Vec<Id> = self
+                .fetched
+                .get(&format!("profile:{open_user}"))
+                .and_then(|body| body["mutual_guilds"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["id"].as_str()?.parse::<Id>().ok())
+                .collect();
+            self.prefetch_mutual_server_members(&server_guild_ids, open_user);
+        }
         let wishlist_panel = (tab == Tab::Wishlist)
             .then(|| self.full_profile_wishlist(open_user, me, &palette, window, cx));
         let open = self.full_profile.as_ref()?;
@@ -3672,6 +3683,8 @@ impl Root {
                         })
                         .when(known.icon.is_none(), |this| this.child(known.acronym()))
                         .into_any_element();
+                    let details =
+                        self.mutual_server_details("full-profile", guild, id, subtle, default, cx);
                     Some(
                         self.mutual_row(
                             SharedString::from(format!("full-profile-server-{guild}")),
@@ -3688,6 +3701,7 @@ impl Root {
                                 .text_color(subtle)
                                 .child(nick)
                         }))
+                        .children(details)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.full_profile = None;
                             this.select(guild, None);

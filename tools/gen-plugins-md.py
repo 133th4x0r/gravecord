@@ -357,6 +357,18 @@ PORTED = {
     'CustomTimestamps': 'plugins/custom_timestamps.rs + plugin_hooks/custom_timestamps.rs + ui.rs: formats cozy, compact, and tooltip timestamps with Moment.js tokens, `[calendar]`, and `[relative]` templates (`plugin-custom-timestamps`), with live preview and reset controls in the plugin card.',
     'HideServers': 'plugins/hide_servers.rs + plugin_hooks/hide_servers.rs + rail_folders.rs + rail_folder_menu.rs + quickswitcher.rs: right-click a server or folder to hide it from the server rail and Quick Switcher (`plugin-hide-servers`), with a rail Hidden Servers modal and card management (`showIndicator`).',
     'IgnoreCalls': 'plugin_hooks/ignore_calls.rs + context_menu.rs + incoming_call.rs: adds Ignore Calls / Unignore Calls to user and DM context menus (`permanentlyIgnoredUsers`) and suppresses incoming call cards and ringtones.',
+    'AutoZipper': 'plugins/auto_zipper.rs + plugin_hooks/auto_zipper.rs + upload_area.rs + uploads.rs: packs files matching `extensions` and dropped folders into temporary store-only `.zip` archives using `plugins::zip::stored`.',
+    'BetterMutualServers': 'plugin_hooks/better_mutual_servers.rs + full_profile.rs + dm_profile.rs: displays member join dates and up to two sorted role chips (with a `+N` hidden roles tooltip) inside profile and DM sidebar mutual server rows.',
+    'CleanChannelName': 'plugins/clean_channel_name.rs + plugin_hooks/clean_channel_name.rs + ui.rs + context_menu.rs: strips emojis, small caps, and decorative separators from channel names (preserving unedited names when in `ignoredChannels` or open in channel settings) with a "Keep Original Name" channel context menu toggle.',
+    'CleanerChannelGroups': 'ui.rs + plugin_hooks.rs: hides all child channels of collapsed categories even when they have unread activity.',
+    'CopyFileContents': 'plugin_hooks/copy_file_contents.rs + files.rs + file_actions.rs: adds a Copy File Contents button to plaintext attachment cards and the expanded file preview dialog.',
+    'CopyProfileColors': 'plugin_hooks/copy_profile_colors.rs + context_menu.rs: adds "Copy Profile Colors" and "Copy Server Profile Colors" user context menu entries that copy formatted primary and secondary hex colors.',
+    'CopyStatusUrls': 'plugin_hooks/copy_status_urls.rs + live_activity.rs: right-clicking a presence activity button copies its `button_urls[index]` link.',
+    'DisableCameras': 'dm_call.rs + plugin_hooks.rs: prevents starting or accepting a DM/group call from turning on the camera automatically.',
+    'FixCodeblockGap': 'dc-markdown `parse_with` + ui.rs: consumes an extra trailing newline after closing a fenced code block so text right below has no extra blank gap.',
+    'FixFileExtensions': 'plugins/fix_file_extensions.rs + uploads.rs + plugin_hooks.rs: remaps unsupported attachment extensions (such as `.avi`, `.bmp`, `.ico`, `.aiff`) to previewable formats at upload time, yielding when `AnonymiseFileNames` is active.',
+    'FollowVoiceUser': 'plugins/follow_voice_user.rs + plugin_hooks/follow_voice_user.rs + context_menu.rs + ui.rs: adds a "Follow User" checkbox to friend menus and follows their `VOICE_STATE_UPDATE` channel moves (`onlyWhenInVoice`, `leaveWhenUserLeaves`).',
+    'FrequentQuickSwitcher': 'quickswitcher.rs + plugin_hooks.rs: ranks quick switcher results strictly by descending channel `total_uses` filtered by the search query.',
     'IrcColors': 'plugins/irc_colors.rs + plugin_hooks/irc_colors.rs + ui.rs: xxHash64-based deterministic HSL username colors across chat and optionally the member list (`memberListColors`), with `lightness`, `saturation`, `seed`, `applyColorOnlyToUsersWithoutColor`, `applyColorOnlyInDms`, and DM hue-distance separation.',
     'PingNotifications': 'plugin_hooks/ping_notifications.rs + notifications.rs: customizable in-app and desktop notifications for DMs, @mentions, and friends in servers with formatted mentions, `showInActive`, and `ignoreMuted`.',
     'RecentDMSwitcher': 'plugins/recent_dm_switcher.rs + plugin_hooks/recent_dm_switcher.rs + home.rs + ui.rs: cycles recently opened 1:1 and group DMs on Ctrl+Tab / Ctrl+Shift+Tab with Alt+Tab overlay or toast feedback (`visualStyle`, `overlayMode`, `amountOfUsers`, `overlayRowLength`, `overlayShowAvatars`, `toastDurationMs`) and Clear RDMS History button.',
@@ -548,7 +560,19 @@ TESTS = {
     'VoiceStats': '`plugin_hooks::voice_stats::tests` (5), backup import test; frames vs-dm-on/off, vs-full-on',
     'VolumeBooster': '`volume_booster_raises_the_slider_top_by_its_multiplier`; frames vb-off/vb-on; plugins-off user-volume',
     'AtSomeone': '`replaces_standalone_tokens_only`, `empty_candidates_leaves_message_unchanged`, `off_state_disables_at_someone`, `dc-state` `game_and_time_rows_follow_the_query_and_the_setting`',
+    'AutoZipper': '`parses_extensions_and_matches_filenames`, `zips_targeted_files_and_folders_using_store_zip`, hooks `off_state_leaves_paths_untouched_and_reads_extensions`',
     'BetterInvites': '`off_state_disables_better_invites_and_formats_expiry`',
+    'BetterMutualServers': '`off_state_and_role_limits_follow_better_mutual_servers`',
+    'CleanChannelName': '`cleans_emojis_pipes_and_small_caps_like_original`, `toggles_ignored_channels_csv_cleanly`, hooks `off_state_ignored_and_editing_preserve_original_channel_name`',
+    'CleanerChannelGroups': '`batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'CopyFileContents': '`off_state_and_tooltips_follow_copy_file_contents`',
+    'CopyProfileColors': '`off_state_and_hex_color_formatting_match_original`',
+    'CopyStatusUrls': '`off_state_disables_copy_status_urls`',
+    'DisableCameras': '`batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'FixCodeblockGap': 'dc-markdown `fix_codeblock_gap_swallows_extra_trailing_newline`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'FixFileExtensions': 'plugins `remaps_unsupported_extensions_and_preserves_tar_and_unknown`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'FollowVoiceUser': 'plugins `follows_friend_moves_and_respects_flags`, hooks `off_state_and_settings_follow_follow_voice_user`',
+    'FrequentQuickSwitcher': 'quickswitcher `frequent_quick_switcher_sorts_by_total_uses_and_filters_by_query`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
     'BlurNSFW': '`off_state_and_channel_filters_behave_as_expected`',
     'ClientSideBlock': '`off_state_and_guild_filters_follow_client_side_block`',
     'CommandPalette': '`combo_formatting_and_capture`, `scoring_ranks_exact_prefixes_highest`, hooks `off_state_disables_palette_and_setting`',
@@ -704,6 +728,9 @@ NATIVE = {
                     "the rule, this plugin needs its hook there.",
     'NoUnblockToJump': "the app has no 'unblock to jump' dialog yet, so jumping to a blocked or ignored user's message "
                        "already works; when the app adds the dialog, this plugin needs its hook there.",
+    'AlwaysExpandRoles': 'profile popouts and modals (`profile_other.rs`, `full_profile.rs`) already display all member '
+                         'role chips without a collapse toggle or chevron (GAP: main app), so there is no collapsed '
+                         'role list to expand; if role collapsing is added later, `hideArrow` needs its hook there.',
 }
 
 # Plumbing of the client mod itself: nothing to port.

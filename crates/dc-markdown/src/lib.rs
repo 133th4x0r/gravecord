@@ -80,7 +80,11 @@ impl Span {
     /// (each part carries the whole source).
     pub fn source(&self) -> &str {
         match &self.kind {
-            Kind::StaticRoute { part, .. } | Kind::ChannelUrl { part, .. } if *part != Part::Main => "",
+            Kind::StaticRoute { part, .. } | Kind::ChannelUrl { part, .. }
+                if *part != Part::Main =>
+            {
+                ""
+            }
             _ => &self.text,
         }
     }
@@ -357,6 +361,12 @@ fn code_block(source: &str) -> Option<(Option<String>, String, usize)> {
 }
 
 pub fn parse(source: &str) -> Vec<Block> {
+    parse_with(source, false)
+}
+
+/// Parses a message into blocks; when `fix_codeblock_gap` is true, also swallows an extra
+/// trailing newline after closing a fenced code block (FixCodeblockGap).
+pub fn parse_with(source: &str, fix_codeblock_gap: bool) -> Vec<Block> {
     let source = source.replace("\r\n", "\n");
     let mut blocks = Vec::new();
     let mut rest = source.as_str();
@@ -368,6 +378,9 @@ pub fn parse(source: &str) -> Vec<Block> {
             rest = rest[consumed..]
                 .strip_prefix('\n')
                 .unwrap_or(&rest[consumed..]);
+            if fix_codeblock_gap {
+                rest = rest.strip_prefix('\n').unwrap_or(rest);
+            }
             list_ordered = None;
             continue;
         }
@@ -1502,6 +1515,17 @@ mod tests {
     }
 
     #[test]
+    fn fix_codeblock_gap_swallows_extra_trailing_newline() {
+        let src = "```rs\nlet x = 1;\n```\n\nafter";
+        let off = parse_with(src, false);
+        let on = parse_with(src, true);
+        assert_eq!(off.len(), 3);
+        assert_eq!(on.len(), 2);
+        assert!(matches!(on[0], Block::Code { .. }));
+        assert!(matches!(on[1], Block::Paragraph(_)));
+    }
+
+    #[test]
     fn triple_quote_takes_the_rest_of_the_message() {
         let blocks = parse(">>> one\ntwo");
         assert_eq!(blocks.len(), 2);
@@ -1630,17 +1654,64 @@ mod tests {
     /// Text mixing letters of two to four bytes with every markup character, so no rule cuts inside a letter.
     fn mixed_texts(count: usize) -> Vec<String> {
         const PIECES: &[&str] = &[
-            "ç", "ş", "ğ", "ı", "İ", "ö", "ü", "😀", "e\u{301}", "a", "1", " ", "\n", "*", "_", "~", "|", "`",
-            "@", "#", ":", "<", ">", "/", "\\", "[", "]", "(", ")", "-", ".", ">>> ", "# ", "https://", "<@",
-            "<#", "<t:", "<:", "<sound:", "<id:", "discord.gg/", "||", "```", "**", "__", "~~",
+            "ç",
+            "ş",
+            "ğ",
+            "ı",
+            "İ",
+            "ö",
+            "ü",
+            "😀",
+            "e\u{301}",
+            "a",
+            "1",
+            " ",
+            "\n",
+            "*",
+            "_",
+            "~",
+            "|",
+            "`",
+            "@",
+            "#",
+            ":",
+            "<",
+            ">",
+            "/",
+            "\\",
+            "[",
+            "]",
+            "(",
+            ")",
+            "-",
+            ".",
+            ">>> ",
+            "# ",
+            "https://",
+            "<@",
+            "<#",
+            "<t:",
+            "<:",
+            "<sound:",
+            "<id:",
+            "discord.gg/",
+            "||",
+            "```",
+            "**",
+            "__",
+            "~~",
         ];
         let mut state: u64 = 0x2545_f491_4f6c_dd1d;
         (0..count)
             .map(|_| {
                 let mut text = String::new();
-                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
                 for _ in 0..(state >> 59) + 1 {
-                    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
                     text.push_str(PIECES[(state >> 33) as usize % PIECES.len()]);
                 }
                 text

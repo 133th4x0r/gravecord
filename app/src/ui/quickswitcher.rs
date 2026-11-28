@@ -1235,6 +1235,61 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
     combined
 }
 
+/// FrequentQuickSwitcher (`src/equicordplugins/frequentQuickSwitcher/index.tsx`):
+/// filters frequent channels/DMs by the query and orders them by descending `total_uses`.
+fn build_frequent_switcher_rows(
+    stores: &Stores,
+    totals: &[(Id, u32)],
+    raw_query: &str,
+) -> Vec<SwitcherRow> {
+    let (mode, query) = parse_query_mode(raw_query);
+    let q = fold_text(query);
+    let mut hits: Vec<(u32, SwitcherRow)> = totals
+        .iter()
+        .filter_map(|&(channel_id, total_uses)| {
+            let (dest, name_folded) = destination_for_channel_id(stores, channel_id)?;
+            match mode {
+                Some(QueryMode::TextChannel)
+                    if !matches!(dest, Destination::TextChannel { .. }) =>
+                {
+                    return None;
+                }
+                Some(QueryMode::VoiceChannel)
+                    if !matches!(dest, Destination::VoiceChannel { .. }) =>
+                {
+                    return None;
+                }
+                Some(QueryMode::User | QueryMode::UserGlobal)
+                    if !matches!(dest, Destination::User(_) | Destination::GroupDm(_)) =>
+                {
+                    return None;
+                }
+                Some(QueryMode::Guild) => return None,
+                _ => {}
+            }
+            if !q.is_empty() && !name_folded.contains(&q) {
+                return None;
+            }
+            Some((
+                total_uses,
+                SwitcherRow::Result {
+                    destination: dest,
+                    comparator: Some(query.to_owned()),
+                    score: f64::from(total_uses),
+                    sortable: name_folded,
+                },
+            ))
+        })
+        .collect();
+    hits.sort_by(|(a_uses, a_row), (b_uses, b_row)| {
+        b_uses
+            .cmp(a_uses)
+            .then_with(|| compare_results(a_row, b_row))
+    });
+    hits.truncate(20);
+    hits.into_iter().map(|(_, row)| row).collect()
+}
+
 /// The tutorial arrows: asset, rotation in degrees, its laid-out box (x, y, width, height) relative to the
 /// switcher's left and the tutorial's top, measured from the capture.
 const ARROWS: [(&str, f32, [f32; 4]); 3] = [
@@ -1374,6 +1429,24 @@ impl Root {
     }
 
     pub(super) fn compute_switcher_rows(&self, raw_query: &str) -> Vec<SwitcherRow> {
+        if super::plugin_hooks::frequent_quick_switcher_on() {
+            let stored = self
+                .fetched
+                .get(FRECENCY_KEY)
+                .and_then(|body| body["settings"].as_str())
+                .map(|settings| {
+                    dc_proto::frecency::id_map(
+                        settings,
+                        dc_proto::frecency::GUILD_AND_CHANNEL_FRECENCY,
+                    )
+                })
+                .unwrap_or_default();
+            let totals: Vec<(Id, u32)> = stored
+                .into_iter()
+                .map(|(id, item)| (id, item.total_uses))
+                .collect();
+            return build_frequent_switcher_rows(&self.stores, &totals, raw_query);
+        }
         let drafts = self.switcher_draft_channels();
         let (frecency_scores, frequent_ids) = self.switcher_frecency();
         let ctx = SwitcherContext {
@@ -2716,5 +2789,52 @@ mod tests {
         assert!(out.contains("rotate(40)"));
         assert!(out.contains(r#"<path d="M0 0h1"/>"#));
         assert!(out.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="51.6""#));
+    }
+
+    #[test]
+    fn frequent_quick_switcher_sorts_by_total_uses_and_filters_by_query() {
+        let stores = sample_stores();
+        let totals = vec![(101, 5), (105, 40), (102, 25), (5002, 10)];
+        let all = super::build_frequent_switcher_rows(&stores, &totals, "");
+        assert_eq!(
+            all.iter()
+                .filter_map(|r| r.destination())
+                .collect::<Vec<_>>(),
+            vec![
+                Destination::VoiceChannel {
+                    guild: 100,
+                    id: 105
+                },
+                Destination::TextChannel {
+                    guild: 100,
+                    id: 102,
+                    is_thread: false
+                },
+                Destination::GroupDm(5002),
+                Destination::TextChannel {
+                    guild: 100,
+                    id: 101,
+                    is_thread: false
+                },
+            ]
+        );
+        let filtered = super::build_frequent_switcher_rows(&stores, &totals, "general");
+        assert_eq!(
+            filtered
+                .iter()
+                .filter_map(|r| r.destination())
+                .collect::<Vec<_>>(),
+            vec![
+                Destination::VoiceChannel {
+                    guild: 100,
+                    id: 105
+                },
+                Destination::TextChannel {
+                    guild: 100,
+                    id: 101,
+                    is_thread: false
+                },
+            ]
+        );
     }
 }

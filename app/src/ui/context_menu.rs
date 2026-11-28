@@ -472,6 +472,13 @@ pub(super) enum Act {
     PluginHideServer,
     /// Not in the pinned client: ClientSideBlock's "Block Locally" / "Unblock Locally" (`plugin_hooks/client_side_block.rs`).
     PluginClientSideBlock,
+    /// Not in the pinned client: CleanChannelName's "Keep Original Name" (`plugin_hooks/clean_channel_name.rs`).
+    PluginCleanChannelNameIgnore,
+    /// Not in the pinned client: CopyProfileColors (`plugin_hooks/copy_profile_colors.rs`).
+    PluginCopyProfileColors,
+    PluginCopyServerProfileColors,
+    /// Not in the pinned client: FollowVoiceUser's "Follow User" (`plugin_hooks/follow_voice_user.rs`).
+    PluginFollowVoiceUser,
     /// "Edit Tags" of a forum post (module 565846): a submenu of the forum's tags, five at most.
     EditTags,
     /// "Copy Link" of a GIF picker result (`gif-picker`, module 400017).
@@ -534,7 +541,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 209] = [
+    pub(super) const ALL: [Act; 213] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -711,6 +718,10 @@ impl Act {
         Act::PluginIgnoreCalls,
         Act::PluginHideServer,
         Act::PluginClientSideBlock,
+        Act::PluginCleanChannelNameIgnore,
+        Act::PluginCopyProfileColors,
+        Act::PluginCopyServerProfileColors,
+        Act::PluginFollowVoiceUser,
         Act::PluginMakeGif,
         Act::ViewAsRole,
         Act::ConnectSpotify,
@@ -958,6 +969,10 @@ impl Act {
             Act::PluginIgnoreCalls => 206,
             Act::PluginHideServer => 207,
             Act::PluginClientSideBlock => 208,
+            Act::PluginCleanChannelNameIgnore => 209,
+            Act::PluginCopyProfileColors => 210,
+            Act::PluginCopyServerProfileColors => 211,
+            Act::PluginFollowVoiceUser => 212,
         }
     }
 }
@@ -1059,6 +1074,10 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginIgnoreCalls
         | Act::PluginHideServer
         | Act::PluginClientSideBlock
+        | Act::PluginCleanChannelNameIgnore
+        | Act::PluginCopyProfileColors
+        | Act::PluginCopyServerProfileColors
+        | Act::PluginFollowVoiceUser
         | Act::PluginMakeGif => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
@@ -1310,7 +1329,7 @@ impl Row {
         self
     }
 
-    fn check(mut self, on: bool) -> Self {
+    pub(super) fn check(mut self, on: bool) -> Self {
         self.check = Some(on);
         self
     }
@@ -5983,6 +6002,12 @@ impl Root {
         let items = self.with_hide_server_row(items, target);
         // Not in the pinned client: ClientSideBlock's row (`plugin_hooks/client_side_block.rs`).
         let items = self.with_client_side_block_row(items, target);
+        // Not in the pinned client: CleanChannelName's row (`plugin_hooks/clean_channel_name.rs`).
+        let items = self.with_clean_channel_name_row(items, target);
+        // Not in the pinned client: CopyProfileColors' rows (`plugin_hooks/copy_profile_colors.rs`).
+        let items = self.with_copy_profile_colors_rows(items, target);
+        // Not in the pinned client: FollowVoiceUser's row (`plugin_hooks/follow_voice_user.rs`).
+        let items = self.with_follow_voice_user_row(items, target);
         self.close_all_context_menus();
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let at = flip_above(at, menu_height(&items), self.viewport.1);
@@ -6335,6 +6360,25 @@ impl Root {
             // Not in the pinned client: ClientSideBlock (`plugin_hooks/client_side_block.rs`).
             (Act::PluginClientSideBlock, target) => {
                 self.client_side_block_toggle_target(target, cx);
+            }
+            // Not in the pinned client: CleanChannelName (`plugin_hooks/clean_channel_name.rs`).
+            (
+                Act::PluginCleanChannelNameIgnore,
+                Target::Channel(id) | Target::Thread(id) | Target::Category(id),
+            ) => {
+                super::plugin_hooks::clean_channel_name::toggle_ignored(id);
+                cx.notify();
+            }
+            // Not in the pinned client: CopyProfileColors (`plugin_hooks/copy_profile_colors.rs`).
+            (Act::PluginCopyProfileColors, target) => {
+                self.copy_profile_colors_action(target, false, cx);
+            }
+            (Act::PluginCopyServerProfileColors, target) => {
+                self.copy_profile_colors_action(target, true, cx);
+            }
+            // Not in the pinned client: FollowVoiceUser (`plugin_hooks/follow_voice_user.rs`).
+            (Act::PluginFollowVoiceUser, target) => {
+                self.follow_voice_user_toggle(target, cx);
             }
             // Not in the pinned client: MessageLogger (`plugin_hooks/message_logger.rs`).
             (Act::PluginClearMessageLog, target) => {

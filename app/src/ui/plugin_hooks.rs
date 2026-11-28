@@ -6,20 +6,27 @@ pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
 mod always_animate;
 pub(in crate::ui) mod at_someone;
 mod auto_dnd_while_playing;
+pub(in crate::ui) mod auto_zipper;
 mod better_activities;
 mod better_audio_player;
 mod better_folders;
 mod better_forwards;
 mod better_gif_alt_text;
 pub(in crate::ui) mod better_invites;
+pub(in crate::ui) mod better_mutual_servers;
 mod blur_nsfw;
+pub(in crate::ui) mod clean_channel_name;
 pub(in crate::ui) mod client_side_block;
 pub(in crate::ui) mod command_palette;
 mod content_warning;
+pub(in crate::ui) mod copy_file_contents;
+pub(in crate::ui) mod copy_profile_colors;
+pub(in crate::ui) mod copy_status_urls;
 mod custom_timestamps;
 pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_time};
 pub(in crate::ui) mod declutter;
 pub(in crate::ui) mod draft_navigator;
+pub(in crate::ui) mod follow_voice_user;
 pub(in crate::ui) mod hide_servers;
 mod ignore_calls;
 mod irc_colors;
@@ -647,7 +654,7 @@ fn regex_tar(name: &str) -> Option<usize> {
 }
 
 /// The name an upload is sent with now (see [`anonymised_name_in`]).
-pub(super) fn anonymised_name(name: &str, choice: Option<bool>) -> Option<String> {
+pub(in crate::ui) fn anonymised_name(name: &str, choice: Option<bool>) -> Option<String> {
     if crate::plugins::bypassed() {
         return None;
     }
@@ -657,6 +664,52 @@ pub(super) fn anonymised_name(name: &str, choice: Option<bool>) -> Option<String
             rand::random_range(0..count.max(1))
         })
     })
+}
+
+pub(in crate::ui) fn fix_file_extension_in(state: &State, name: &str) -> String {
+    if crate::plugins::bypassed()
+        || !state.is_on("FixFileExtensions")
+        || state.is_on("AnonymiseFileNames")
+    {
+        return name.to_owned();
+    }
+    crate::plugins::fix_file_extensions::fix_filename(name)
+}
+
+pub(in crate::ui) fn fix_file_extension(name: &str) -> String {
+    crate::plugins::with(|state| fix_file_extension_in(state, name))
+}
+
+pub(in crate::ui) fn disable_cameras_blocks_video_in(state: &State) -> bool {
+    !crate::plugins::bypassed() && state.is_on("DisableCameras")
+}
+
+pub(in crate::ui) fn disable_cameras_on() -> bool {
+    crate::plugins::with(disable_cameras_blocks_video_in)
+}
+
+pub(in crate::ui) fn cleaner_channel_groups_on_in(state: &State) -> bool {
+    !crate::plugins::bypassed() && state.is_on("CleanerChannelGroups")
+}
+
+pub(in crate::ui) fn cleaner_channel_groups_on() -> bool {
+    crate::plugins::with(cleaner_channel_groups_on_in)
+}
+
+pub(in crate::ui) fn fix_codeblock_gap_on_in(state: &State) -> bool {
+    !crate::plugins::bypassed() && state.is_on("FixCodeblockGap")
+}
+
+pub(in crate::ui) fn fix_codeblock_gap_on() -> bool {
+    crate::plugins::with(fix_codeblock_gap_on_in)
+}
+
+pub(in crate::ui) fn frequent_quick_switcher_on_in(state: &State) -> bool {
+    !crate::plugins::bypassed() && state.is_on("FrequentQuickSwitcher")
+}
+
+pub(in crate::ui) fn frequent_quick_switcher_on() -> bool {
+    crate::plugins::with(frequent_quick_switcher_on_in)
 }
 
 /// Whether an upload card shows the anonymise switch, and what it says while untouched (`anonymiseByDefault`).
@@ -1184,7 +1237,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn with_on(id: &str) -> State {
+    pub(in crate::ui) fn with_on(id: &str) -> State {
         let mut state = State::default();
         state.set_enabled(id, true);
         state
@@ -1837,5 +1890,32 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn batch_e_switch_helpers_are_off_by_default_and_act_when_enabled() {
+        let off = State::default();
+        assert_eq!(fix_file_extension_in(&off, "clip.avi"), "clip.avi");
+        assert!(!disable_cameras_blocks_video_in(&off));
+        assert!(!cleaner_channel_groups_on_in(&off));
+        assert!(!fix_codeblock_gap_on_in(&off));
+        assert!(!frequent_quick_switcher_on_in(&off));
+
+        let fix_ext = with_on("FixFileExtensions");
+        assert_eq!(fix_file_extension_in(&fix_ext, "clip.avi"), "clip.mp4");
+        assert_eq!(fix_file_extension_in(&fix_ext, "photo.bmp"), "photo.jpg");
+
+        let mut both = fix_ext;
+        both.set_enabled("AnonymiseFileNames", true);
+        assert_eq!(fix_file_extension_in(&both, "clip.avi"), "clip.avi");
+
+        assert!(disable_cameras_blocks_video_in(&with_on("DisableCameras")));
+        assert!(cleaner_channel_groups_on_in(&with_on(
+            "CleanerChannelGroups"
+        )));
+        assert!(fix_codeblock_gap_on_in(&with_on("FixCodeblockGap")));
+        assert!(frequent_quick_switcher_on_in(&with_on(
+            "FrequentQuickSwitcher"
+        )));
     }
 }

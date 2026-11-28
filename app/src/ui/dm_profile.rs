@@ -960,6 +960,9 @@ impl Root {
         let divider = palette.token("--border-subtle");
         let dot_cutout = "--user-profile-overlay-background";
 
+        let server_guild_ids: Vec<Id> = server_ids.iter().map(|(gid, _)| *gid).collect();
+        self.prefetch_mutual_server_members(&server_guild_ids, user_id);
+
         let servers_section = (server_count > 0).then(|| {
             let title = dc_intl::t!("fGlxFS", count = server_count as f64).to_string();
             let rows: Vec<AnyElement> = if servers_open {
@@ -993,6 +996,14 @@ impl Root {
                             })
                             .into_any_element();
                         let gid = *gid;
+                        let details = self.mutual_server_details(
+                            "dm-sidebar",
+                            gid,
+                            user_id,
+                            subtle,
+                            strong,
+                            cx,
+                        );
                         Some(
                             self.mutual_row(
                                 SharedString::from(format!("dm-sidebar-server-{gid}")),
@@ -1002,6 +1013,7 @@ impl Root {
                                 row_hover,
                             )
                             .aria_label(label)
+                            .children(details)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select(gid, None);
                                 cx.notify();

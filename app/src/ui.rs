@@ -7,7 +7,7 @@ use crate::net::{Request, Requests, Update};
 use crate::parity::Parity;
 use chrono::Datelike;
 use dc_markdown::highlight::highlight;
-use dc_markdown::{Block, Kind, Span, parse};
+use dc_markdown::{Block, Kind, Span, parse, parse_with};
 use dc_state::grouping::starts_group;
 use dc_state::member_list::Row as MemberRow;
 use dc_state::{
@@ -1492,6 +1492,12 @@ pub struct Root {
     lurker_popout: Option<blocked::LurkerPopout>,
     /// Code blocks whose copy button was pressed (`code_copy`).
     copied_code: HashSet<(u64, u32)>,
+    /// Guild/user member detail requests already queued by BetterMutualServers.
+    bms_requested: HashSet<(Id, Id)>,
+    /// Last plaintext file attachment copied by CopyFileContents (`(attachment_id, when)`).
+    copied_file_attachment: Option<(Id, Instant)>,
+    /// Friend currently followed by FollowVoiceUser.
+    followed_voice_user: Option<crate::plugins::follow_voice_user::FollowedTarget>,
     pub ready: bool,
     hydrated_from_cache: bool,
     /// Members the start cache brought (server, user): asked for again once the gateway is up, so none stays as the
@@ -2085,6 +2091,9 @@ impl Root {
             channel_tabs: context_menu::ChannelTabsState::default(),
             lurker_popout: None,
             copied_code: HashSet::new(),
+            bms_requested: HashSet::new(),
+            copied_file_attachment: None,
+            followed_voice_user: None,
             ready: false,
             hydrated_from_cache: false,
             start_members: Vec::new(),
@@ -2414,6 +2423,8 @@ impl Root {
                     self.voice_state_of_other_session(&data, cx);
                     // Not in the pinned client: the VoiceStats plugin (`plugin_hooks/voice_stats.rs`).
                     self.voice_stats_observe(cx);
+                    // Not in the pinned client: FollowVoiceUser (`plugin_hooks/follow_voice_user.rs`).
+                    self.follow_voice_user_observe(&data, cx);
                 }
                 // Not in the pinned client: CallTimer's join times (`plugin_hooks/call_timer.rs`).
                 if matches!(
@@ -3210,6 +3221,12 @@ impl Root {
                 }
                 if key.starts_with("presence-button:") {
                     self.live_button_fetched(&key, body, cx);
+                    return;
+                }
+                if self.copy_status_url_fetched(&key, body.clone(), cx) {
+                    return;
+                }
+                if self.copy_profile_colors_fetched(&key, &body, cx) {
                     return;
                 }
                 if key.starts_with("oauth-token:") {
@@ -5254,10 +5271,14 @@ impl Root {
     /// The current channel's name, or the other person's in a DM.
     fn channel_title(&self) -> String {
         if let Some(channel) = self.current_channel() {
-            return channel.name.clone();
+            return self.clean_channel_display_name(channel);
         }
         if let Some(thread) = self.current_thread() {
-            return thread.name;
+            return self.clean_channel_name_for(
+                thread.id,
+                &thread.name,
+                ChannelKind::Other(thread.kind),
+            );
         }
         self.current_dm()
             .map(|channel| self.private_channel_name(channel))
@@ -6797,7 +6818,12 @@ impl Root {
                             |style| style.text_color(color("--interactive-text-hover")),
                         )
                         // `name_yOdhm_` holds module 3026's overflow text (`overflow__WDjet`: one line, an ellipsis).
-                        .child(div().min_w(px(0.)).truncate().child(channel.name.clone()))
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(self.clean_channel_display_name(channel)),
+                        )
                         .child(
                             svg()
                                 .path("icons/category_chevron.svg")
@@ -7080,7 +7106,7 @@ impl Root {
                                 .group_hover(name_group, |style| {
                                     style.text_color(color("--text-strong"))
                                 })
-                                .child(channel.name.clone()),
+                                .child(self.clean_channel_display_name(channel)),
                         )
                         // Not in the pinned client: TypingIndicator (`plugin_hooks/typing_indicator.rs`).
                         .children(self.typing_indicator(channel.id, self.guild, cx))
@@ -7322,7 +7348,8 @@ impl Root {
                     .filter(|row| {
                         row.kind == ChannelKind::Category
                             || !collapsed(row)
-                            || self.sidebar_channel_attention(guild, row)
+                            || (!plugin_hooks::cleaner_channel_groups_on()
+                                && self.sidebar_channel_attention(guild, row))
                     })
                     .filter(|row| {
                         row.kind != ChannelKind::Voice
@@ -10399,7 +10426,7 @@ impl Root {
                     .flat_map(|guild| &guild.channels)
                     .find(|known| known.id == channel)
             })
-            .map(|channel| format!("#{}", channel.name));
+            .map(|channel| format!("#{}", self.clean_channel_display_name(channel)));
         // Only a guild channel this client knows gets the footer; a DM source shows none.
         let time = header_time(forwarded.local_time(), chrono::Local::now());
         let footer = source.map(|name| format!("{name}  \u{2022}  {time}"));
@@ -10571,7 +10598,10 @@ impl Root {
             .get()
             .unwrap_or_else(|| color("--text-default"));
         let replaced = self.text_replace_incoming(message);
-        let blocks = parse(replaced.as_deref().unwrap_or(&message.content));
+        let blocks = parse_with(
+            replaced.as_deref().unwrap_or(&message.content),
+            plugin_hooks::fix_codeblock_gap_on(),
+        );
         let _sounds = soundmoji::enter(message);
         let gaps = block_gaps(&blocks);
         // The last item's bottom margin stays inside the message.

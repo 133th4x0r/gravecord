@@ -235,6 +235,7 @@ impl Root {
                             ),
                     )
                     .child(div().flex_1().min_w(px(16.)))
+                    .children(self.copy_file_contents_button(attachment, "file-card", cx))
                     .child(
                         div()
                             .id(gpui::SharedString::from(format!(

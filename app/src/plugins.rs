@@ -45,9 +45,13 @@ pub(crate) mod zip;
 pub(crate) mod zip_preview;
 
 pub(crate) mod at_someone;
+pub(crate) mod auto_zipper;
+pub(crate) mod clean_channel_name;
 pub(crate) mod command_palette;
 pub(crate) mod content_warning;
 pub(crate) mod custom_timestamps;
+pub(crate) mod fix_file_extensions;
+pub(crate) mod follow_voice_user;
 pub(crate) mod hide_servers;
 pub(crate) mod irc_colors;
 pub(crate) mod recent_dm_switcher;
