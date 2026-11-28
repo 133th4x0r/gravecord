@@ -152,6 +152,87 @@ fn is_trusted_protocol(url: &str) -> bool {
 }
 
 impl Root {
+    /// Whether `url` with visible `label` opens without a confirmation modal (`W` and `G`/`x` in module 889558).
+    /// Returns `(open_without_modal, is_non_http_protocol)`.
+    fn link_is_trusted(&self, url: &str, label: &str) -> (bool, bool) {
+        // `W`: the text being the address trusts it, except in a DM with someone who is not a friend.
+        let friendly = self
+            .current_dm()
+            .and_then(|channel| self.stores.dm_recipient(channel))
+            .is_none_or(|user| self.stores.relationships.get(&user.id) == Some(&1));
+        let trusted = friendly && label == url;
+        let protocol = !matches!(protocol_of(url).as_str(), "http:" | "https:");
+        let open = if protocol {
+            is_trusted_protocol(url)
+        } else {
+            trusted || is_trusted_domain(url) || super::plugin_hooks::trust_every_link()
+        };
+        (open, protocol)
+    }
+
+    /// Left-click on a link rendered inside MessagePeek's DM preview (which sits inside the DM row's React Router
+    /// `<Link>`, module 561028, at module 181254 `eY`). Returns `true` when Discord's link handler (modules 889558
+    /// and 697794) calls `event.preventDefault()` — in-app routes, blocked domains, dangerous extensions, and
+    /// untrusted links that open the "Leaving Discord" modal — so the caller stops propagation and the DM row does not
+    /// navigate. For a trusted bare `http(s)` link, module 889558 leaves `defaultPrevented` false so the outer `<Link>`
+    /// prevents default and opens the DM without launching the browser; this returns `false` to let the row click run.
+    pub(super) fn follow_link_from_dm_preview(
+        &mut self,
+        url: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.open_coded_link_click(url, cx) || self.open_deep_link(url, cx) {
+            return true;
+        }
+        if let Some((guild, channel, message)) = message_link(url) {
+            let known = self.stores.guilds.iter().any(|guild| {
+                guild.channels.iter().any(|known| known.id == channel)
+                    || guild.threads.iter().any(|known| known.id == channel)
+            }) || (guild.is_none()
+                && self
+                    .stores
+                    .private_channels
+                    .iter()
+                    .any(|dm| dm.id == channel));
+            if known {
+                self.jump_to_message_id(channel, message, true, None);
+                cx.notify();
+                return true;
+            }
+        }
+        if super::dangerous_link::blocked_domain(url).is_some() {
+            self.leaving = Some(Leaving {
+                url: url.to_owned(),
+                protocol: false,
+                trust: false,
+                dangerous: true,
+            });
+            cx.notify();
+            return true;
+        }
+        if super::graphic_dialogs::dangerous_extension(url).is_some() {
+            self.chat_extra.graphic =
+                Some(super::graphic_dialogs::GraphicDialog::DangerousDownload {
+                    url: url.to_owned(),
+                });
+            cx.notify();
+            return true;
+        }
+        let (open, protocol) = self.link_is_trusted(url, label);
+        if open {
+            return false;
+        }
+        self.leaving = Some(Leaving {
+            url: url.to_owned(),
+            protocol,
+            trust: false,
+            dangerous: false,
+        });
+        cx.notify();
+        true
+    }
+
     /// A click on a link in rendered markdown. `label` is the link's visible text.
     pub(super) fn follow_link(&mut self, url: &str, label: &str, cx: &mut Context<Self>) {
         // Not in the pinned client: OpenInApp takes a link of an app first (`plugin_hooks/open_in_app.rs`).
@@ -204,18 +285,7 @@ impl Root {
             cx.notify();
             return;
         }
-        // `W`: the text being the address trusts it, except in a DM with someone who is not a friend.
-        let friendly = self
-            .current_dm()
-            .and_then(|channel| self.stores.dm_recipient(channel))
-            .is_none_or(|user| self.stores.relationships.get(&user.id) == Some(&1));
-        let trusted = friendly && label == url;
-        let protocol = !matches!(protocol_of(url).as_str(), "http:" | "https:");
-        let open = if protocol {
-            is_trusted_protocol(url)
-        } else {
-            trusted || is_trusted_domain(url) || super::plugin_hooks::trust_every_link()
-        };
+        let (open, protocol) = self.link_is_trusted(url, label);
         if open {
             cx.open_url(url);
         } else {
