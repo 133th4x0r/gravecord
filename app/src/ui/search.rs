@@ -124,7 +124,11 @@ pub(crate) fn operators(query: &str) -> (Vec<(&'static str, String)>, String) {
                 "before" => found.push(("before", value.to_owned())),
                 "after" => found.push(("after", value.to_owned())),
                 "during" => found.push(("during", value.to_owned())),
-                _ => content.push(word),
+                // Not in the pinned client: BetterSearch's filters (`plugin_hooks/better_search.rs`).
+                _ => match super::plugin_hooks::better_search_filter(key, value) {
+                    Some(filter) => found.push(filter),
+                    None => content.push(word),
+                },
             },
             _ => content.push(word),
         }
@@ -411,6 +415,10 @@ impl Root {
                     }
                 }
                 "has" if lower == "forward" => params.push("has=snapshot".to_owned()),
+                // Not in the pinned client: BetterSearch's query keys (`plugin_hooks/better_search.rs`).
+                name if super::plugin_hooks::better_search_key(name) => {
+                    params.push(format!("{name}={}", encode(&value)))
+                }
                 _ => params.push(format!("has={}", encode(&lower))),
             }
         }
@@ -619,6 +627,34 @@ impl Root {
                                 "More filters",
                                 "",
                                 "dates, author type, and more",
+                            ))
+                            // Not in the pinned client: BetterSearch's filters (`icon: () => null`, `label: null`).
+                            .children(super::plugin_hooks::better_search_keys().into_iter().map(
+                                |key| {
+                                    div()
+                                        .id(SharedString::from(format!("search-filter-{key}")))
+                                        .h(px(32.))
+                                        .px(px(8.))
+                                        .rounded(px(8.))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--text-strong"))
+                                        .hover(|style| {
+                                            style.bg(color("--interactive-background-hover"))
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Some(search) = this.search.as_ref() {
+                                                search.field.update(cx, |editor, cx| {
+                                                    editor.insert(&format!("{key}: "), cx)
+                                                });
+                                            }
+                                            this.focus_search(window, cx);
+                                        }))
+                                        .child(format!("{key}:"))
+                                },
                             )),
                     ),
             )

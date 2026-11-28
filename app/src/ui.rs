@@ -9768,6 +9768,17 @@ impl Root {
     /// A click on a channel mention opens what it names: a channel, a thread or a forum post of a server, or a direct
     /// message. The unknown and inaccessible ones open nothing.
     fn open_channel_mention(&mut self, channel: Id, cx: &mut Context<Self>) {
+        // Not in the pinned client: VoiceChatDoubleClick's `shouldRunOnClick` for a voice or stage channel
+        // (`plugin_hooks/voice_chat_double_click.rs`).
+        let voice = self.stores.guilds.iter().any(|guild| {
+            guild.channels.iter().any(|known| {
+                known.id == channel
+                    && matches!(known.kind, ChannelKind::Voice | ChannelKind::Other(13))
+            })
+        });
+        if !plugin_hooks::voice_chat_double_click_mention(channel, voice) {
+            return;
+        }
         match self.channel_mention_look(channel) {
             channel_mention::Look::Pill {
                 open: Some((0, dm)),
@@ -12396,6 +12407,9 @@ impl Root {
                                         window.prevent_default();
                                     })
                                     .children(preview_button)
+                                    // Not in the pinned client: SendTimestamps' button
+                                    // (`plugin_hooks/send_timestamps.rs`).
+                                    .children(self.send_timestamps_button(cx))
                                     .children(silent_button)
                                     .children(silent_typing_button)
                                     .when(!docked, |this| this.child(gift_button))
@@ -12708,30 +12722,45 @@ fn relative_time(seconds_ago: i64) -> String {
 /// not part of the pinned client), else every unit is rounded.
 fn relative_time_rounded(seconds_ago: i64, down: bool) -> String {
     let (seconds, past) = (seconds_ago.abs(), seconds_ago >= 0);
-    let round = |value: f64| {
-        if down {
-            value.floor() as i64
-        } else {
-            value.round() as i64
+    let span = if down {
+        // `Math.floor` of every unit, each unit's threshold read on its floored value.
+        let minutes = seconds / 60;
+        let hours = seconds / 3600;
+        let days = seconds / 86400;
+        let months = (days as f64 / 30.4).floor() as i64;
+        let years = (days as f64 / 365.).floor() as i64;
+        match () {
+            () if seconds < 45 => dc_intl::tr("a few seconds").to_owned(),
+            () if minutes <= 1 => "a minute".to_owned(),
+            () if minutes < 45 => format!("{minutes} minutes"),
+            () if hours <= 1 => "an hour".to_owned(),
+            () if hours < 22 => format!("{hours} hours"),
+            () if days <= 1 => "a day".to_owned(),
+            () if days < 26 => format!("{days} days"),
+            () if months <= 1 => "a month".to_owned(),
+            () if months < 11 => format!("{months} months"),
+            () if years <= 1 => "a year".to_owned(),
+            () => format!("{years} years"),
         }
-    };
-    let minutes = round(seconds as f64 / 60.);
-    let hours = round(seconds as f64 / 3600.);
-    let days = round(seconds as f64 / 86400.);
-    let months = round(seconds as f64 / 86400. / 30.4);
-    let years = round(seconds as f64 / 86400. / 365.);
-    let span = match () {
-        () if seconds < 45 => dc_intl::tr("a few seconds").to_owned(),
-        () if minutes <= 1 => "a minute".to_owned(),
-        () if minutes < 45 => format!("{minutes} minutes"),
-        () if hours <= 1 => "an hour".to_owned(),
-        () if hours < 22 => format!("{hours} hours"),
-        () if days <= 1 => "a day".to_owned(),
-        () if days < 26 => format!("{days} days"),
-        () if months <= 1 => "a month".to_owned(),
-        () if months < 11 => format!("{months} months"),
-        () if years <= 1 => "a year".to_owned(),
-        () => format!("{years} years"),
+    } else {
+        let minutes = (seconds + 30) / 60;
+        let hours = (seconds + 1800) / 3600;
+        let days = (seconds + 43200) / 86400;
+        let months = (days as f64 / 30.4).round() as i64;
+        let years = (days as f64 / 365.).round() as i64;
+        match () {
+            () if seconds < 45 => dc_intl::tr("a few seconds").to_owned(),
+            () if seconds < 90 => "a minute".to_owned(),
+            () if minutes < 45 => format!("{minutes} minutes"),
+            () if minutes < 90 => "an hour".to_owned(),
+            () if hours < 22 => format!("{hours} hours"),
+            () if hours < 36 => "a day".to_owned(),
+            () if days < 26 => format!("{days} days"),
+            () if days < 46 => "a month".to_owned(),
+            () if days < 320 => format!("{months} months"),
+            () if days < 548 => "a year".to_owned(),
+            () => format!("{years} years"),
+        }
     };
     if past {
         format!("{span} ago")
@@ -13158,7 +13187,10 @@ impl Render for Root {
                 std::sync::atomic::AtomicU64::new(0);
             let revision = crate::plugins::revision();
             if PLUGINS_REVISION.swap(revision, std::sync::atomic::Ordering::Relaxed) != revision {
+                // The chat keeps its place, as a message event's rebuild does.
+                let anchor = self.scroll_anchor();
                 self.rebuild_rows();
+                self.restore_scroll_anchor(anchor);
             }
         }
         // The regions reuse their frame until notified: a global they read that changed without a notify of this
@@ -14931,6 +14963,8 @@ impl Render for Root {
             .children(self.leaving_modal(cx))
             .children(self.voice_dialog_layer(cx))
             .children(self.pin_modal(cx))
+            // Not in the pinned client: SendTimestamps' Timestamp Picker (`plugin_hooks/send_timestamps.rs`).
+            .children(self.send_timestamps_modal(cx))
             .children(self.voice_discard_modal(cx))
             .children(self.too_long_modal(cx))
             .children(self.search_popout(window, cx))
@@ -15966,6 +16000,8 @@ mod tests {
         assert_eq!(super::relative_time_rounded(years, true), "7 years ago");
         assert_eq!(super::relative_time_rounded(9360, true), "2 hours ago");
         assert_eq!(super::relative_time_rounded(9360, false), "3 hours ago");
+        // Rounding as before the plugin: 45.55 days is 46 days, two months.
+        assert_eq!(super::relative_time_rounded(3_935_520, false), "2 months ago");
     }
 
     #[test]

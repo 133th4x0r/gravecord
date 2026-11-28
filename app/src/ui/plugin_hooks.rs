@@ -18,6 +18,8 @@ pub(in crate::ui) use better_forwards::{
 };
 pub(in crate::ui) use better_plus_reacts::{better_plus_reacts_rule, better_plus_reacts_trigger};
 mod better_role_context;
+mod better_search;
+pub(in crate::ui) use better_search::{better_search_filter, better_search_key, better_search_keys};
 pub(in crate::ui) use better_role_context::role_icon_format_setting;
 mod better_role_dot;
 mod bigger_stream_preview;
@@ -111,6 +113,7 @@ pub(in crate::ui) use reply_timestamp::reply_timestamp;
 mod role_color_everywhere;
 mod search_fix;
 mod sed_enhanced;
+mod send_timestamps;
 mod server_info;
 pub(in crate::ui) use search_fix::search_fix;
 pub(in crate::ui) use server_info::server_info_on;
@@ -154,7 +157,9 @@ mod view_icons;
 mod voice_message_transcriber;
 pub(in crate::ui) use voice_message_transcriber::{transcriber_button, transcriber_embed};
 mod voice_chat_double_click;
-pub(in crate::ui) use voice_chat_double_click::voice_chat_double_click;
+pub(in crate::ui) use voice_chat_double_click::{
+    voice_chat_double_click, voice_chat_double_click_active_now, voice_chat_double_click_mention,
+};
 mod voice_messages;
 mod voice_stats;
 mod who_reacted;
@@ -1359,6 +1364,7 @@ mod tests {
             "Unindent",
             "VoiceChatDoubleClick",
             "NotificationTitle",
+            "BetterSearch",
         ] {
             assert!(!State::default().is_on(id), "{id} is off by default");
             let mut state = with_on(id);

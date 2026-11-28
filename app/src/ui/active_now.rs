@@ -814,7 +814,11 @@ impl Root {
                         .on_click(cx.listener(move |root, _, _, cx| {
                             cx.stop_propagation();
                             root.open_voice_view(guild_id, channel_id, cx);
-                            root.request_join_voice(guild_id, channel_id, cx);
+                            // Not in the pinned client: VoiceChatDoubleClick's `goToChannel` opens the channel
+                            // without joining it (`plugin_hooks/voice_chat_double_click.rs`).
+                            if !super::plugin_hooks::voice_chat_double_click_active_now() {
+                                root.request_join_voice(guild_id, channel_id, cx);
+                            }
                         })),
                 )
                 .child(self.active_now_members(&voice.members, false, cx));
