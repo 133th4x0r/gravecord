@@ -456,7 +456,12 @@ impl Root {
         cx.notify();
     }
 
-    fn add_server_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_server_step(
+        &mut self,
+        step: Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(add) = self.add_server.as_mut() {
             add.step = step;
             add.error = None;

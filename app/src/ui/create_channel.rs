@@ -818,6 +818,36 @@ impl Root {
     }
 }
 
+impl Root {
+    /// Capture only: `open-dialog <name>` opens a dialog whose text field the harness types into
+    /// (`create-channel`, `add-server-customize`, `add-server-join`).
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_open_dialog(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        match name {
+            "create-channel" => self.open_create_channel(false, window, cx),
+            "add-server-customize" => {
+                self.open_add_server(window, cx);
+                self.add_server_step(super::add_server::Step::Customize, window, cx);
+            }
+            "add-server-join" => {
+                self.open_add_server(window, cx);
+                self.add_server_step(super::add_server::Step::Join, window, cx);
+            }
+            _ => {
+                return "usage: open-dialog create-channel|add-server-customize|add-server-join"
+                    .into();
+            }
+        }
+        cx.notify();
+        format!("open-dialog: {name}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
