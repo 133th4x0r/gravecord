@@ -35,4 +35,5 @@ futures-lite = "2"
 aes-gcm.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 uuid.workspace = true

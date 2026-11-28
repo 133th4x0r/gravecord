@@ -145,6 +145,8 @@ pub struct LoginView {
     captcha_poll: Option<gpui::Task<()>>,
     /// The Multi-Factor dialog a captcha interrupted, put back when the captcha is done.
     captcha_behind: Option<Mfa>,
+    /// The open captcha is the QR ticket exchange's: solving it leaves the form as it is.
+    captcha_for_qr: bool,
     /// Module 916226 (`EmailOrPhoneInput`): selected country index into `phone_countries::COUNTRIES`.
     country_idx: usize,
     /// Module 916226 (`CountryCodePopout`): whether the 220x240 searchable country picker is open.
@@ -281,6 +283,7 @@ impl LoginView {
             captcha_failed: false,
             captcha_poll: None,
             captcha_behind: None,
+            captcha_for_qr: false,
             country_idx: default_country_index(),
             country_popout_open: false,
             country_query,
@@ -301,6 +304,7 @@ impl LoginView {
                     let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
                     if this
                         .update(cx, |this, cx| {
+                            tracing::debug!("login: the scanned account's picture applied");
                             this.avatar = Some(image);
                             cx.notify();
                         })
@@ -584,6 +588,7 @@ impl LoginView {
                 self.password_error = None;
             }
             Event::Success(token) => {
+                tracing::debug!("login: signed in, handing the token to the app");
                 self.busy = false;
                 self.dialog = Dialog::None;
                 self.clear_secrets(cx);
@@ -656,6 +661,7 @@ impl LoginView {
             Event::Captcha(challenge) => {
                 self.busy = false;
                 self.captcha_failed = false;
+                self.captcha_for_qr = false;
                 if let Dialog::Mfa(mfa) = std::mem::replace(&mut self.dialog, Dialog::None) {
                     self.captcha_behind = Some(mfa);
                 }
@@ -692,6 +698,17 @@ impl LoginView {
     }
 
     fn apply_qr(&mut self, event: RemoteEvent) {
+        tracing::debug!(
+            "login: QR step {}",
+            match &event {
+                RemoteEvent::Initializing => "initializing",
+                RemoteEvent::Code { .. } => "code",
+                RemoteEvent::Scanned(_) => "scanned",
+                RemoteEvent::Finishing => "finishing",
+                RemoteEvent::Captcha(_) => "captcha",
+                RemoteEvent::Token(_) => "token",
+            }
+        );
         self.qr = match event {
             RemoteEvent::Initializing => QrState::Initializing,
             RemoteEvent::Code { fingerprint } => qr::matrix(&qr::login_url(&fingerprint))
@@ -709,6 +726,18 @@ impl LoginView {
                 }
             }
             RemoteEvent::Finishing => QrState::Finishing,
+            // The exchange waits behind the captcha dialog; the panel keeps its loading cubes.
+            RemoteEvent::Captcha(challenge) => {
+                if matches!(self.dialog, Dialog::None) {
+                    self.captcha_failed = false;
+                    self.captcha_for_qr = true;
+                    self.dialog = Dialog::Captcha(challenge);
+                } else {
+                    // Another dialog is open: the exchange gives up and a new session starts.
+                    self.send(Command::CaptchaDismissed);
+                }
+                QrState::Finishing
+            }
             // `LoginEvent::Success` follows from the controller's own `Event::Success`.
             RemoteEvent::Token(_) => self.qr.clone(),
         };
@@ -915,7 +944,7 @@ impl LoginView {
                             Dialog::Mfa(mfa)
                         }
                         None => {
-                            self.busy = true;
+                            self.busy = !std::mem::take(&mut self.captcha_for_qr);
                             Dialog::None
                         }
                     };
@@ -1000,6 +1029,7 @@ impl LoginView {
     fn close_dialog(&mut self, cx: &mut Context<Self>) {
         if matches!(self.dialog, Dialog::Captcha(_)) {
             self.send(Command::CaptchaDismissed);
+            self.captcha_for_qr = false;
             self.captcha_host = None;
             self.dialog = match self.captcha_behind.take() {
                 Some(mfa) => Dialog::Mfa(mfa),

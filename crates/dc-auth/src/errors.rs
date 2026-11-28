@@ -139,6 +139,28 @@ pub enum Failure {
     Network,
 }
 
+impl Failure {
+    /// What kind of failure this is, for a log line: names, statuses and codes only, never a message or a value.
+    pub fn kind(&self) -> String {
+        match self {
+            Self::Fields(errors) => format!(
+                "field errors {:?} (code {:?})",
+                errors.fields.keys().collect::<Vec<_>>(),
+                errors.code
+            ),
+            Self::Captcha(challenge) => format!("captcha ({})", challenge.service),
+            Self::AccountDisabled => "account disabled".to_owned(),
+            Self::ScheduledForDeletion => "account scheduled for deletion".to_owned(),
+            Self::PhoneVerificationRequired => "phone verification required".to_owned(),
+            Self::Suspended => "suspended".to_owned(),
+            Self::RateLimited { retry_after } => format!("rate limited for {retry_after}s"),
+            Self::MfaInvalid(_) => "mfa code refused".to_owned(),
+            Self::Other { status, .. } => format!("status {status}"),
+            Self::Network => "no answer".to_owned(),
+        }
+    }
+}
+
 /// Maps a login answer to its failure the way `login` in module 830215 does.
 pub fn classify(status: u16, body: &Value) -> Failure {
     if status == 429 {

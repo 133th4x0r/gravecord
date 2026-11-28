@@ -609,8 +609,10 @@ async fn gateway(scripts: Vec<Script>, key_slot: Arc<Mutex<Option<RsaPublicKey>>
                             match script {
                                 Script::Approve => {
                                     tokio::time::sleep(Duration::from_millis(150)).await;
-                                    let record =
-                                        encrypt_to(&key, b"123456789012345678:0:0:TestUser");
+                                    let record = encrypt_to(
+                                        &key,
+                                        b"123456789012345678:0:a_0123abcdef:TestUser",
+                                    );
                                     socket.send(send(json!({"op": "pending_ticket", "encrypted_user_payload": record}))).await.unwrap();
                                     tokio::time::sleep(Duration::from_millis(150)).await;
                                     socket
@@ -664,10 +666,15 @@ async fn qr_until_success(events: &mut UnboundedReceiver<Event>) -> (Vec<String>
             Event::Qr(RemoteEvent::Scanned(user)) => {
                 assert_eq!(user.username, "TestUser");
                 assert_eq!(user.id, "123456789012345678");
-                assert_eq!(user.avatar, None);
+                // The scanning account's own picture, not the default avatar.
+                assert_eq!(user.avatar.as_deref(), Some("a_0123abcdef"));
                 steps.push("scanned".into());
             }
             Event::Qr(RemoteEvent::Finishing) => steps.push("finishing".into()),
+            Event::Qr(RemoteEvent::Captcha(challenge)) => {
+                assert_eq!(challenge.sitekey, "TEST-SITEKEY");
+                steps.push("captcha".into());
+            }
             Event::Success(token) => return (steps, token.expose().to_owned()),
             other => panic!("unexpected {other:?}"),
         }
@@ -704,8 +711,110 @@ async fn qr_login_handshake_scan_approve_and_exchange() {
     // The nonce proof the client sent decrypted to what the server encrypted.
     assert_eq!(*gateway.proofs_ok.lock().unwrap(), vec![true]);
     let exchange = &rest.requests_to("/users/@me/remote-auth/login")[0];
-    assert_eq!(exchange.body["ticket"], "TEST-TICKET");
+    assert_eq!(exchange.method, "POST");
+    assert_eq!(exchange.body, json!({"ticket": "TEST-TICKET"}));
+    // The logged-out page's request: no authorization, its fingerprint, its identity, origin and referer.
     assert!(exchange.header("authorization").is_none());
+    assert_eq!(
+        exchange.header("x-fingerprint"),
+        Some("123.test-fingerprint")
+    );
+    assert!(exchange.header("x-super-properties").is_some());
+    assert_eq!(
+        exchange.header("origin"),
+        Some(dc_proto::pin::WEBAPP_ORIGIN)
+    );
+    assert_eq!(
+        exchange.header("referer"),
+        Some(format!("{}/login", dc_proto::pin::WEBAPP_ORIGIN).as_str())
+    );
+    assert_eq!(exchange.header("content-type"), Some("application/json"));
+}
+
+/// The ticket exchange answers with a captcha until one is solved, as `POST /users/@me/remote-auth/login` can.
+async fn captcha_token_rest(slot: Arc<Mutex<Option<RsaPublicKey>>>) -> Rest {
+    rest_server(move |seen| match seen.path.as_str() {
+        "/users/@me/remote-auth/login" if seen.header("x-captcha-key").is_none() => (
+            400,
+            json!({"captcha_key": ["captcha-required"], "captcha_service": "hcaptcha",
+                   "captcha_sitekey": "TEST-SITEKEY", "captcha_session_id": "TEST-SESSION",
+                   "captcha_rqdata": "TEST-RQDATA", "captcha_rqtoken": "TEST-RQTOKEN"}),
+        ),
+        "/users/@me/remote-auth/login" => {
+            let key = slot.lock().unwrap().clone().unwrap();
+            (
+                200,
+                json!({"encrypted_token": encrypt_to(&key, b"TEST.QR.TOKEN")}),
+            )
+        }
+        _ => default_routes(seen),
+    })
+    .await
+}
+
+#[tokio::test]
+async fn qr_exchange_captcha_is_shown_and_its_answer_resends_the_ticket() {
+    let slot = Arc::new(Mutex::new(None));
+    let gateway = gateway(vec![Script::Approve], slot.clone()).await;
+    let rest = captcha_token_rest(slot).await;
+    let (commands, mut events) = spawn(config(&rest, Some(gateway.url.clone()))).unwrap();
+    commands.send(Command::StartQr).unwrap();
+    let mut steps: Vec<String> = Vec::new();
+    loop {
+        match next(&mut events).await {
+            Event::Qr(RemoteEvent::Captcha(challenge)) => {
+                assert_eq!(challenge.sitekey, "TEST-SITEKEY");
+                steps.push("captcha".into());
+                commands
+                    .send(Command::CaptchaSolved(CaptchaAnswer {
+                        key: "TEST-CAPTCHA-ANSWER".into(),
+                        rqtoken: challenge.rqtoken.clone(),
+                        session_id: challenge.session_id.clone(),
+                    }))
+                    .unwrap();
+            }
+            Event::Qr(RemoteEvent::Scanned(_)) => steps.push("scanned".into()),
+            Event::Qr(RemoteEvent::Finishing) => steps.push("finishing".into()),
+            Event::Qr(_) => {}
+            Event::Success(token) => {
+                assert_eq!(token.expose(), "TEST.QR.TOKEN");
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(steps, ["scanned", "finishing", "captcha"]);
+    let sent = rest.requests_to("/users/@me/remote-auth/login");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].body["ticket"], "TEST-TICKET");
+    assert_eq!(sent[1].header("x-captcha-key"), Some("TEST-CAPTCHA-ANSWER"));
+    assert_eq!(sent[1].header("x-captcha-rqtoken"), Some("TEST-RQTOKEN"));
+    assert_eq!(sent[1].header("x-captcha-session-id"), Some("TEST-SESSION"));
+    // One session: the socket was not given up while the captcha was open.
+    assert_eq!(*gateway.connections.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_dismissed_qr_captcha_starts_a_new_session() {
+    let slot = Arc::new(Mutex::new(None));
+    let gateway = gateway(vec![Script::Approve, Script::Hold], slot.clone()).await;
+    let rest = captcha_token_rest(slot).await;
+    let (commands, mut events) = spawn(config(&rest, Some(gateway.url.clone()))).unwrap();
+    commands.send(Command::StartQr).unwrap();
+    loop {
+        if let Event::Qr(RemoteEvent::Captcha(_)) = next(&mut events).await {
+            commands.send(Command::CaptchaDismissed).unwrap();
+            break;
+        }
+    }
+    // A new code, from a second connection.
+    loop {
+        if let Event::Qr(RemoteEvent::Code { .. }) = next(&mut events).await {
+            break;
+        }
+    }
+    assert_eq!(*gateway.connections.lock().unwrap(), 2);
+    assert_eq!(rest.requests_to("/users/@me/remote-auth/login").len(), 1);
 }
 
 #[tokio::test]

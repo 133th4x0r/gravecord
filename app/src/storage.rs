@@ -10,17 +10,26 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// The folder under `%LOCALAPPDATA%` that holds the storage file.
-fn folder(capture: bool) -> &'static str {
+/// The folder under `%LOCALAPPDATA%` that holds the storage file: `gravecord-<profile>` for a profile that
+/// `GRAVECORD_PROFILE` names (`dc_auth::credentials::profile`), which also keeps its own login entry.
+fn folder(capture: bool, profile: Option<&str>) -> String {
     if capture {
-        "gravecord-capture"
+        "gravecord-capture".to_owned()
     } else {
-        "gravecord"
+        dc_auth::credentials::service_for(profile)
     }
 }
 
 fn file_in(local_app_data: &Path, capture: bool) -> PathBuf {
-    local_app_data.join(folder(capture)).join("storage.json")
+    local_app_data
+        .join(folder(capture, dc_auth::credentials::profile()))
+        .join("storage.json")
+}
+
+/// This run keeps a separate profile (`GRAVECORD_PROFILE`): it leaves what belongs to the install alone, such as
+/// the Open on Startup entry.
+pub fn is_profile_run() -> bool {
+    dc_auth::credentials::profile().is_some()
 }
 
 /// This run is a harness run: the `capture` feature, or `--capture <png>` on the command line.
@@ -66,7 +75,7 @@ pub fn home_dir() -> Option<PathBuf> {
 
 /// `%LOCALAPPDATA%\gravecord` (or `gravecord-capture`): where this run keeps its files.
 pub fn data_dir() -> Option<PathBuf> {
-    local_app_data().map(|dir| dir.join(folder(is_capture_run())))
+    local_app_data().map(|dir| dir.join(folder(is_capture_run(), dc_auth::credentials::profile())))
 }
 
 /// Where the start cache and the picture cache live: the data folder, or in a capture build the folder
