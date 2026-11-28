@@ -615,7 +615,28 @@ impl Root {
             .items_center()
             .justify_between()
             .child(swatch(theme_colors[0]))
-            .child(swatch(theme_colors[1]));
+            .child(swatch(theme_colors[1]))
+            .when(
+                super::super::plugin_hooks::fake_profile_themes::enabled_nitro_first().is_some(),
+                |this| {
+                    this.child(
+                        div()
+                            .id("fake-profile-themes-copy-tile")
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(rgba(0x0000_00aa))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight(700.))
+                            .text_color(color("--white"))
+                            .child("Copy 3y3")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.fake_profile_themes_copy_from_editor(theme_colors, cx);
+                            })),
+                    )
+                },
+            );
 
         // `nG`: the banner over the profile's colour; the add badge while there is no picture.
         let banner_picture = tile("profile-editor-tile-banner-image", 100., 100.)

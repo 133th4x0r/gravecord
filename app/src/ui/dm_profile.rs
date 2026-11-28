@@ -32,7 +32,7 @@ const CLASSIC_BIO_LINES: usize = 6;
 /// profile says; anyone else's is theirs.
 pub(super) fn shown_bio(user: Id, bio: Option<String>) -> Option<String> {
     if user != super::blocked::CHANGELOG_USER {
-        return bio;
+        return bio.map(|s| super::plugin_hooks::fake_profile_themes::visible_bio(&s).into_owned());
     }
     let mut catch_up = String::new();
     for (text, tag) in dc_intl::format_runs("RCYeBL", &[]) {
@@ -395,7 +395,11 @@ impl Root {
         let body = self.fetched.get(&format!("profile:{user}"))?;
         let known = self.stores.users.get(&user);
         let palette = known.and_then(|known| self.avatar_palette_pair(known));
-        let colours = profile_theme::profile_colours(body, palette, guild)?;
+        let colours = super::plugin_hooks::fake_profile_themes::profile_colors(
+            body,
+            profile_theme::profile_colours(body, palette, guild),
+            guild,
+        )?;
         let viewer = super::theme();
         Some(ProfileTheme::new(
             colours,
@@ -1231,7 +1235,8 @@ impl Root {
         if friends == 0 && servers == 0 && groups == 0 {
             return None;
         }
-        let multi = usize::from(friends > 0) + usize::from(servers > 0) + usize::from(groups > 0) > 1;
+        let multi =
+            usize::from(friends > 0) + usize::from(servers > 0) + usize::from(groups > 0) > 1;
         let (size, line) = if multi { (12., 16.) } else { (14., 18.) };
         let subtle = palette.subtle;
         let section = |id: String| {

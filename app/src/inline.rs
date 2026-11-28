@@ -104,6 +104,8 @@ pub struct Piece {
     /// The text is drawn in a role's gradient colours (a role mention of the enhanced role styles, module 332173:
     /// the text sits in a `usernameGradient` span); the slide runs while the pointer is over the piece.
     pub gradient: Option<dc_state::RoleColors>,
+    /// WigglyText per-character wave (`style`, `intensity`, `glyph_index`).
+    pub wiggle: Option<(u8, f32, usize)>,
 }
 
 impl Piece {
@@ -1727,8 +1729,20 @@ impl Element for Inline {
                     shape(&shown, fragment.shaped.text.as_ref(), window)
                 })
             };
+            let wiggle_offset = if let Some((code, amp, glyph_idx)) = piece.wiggle
+                && !crate::ui::motion::reduced()
+                && let Some(style) = crate::plugins::wiggly_text::WiggleStyle::from_code(code)
+            {
+                window.request_animation_frame();
+                let time_secs = (crate::ui::motion::now() / 1000.0) as f32;
+                let (dx, dy) =
+                    crate::plugins::wiggly_text::glyph_offset(style, amp, time_secs, glyph_idx);
+                point(px(dx), px(dy))
+            } else {
+                point(px(0.), px(0.))
+            };
             let _ = shaped.as_ref().unwrap_or(&fragment.shaped).paint(
-                text_origin,
+                text_origin + wiggle_offset,
                 text_height,
                 TextAlign::Left,
                 None,

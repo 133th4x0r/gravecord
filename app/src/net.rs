@@ -239,6 +239,11 @@ pub enum Request {
         key: String,
         url: String,
     },
+    /// Probes an address (`fetch_public_limited` with a 0-byte read cap) and hands `{"ok": bool}` back under `key`.
+    PluginProbeUrl {
+        key: String,
+        url: String,
+    },
     /// GET a public JSON file (no authorization) and hand it back under `key` as `Update::Fetched`; a failure hands back
     /// `null`.
     FetchPublicJson {
@@ -1079,6 +1084,7 @@ impl Request {
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
             Request::PluginClipUpload { .. } => "PluginClipUpload",
             Request::ResolveRedirect { .. } => "ResolveRedirect",
+            Request::PluginProbeUrl { .. } => "PluginProbeUrl",
             Request::Typing { .. } => "Typing",
             Request::React { .. } => "React",
             Request::LoadMessages { .. } => "LoadMessages",
@@ -1121,6 +1127,7 @@ impl Request {
             | Request::GifProvider { .. }
             | Request::PluginTranslate { .. }
             | Request::ResolveRedirect { .. }
+            | Request::PluginProbeUrl { .. }
             | Request::LoadMessages { .. }
             | Request::PrefetchMessages { .. }
             | Request::FetchMessages { .. }
@@ -2963,6 +2970,18 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched {
                         key,
                         body: json!({"url": resolved}),
+                    });
+                });
+            }
+            Request::PluginProbeUrl { key, url } => {
+                tokio::spawn(async move {
+                    let ok = matches!(
+                        client.fetch_public_limited(&url, 0).await,
+                        Ok(dc_http::LimitedGet::Body(_) | dc_http::LimitedGet::TooLarge)
+                    );
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!({"ok": ok}),
                     });
                 });
             }

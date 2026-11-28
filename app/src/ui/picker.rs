@@ -552,7 +552,11 @@ impl Root {
                 .guilds
                 .iter()
                 .flat_map(|guild| &guild.emojis)
-                .filter(|emoji| emoji.available && emoji.name.to_lowercase().contains(&lowered))
+                .filter(|emoji| {
+                    emoji.available
+                        && emoji.name.to_lowercase().contains(&lowered)
+                        && super::plugin_hooks::whitelisted_emojis::allows_custom_emoji(emoji.id)
+                })
                 .filter(|emoji| {
                     !declutter_emoji || !self.picker_item_locked(emoji.id, emoji.animated)
                 })
@@ -568,13 +572,25 @@ impl Root {
                     if emoji.name.to_lowercase().contains(&lowered)
                         && let Some(Item::Custom { id, name, animated }) =
                             nitro_packs::pack_item(emoji)
+                        && super::plugin_hooks::whitelisted_emojis::allows_custom_emoji(id)
                         && seen_custom.insert(id)
                     {
                         items.push(Item::Custom { id, name, animated });
                     }
                 }
             }
-            items.extend(search_unicode(query.trim()).into_iter().map(Item::Unicode));
+            items.extend(
+                search_unicode(query.trim())
+                    .into_iter()
+                    .filter(|index| {
+                        let e = &EMOJIS[usize::from(*index)];
+                        super::plugin_hooks::whitelisted_emojis::allows_unicode_emoji(
+                            e.surrogates,
+                            e.names[0],
+                        )
+                    })
+                    .map(Item::Unicode),
+            );
             return vec![Section {
                 key: "search".to_owned(),
                 label: String::new(),
@@ -582,6 +598,20 @@ impl Root {
                 items,
             }];
         }
+        let item_allowed = |item: &Item| -> bool {
+            match item {
+                Item::Custom { id, .. } => {
+                    super::plugin_hooks::whitelisted_emojis::allows_custom_emoji(*id)
+                }
+                Item::Unicode(index) => {
+                    let e = &EMOJIS[usize::from(*index)];
+                    super::plugin_hooks::whitelisted_emojis::allows_unicode_emoji(
+                        e.surrogates,
+                        e.names[0],
+                    )
+                }
+            }
+        };
         // `EmojiStore.categories`: Favorites (when there are any), then Frequently Used, the servers, the unicode
         // categories.
         let mut sections = Vec::new();
@@ -590,7 +620,11 @@ impl Root {
         if !matches!(target, Target::Reaction { .. })
             && let Some(guild) = self.guild
         {
-            let items = self.top_guild_emoji(guild);
+            let items: Vec<Item> = self
+                .top_guild_emoji(guild)
+                .into_iter()
+                .filter(|item| item_allowed(item))
+                .collect();
             if !items.is_empty() {
                 let name = self
                     .stores
@@ -607,7 +641,11 @@ impl Root {
                 });
             }
         }
-        let favorites = self.favorite_emoji_items();
+        let favorites: Vec<Item> = self
+            .favorite_emoji_items()
+            .into_iter()
+            .filter(|item| item_allowed(item))
+            .collect();
         if !favorites.is_empty() {
             sections.push(Section {
                 key: "favorites".to_owned(),
@@ -616,12 +654,19 @@ impl Root {
                 items: favorites,
             });
         }
-        sections.push(Section {
-            key: "recent".to_owned(),
-            label: "Frequently Used".to_owned(),
-            icon: SectionIcon::Category("recent"),
-            items: self.frequent_emoji(),
-        });
+        let frequent: Vec<Item> = self
+            .frequent_emoji()
+            .into_iter()
+            .filter(|item| item_allowed(item))
+            .collect();
+        if !frequent.is_empty() {
+            sections.push(Section {
+                key: "recent".to_owned(),
+                label: "Frequently Used".to_owned(),
+                icon: SectionIcon::Category("recent"),
+                items: frequent,
+            });
+        }
         if let Some(store) = pack_store.as_ref() {
             sections.extend(nitro_packs::pinned_pack_sections(store));
         }
@@ -629,7 +674,10 @@ impl Root {
             let items: Vec<Item> = guild
                 .emojis
                 .iter()
-                .filter(|emoji| emoji.available)
+                .filter(|emoji| {
+                    emoji.available
+                        && super::plugin_hooks::whitelisted_emojis::allows_custom_emoji(emoji.id)
+                })
                 .filter(|emoji| {
                     !declutter_emoji || !self.picker_item_locked(emoji.id, emoji.animated)
                 })
@@ -649,12 +697,18 @@ impl Root {
             }
         }
         for (category, start, end) in CATEGORIES {
-            sections.push(Section {
-                key: (*category).to_owned(),
-                label: category_label(category).to_owned(),
-                icon: SectionIcon::Category(category),
-                items: (*start..*end).map(Item::Unicode).collect(),
-            });
+            let items: Vec<Item> = (*start..*end)
+                .map(Item::Unicode)
+                .filter(|item| item_allowed(item))
+                .collect();
+            if !items.is_empty() {
+                sections.push(Section {
+                    key: (*category).to_owned(),
+                    label: category_label(category).to_owned(),
+                    icon: SectionIcon::Category(category),
+                    items,
+                });
+            }
         }
         sections
     }

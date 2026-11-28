@@ -923,6 +923,7 @@ impl Root {
                 self.soundboard_changed(guild, cx);
             }
             "VOICE_CHANNEL_EFFECT_SEND" => {
+                self.voice_channel_log_on_effect(data);
                 self.soundboard_echo_event(data, cx);
                 let effect = Effect::from_value(data);
                 let me = self.stores.current_user.as_ref().map(|user| user.id);
@@ -992,7 +993,13 @@ impl Root {
     // ---- playing ----
 
     /// Fetches, decodes and plays a sound on the voice speaker. `scale` is 1 for the sound's own volume.
-    fn soundboard_play(&mut self, sound: &str, volume: f64, user: Option<Id>, scale: f32) {
+    pub(in crate::ui) fn soundboard_play(
+        &mut self,
+        sound: &str,
+        volume: f64,
+        user: Option<Id>,
+        scale: f32,
+    ) {
         // The id goes into a URL: only digits.
         if sound.is_empty() || !sound.bytes().all(|byte| byte.is_ascii_digit()) {
             return;

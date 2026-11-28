@@ -27,6 +27,8 @@ pub(in crate::ui) struct SpanDecor {
     pub boxed: Option<BoxStyle>,
     pub underline: bool,
     pub tip: Option<Tip>,
+    pub magnet: Option<BoxStyle>,
+    pub wiggle: Option<(u8, f32, usize)>,
 }
 
 pub(super) fn read_in(state: &State) -> Option<Settings> {
@@ -70,103 +72,129 @@ fn swatch_box(color: Hsla) -> BoxStyle {
     }
 }
 
-/// Expands markdown `spans` for `MessageColors` and `ToneIndicators`, returning a 1-to-1 decorator table
-/// so all piece indices in `wire_inline_spans` remain aligned.
+/// Expands markdown `spans` for `MessageColors`, `ToneIndicators`, `RichMagnetLinks`, and `WigglyText`,
+/// returning a 1-to-1 decorator table so all piece indices in `wire_inline_spans` remain aligned.
 pub(in crate::ui) fn decorate_spans<'a>(
     spans: &'a [Span],
 ) -> (Cow<'a, [Span]>, Vec<Option<SpanDecor>>) {
     let mc = current();
     let ti = super::tone_indicators::current();
-    if mc.is_none() && ti.is_none() {
+    let rml = super::rich_magnet_links::on();
+    let wt = super::wiggly_text::intensity();
+    if mc.is_none() && ti.is_none() && !rml && wt.is_none() {
         return (Cow::Borrowed(spans), Vec::new());
     }
 
-    let mut out_spans = Vec::with_capacity(spans.len());
-    let mut out_decor = Vec::with_capacity(spans.len());
-
+    let mut stage_a: Vec<(Span, Option<SpanDecor>)> = Vec::with_capacity(spans.len());
     for span in spans {
         if !matches!(span.kind, Kind::Text) || span.style.code || span.text.is_empty() {
-            out_spans.push(span.clone());
-            out_decor.push(None);
+            stage_a.push((span.clone(), None));
             continue;
         }
-
-        let stage1: Vec<(String, Option<String>)> = if let Some(ti_cfg) = &ti {
-            split_tone_segments(&span.text, &ti_cfg.prefix, &ti_cfg.custom)
-                .into_iter()
-                .map(|seg| match seg {
-                    ToneSegment::Plain(s) => (s.to_owned(), None),
-                    ToneSegment::Indicator { raw, meaning } => {
-                        (raw.to_owned(), Some(format!("{raw}: {meaning}")))
-                    }
-                })
-                .collect()
-        } else {
-            vec![(span.text.clone(), None)]
-        };
-
-        for (seg_text, ti_tip) in stage1 {
-            if seg_text.is_empty() {
-                continue;
-            }
-            if let Some(meaning) = ti_tip {
-                let mut sub = span.clone();
-                sub.text = seg_text;
-                out_spans.push(sub);
-                out_decor.push(Some(SpanDecor {
-                    underline: true,
-                    tip: Some(Tip::body(Body::Text(meaning.into()), Side::Top)),
-                    ..SpanDecor::default()
-                }));
-                continue;
-            }
-            if let Some(cfg) = mc {
-                for cseg in split_colors(&seg_text, cfg.short_hex) {
-                    match cseg {
-                        ColorSegment::Plain(txt) => {
-                            if !txt.is_empty() {
-                                let mut sub = span.clone();
-                                sub.text = txt.to_owned();
-                                out_spans.push(sub);
-                                out_decor.push(None);
-                            }
+        if let Some(ti_cfg) = &ti {
+            for seg in split_tone_segments(&span.text, &ti_cfg.prefix, &ti_cfg.custom) {
+                match seg {
+                    ToneSegment::Plain(s) => {
+                        if !s.is_empty() {
+                            let mut sub = span.clone();
+                            sub.text = s.to_owned();
+                            stage_a.push((sub, None));
                         }
-                        ColorSegment::Color {
-                            text,
-                            hsla,
-                            is_dark,
-                        } => match cfg.render_type {
-                            RenderType::Foreground => {
-                                let mut sub = span.clone();
-                                sub.text = text.to_owned();
-                                out_spans.push(sub);
-                                out_decor.push(Some(SpanDecor {
+                    }
+                    ToneSegment::Indicator { raw, meaning } => {
+                        let mut sub = span.clone();
+                        sub.text = raw.to_owned();
+                        stage_a.push((
+                            sub,
+                            Some(SpanDecor {
+                                underline: true,
+                                tip: Some(Tip::body(
+                                    Body::Text(format!("{raw}: {meaning}").into()),
+                                    Side::Top,
+                                )),
+                                ..SpanDecor::default()
+                            }),
+                        ));
+                    }
+                }
+            }
+        } else {
+            stage_a.push((span.clone(), None));
+        }
+    }
+
+    let mut stage_b: Vec<(Span, Option<SpanDecor>)> = Vec::with_capacity(stage_a.len());
+    for (span, decor) in stage_a {
+        if decor.is_some() || !matches!(span.kind, Kind::Text) || !rml {
+            stage_b.push((span, decor));
+            continue;
+        }
+        let mut mag_parts = Vec::new();
+        super::rich_magnet_links::expand_magnet_text(&span, &mut mag_parts);
+        for (sub, box_opt) in mag_parts {
+            let dec = box_opt.map(|b| SpanDecor {
+                magnet: Some(b),
+                ..SpanDecor::default()
+            });
+            stage_b.push((sub, dec));
+        }
+    }
+
+    let mut stage_c: Vec<(Span, Option<SpanDecor>)> = Vec::with_capacity(stage_b.len());
+    for (span, decor) in stage_b {
+        if decor.is_some() || !matches!(span.kind, Kind::Text) {
+            stage_c.push((span, decor));
+            continue;
+        }
+        if let Some(cfg) = mc {
+            for cseg in split_colors(&span.text, cfg.short_hex) {
+                match cseg {
+                    ColorSegment::Plain(txt) => {
+                        if !txt.is_empty() {
+                            let mut sub = span.clone();
+                            sub.text = txt.to_owned();
+                            stage_c.push((sub, None));
+                        }
+                    }
+                    ColorSegment::Color {
+                        text,
+                        hsla,
+                        is_dark,
+                    } => match cfg.render_type {
+                        RenderType::Foreground => {
+                            let mut sub = span.clone();
+                            sub.text = text.to_owned();
+                            stage_c.push((
+                                sub,
+                                Some(SpanDecor {
                                     color: Some(hsla),
                                     ..SpanDecor::default()
-                                }));
-                            }
-                            RenderType::Background => {
-                                let fg: Hsla = if is_dark {
-                                    Rgba {
-                                        r: 1.0,
-                                        g: 1.0,
-                                        b: 1.0,
-                                        a: 1.0,
-                                    }
-                                    .into()
-                                } else {
-                                    Rgba {
-                                        r: 0.08,
-                                        g: 0.08,
-                                        b: 0.09,
-                                        a: 1.0,
-                                    }
-                                    .into()
-                                };
-                                let mut sub = span.clone();
-                                sub.text = text.to_owned();
-                                out_spans.push(sub);
-                                out_decor.push(Some(SpanDecor {
+                                }),
+                            ));
+                        }
+                        RenderType::Background => {
+                            let fg: Hsla = if is_dark {
+                                Rgba {
+                                    r: 1.0,
+                                    g: 1.0,
+                                    b: 1.0,
+                                    a: 1.0,
+                                }
+                                .into()
+                            } else {
+                                Rgba {
+                                    r: 0.08,
+                                    g: 0.08,
+                                    b: 0.09,
+                                    a: 1.0,
+                                }
+                                .into()
+                            };
+                            let mut sub = span.clone();
+                            sub.text = text.to_owned();
+                            stage_c.push((
+                                sub,
+                                Some(SpanDecor {
                                     color: Some(fg),
                                     boxed: Some(BoxStyle {
                                         padding_x: px(3.),
@@ -180,57 +208,74 @@ pub(in crate::ui) fn decorate_spans<'a>(
                                         ..BoxStyle::default()
                                     }),
                                     ..SpanDecor::default()
-                                }));
-                            }
-                            RenderType::Block => {
-                                let left = matches!(
-                                    cfg.block_view,
-                                    BlockDisplayType::Left | BlockDisplayType::Both
-                                );
-                                let right = matches!(
-                                    cfg.block_view,
-                                    BlockDisplayType::Right | BlockDisplayType::Both
-                                );
-                                if left {
-                                    let mut sw = span.clone();
-                                    sw.text = "   ".to_owned();
-                                    out_spans.push(sw);
-                                    out_decor.push(Some(SpanDecor {
+                                }),
+                            ));
+                        }
+                        RenderType::Block => {
+                            let left = matches!(
+                                cfg.block_view,
+                                BlockDisplayType::Left | BlockDisplayType::Both
+                            );
+                            let right = matches!(
+                                cfg.block_view,
+                                BlockDisplayType::Right | BlockDisplayType::Both
+                            );
+                            if left {
+                                let mut sw = span.clone();
+                                sw.text = "   ".to_owned();
+                                stage_c.push((
+                                    sw,
+                                    Some(SpanDecor {
                                         boxed: Some(swatch_box(hsla)),
                                         ..SpanDecor::default()
-                                    }));
-                                    let mut gap = span.clone();
-                                    gap.text = " ".to_owned();
-                                    out_spans.push(gap);
-                                    out_decor.push(None);
-                                }
-                                let mut sub = span.clone();
-                                sub.text = text.to_owned();
-                                out_spans.push(sub);
-                                out_decor.push(None);
-                                if right {
-                                    let mut gap = span.clone();
-                                    gap.text = " ".to_owned();
-                                    out_spans.push(gap);
-                                    out_decor.push(None);
-                                    let mut sw = span.clone();
-                                    sw.text = "   ".to_owned();
-                                    out_spans.push(sw);
-                                    out_decor.push(Some(SpanDecor {
+                                    }),
+                                ));
+                                let mut gap = span.clone();
+                                gap.text = " ".to_owned();
+                                stage_c.push((gap, None));
+                            }
+                            let mut sub = span.clone();
+                            sub.text = text.to_owned();
+                            stage_c.push((sub, None));
+                            if right {
+                                let mut gap = span.clone();
+                                gap.text = " ".to_owned();
+                                stage_c.push((gap, None));
+                                let mut sw = span.clone();
+                                sw.text = "   ".to_owned();
+                                stage_c.push((
+                                    sw,
+                                    Some(SpanDecor {
                                         boxed: Some(swatch_box(hsla)),
                                         ..SpanDecor::default()
-                                    }));
-                                }
+                                    }),
+                                ));
                             }
-                        },
-                    }
+                        }
+                    },
                 }
-            } else {
-                let mut sub = span.clone();
-                sub.text = seg_text;
-                out_spans.push(sub);
-                out_decor.push(None);
             }
+        } else {
+            stage_c.push((span, None));
+        }
+    }
+
+    let mut out_spans = Vec::with_capacity(stage_c.len());
+    let mut out_decor = Vec::with_capacity(stage_c.len());
+    for (span, decor) in stage_c {
+        if decor.is_some() || !matches!(span.kind, Kind::Text) || wt.is_none() {
+            out_spans.push(span);
+            out_decor.push(decor);
+            continue;
+        }
+        let mut expanded = Vec::new();
+        super::wiggly_text::expand_wiggle_span(&span, &mut expanded);
+        for (sub, w) in expanded {
+            out_spans.push(sub);
+            out_decor.push(w.map(|wiggle| SpanDecor {
+                wiggle: Some(wiggle),
+                ..SpanDecor::default()
+            }));
         }
     }
 
@@ -254,6 +299,12 @@ pub(in crate::ui) fn apply_piece_decor(piece: &mut Piece, decor: Option<&SpanDec
     }
     if decor.underline {
         piece.underline = true;
+    }
+    if let Some(m) = &decor.magnet {
+        super::rich_magnet_links::apply_magnet_box(piece, Some(m.clone()));
+    }
+    if decor.wiggle.is_some() {
+        super::wiggly_text::apply_wiggle(piece, decor.wiggle);
     }
 }
 

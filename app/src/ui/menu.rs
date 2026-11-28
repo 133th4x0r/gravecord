@@ -73,6 +73,7 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginJumpToUserLast
             | Action::PluginLastActive
             | Action::PluginInRole
+            | Action::PluginShowMessageEmbed
     ) {
         label
     } else {
@@ -261,6 +262,8 @@ pub(super) enum Action {
     PluginLastActive,
     /// Not in the pinned client: InRole's "View Members in Role" (`plugin_hooks/in_role.rs`).
     PluginInRole,
+    /// Not in the pinned client: ShowMessageEmbeds (`plugin_hooks/show_message_embeds.rs`).
+    PluginShowMessageEmbed,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -353,6 +356,11 @@ pub(super) struct SavedState {
     pub last_active: bool,
     /// Not in the pinned client: InRole (`plugin_hooks/in_role.rs`).
     pub in_role: Option<Id>,
+    /// Not in the pinned client: ShowMessageEmbeds (`plugin_hooks/show_message_embeds.rs`).
+    pub show_message_embed: Option<(
+        &'static str,
+        super::plugin_hooks::show_message_embeds::MenuAction,
+    )>,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -769,6 +777,14 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             "Find Reply",
             "menu_reply",
             Action::PluginFindReply,
+            false,
+        ));
+    }
+    if let Some((label, _)) = saved.show_message_embed {
+        actions.push(Item::Entry(
+            label,
+            "clips_eye",
+            Action::PluginShowMessageEmbed,
             false,
         ));
     }
@@ -1359,6 +1375,8 @@ impl Root {
                 }
                 _ => None,
             },
+            show_message_embed: found
+                .and_then(super::plugin_hooks::show_message_embeds::menu_action),
             jump_to: found.is_some()
                 && self.guild.is_some()
                 && super::plugin_hooks::jump_to::is_enabled(),
@@ -1617,6 +1635,13 @@ impl Root {
                         .next(),
                 ) {
                     self.open_in_role_modal(guild, role_id, cx);
+                }
+            }
+            Action::PluginShowMessageEmbed => {
+                if let Some((_, act)) =
+                    super::plugin_hooks::show_message_embeds::menu_action(&found)
+                {
+                    self.show_or_remove_message_embed(found.channel_id, found.id, act, cx);
                 }
             }
             Action::CopyText => {
