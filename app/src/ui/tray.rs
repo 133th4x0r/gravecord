@@ -26,6 +26,9 @@ impl Root {
             unread,
             icons: crate::branding::selected(),
             close_to_tray: self.pref_on("os_minimize_to_tray", true),
+            // Not in the pinned client: NoSystemBadge (Vencord `src/plugins/noSystemBadge.discordDesktop`) makes
+            // `setSystemTrayIcon` do nothing.
+            still_icon: crate::plugin_on!("NoSystemBadge"),
         });
     }
     pub(super) fn tray_action(&mut self, action: Action, cx: &mut Context<Self>) {

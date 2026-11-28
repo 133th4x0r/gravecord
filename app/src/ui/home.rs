@@ -343,10 +343,12 @@ impl Root {
         );
         // Text takes its hover colour at layout time, which gpui's `hover` cannot reach, so the row tracks it.
         let tint = look.row;
-        let typing = self
-            .stores
-            .typing_users(id, std::time::Instant::now())
-            .contains(&recipient.id);
+        // Not in the pinned client: SilentTyping's `hideDmListTypingIndicators` (`plugin_hooks/silent_typing.rs`).
+        let typing = !super::plugin_hooks::silent_typing_hides_dm_list()
+            && self
+                .stores
+                .typing_users(id, std::time::Instant::now())
+                .contains(&recipient.id);
         let group = SharedString::from(format!("dm-row-{id}"));
         // `Pinned` (flag 2048 of the "@me" channel override, `xl` of module 816662).
         let pinned = self.stores.guild_settings.channel(0, id).flags & 2048 != 0;
@@ -531,7 +533,13 @@ impl Root {
                                             )
                                         })
                                         // Not in the pinned client: Streaks' badge (`plugin_hooks/streaks.rs`).
-                                        .children(self.streaks_dm_badge(recipient.id, cx)),
+                                        .children(self.streaks_dm_badge(recipient.id, cx))
+                                        // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
+                                        .children(self.user_voice_indicator(
+                                            recipient.id,
+                                            super::plugin_hooks::VoicePlace::MemberList,
+                                            cx,
+                                        )),
                                 )
                                 // `activityStatusText_zln_tS` is `color: inherit`: the line takes the row's text colour.
                                 // Not in the pinned client: MessagePeek's last message in its place

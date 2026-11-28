@@ -25,11 +25,12 @@ pub(crate) mod gif_provider;
 pub(crate) mod keyword_notify;
 pub(crate) mod limitless_screenshare;
 pub(crate) mod message_logger_enhanced;
+pub(crate) mod outgoing_text;
 pub(crate) mod quoter;
 mod registry;
 pub(crate) mod sed_enhanced;
-pub(crate) mod streaks;
 mod state;
+pub(crate) mod streaks;
 pub(crate) mod translate_plus;
 pub(crate) mod voice_message_transcriber;
 pub(crate) mod zip;
@@ -70,8 +71,16 @@ fn cell() -> &'static RwLock<State> {
                 state.set_enabled(def.id, !skipped);
             }
         }
+        sync_globals(&state);
         RwLock::new(state)
     })
+}
+
+/// Plugins that change a setting of a library crate rather than a place in the app set it here, at start and after
+/// every change: DontRoundMyTimestamps (Vencord `src/plugins/dontRoundMyTimestamps`) is
+/// `moment.relativeTimeRounding(Math.floor)` while on, `Math.round` while off.
+fn sync_globals(state: &State) {
+    dc_intl::set_round_down(!bypassed() && state.is_on("DontRoundMyTimestamps"));
 }
 
 /// The reference mode of the plugins-off check (`cargo xtask plugins-off`): with `GRAVECORD_PLUGINS_BYPASS=1` a
@@ -156,6 +165,7 @@ pub(crate) fn update(change: impl FnOnce(&mut State)) {
         return;
     };
     change(&mut state);
+    sync_globals(&state);
     REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     note("storage:plugins");
     if !cfg!(test) {
@@ -210,7 +220,24 @@ pub(crate) fn outgoing(content: &str) -> String {
     if !bypassed() {
         content = crate::ui::more_commands_outgoing(content);
     }
+    // Unindent's pre-send and pre-edit listeners.
+    if !bypassed() && on("Unindent") {
+        content = outgoing_text::unindent_message(&content);
+    }
     content
+}
+
+/// The text sent for a new message: [`outgoing`], then the plugins that only listen before a send
+/// (`onBeforeMessageSend` alone), in their order: SendTimestamps, WriteUpperCase.
+pub(crate) fn outgoing_send(content: &str) -> String {
+    let mut content = outgoing(content);
+    if crate::ui::send_timestamps_on() {
+        content = outgoing_text::send_timestamps(&content, chrono::Local::now());
+    }
+    match crate::ui::write_upper_case_words() {
+        Some(blocked) => outgoing_text::write_upper_case(&content, &blocked),
+        None => content,
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +249,19 @@ mod tests {
         assert!(registry_has("ClearURLs"));
         assert!(!registry_has("ClearURL"));
         assert!(!registry_has(""));
+    }
+
+    #[test]
+    fn dont_round_my_timestamps_floors_relative_times() {
+        // 7.6 years: moment rounds to 8, `Math.floor` keeps 7.
+        let ms = (7.6 * 365.2425 * 864e5) as i64;
+        assert_eq!(dc_intl::humanize_rounded("en", ms, false, false), "8 years");
+        assert_eq!(dc_intl::humanize_rounded("en", ms, false, true), "7 years");
+        // The global itself is left alone here: other tests read relative times in parallel.
+        let mut state = State::default();
+        assert!(!(!bypassed() && state.is_on("DontRoundMyTimestamps")));
+        state.set_enabled("DontRoundMyTimestamps", true);
+        assert!(!bypassed() && state.is_on("DontRoundMyTimestamps"));
     }
 
     #[test]

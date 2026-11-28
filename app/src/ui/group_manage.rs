@@ -261,11 +261,13 @@ impl Root {
         // Module 181254 `eX`: a group is typing when anyone but this account is, and online when any member is; the
         // typing pill is drawn in the online colour.
         let me = self.stores.current_user.as_ref().map(|user| user.id);
-        let typing = self
-            .stores
-            .typing_users(id, std::time::Instant::now())
-            .iter()
-            .any(|user| Some(*user) != me);
+        // Not in the pinned client: SilentTyping's `hideDmListTypingIndicators` (`plugin_hooks/silent_typing.rs`).
+        let typing = !super::plugin_hooks::silent_typing_hides_dm_list()
+            && self
+                .stores
+                .typing_users(id, std::time::Instant::now())
+                .iter()
+                .any(|user| Some(*user) != me);
         let online = channel
             .recipients
             .iter()

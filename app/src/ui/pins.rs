@@ -284,7 +284,8 @@ impl Root {
                             .items_center()
                             .justify_center()
                             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                if event.modifiers().shift {
+                                // Not in the pinned client: BypassPinPrompt unpins without the question.
+                                if event.modifiers().shift || crate::plugin_on!("BypassPinPrompt") {
                                     this.unpin(&unpin, cx);
                                 } else {
                                     this.confirm_unpin = Some(unpin.clone());

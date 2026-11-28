@@ -165,7 +165,10 @@ impl Root {
         let requests = dc_state::unread::desktop_requests(&self.stores);
         let count =
             dc_state::unread::badge_count(counts.high_mentions, requests, counts.unread, disabled);
-        self.notification_runtime.badge(count);
+        // Not in the pinned client: NoSystemBadge makes `setBadge` do nothing.
+        if !crate::plugin_on!("NoSystemBadge") {
+            self.notification_runtime.badge(count);
+        }
         self.refresh_tray(dc_state::unread::tray_unread(
             counts.high_mentions,
             requests,
@@ -299,7 +302,10 @@ impl Root {
             ))
         });
         let name = self.dm_display_name(&author);
-        let title = if let Some(title) = guild_title {
+        // Not in the pinned client: NotificationTitle's `makeTitle` (`plugin_hooks/notification_title.rs`).
+        let title = if let Some(title) = self.notification_title(message, channel, &author) {
+            title
+        } else if let Some(title) = guild_title {
             title
         } else if let Some(group) = self
             .stores

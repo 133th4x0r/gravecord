@@ -10,6 +10,21 @@ pub const IDLE_AFTER_MS: u64 = 600_000;
 /// The account's `afk_timeout` until it sets one (`mobile_notification_delay`: ten minutes).
 pub const DEFAULT_AFK_SECONDS: u64 = 600;
 
+/// How long without activity makes the account idle (`None`: never), and whether the AFK limit is capped by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub idle_after_ms: Option<u64>,
+    pub afk_capped: bool,
+}
+
+impl Limit {
+    /// Module 885576: ten minutes, and AFK after `min(afk_timeout, ten minutes)`.
+    pub const OFFICIAL: Self = Self {
+        idle_after_ms: Some(IDLE_AFTER_MS),
+        afk_capped: true,
+    };
+}
+
 /// What `IdleStore` says now: when the idle began (`getIdleSince`, none while active) and whether the account is AFK.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Idle {
@@ -20,20 +35,48 @@ pub struct Idle {
 impl Idle {
     /// One reading. `last_input_age_ms` is the system's input age (`getSystemIdleTimeMs`); `app_activity_ms` is the
     /// last moment the app saw the account act (a channel opened, a word spoken), so the last activity `h` is the later
-    /// of the two. An `afk_seconds` of zero is AFK at once (`0 === e` in `N`).
+    /// of the two. An `afk_seconds` of zero is AFK at once (`0 === e` in `N`). The app samples through
+    /// [`Self::sample_with`], which takes the limit.
+    #[cfg(test)]
     pub fn sample(
         now_ms: u64,
         last_input_age_ms: u64,
         app_activity_ms: u64,
         afk_seconds: u64,
     ) -> Self {
+        Self::sample_with(
+            now_ms,
+            last_input_age_ms,
+            app_activity_ms,
+            afk_seconds,
+            Limit::OFFICIAL,
+        )
+    }
+
+    /// [`Self::sample`] with the idle limit given (the CustomIdle plugin's).
+    pub fn sample_with(
+        now_ms: u64,
+        last_input_age_ms: u64,
+        app_activity_ms: u64,
+        afk_seconds: u64,
+        limit: Limit,
+    ) -> Self {
         let last = now_ms
             .saturating_sub(last_input_age_ms)
             .max(app_activity_ms.min(now_ms));
         let quiet = now_ms - last;
+        let afk_after = afk_seconds.saturating_mul(1000);
+        let afk_after = if limit.afk_capped {
+            afk_after.min(IDLE_AFTER_MS)
+        } else {
+            afk_after
+        };
         Self {
-            since_ms: (quiet > IDLE_AFTER_MS).then_some(last),
-            afk: afk_seconds == 0 || quiet > afk_seconds.saturating_mul(1000).min(IDLE_AFTER_MS),
+            since_ms: limit
+                .idle_after_ms
+                .is_some_and(|after| quiet > after)
+                .then_some(last),
+            afk: afk_seconds == 0 || quiet > afk_after,
         }
     }
 

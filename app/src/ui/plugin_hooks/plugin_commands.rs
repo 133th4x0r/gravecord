@@ -35,6 +35,8 @@ enum Does {
     Tags,
     /// BetterCommands' `/refresh`.
     Refresh,
+    /// SilentTyping's `/silent-typing` (`silent_typing.rs`).
+    SilentTyping,
 }
 
 struct Command {
@@ -68,6 +70,12 @@ const COMMANDS: &[Command] = &[
         name: "refresh",
         description: "Refreshes the specified applications commands locally",
         does: Does::Refresh,
+    },
+    Command {
+        plugin: "SilentTyping",
+        name: "silent-typing",
+        description: "Hide your typing indicator from chat.",
+        does: Does::SilentTyping,
     },
     Command {
         plugin: "MessageTags",
@@ -139,6 +147,52 @@ fn list_lines(invites: &Value) -> String {
 }
 
 /// The text sent for a Spotify command: the link after the optional message.
+/// `/silent-typing`'s options, in the original's order.
+fn silent_typing_options() -> Vec<super::super::slash::Opt> {
+    use super::super::slash::{BOOLEAN, Opt, STRING};
+    let mut toggle = Opt::new(
+        "toggle",
+        STRING,
+        "Toggle functionality globally, for the channel, or for the guild.",
+        false,
+    );
+    toggle.choices = vec![
+        ("Global".to_owned(), json!("global")),
+        ("Channel".to_owned(), json!("channel")),
+        ("Guild".to_owned(), json!("guild")),
+    ];
+    let mut options = vec![toggle];
+    for (name, description) in [
+        (
+            "chat-bar-indicators",
+            "Hide other users' typing indicators from above the chat bar.",
+        ),
+        (
+            "members-list-indicators",
+            "Hide other users' typing indicators from the members list.",
+        ),
+        (
+            "dm-list-indicators",
+            "Hide typing indicators on conversations in the Direct Messages list.",
+        ),
+        (
+            "chat-icon",
+            "Show an icon in the chat bar for toggling the plugin on the go.",
+        ),
+        (
+            "chat-context-menu",
+            "Show a dropdown in the chat context menu to toggle plugin settings on the go.",
+        ),
+        (
+            "default-hidden",
+            "Whether to hide typing in DMs/channels/guilds by default or not.",
+        ),
+    ] {
+        options.push(Opt::new(name, BOOLEAN, description, false));
+    }
+    options
+}
+
 fn share_text(message: &str, link: &str) -> String {
     if message.is_empty() {
         link.to_owned()
@@ -168,6 +222,7 @@ impl Root {
                         "specific user to try and refresh",
                         false,
                     )],
+                    Does::SilentTyping => silent_typing_options(),
                     _ => Vec::new(),
                 };
                 built_in(
@@ -248,6 +303,31 @@ impl Root {
                 self.send(share_text(&string_value(filled, "message"), &link));
             }
             Does::Tags => self.message_tags_manage(filled, channel, cx),
+            Does::SilentTyping => {
+                let toggle = string_value(filled, "toggle");
+                let flag = |name: &str| {
+                    filled
+                        .iter()
+                        .find(|step| step.opt.name == name)
+                        .and_then(|step| step.value.as_bool())
+                };
+                // `chat-bar-indicators` is offered but, as in the original's `execute`, changes nothing.
+                let switches = [
+                    (
+                        "hideMembersListTypingIndicators",
+                        flag("members-list-indicators"),
+                    ),
+                    ("hideDmListTypingIndicators", flag("dm-list-indicators")),
+                    ("chatIcon", flag("chat-icon")),
+                    ("chatContextMenu", flag("chat-context-menu")),
+                    ("defaultHidden", flag("default-hidden")),
+                ];
+                self.silent_typing_command(
+                    Some(toggle.as_str()).filter(|toggle| !toggle.is_empty()),
+                    &switches,
+                    channel,
+                );
+            }
             Does::Refresh => {
                 // `APPLICATION_COMMAND_INDEX_FETCH_REQUEST` for the channel's (or server's) index, fetched again.
                 self.clyde_says(channel, "Refreshing application commands...", "Clyde");

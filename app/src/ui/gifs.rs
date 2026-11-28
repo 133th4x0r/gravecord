@@ -294,6 +294,16 @@ impl Root {
                 runtime_gif_url(&favorite.src),
             );
         }
+        // Not in the pinned client: BetterGifPicker (Vencord `src/plugins/betterGifPicker`) opens the picker on
+        // Favorites (`state={resultType:"Favorites"}`) instead of the front page.
+        if crate::plugin_on!("BetterGifPicker")
+            && self
+                .gifs
+                .as_ref()
+                .is_some_and(|gifs| gifs.view == GifView::Categories)
+        {
+            self.show_gif_view(GifView::Favorites, cx);
+        }
         if let Some(gifs) = self.gifs.as_ref() {
             window.focus(&gpui::Focusable::focus_handle(gifs.search.read(cx), cx), cx);
         }

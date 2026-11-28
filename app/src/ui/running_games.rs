@@ -234,7 +234,13 @@ impl Root {
             })
             .collect();
         self.detect.store.set_candidates(candidates);
-        self.detect.store.set_running(games, now);
+        let change = self.detect.store.set_running(games, now);
+        // Not in the pinned client: AutoDNDWhilePlaying listens to `RUNNING_GAMES_CHANGE`
+        // (`plugin_hooks/auto_dnd_while_playing.rs`).
+        if !change.added.is_empty() || !change.removed.is_empty() {
+            let playing = !self.detect.store.running_games().is_empty();
+            self.auto_dnd_games_changed(playing, cx);
+        }
         self.detect_changed(cx);
     }
 
@@ -549,12 +555,15 @@ impl Root {
             .get("mobile_notification_delay")
             .copied()
             .unwrap_or(crate::idle::DEFAULT_AFK_SECONDS);
-        let idle = crate::idle::Idle::sample(
+        // Not in the pinned client: CustomIdle's limit and `handleOnline` (`plugin_hooks/custom_idle.rs`).
+        let idle = crate::idle::Idle::sample_with(
             now,
             system_idle_ms,
             self.detect.app_activity_ms,
             afk_seconds,
+            super::plugin_hooks::custom_idle_limit(),
         );
+        let idle = self.custom_idle_hold(self.detect.idle, idle, cx);
         let lapsed = self.stores.status_at(now) != self.stores.status;
         // `IDLE` is dispatched when the idle state flips (module 885576 `N`), and `handleIdleUpdate` runs on it.
         let flipped = idle.since_ms.is_some() != self.detect.idle.since_ms.is_some();
@@ -635,6 +644,18 @@ impl Root {
                 });
             }));
         }
+    }
+
+    /// `dispatch({type: "IDLE", idle: false})` now, between the store's beats (CustomIdle's "Exit idle").
+    pub(in crate::ui) fn leave_idle(&mut self, cx: &mut Context<Self>) {
+        if self.detect.idle.since_ms.is_none() {
+            return;
+        }
+        self.detect.idle = crate::idle::Idle::default();
+        self.refresh_own_presence();
+        self.schedule_presence_retry(cx);
+        self.handle_idle_update(cx);
+        cx.notify();
     }
 
     /// The account did something here (a channel opened, a word spoken): the idle clock starts over.

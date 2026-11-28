@@ -354,7 +354,10 @@ impl Root {
         let previous = (target == InviteTarget::Server)
             .then(|| self.invite_codes.get(&channel).cloned())
             .flatten();
-        let mut body = generate_body_for_target(MAX_AGE, 0, false, 0, &[], &target);
+        // Not in the pinned client: InviteDefaults' `maxAge`, `maxUses` and `temporary` (`plugin_hooks.rs`).
+        let (max_age, max_uses, temporary) =
+            super::plugin_hooks::invite_defaults().unwrap_or((MAX_AGE, 0, false));
+        let mut body = generate_body_for_target(max_age, max_uses, temporary, 0, &[], &target);
         body["validate"] = json!(previous);
         let _ = self.requests.send(Request::Rest {
             key: Some(CREATE_KEY.to_owned()),
@@ -375,9 +378,9 @@ impl Root {
             sent: HashSet::new(),
             error: None,
             page: InvitePage::Main,
-            max_age: MAX_AGE,
-            max_uses: 0,
-            temporary: false,
+            max_age,
+            max_uses,
+            temporary,
             flags: 0,
             roles: Vec::new(),
             open_select: None,

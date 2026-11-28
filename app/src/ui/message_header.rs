@@ -409,6 +409,12 @@ impl Root {
         ));
         // Not in the pinned client: Streaks' badge (`plugin_hooks/streaks.rs`).
         chips.extend(self.streaks_message_badge(message, cx));
+        // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
+        chips.extend(self.user_voice_indicator(
+            author.id,
+            super::plugin_hooks::VoicePlace::Message,
+            cx,
+        ));
         chips
     }
 

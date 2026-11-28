@@ -4,6 +4,7 @@ mod account_panel;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
 mod always_animate;
+mod auto_dnd_while_playing;
 mod better_activities;
 mod better_audio_player;
 mod better_folders;
@@ -20,10 +21,15 @@ mod better_role_context;
 pub(in crate::ui) use better_role_context::role_icon_format_setting;
 mod better_role_dot;
 mod bigger_stream_preview;
+mod block_keywords;
 mod bypass_status;
+pub(in crate::ui) use block_keywords::block_keywords_blocks;
 mod call_timer;
+mod character_counter;
 mod clip_upload;
 pub(in crate::ui) mod clips_enhancements;
+mod custom_idle;
+pub(in crate::ui) use custom_idle::custom_idle_limit;
 mod custom_rpc;
 mod decor;
 pub(in crate::ui) use decor::{decor_decoration, decor_tag};
@@ -82,6 +88,10 @@ mod more_commands;
 pub(crate) use more_commands::outgoing as more_commands_outgoing;
 mod mute_channel_mentions;
 mod new_guild_settings;
+mod no_blocked_messages;
+pub(in crate::ui) use no_blocked_messages::on as no_blocked_messages_on;
+mod no_reply_mention;
+mod notification_title;
 mod open_in_app;
 mod permissions_viewer;
 pub(in crate::ui) use permissions_viewer::{permissions_viewer, permissions_viewer_popout_open};
@@ -94,7 +104,10 @@ mod quick_reply;
 mod quoter;
 mod read_all;
 mod relationship_notifier;
+mod reply_ping_control;
+mod reply_timestamp;
 pub(in crate::ui) use relationship_notifier::relationship_removed_by_you;
+pub(in crate::ui) use reply_timestamp::reply_timestamp;
 mod role_color_everywhere;
 mod search_fix;
 mod sed_enhanced;
@@ -103,12 +116,18 @@ pub(in crate::ui) use search_fix::search_fix;
 pub(in crate::ui) use server_info::server_info_on;
 mod server_list_indicators;
 mod service_auth;
+mod show_all_message_buttons;
 mod show_connections;
+pub(in crate::ui) use show_all_message_buttons::{
+    expanded as show_all_expanded, show_all_message_buttons, unconfirmed as show_all_unconfirmed,
+};
 mod show_hidden_things;
 pub(in crate::ui) use show_hidden_things::{
     show_hidden_invites_paused, show_hidden_mod_view, show_hidden_timeouts,
 };
 mod silent_message_toggle;
+mod silent_typing;
+pub(in crate::ui) use silent_typing::{silent_typing_hides_chat_bar, silent_typing_hides_dm_list};
 mod spotify_crack;
 pub(in crate::ui) use spotify_crack::spotify_no_auto_pause;
 pub(crate) use spotify_crack::spotify_premium_forced;
@@ -121,6 +140,8 @@ mod translate_plus;
 pub(in crate::ui) use translate_plus::translate_plus;
 mod typing_indicator;
 mod typing_tweaks;
+mod user_voice_show;
+pub(in crate::ui) use user_voice_show::Place as VoicePlace;
 mod userpfp;
 pub(in crate::ui) use userpfp::{userpfp_avatar, userpfp_live_avatar, userpfp_server_avatar};
 mod usrbg;
@@ -132,6 +153,8 @@ mod valid_user;
 mod view_icons;
 mod voice_message_transcriber;
 pub(in crate::ui) use voice_message_transcriber::{transcriber_button, transcriber_embed};
+mod voice_chat_double_click;
+pub(in crate::ui) use voice_chat_double_click::voice_chat_double_click;
 mod voice_messages;
 mod voice_stats;
 mod who_reacted;
@@ -257,6 +280,167 @@ pub(super) fn with_user_url_row(
         ));
     }
     items
+}
+
+/// SendTimestamps (Vencord `src/plugins/sendTimestamps`): `replaceMessageContents` while it is on
+/// (`plugins::outgoing_send`).
+pub(crate) fn send_timestamps_on() -> bool {
+    !crate::plugins::bypassed() && crate::plugins::with(send_timestamps_on_in)
+}
+
+fn send_timestamps_on_in(state: &State) -> bool {
+    state.is_on("SendTimestamps")
+        && state.value("SendTimestamps", "replaceMessageContents") == Value::Bool(true)
+}
+
+/// WriteUpperCase (Equicord `src/equicordplugins/writeUpperCase`): its `blockedWords`, while it is on
+/// (`plugins::outgoing_send`).
+pub(crate) fn write_upper_case_words() -> Option<String> {
+    if crate::plugins::bypassed() {
+        return None;
+    }
+    crate::plugins::with(|state| {
+        state.is_on("WriteUpperCase").then(|| {
+            state
+                .value("WriteUpperCase", "blockedWords")
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+    })
+}
+
+/// BetterPollDetails (Equicord `src/equicordplugins/betterPollDetails`): an open poll shows its counts before you vote
+/// (`ui/poll.rs`).
+pub(super) fn better_poll_details() -> bool {
+    crate::plugin_on!("BetterPollDetails")
+}
+
+/// InviteDefaults (Equicord `src/equicordplugins/inviteDefaults`): the Create Invite modal starts with these
+/// `maxAge`, `maxUses` and `temporary` (seconds, uses, temporary membership) in place of 30 days, no limit and off.
+fn invite_defaults_in(state: &State) -> Option<(u64, u64, bool)> {
+    if !state.is_on("InviteDefaults") {
+        return None;
+    }
+    Some((
+        state
+            .value("InviteDefaults", "inviteDuration")
+            .as_u64()
+            .unwrap_or(0),
+        state
+            .value("InviteDefaults", "maxUses")
+            .as_u64()
+            .unwrap_or(0),
+        state.value("InviteDefaults", "temporaryMembership") == Value::Bool(true),
+    ))
+}
+
+pub(super) fn invite_defaults() -> Option<(u64, u64, bool)> {
+    if crate::plugins::bypassed() {
+        return None;
+    }
+    crate::plugins::with(invite_defaults_in)
+}
+
+/// NoServerEmojis (Vencord `src/plugins/noServerEmojis`): `shouldSkip` for a server emoji (`type === 1`) of `guild`
+/// in the emoji autocomplete: `shownEmojis` "onlyUnicode" skips every one, "currentServer" the other servers' ones,
+/// "all" none.
+fn no_server_emojis_skip_in(state: &State, guild: Id, current: Option<Id>) -> bool {
+    if !state.is_on("NoServerEmojis") {
+        return false;
+    }
+    match state.value("NoServerEmojis", "shownEmojis").as_str() {
+        Some("all") => false,
+        Some("currentServer") => Some(guild) != current,
+        _ => true,
+    }
+}
+
+pub(super) fn no_server_emojis_skip(guild: Id, current: Option<Id>) -> bool {
+    !crate::plugins::bypassed()
+        && crate::plugins::with(|state| no_server_emojis_skip_in(state, guild, current))
+}
+
+/// CopyEmojiMarkdown (Vencord `src/plugins/copyEmojiMarkdown`): "Copy Emoji Markdown" (the copy glyph before it) at
+/// the end of the expression picker's menu for a server emoji. The original's menu returns for an emoji without an id,
+/// so `copyUnicode` (the character or `:name:` for a default emoji) never comes into play there.
+pub(super) fn with_copy_emoji_markdown_row(
+    mut items: Vec<super::context_menu::Entry>,
+    item: &super::picker::Item,
+) -> Vec<super::context_menu::Entry> {
+    if emoji_markdown(item).is_some() {
+        items.push(super::context_menu::Entry::Row(
+            super::context_menu::Row::new(
+                super::context_menu::Act::PluginCopyEmojiMarkdown,
+                "Copy Emoji Markdown".to_owned(),
+            )
+            .icon("menu_copy_text"),
+        ));
+    }
+    items
+}
+
+/// `getEmojiMarkdown` while the plugin is on, for a server emoji (see [`with_copy_emoji_markdown_row`]).
+pub(super) fn emoji_markdown(item: &super::picker::Item) -> Option<String> {
+    if crate::plugins::bypassed() {
+        return None;
+    }
+    let copy_unicode = crate::plugins::with(|state| {
+        state
+            .is_on("CopyEmojiMarkdown")
+            .then(|| state.value("CopyEmojiMarkdown", "copyUnicode") == Value::Bool(true))
+    })?;
+    emoji_markdown_of(item, copy_unicode)
+}
+
+/// `<a:name:id>` or `<:name:id>`, the name without a `~N` suffix; nothing for a default emoji, which the menu does not
+/// offer (`copy_unicode` would choose between its character and `:name:`).
+fn emoji_markdown_of(item: &super::picker::Item, copy_unicode: bool) -> Option<String> {
+    let _ = copy_unicode;
+    match item {
+        super::picker::Item::Custom { id, name, animated } => {
+            let name = match name.rsplit_once('~') {
+                Some((base, number))
+                    if !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()) =>
+                {
+                    base
+                }
+                _ => name.as_str(),
+            };
+            Some(format!(
+                "<{}:{name}:{id}>",
+                if *animated { "a" } else { "" }
+            ))
+        }
+        super::picker::Item::Unicode(_) => None,
+    }
+}
+
+/// CopyUserMention (Equicord `src/equicordplugins/copyUserMention`): "Copy User Mention" pushed onto a user's context
+/// menu, with the at-sign glyph before the label and as the row's icon.
+pub(super) fn with_user_mention_row(
+    mut items: Vec<super::context_menu::Entry>,
+    user: Option<Id>,
+) -> Vec<super::context_menu::Entry> {
+    if user.is_some() && !crate::plugins::bypassed() && crate::plugin_on!("CopyUserMention") {
+        let mut row = super::context_menu::Row::new(
+            super::context_menu::Act::PluginCopyUserMention,
+            "Copy User Mention".to_owned(),
+        )
+        .icon("plugin_mention");
+        row.trailing = Some("plugin_mention");
+        items.push(super::context_menu::Entry::Row(row));
+    }
+    items
+}
+
+/// `copyToClipboard(`<@${user.id}>`)`.
+pub(super) fn user_mention(user: Id) -> String {
+    format!("<@{user}>")
+}
+
+pub(super) fn copy_user_mention(user: Id, cx: &mut gpui::App) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(user_mention(user)));
 }
 
 /// The URL as the original copies it: in angle brackets, so a pasted link shows no embed.
@@ -927,6 +1111,20 @@ mod tests {
             ];
             // MessageClickActions reads no setting and so follows no key or press.
             assert!(message_clicks::Settings::read(&state).is_none());
+            assert!(no_reply_mention::Settings::read(&state).is_none());
+            assert!(no_blocked_messages::Settings::read(&state).is_none());
+            assert!(character_counter::effects(&state).is_none());
+            assert!(block_keywords::read(&state).is_none());
+            assert!(auto_dnd_while_playing::status_to_set(&state).is_none());
+            assert!(!send_timestamps_on_in(&state));
+            assert!(custom_idle::Settings::read(&state).is_none());
+            assert!(silent_typing::Settings::read(&state).is_none());
+            assert!(reply_ping_control::Settings::read(&state).is_none());
+            assert!(!user_voice_show::shown_in(
+                &state,
+                user_voice_show::Place::MemberList
+            ));
+            assert!(show_all_message_buttons::Settings::read(&state).is_none());
             for modifiers in held {
                 assert!(reveal_all_in(&state, 7, &[5, 7], modifiers).is_empty());
             }
@@ -939,6 +1137,9 @@ mod tests {
             assert!(!trust_every_link_in(&state));
             assert_eq!(server_delete_safety_in(&state), DeleteSafety::Official);
             assert!(!hide_count_in(&state, "hideFriendRequestsCount"));
+            assert!(!no_server_emojis_skip_in(&state, 1, Some(2)));
+            assert_eq!(invite_defaults_in(&state), None);
+            assert!(!state.is_on("WriteUpperCase"));
             assert!(!hide_count_in(&state, "hideMessageRequestsCount"));
             for def in crate::plugins::DEFS {
                 assert!(!state.is_on(def.id), "{} is off", def.id);
@@ -1071,6 +1272,29 @@ mod tests {
     }
 
     #[test]
+    fn invite_defaults_start_forever_unlimited_and_not_temporary() {
+        let mut state = with_on("InviteDefaults");
+        assert_eq!(invite_defaults_in(&state), Some((0, 0, false)));
+        state.set_value("InviteDefaults", "inviteDuration", &json!(3600));
+        state.set_value("InviteDefaults", "maxUses", &json!(5));
+        state.set_value("InviteDefaults", "temporaryMembership", &json!(true));
+        assert_eq!(invite_defaults_in(&state), Some((3600, 5, true)));
+    }
+
+    #[test]
+    fn no_server_emojis_skips_by_its_choice() {
+        let mut state = with_on("NoServerEmojis");
+        assert!(no_server_emojis_skip_in(&state, 1, Some(1)));
+        state.set_value("NoServerEmojis", "shownEmojis", &json!("currentServer"));
+        assert!(!no_server_emojis_skip_in(&state, 1, Some(1)));
+        assert!(no_server_emojis_skip_in(&state, 1, Some(2)));
+        assert!(no_server_emojis_skip_in(&state, 1, None));
+        state.set_value("NoServerEmojis", "shownEmojis", &json!("all"));
+        assert!(!no_server_emojis_skip_in(&state, 1, Some(2)));
+        assert!(!no_server_emojis_skip_in(&State::default(), 1, Some(2)));
+    }
+
+    #[test]
     fn volume_booster_raises_the_slider_top_by_its_multiplier() {
         assert_eq!(user_volume_max_in(&State::default()), 200);
         let mut state = with_on("VolumeBooster");
@@ -1114,10 +1338,28 @@ mod tests {
         assert!(!trust_every_link_in(&state));
     }
 
-    /// GifPaste, DisableCallIdle and NoTypingAnimation have no settings: their sites ask `plugin_on!` alone.
+    /// GifPaste, DisableCallIdle, NoTypingAnimation and the others listed have no settings: their sites ask
+    /// `plugin_on!` alone.
     #[test]
     fn switch_only_plugins_follow_their_switch_and_the_master() {
-        for id in ["GifPaste", "DisableCallIdle", "NoTypingAnimation"] {
+        for id in [
+            "GifPaste",
+            "DisableCallIdle",
+            "NoTypingAnimation",
+            "BetterGifPicker",
+            "BypassPinPrompt",
+            "DontRoundMyTimestamps",
+            "NoF1",
+            "ReplyTimestamp",
+            "AlwaysExpandProfiles",
+            "BetterPollDetails",
+            "CopyUserMention",
+            "NoSystemBadge",
+            "PinIcon",
+            "Unindent",
+            "VoiceChatDoubleClick",
+            "NotificationTitle",
+        ] {
             assert!(!State::default().is_on(id), "{id} is off by default");
             let mut state = with_on(id);
             assert!(state.is_on(id));
@@ -1180,6 +1422,22 @@ mod tests {
         // Off (the unit tests' state), the menu is untouched and there is no button.
         let items = vec![super::super::context_menu::Entry::Separator];
         assert_eq!(with_user_url_row(items.clone(), Some(42)), items);
+        assert_eq!(with_user_mention_row(items.clone(), Some(42)), items);
+        assert_eq!(user_mention(42), "<@42>");
+        let custom = |name: &str, animated| super::super::picker::Item::Custom {
+            id: 7,
+            name: name.to_owned(),
+            animated,
+        };
+        assert_eq!(
+            emoji_markdown_of(&custom("blob~1", false), true).as_deref(),
+            Some("<:blob:7>")
+        );
+        assert_eq!(
+            emoji_markdown_of(&custom("cat", true), true).as_deref(),
+            Some("<a:cat:7>")
+        );
+        assert_eq!(emoji_markdown(&custom("cat", true)), None, "off");
         assert!(!quick_mention(true));
         assert!(!better_upload_button());
         assert!(!color_sighted());

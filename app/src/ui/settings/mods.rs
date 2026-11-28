@@ -771,6 +771,16 @@ impl Root {
         .detach();
     }
 
+    /// `openPluginModal`: the Plugins page with the plugin's card unfolded.
+    pub(in crate::ui) fn open_plugin_settings(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(def) = plugins::def(id) else {
+            return;
+        };
+        self.open_settings_page("plugins", cx);
+        self.settings_extra.mods.expanded.insert(def.id);
+        self.plugin_fields_ready(def, cx);
+    }
+
     /// The harness's `plugin` step: `state`, `master on|off`, `on <id>`, `off <id>`, `set <id> <key> <json>`,
     /// `import <path>`, `fold <id>`.
     #[cfg(feature = "capture")]

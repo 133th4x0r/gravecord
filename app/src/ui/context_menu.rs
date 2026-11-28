@@ -425,6 +425,12 @@ pub(super) enum Act {
     GdmSortOldest,
     /// Not in the pinned client: PinDMs' rows (`plugin_hooks/pin_dms.rs`).
     PluginPinDms,
+    /// Not in the pinned client: SilentTyping's submenu of the text area (`plugin_hooks/silent_typing.rs`).
+    PluginSilentTyping,
+    /// Not in the pinned client: CopyUserMention's "Copy User Mention" (`plugin_hooks.rs`).
+    PluginCopyUserMention,
+    /// Not in the pinned client: CopyEmojiMarkdown's "Copy Emoji Markdown" (`plugin_hooks.rs`).
+    PluginCopyEmojiMarkdown,
     PluginPinEditCategory,
     PluginPinCategoryUp,
     PluginPinCategoryDown,
@@ -522,7 +528,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 203] = [
+    pub(super) const ALL: [Act; 206] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -671,6 +677,9 @@ impl Act {
         Act::GdmSortNewest,
         Act::GdmSortOldest,
         Act::PluginPinDms,
+        Act::PluginSilentTyping,
+        Act::PluginCopyUserMention,
+        Act::PluginCopyEmojiMarkdown,
         Act::PluginPinEditCategory,
         Act::PluginPinCategoryUp,
         Act::PluginPinCategoryDown,
@@ -934,6 +943,9 @@ impl Act {
             Act::PluginDecorCopyHash => 200,
             Act::PluginDecorDelete => 201,
             Act::PluginMessageLogger => 202,
+            Act::PluginSilentTyping => 203,
+            Act::PluginCopyUserMention => 204,
+            Act::PluginCopyEmojiMarkdown => 205,
         }
     }
 }
@@ -1007,6 +1019,9 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginServerInfo
         | Act::PluginViewStreamPreview
         | Act::PluginPinDms
+        | Act::PluginSilentTyping
+        | Act::PluginCopyUserMention
+        | Act::PluginCopyEmojiMarkdown
         | Act::PluginPinEditCategory
         | Act::PluginPinCategoryUp
         | Act::PluginPinCategoryDown
@@ -4950,7 +4965,11 @@ impl Root {
                         .check(self.inventory_hidden()),
                 ),
             ],
-            Target::Composer => composer_items(&self.context.composer.clone().unwrap_or_default()),
+            // Not in the pinned client: SilentTyping's submenu before Send Message Button
+            // (`plugin_hooks/silent_typing.rs`).
+            Target::Composer => self.with_silent_typing_row(composer_items(
+                &self.context.composer.clone().unwrap_or_default(),
+            )),
             Target::TextArea => text_area_items(&self.context.composer.clone().unwrap_or_default()),
             Target::AppDirectory(_) => app_directory_items(developer),
             Target::LauncherApp(_) => launcher_app_items(developer),
@@ -5146,10 +5165,14 @@ impl Root {
                     return;
                 };
                 let key = super::picker::item_favorite_key(&item);
-                picker_emoji_items(
-                    self.emoji_favorited(&key),
-                    matches!(item, super::picker::Item::Custom { .. }),
-                    developer,
+                // Not in the pinned client: CopyEmojiMarkdown's row (`plugin_hooks.rs`).
+                super::plugin_hooks::with_copy_emoji_markdown_row(
+                    picker_emoji_items(
+                        self.emoji_favorited(&key),
+                        matches!(item, super::picker::Item::Custom { .. }),
+                        developer,
+                    ),
+                    &item,
                 )
             }
             Target::PickerSound => {
@@ -5906,6 +5929,8 @@ impl Root {
             Target::Dm(channel) => self.dm_user(channel),
             _ => None,
         };
+        // Not in the pinned client: CopyUserMention's row comes first, in the plugins' order (`plugin_hooks.rs`).
+        let items = super::plugin_hooks::with_user_mention_row(items, user_url);
         let items = super::plugin_hooks::with_user_url_row(items, user_url);
         // Not in the pinned client: MuteChannelMentions' check (`plugin_hooks/mute_channel_mentions.rs`).
         let hide_channel = match target {
@@ -6406,6 +6431,15 @@ impl Root {
                 if let Some(known) = self.stores.stickers.sticker(sticker) {
                     let link = super::stickers::image_link(known, self.ui_scale.get());
                     cx.write_to_clipboard(ClipboardItem::new_string(link));
+                }
+            }
+            // Not in the pinned client: CopyEmojiMarkdown (`plugin_hooks.rs`).
+            (Act::PluginCopyEmojiMarkdown, Target::PickerEmoji) => {
+                if let Some(item) = self.context.picker_emoji.take()
+                    && let Some(text) = super::plugin_hooks::emoji_markdown(&item)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.put_app_toast("Success! Copied emoji markdown.".to_owned(), true, cx);
                 }
             }
             (Act::CopyEmoji, Target::PickerEmoji) => {
@@ -6977,6 +7011,16 @@ impl Root {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     super::chat_notices::channel_link(guild, channel, None),
                 ));
+            }
+            // Not in the pinned client: CopyUserMention's "Copy User Mention" (`plugin_hooks.rs`).
+            (
+                Act::PluginCopyUserMention,
+                Target::User { user, .. } | Target::OverlayUser { user, .. },
+            ) => super::plugin_hooks::copy_user_mention(user, cx),
+            (Act::PluginCopyUserMention, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    super::plugin_hooks::copy_user_mention(user, cx);
+                }
             }
             // Not in the pinned client: CopyUserURLs' "Copy User URL" (`plugin_hooks.rs`).
             (Act::CopyLink, Target::User { user, .. }) => {
@@ -8305,6 +8349,7 @@ impl Root {
             Act::MoveTo => self.move_rows(target),
             // Not in the pinned client: PinDMs' submenu (`plugin_hooks/pin_dms.rs`).
             Act::PluginPinDms => self.pin_dms_sub_rows(target),
+            Act::PluginSilentTyping => self.silent_typing_sub_rows(),
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => self.message_logger_enhanced_sub_rows(target),
             Act::EditTags => match target {
@@ -8499,6 +8544,11 @@ impl Root {
             // Not in the pinned client: PinDMs' submenu (`plugin_hooks/pin_dms.rs`).
             Act::PluginPinDms => {
                 self.pin_dms_run_sub(target, index, cx);
+            }
+            // Not in the pinned client: SilentTyping's submenu (`plugin_hooks/silent_typing.rs`).
+            Act::PluginSilentTyping => {
+                self.silent_typing_menu_toggle(index);
+                cx.notify();
             }
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => {

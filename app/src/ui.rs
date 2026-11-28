@@ -354,7 +354,7 @@ mod third_party_promos;
 mod video_pip;
 pub(crate) use gift_embed::GIFT_BOX_KEY;
 pub(crate) use plugin_hooks::expression_sticker_url;
-pub(crate) use plugin_hooks::more_commands_outgoing;
+pub(crate) use plugin_hooks::{more_commands_outgoing, send_timestamps_on, write_upper_case_words};
 pub(crate) use plugin_hooks::spotify_premium_forced;
 #[cfg(feature = "capture")]
 pub(crate) use server_discovery::FORCE_ELIGIBLE;
@@ -2258,6 +2258,17 @@ impl Root {
             Update::Dispatch { name, data } => {
                 // Not in the pinned client: KeywordNotify's interceptor (`plugin_hooks/keyword_notify.rs`).
                 let data = self.keyword_notify_dispatch(&name, data);
+                // Not in the pinned client: ReplyPingControl's `modifyMentions` (`plugin_hooks/reply_ping_control.rs`).
+                let data = self.reply_ping_control_dispatch(&name, data);
+                // Not in the pinned client: NoBlockedMessages' `disableNotification`
+                // (`plugin_hooks/no_blocked_messages.rs`).
+                if self.no_blocked_messages_drops(&name, &data) {
+                    return;
+                }
+                // Not in the pinned client: BlockKeywords' `ignoreBlockedMessages` (`plugin_hooks/block_keywords.rs`).
+                if self.block_keywords_drops(&name, &data) {
+                    return;
+                }
                 if self.expand_voice_batch(&name, &data, cx) {
                     return;
                 }
@@ -4762,6 +4773,13 @@ impl Root {
                                             user.id,
                                             plugin_hooks::PlatformPlace::MemberList,
                                             cx,
+                                        ))
+                                        // Not in the pinned client: UserVoiceShow
+                                        // (`plugin_hooks/user_voice_show.rs`).
+                                        .children(self.user_voice_indicator(
+                                            user.id,
+                                            plugin_hooks::VoicePlace::MemberList,
+                                            cx,
                                         )),
                                 )
                                 .children(activity.map(|line| {
@@ -4978,10 +4996,15 @@ impl Root {
         // Not in the pinned client: MessageLogger folds deleted messages (`collapseDeleted`).
         let collapse_deleted = self.message_logger_collapses();
         let mut stretch: [Option<Id>; blocked::FOLDS] = [None; blocked::FOLDS];
+        // Not in the pinned client: NoBlockedMessages' `filterStream` (`plugin_hooks/no_blocked_messages.rs`).
+        let no_blocked = plugin_hooks::no_blocked_messages_on();
         for (index, message) in messages.iter().enumerate() {
             if let Some(cutoff) = history_cutoff
                 && message.timestamp.timestamp_millis() < cutoff as i64
             {
+                continue;
+            }
+            if no_blocked && !self.no_blocked_messages_shows(message) {
                 continue;
             }
             let local = message.local_time();
@@ -4993,7 +5016,11 @@ impl Root {
                 stretch = [None; blocked::FOLDS];
             }
             // Not in the pinned client: MessageLogger's `MESSAGE_GROUP_DELETED` comes right after the blocked kind.
-            let fold = if blocked.contains(&message.author.id) {
+            // Not in the pinned client: BlockKeywords marks a matching message blocked
+            // (`plugin_hooks/block_keywords.rs`).
+            let fold = if blocked.contains(&message.author.id)
+                || plugin_hooks::block_keywords_blocks(message)
+            {
                 Some(blocked::Fold::Blocked)
             } else if collapse_deleted && plugin_hooks::message_logger_deleted(message.id) {
                 Some(blocked::Fold::Deleted)
@@ -5067,6 +5094,10 @@ impl Root {
             if in_post && Some(message.id) == self.channel {
                 self.rows.push(Row::PostActions);
             }
+        }
+        // NoBlockedMessages: a date or "new" divider left last lost the messages it separated.
+        while no_blocked && matches!(self.rows.last(), Some(Row::Divider(_) | Row::NewDivider)) {
+            self.rows.pop();
         }
         if has_more_after {
             self.rows
@@ -5332,6 +5363,10 @@ impl Root {
         if self.screening_pending() {
             return;
         }
+        // Not in the pinned client: SilentTyping's `startTyping` (`plugin_hooks/silent_typing.rs`).
+        if self.silent_typing_blocks() {
+            return;
+        }
         let due = self
             .last_typing_sent
             .is_none_or(|sent| sent.elapsed() >= TYPING_DURATION.mul_f32(0.8));
@@ -5376,6 +5411,12 @@ impl Root {
         let users = tweaks
             .clone()
             .unwrap_or_else(|| self.stores.typing_users(channel, Instant::now()));
+        // Not in the pinned client: SilentTyping's `hideChatBoxTypingIndicators` leaves the line empty.
+        let users = if plugin_hooks::silent_typing_hides_chat_bar() {
+            Default::default()
+        } else {
+            users
+        };
         // Not in the pinned client: the row fades in and out (`motion/typing.rs`), keeping its names while it goes.
         let (users, opacity) = motion::typing::row(channel, users)?;
         // TypingTweaks draws its line from the same people, the remembered ones while the row fades out.
@@ -5464,8 +5505,8 @@ impl Root {
         if self.screening_pending() {
             return;
         }
-        // Built-in plugins that rewrite outgoing text (ClearURLs).
-        let content = crate::plugins::outgoing(&content);
+        // Built-in plugins that rewrite outgoing text (ClearURLs, WriteUpperCase).
+        let content = crate::plugins::outgoing_send(&content);
         if self.intercept_content_warning(&content) {
             return;
         }
@@ -5645,11 +5686,13 @@ impl Root {
     /// The official preview: a spine into the avatar, 16px avatar, name, and one line of the text.
     /// `mention`: the reply pings the author it answers (module 697474: the reply's `mentions` hold that author), so
     /// the name reads `@name` (module 315934 `withMentionPrefix`: `"@" + nick` in the same span).
+    /// `stamp`: ReplyTimestamp's time of the replied message, first after the spine (not in the pinned client).
     fn reply_preview(
         &self,
         referenced: &Message,
         mention: bool,
         compact: bool,
+        stamp: Option<String>,
     ) -> impl IntoElement {
         let (margin_left, spine_left, spine_width) = self.reply_spine_geometry(compact);
         let avatar = self
@@ -5698,6 +5741,15 @@ impl Root {
                     .border_color(spine)
                     .child(motion::hover_probe(spine_key)),
             )
+            .children(stamp.map(|stamp| {
+                div()
+                    .flex_none()
+                    .mr(px(8.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-muted"))
+                    .child(stamp)
+            }))
             .child(if badge {
                 reply_badge()
             } else if poll_result {
@@ -6747,6 +6799,12 @@ impl Root {
                     if voice {
                         // The clicked row keeps its action icons until a press lands elsewhere (`:focus-within`).
                         this.vv.row_focus = true;
+                        // Not in the pinned client: VoiceChatDoubleClick joins on the second click
+                        // (`plugin_hooks/voice_chat_double_click.rs`).
+                        let connected = this.call.as_ref().is_some_and(|call| call.channel == target);
+                        if !plugin_hooks::voice_chat_double_click(target, connected) {
+                            return;
+                        }
                         if let Some(guild) = this.guild {
                             this.request_join_voice(guild, target, cx);
                         }
@@ -10289,10 +10347,22 @@ impl Root {
                     &[mark],
                 ))
             });
+        // Not in the pinned client: PinIcon (Equicord `src/equicordplugins/pinIcon`): a pinned message's content box
+        // (`.messageContent { position: relative }`) gets the 16px pin glyph at its top right, in the text colour.
+        let pin_icon = (message.pinned && crate::plugin_on!("PinIcon")).then(|| {
+            svg()
+                .path("icons/menu_pin_message.svg")
+                .absolute()
+                .top(px(0.))
+                .right(px(0.))
+                .size(px(16.))
+                .text_color(text)
+        });
         div()
             .flex()
             .flex_col()
             .pb(px(trailing))
+            .when(pin_icon.is_some(), |content| content.relative())
             .children(
                 blocks
                     .into_iter()
@@ -10390,12 +10460,20 @@ impl Root {
                                 )
                                 .into_any_element(),
                             Block::Code { language, text } => {
+                                // Not in the pinned client: Unindent draws the block without its shared
+                                // indentation (`plugins/outgoing_text.rs`).
+                                let text = if crate::plugin_on!("Unindent") {
+                                    crate::plugins::outgoing_text::unindent(&text)
+                                } else {
+                                    text
+                                };
                                 self.code_block(key, gap, language.as_deref(), &text)
                             }
                         }
                     }),
             )
             .children(reverted_alone)
+            .children(pin_icon)
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -10788,8 +10866,13 @@ impl Root {
                 let preview = reference.map(|reference| match reference {
                     Reference::Loaded(target) => {
                         let mention = message.mention_user_ids.contains(&target.author.id);
+                        // Not in the pinned client: ReplyTimestamp (`plugin_hooks/reply_timestamp.rs`).
+                        let stamp = plugin_hooks::reply_timestamp(
+                            target.local_time(),
+                            message.local_time(),
+                        );
                         let preview = self
-                            .reply_preview(&target, mention, compact)
+                            .reply_preview(&target, mention, compact, stamp)
                             .into_any_element();
                         div()
                             .id(SharedString::from(format!("reply-jump-{}", message.id)))
@@ -11194,9 +11277,14 @@ impl Root {
         let more_open = self.menu.is_some_and(|open| {
             open.message == id && matches!(open.anchor, menu::Anchor::MoreButton(_))
         });
-        // `isExpanded`: Shift held, not in keyboard mode, and no picker or menu of the bar open.
-        caps.expanded =
-            hover_bar::shift_held() && !self.keyboard_mode() && !picker_open && !more_open;
+        // `isExpanded`: Shift held, not in keyboard mode, and no picker or menu of the bar open. Not in the pinned
+        // client: ShowAllMessageButtons drops the Shift (`plugin_hooks/show_all_message_buttons.rs`).
+        let show_all = plugin_hooks::show_all_message_buttons();
+        caps.expanded = plugin_hooks::show_all_expanded(
+            show_all,
+            hover_bar::shift_held(),
+            !self.keyboard_mode() && !picker_open && !more_open,
+        );
         let quick: Vec<&'static dc_tokens::emoji_data::Emoji> =
             match plugin_hooks::more_quick_grid() {
                 // Not in the pinned client: MoreQuickReactions shows `reactionCount` of them
@@ -11383,10 +11471,10 @@ impl Root {
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
                         this.tip = None;
                         this.begin_reply(found.clone(), window, cx);
-                        // `$b` of module 519222: a Shift click replies without the mention.
-                        if hover_bar::shift_held() {
-                            this.reply_ping = false;
-                        }
+                        // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
+                        // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
+                        let shift = hover_bar::shift_held();
+                        this.reply_ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
                     })))
                 }
                 Button::Forward => {
@@ -11436,9 +11524,14 @@ impl Root {
                     };
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
                         this.tip = None;
-                        // `rS` and `RC` of module 519222: with Shift, pin and delete ask nothing.
+                        // `rS` and `RC` of module 519222: with Shift, pin and delete ask nothing. Not in the pinned
+                        // client: ShowAllMessageButtons' `noShiftPin` and `noShiftDelete` do the same.
                         if matches!(action, menu::Action::Pin | menu::Action::Delete)
-                            && hover_bar::shift_held()
+                            && plugin_hooks::show_all_unconfirmed(
+                                show_all,
+                                action == menu::Action::Pin,
+                                hover_bar::shift_held(),
+                            )
                         {
                             this.run_unconfirmed(action, id, cx);
                         } else {
@@ -11901,6 +11994,53 @@ impl Root {
                 cx,
             )
         });
+        // Not in the pinned client: SilentTyping's keyboard after it, 1.2 times larger, struck through in the danger
+        // colour while typing is hidden here; left, middle and right clicks run their actions
+        // (`plugin_hooks/silent_typing.rs`).
+        let silent_typing_button = self.silent_typing_button().map(|state| {
+            let button = tool_sized(
+                if state.hidden {
+                    "plugin_silent_typing_off"
+                } else {
+                    "plugin_silent_typing"
+                },
+                24.,
+                cx,
+            )
+            .relative()
+            .when(state.hidden, |this| {
+                this.child(
+                    svg()
+                        .path("icons/plugin_silent_slash.svg")
+                        .absolute()
+                        .left(px(4.))
+                        .top(px(4.))
+                        .size(px(24.))
+                        .text_color(color("--status-danger")),
+                )
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.silent_typing_click(0, cx)))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.silent_typing_click(1, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.silent_typing_click(2, cx);
+                }),
+            );
+            self.with_tip(
+                "silent-typing-toggle",
+                tooltip::Tip::body(tooltip::Body::Text(state.tooltip.into()), tooltip::Side::Top),
+                button,
+                cx,
+            )
+        });
         let sticker_button =
             tool("sticker", cx).on_click(cx.listener(move |this, _, window, cx| {
                 let composer = this.tip_anchors.borrow().get("composer-box").copied();
@@ -11998,6 +12138,8 @@ impl Root {
                     .children(self.option_popup(cx))
                     .children(self.launcher_popup(cx))
                     .children(self.length_counter(cx))
+                    // Not in the pinned client: CharacterCounter (`plugin_hooks/character_counter.rs`).
+                    .children(self.character_counter(cx))
                     .min_h(px(58.))
                     .rounded(px(8.))
                     .when(settings::client_theme::active().is_none(), |composer| {
@@ -12130,6 +12272,7 @@ impl Root {
                                     })
                                     .children(preview_button)
                                     .children(silent_button)
+                                    .children(silent_typing_button)
                                     .when(!docked, |this| this.child(gift_button))
                                     .when(!docked && !condensed, |this| {
                                         this.child(gif_button).child(sticker_button)
@@ -12431,24 +12574,38 @@ fn format_timestamp(unix: i64, style: char) -> String {
 }
 
 /// moment's relative time with its default thresholds, which is what `R` uses.
+/// moment's `fromNow` with the rounding of the moment (`dc_intl::round_down`).
 fn relative_time(seconds_ago: i64) -> String {
+    relative_time_rounded(seconds_ago, dc_intl::round_down())
+}
+
+/// `<t:...:R>`: moment's `fromNow`. `down` is `relativeTimeRounding(Math.floor)` (the DontRoundMyTimestamps plugin,
+/// not part of the pinned client), else every unit is rounded.
+fn relative_time_rounded(seconds_ago: i64, down: bool) -> String {
     let (seconds, past) = (seconds_ago.abs(), seconds_ago >= 0);
-    let minutes = (seconds + 30) / 60;
-    let hours = (seconds + 1800) / 3600;
-    let days = (seconds + 43200) / 86400;
-    let months = (days as f64 / 30.4).round() as i64;
-    let years = (days as f64 / 365.).round() as i64;
+    let round = |value: f64| {
+        if down {
+            value.floor() as i64
+        } else {
+            value.round() as i64
+        }
+    };
+    let minutes = round(seconds as f64 / 60.);
+    let hours = round(seconds as f64 / 3600.);
+    let days = round(seconds as f64 / 86400.);
+    let months = round(seconds as f64 / 86400. / 30.4);
+    let years = round(seconds as f64 / 86400. / 365.);
     let span = match () {
         () if seconds < 45 => dc_intl::tr("a few seconds").to_owned(),
-        () if seconds < 90 => "a minute".to_owned(),
+        () if minutes <= 1 => "a minute".to_owned(),
         () if minutes < 45 => format!("{minutes} minutes"),
-        () if minutes < 90 => "an hour".to_owned(),
+        () if hours <= 1 => "an hour".to_owned(),
         () if hours < 22 => format!("{hours} hours"),
-        () if hours < 36 => "a day".to_owned(),
+        () if days <= 1 => "a day".to_owned(),
         () if days < 26 => format!("{days} days"),
-        () if days < 46 => "a month".to_owned(),
-        () if days < 320 => format!("{months} months"),
-        () if days < 548 => "a year".to_owned(),
+        () if months <= 1 => "a month".to_owned(),
+        () if months < 11 => format!("{months} months"),
+        () if years <= 1 => "a year".to_owned(),
         () => format!("{years} years"),
     };
     if past {
@@ -12867,6 +13024,14 @@ impl Render for Root {
             let generation = dc_intl::generation();
             if ROWS_GENERATION.swap(generation, std::sync::atomic::Ordering::Relaxed) != generation
             {
+                self.rebuild_rows();
+            }
+            // Not in the pinned client: a plugin setting can change which rows there are (NoBlockedMessages,
+            // BlockKeywords, BetterBlockedUsers' merge), so a change of the plugins' state rebuilds them too.
+            static PLUGINS_REVISION: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let revision = crate::plugins::revision();
+            if PLUGINS_REVISION.swap(revision, std::sync::atomic::Ordering::Relaxed) != revision {
                 self.rebuild_rows();
             }
         }
@@ -15663,6 +15828,12 @@ mod tests {
         assert_eq!(relative_time(10), "a few seconds ago");
         assert_eq!(relative_time(3 * 3600), "3 hours ago");
         assert_eq!(relative_time(-600), "in 10 minutes");
+        // DontRoundMyTimestamps: 7.6 years reads 7, 2.6 hours 2.
+        let years = (7.6 * 365. * 86400.) as i64;
+        assert_eq!(super::relative_time_rounded(years, false), "8 years ago");
+        assert_eq!(super::relative_time_rounded(years, true), "7 years ago");
+        assert_eq!(super::relative_time_rounded(9360, true), "2 hours ago");
+        assert_eq!(super::relative_time_rounded(9360, false), "3 hours ago");
     }
 
     #[test]
