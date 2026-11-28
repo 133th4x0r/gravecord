@@ -2,13 +2,33 @@
 //! gpui lays out and paints a window's whole element tree on that thread: an unoptimized build ran out of it drawing
 //! the Voice & Video settings page (`0xc000041d`, no panic). 8 MiB, Linux's default, leaves room.
 
+#[path = "../crates/dc-release/src/version_info.rs"]
+#[allow(dead_code)]
+mod version_info;
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/branding/gravecord/app/gravecord.ico");
     println!("cargo:rerun-if-changed=app.rc");
+    println!("cargo:rerun-if-changed=../crates/dc-release/src/version_info.rs");
+    println!("cargo:rerun-if-env-changed=GRAVECORD_BUILD_VERSION");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::copy(
         "assets/branding/gravecord/app/gravecord.ico",
         out.join("gravecord.ico"),
+    )
+    .unwrap();
+    // A nightly package names its stamped version; any other build is the crate's.
+    let version = std::env::var("GRAVECORD_BUILD_VERSION")
+        .ok()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap());
+    std::fs::write(
+        out.join("version.rc"),
+        version_info::rc(&version_info::Binary {
+            description: "gravecord",
+            internal_name: "gravecord",
+            version: version.trim(),
+        }),
     )
     .unwrap();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

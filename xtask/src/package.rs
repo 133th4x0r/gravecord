@@ -175,10 +175,12 @@ pub fn check(repo: &Path) -> Result<()> {
     }
 }
 
-/// `cargo xtask package [--channel nightly] [--allow-dirty]`.
+/// `cargo xtask package [--channel nightly] [--allow-dirty] [--portable-zip]`, or `cargo xtask package
+/// --check-update <setup>`.
 pub fn run_args(repo: &Path, args: &[&str]) -> Result<()> {
     let mut nightly = false;
     let mut allow_dirty = false;
+    let mut zip = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match *arg {
@@ -187,12 +189,58 @@ pub fn run_args(repo: &Path, args: &[&str]) -> Result<()> {
                 other => bail!("unknown channel {other:?}: only nightly"),
             },
             "--allow-dirty" => allow_dirty = true,
+            "--portable-zip" => zip = true,
+            "--check-update" => match (rest.next(), rest.next()) {
+                (Some(setup), None) => return check_update(repo, Path::new(setup)),
+                _ => bail!("cargo xtask package --check-update <setup>"),
+            },
             other => bail!(
-                "unknown argument {other}: cargo xtask package [--check | --channel nightly | --allow-dirty]"
+                "unknown argument {other}: cargo xtask package [--check | --channel nightly | --allow-dirty | \
+                 --portable-zip | --check-update <setup>]"
             ),
         }
     }
-    run(repo, nightly, allow_dirty)
+    run(repo, nightly, allow_dirty, zip)
+}
+
+/// The public key the app is built with, read from `app/src/release_key.rs`.
+fn committed_public_key(repo: &Path) -> Result<[u8; 32]> {
+    let text = std::fs::read_to_string(repo.join(KEY_SOURCE))?;
+    let bytes: Vec<u8> = text
+        .split("PUBLIC_KEY")
+        .nth(1)
+        .context("no PUBLIC_KEY in the key source")?
+        .split("0x")
+        .skip(1)
+        .map(|hex| u8::from_str_radix(hex.get(..2).unwrap_or_default(), 16))
+        .collect::<Result<_, _>>()
+        .context("the key source is not hex")?;
+    bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("the key source does not hold 32 bytes"))
+}
+
+/// The version a signed setup's update manifest names.
+fn signed_version(setup: &[u8]) -> Result<String> {
+    let (_, manifest, _) =
+        dc_release::split(setup).context("the setup carries no signed update manifest")?;
+    let manifest: serde_json::Value = serde_json::from_slice(manifest)?;
+    manifest["version"]
+        .as_str()
+        .map(str::to_owned)
+        .context("the signed update manifest names no version")
+}
+
+/// `cargo xtask package --check-update <setup>`: runs the update check of installed 0.3.0 copies
+/// (`legacy_v0_3_0`) over a packaged setup, against the committed release key, as a release of the version it names.
+pub fn check_update(repo: &Path, setup: &Path) -> Result<()> {
+    let version = signed_version(&std::fs::read(setup)?)?;
+    crate::legacy_v0_3_0::check(setup, &version, &committed_public_key(repo)?)?;
+    println!(
+        "{}: 0.3.0's update check accepts it as version {version}",
+        setup.display()
+    );
+    Ok(())
 }
 
 /// What the build is told about itself: a tester (nightly) build names its channel and its stamped version, which the
@@ -430,7 +478,7 @@ fn nightly_stamp(since_epoch: u64) -> String {
 /// `cargo xtask package` (stable) or `cargo xtask package --channel nightly` (a tester build: version
 /// `<app version>-nightly.<UTC stamp>`, written to `gravecord-dist/nightly`). Publishing the nightly is copying its
 /// `gravecord-setup.exe` and `update.json` to the `nightly` release of the update repository.
-pub fn run(repo: &Path, nightly: bool, allow_dirty: bool) -> Result<()> {
+pub fn run(repo: &Path, nightly: bool, allow_dirty: bool, zip: bool) -> Result<()> {
     // Before anything writes into the tree (the key source below): the tree must be the commit it says it is.
     let source = read_source(repo)?;
     let skip_build = std::env::var_os("GRAVECORD_PACKAGE_SKIP_BUILD").is_some();
@@ -491,6 +539,14 @@ pub fn run(repo: &Path, nightly: bool, allow_dirty: bool) -> Result<()> {
         &key,
     )?;
     let setup = dist.join("gravecord-setup.exe");
+    // Installed 0.3.0 copies must accept it as an update before it replaces anything.
+    let candidate = setup.with_extension("exe.check");
+    std::fs::write(&candidate, &image)
+        .with_context(|| format!("could not write {}", candidate.display()))?;
+    let accepted =
+        crate::legacy_v0_3_0::check(&candidate, &version, key.verifying_key().as_bytes());
+    let _ = std::fs::remove_file(&candidate);
+    accepted.context("the setup would not pass the update check of installed 0.3.0 copies")?;
     write_replacing(&setup, &image)
         .with_context(|| format!("could not write {}", setup.display()))?;
     println!(
@@ -518,7 +574,56 @@ pub fn run(repo: &Path, nightly: bool, allow_dirty: bool) -> Result<()> {
             next.display()
         ),
     }
+    if zip {
+        let path = dist.join(PORTABLE_ZIP);
+        let data = portable_zip(&app_exe, &assets, &version)?;
+        write_replacing(&path, &data)
+            .with_context(|| format!("could not write {}", path.display()))?;
+        println!(
+            "portable zip: {} ({:.1} MiB)",
+            path.display(),
+            data.len() as f64 / 1048576.0
+        );
+    }
     Ok(())
+}
+
+pub(crate) const PORTABLE_ZIP: &str = "gravecord-portable.zip";
+
+/// The text file at the top of the portable zip.
+fn portable_readme(version: &str) -> String {
+    format!(
+        "gravecord {version}, portable build\r\n\
+         \r\n\
+         Extract the gravecord folder anywhere you can write to and run gravecord.exe. Nothing is installed: no\r\n\
+         Start Menu entry, no Apps & features entry, no uninstaller. Settings are kept in %LOCALAPPDATA%\\gravecord\r\n\
+         and the sign-in in Windows Credential Manager, the same places the installed app uses.\r\n\
+         \r\n\
+         Updates: the portable build does not update itself. To update, download the new gravecord-portable.zip\r\n\
+         and replace this folder with the new one; your settings stay where they are. gravecord-setup.exe installs\r\n\
+         a copy that updates itself instead.\r\n\
+         \r\n\
+         Source and license (GPL-3.0-or-later): https://github.com/LoreanXavier/gravecord\r\n"
+    )
+}
+
+/// `gravecord-portable.zip`: a `gravecord` folder holding `gravecord.exe`, `app/assets/**` and `README.txt`.
+fn portable_zip(app_exe: &Path, assets: &Path, version: &str) -> Result<Vec<u8>> {
+    let mut entries = vec![crate::zip::Entry {
+        name: "gravecord/README.txt".into(),
+        data: portable_readme(version).into_bytes(),
+    }];
+    for entry in payload::collect(app_exe, assets)? {
+        entries.push(crate::zip::Entry {
+            name: format!("gravecord/{}", entry.path),
+            data: entry.data,
+        });
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or_default();
+    crate::zip::write(&entries, now)
 }
 
 #[cfg(test)]
@@ -584,6 +689,70 @@ mod tests {
         let repo = Path::new("does-not-matter");
         assert!(run_args(repo, &["--channel", "beta"]).is_err());
         assert!(run_args(repo, &["--release"]).is_err());
+        assert!(run_args(repo, &["--check-update"]).is_err());
+        assert!(run_args(repo, &["--check-update", "a.exe", "b.exe"]).is_err());
+    }
+
+    /// A setup made the way `run` makes it (payload behind the stub, then the signed manifest) passes the update check
+    /// of installed 0.3.0 copies, and still reads back as the installer reads it. A damaged one, or one signed with
+    /// another key, does not pass.
+    #[test]
+    fn a_new_setup_passes_the_update_check_of_0_3_0() {
+        let base = scratch("legacy");
+        let key = signing_key(&base.join("keys")).unwrap();
+        let (exe, assets) = source(&base, "0.3.1");
+        let archive = Archive {
+            version: "0.3.1".into(),
+            entries: payload::collect(&exe, &assets).unwrap(),
+        };
+        let image = payload::append(b"MZ stub with a version resource", &archive).unwrap();
+        let signed = sign(&image, "0.3.1", "stable", &key).unwrap();
+        let setup = base.join("gravecord-setup.exe");
+        std::fs::write(&setup, &signed).unwrap();
+        let public = key.verifying_key().to_bytes();
+        crate::legacy_v0_3_0::check(&setup, "0.3.1", &public).unwrap();
+        assert_eq!(signed_version(&signed).unwrap(), "0.3.1");
+        let loaded = payload::load(&setup).unwrap();
+        assert_eq!(loaded.archive.unwrap(), archive);
+        assert_eq!(loaded.stub, b"MZ stub with a version resource");
+
+        let mut damaged = signed.clone();
+        damaged[40] ^= 1;
+        std::fs::write(&setup, &damaged).unwrap();
+        assert!(crate::legacy_v0_3_0::check(&setup, "0.3.1", &public).is_err());
+        let other = signing_key(&base.join("other-keys")).unwrap();
+        std::fs::write(&setup, sign(&image, "0.3.1", "stable", &other).unwrap()).unwrap();
+        assert!(crate::legacy_v0_3_0::check(&setup, "0.3.1", &public).is_err());
+        // Unsigned: 0.3.0 refuses it.
+        std::fs::write(&setup, &image).unwrap();
+        assert!(crate::legacy_v0_3_0::check(&setup, "0.3.1", &public).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_committed_public_key_is_read_from_its_source() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let key = committed_public_key(repo).unwrap();
+        assert!(ed25519_dalek::VerifyingKey::from_bytes(&key).is_ok());
+    }
+
+    #[test]
+    fn the_portable_zip_holds_the_app_its_assets_and_a_readme() {
+        let base = scratch("zip");
+        let (exe, assets) = source(&base, "zip");
+        let data = portable_zip(&exe, &assets, "0.3.1").unwrap();
+        let text = String::from_utf8_lossy(&data);
+        for name in [
+            "gravecord/README.txt",
+            "gravecord/gravecord.exe",
+            "gravecord/app/assets/icons/a.svg",
+        ] {
+            assert!(text.contains(name), "{name}");
+        }
+        let readme = portable_readme("0.3.1");
+        assert!(readme.contains("gravecord 0.3.1"));
+        assert!(readme.contains("does not update itself"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
