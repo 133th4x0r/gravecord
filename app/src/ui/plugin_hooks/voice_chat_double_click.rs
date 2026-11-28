@@ -4,7 +4,9 @@
 //! `schedule`: a click on the channel you are already connected to acts at once; otherwise each channel counts its
 //! clicks, the second within 500 ms of the one before acts, and the count is forgotten 500 ms after a click.
 //!
-//! GAP: channel mentions of voice channels in messages and the Active Now section's channel names.
+//! A mention of a voice or stage channel in a message acts on a double click too (`shouldRunOnClick`: `e.detail >= 2`,
+//! read here as a second click within 500 ms), and the Active Now section's channel name opens the channel instead of
+//! joining it (`goToChannel`).
 
 use dc_state::Id;
 use std::cell::RefCell;
@@ -45,6 +47,19 @@ pub(in crate::ui) fn voice_chat_double_click(channel: Id, connected: bool) -> bo
     TIMERS.with(|timers| due(&mut timers.borrow_mut(), channel, connected, Instant::now()))
 }
 
+/// `shouldRunOnClick` for a channel mention: true when the mention's click goes ahead.
+pub(in crate::ui) fn voice_chat_double_click_mention(channel: Id, voice: bool) -> bool {
+    if !voice || crate::plugins::bypassed() || !crate::plugin_on!("VoiceChatDoubleClick") {
+        return true;
+    }
+    TIMERS.with(|timers| due(&mut timers.borrow_mut(), channel, false, Instant::now()))
+}
+
+/// `goToChannel`: the Active Now section's channel name opens the channel without joining it.
+pub(in crate::ui) fn voice_chat_double_click_active_now() -> bool {
+    !crate::plugins::bypassed() && crate::plugin_on!("VoiceChatDoubleClick")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +90,7 @@ mod tests {
         ));
         assert!(due(&mut timers, 2, true, start));
         assert!(voice_chat_double_click(1, false), "off, every click joins");
+        assert!(voice_chat_double_click_mention(1, true));
+        assert!(!voice_chat_double_click_active_now());
     }
 }
