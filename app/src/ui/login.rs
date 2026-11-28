@@ -2618,21 +2618,23 @@ impl Render for LoginView {
                 .text_color(color("--text-default"))
                 .child(center)
                 .children(overlay.map(|dialog| {
+                    // The form sits in the dialog's body: the scrim starts at the window's origin, not the body's.
                     deferred(
-                        div()
-                            .id("login-scrim")
-                            .occlude()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w(px(width))
-                            .h(px(height))
-                            .bg(pose.dim(rgba(0x000000b8)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx)))
-                            .child(div().posed(pose).child(dialog)),
+                        gpui::anchored()
+                            .position(gpui::point(px(0.), px(0.)))
+                            .child(
+                                div()
+                                    .id("login-scrim")
+                                    .occlude()
+                                    .w(px(width))
+                                    .h(px(height))
+                                    .bg(pose.dim(rgba(0x000000b8)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx)))
+                                    .child(div().posed(pose).child(dialog)),
+                            ),
                     )
                     .with_priority(3)
                 }))
