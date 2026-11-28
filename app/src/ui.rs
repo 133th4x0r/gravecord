@@ -1520,7 +1520,8 @@ pub struct Root {
     /// Active drag state for the sidebar resize handle: `(start_x, start_combined_width)`.
     sidebar_resizing: Option<(f32, f32)>,
     /// Trimmed READY snapshot used to keep persisted private channels in sync for instant cold starts.
-    cached_ready: Option<serde_json::Value>,
+    /// Compressed trimmed READY snapshot kept for live DM/settings cache updates without retaining a JSON DOM.
+    cached_ready: start_cache::ReadyStore,
     /// Last time `cached_ready` was flushed to disk during live DM updates.
     last_ready_cache_save: Option<Instant>,
     /// Cached first wishlist IDs keyed by user id, persisted across launches.
@@ -2110,7 +2111,7 @@ impl Root {
                     .unwrap_or(375.)
             },
             sidebar_resizing: None,
-            cached_ready: None,
+            cached_ready: start_cache::ReadyStore::default(),
             last_ready_cache_save: None,
             wishlist_ids_cache: HashMap::new(),
         }
@@ -2634,16 +2635,18 @@ impl Root {
                     } else {
                         self.after_ready();
                     }
-                    let trimming = std::time::Instant::now();
-                    let trimmed = start_cache::trim_ready(&data, self.cache_guild().as_deref());
-                    crate::start_trace::took("dur_ready_trim", trimming);
-                    if let Some(mut trimmed) = trimmed {
-                        if !self.stores.private_channels.is_empty() {
-                            start_cache::sync_private_channels(&mut trimmed, &self.stores);
+                    if start_cache::enabled() {
+                        let trimming = std::time::Instant::now();
+                        let trimmed =
+                            start_cache::trim_ready_value(&data, self.cache_guild().as_deref());
+                        crate::start_trace::took("dur_ready_trim", trimming);
+                        if let Some(mut trimmed) = trimmed {
+                            if !self.stores.private_channels.is_empty() {
+                                start_cache::sync_private_channels(&mut trimmed, &self.stores);
+                            }
+                            self.cached_ready.store_and_save(trimmed);
+                            self.last_ready_cache_save = Some(Instant::now());
                         }
-                        self.cached_ready = Some(trimmed.clone());
-                        self.last_ready_cache_save = Some(Instant::now());
-                        start_cache::save_trimmed_ready(trimmed);
                     }
                 }
                 if name == "READY_SUPPLEMENTAL" {
@@ -3927,7 +3930,7 @@ impl Root {
     }
 
     fn sync_ready_dm_cache(&mut self, force: bool) {
-        if !start_cache::enabled() {
+        if !start_cache::enabled() || !self.cached_ready.has_ready() {
             return;
         }
         if !force
@@ -3937,13 +3940,9 @@ impl Root {
         {
             return;
         }
-        let Some(mut trimmed) = self.cached_ready.clone() else {
-            return;
-        };
-        start_cache::sync_private_channels(&mut trimmed, &self.stores);
-        self.cached_ready = Some(trimmed.clone());
+        let patch = start_cache::DmCachePatch::from_stores(&self.stores);
+        self.cached_ready.patch_private_channels_and_save(patch);
         self.last_ready_cache_save = Some(Instant::now());
-        start_cache::save_trimmed_ready(trimmed);
     }
 
     pub(super) fn persist_wishlist_cache(&self) {
