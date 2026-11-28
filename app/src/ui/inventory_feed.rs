@@ -514,23 +514,42 @@ impl Root {
         if !self.ready || self.stores.current_user.is_none() {
             return;
         }
-        let Some(guild) = self.guild else {
+        let Some(guild) = self.current_guild() else {
             return;
         };
+        let guild_id = guild.id;
+        let show_feed = self.inventory_conditions().enabled
+            && self.current_channel().is_some_and(|channel| {
+                member_feed_enabled(
+                    &guild.features,
+                    self.stores.member_counts.get_member_count(guild_id),
+                    channel.is_forum(),
+                )
+            });
+        if !show_feed {
+            return;
+        }
         let Some(feed) = self.stores.content_inventory.get_feed(GLOBAL_FEED) else {
             return;
         };
         let entries = feed.entries.clone();
         let mut members = Vec::new();
-        for entry in entries {
-            if self.stores.members.get(guild, entry.author).is_none()
+        for entry in &entries {
+            if self.stores.members.get(guild_id, entry.author).is_none()
                 && self
                     .inventory
                     .requested_members
-                    .insert((guild, entry.author))
+                    .insert((guild_id, entry.author))
             {
                 members.push(entry.author);
             }
+        }
+        let visible_entries: Vec<Entry> = self
+            .member_inventory_entries()
+            .into_iter()
+            .cloned()
+            .collect();
+        for entry in visible_entries {
             if let Some(user) = self.stores.users.get(&entry.author).cloned() {
                 let (key, url) = self.guild_avatar_source(&user);
                 self.request_image(key, url);
@@ -564,7 +583,7 @@ impl Root {
         }
         if !members.is_empty() {
             let _ = self.requests.send(Request::GuildMembers {
-                guilds: vec![guild],
+                guilds: vec![guild_id],
                 query: String::new(),
                 limit: 0,
                 user_ids: members,
@@ -707,9 +726,13 @@ impl Root {
                     .as_str()
                     .unwrap_or_default();
                 let count = entry.trait_value(12, "count").and_then(Value::as_u64);
+                let art = self.images.get(url).cloned();
+                if art.is_none() && !url.is_empty() {
+                    self.images.want(url.to_owned(), url.to_owned());
+                }
                 (
                     entry.extra["artist"]["name"].as_str().unwrap_or_default(),
-                    self.images.get(url).cloned(),
+                    art,
                     (
                         "inventory_trophy",
                         count
@@ -760,7 +783,11 @@ impl Root {
                         .child(text),
                 )
         };
-        let avatar = self.images.get(&self.guild_avatar_source(user).0).cloned();
+        let (avatar_key, avatar_url) = self.guild_avatar_source(user);
+        let avatar = self.images.get(&avatar_key).cloned();
+        if avatar.is_none() {
+            self.images.want(avatar_key, avatar_url);
+        }
         let name = self.guild_display_name(user);
         let info = div()
             .flex_1()

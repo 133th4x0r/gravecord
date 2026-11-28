@@ -327,12 +327,6 @@ impl Root {
             .all(|permission| self.can_in_channel(channel, permission))
     }
 
-    /// The graphics of the Stage's popovers, asked for when pictures are (`request_images`).
-    pub(super) fn request_stage_art(&mut self) {
-        self.request_image(COACH_ART.to_owned(), COACH_ART.to_owned());
-        self.request_image(GRAPHIC.to_owned(), GRAPHIC.to_owned());
-    }
-
     /// The Stage view: the waiting view over its gradient, or the live/pre-start Stage room.
     /// Module 717965: after clicking "Continue without starting", stays in the Stage room (`is_live = false`) with
     /// event prompts (`394412`) and "Start the Stage" (`859894`) above bottom controls.
@@ -1384,6 +1378,9 @@ impl Root {
         // 12px radius on #242429 under the blue header gradient (144.6 high), the graphic 144 by 81 32px down, the
         // heading 20px under it, the button 20px under that, 16px of padding.
         let art = self.images.get(COACH_ART).cloned();
+        if art.is_none() {
+            self.images.want(COACH_ART.to_owned(), COACH_ART.to_owned());
+        }
         let coach = (listening && !self.stage_coach_closed).then(|| {
             let coach_left = (stage_w / 2. - 186.).clamp(8., (stage_w - 248.).max(8.));
             div()
@@ -2006,6 +2003,9 @@ impl Root {
         let empty = open.field.read(cx).text().trim().is_empty();
         let over = length > MAX_TOPIC;
         let art = self.images.get(GRAPHIC).cloned();
+        if art.is_none() {
+            self.images.want(GRAPHIC.to_owned(), GRAPHIC.to_owned());
+        }
         let gradient = header_gradient(
             color("--expressive-gradient-purple-start"),
             color("--expressive-gradient-purple-end"),
@@ -2382,6 +2382,9 @@ impl Root {
     pub(super) fn stage_welcome_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.stage_welcome?;
         let art = self.images.get(GRAPHIC).cloned();
+        if art.is_none() {
+            self.images.want(GRAPHIC.to_owned(), GRAPHIC.to_owned());
+        }
         let gradient = header_gradient(
             color("--expressive-gradient-purple-start"),
             color("--expressive-gradient-purple-end"),

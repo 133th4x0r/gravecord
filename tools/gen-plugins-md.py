@@ -144,14 +144,27 @@ for dp, dn, fn in os.walk(ROOT):
             settings = []
             holder = text
             s = re.search(r'definePluginSettings\(\s*\{', holder)
-            # Some plugins keep their settings in a file of their own beside the index (`settings.ts`).
+            # Some plugins keep their settings in a sibling or subfolder file (`settings.ts`, `components/consts.ts`).
             if not s:
-                for other in sorted(fn):
-                    if other != f and other.endswith(('.ts', '.tsx')):
-                        holder = open(os.path.join(dp, other), encoding='utf-8', errors='replace').read()
-                        s = re.search(r'definePluginSettings\(\s*\{', holder)
+                if os.path.basename(dp) not in ('plugins', 'equicordplugins'):
+                    for root_sub, dirs_sub, files_sub in os.walk(dp):
+                        dirs_sub.sort()
+                        for other in sorted(files_sub):
+                            full = os.path.join(root_sub, other)
+                            if full != path and other.endswith(('.ts', '.tsx')):
+                                holder = open(full, encoding='utf-8', errors='replace').read()
+                                s = re.search(r'definePluginSettings\(\s*\{', holder)
+                                if s:
+                                    break
                         if s:
                             break
+                else:
+                    for other in sorted(fn):
+                        if other != f and other.endswith(('.ts', '.tsx')):
+                            holder = open(os.path.join(dp, other), encoding='utf-8', errors='replace').read()
+                            s = re.search(r'definePluginSettings\(\s*\{', holder)
+                            if s:
+                                break
             # Settings made from a table of switches (`definePluginSettings(Object.entries(Rules).reduce(...))`,
             # OpenInApp): one BOOLEAN per key of the table, default true.
             computed = re.search(r'definePluginSettings\(\s*Object\.entries\((\w+)\)', text)
@@ -199,6 +212,18 @@ assert len(idle) == idle_entries, f'IDLE_SETTINGS: read {len(idle)} of {idle_ent
 
 # How each ported plugin is built here, and its proof.
 PORTED = {
+    'ImageFilename': 'plugin_hooks/image_filename.rs, plugins/image_filename.rs, media_image.rs, embed.rs: shows the filename (or full URL when `showFullUrl` is enabled or for tenor/giphy/imgur GIF hosts) as a hover tooltip on images and GIFs.',
+    'ImageLink': 'plugin_hooks/image_link.rs, embed.rs: `hides_inline_media_content` returns false while active so image and GIF URLs remain visible even when they are the message\'s sole content.',
+    'JumpToTop': 'plugin_hooks/jump_to_top.rs, jump.rs, ui.rs: adds a "Jump to Top" button to DM, group DM, and server channel header toolbars (excluding forum posts) that scrolls to the earliest message of the channel (`has_more_before` fetches around the channel id).',
+    'KeepCurrentChannel': 'plugin_hooks/keep_current_channel.rs, plugins/keep_current_channel.rs, ui.rs, home.rs, favorites.rs: persists the active place (server channel, `@me` DM channel, or `@favorites`) in `KeepCurrentChannel_previousData` and restores it after `READY` across restarts and account switches.',
+    'NotificationVolume': 'plugin_hooks/notification_volume.rs, sounds.rs, dc-voice `sound.rs`: scales UI and notification sound gain independently by `notificationVolume / 100` applied after `min(outputVolume / 100 * volume, 1)`.',
+    'ServerSearch': 'plugin_hooks/server_search.rs, ui.rs: adds a Search button above the server rail separator (`ServerListRenderPosition.Above`) that opens the Quick Switcher.',
+    'SplitLargeMessages': 'plugin_hooks/split_large_messages.rs, plugins/split_large_messages.rs, ui.rs: splits oversized composer messages at `newlines`, `spaces`, or `characters` UTF-16 boundaries up to the account limit, enforces `splitInSlowmode` / `slowmodeMax` (bypassed with Manage Messages / Manage Channels / Bypass Slowmode), delays chunks by `max(sendDelay, rateLimit + 250ms)`, and restores unsent chunks or copies to clipboard if interrupted. GAP: gravecord already allows pasting text without automatic `message.txt` conversion.',
+    'EquibopStreamFixes': 'plugin_hooks/equibop_stream_fixes.rs, plugins/equibop_stream_fixes.rs, go_live.rs, dc-media `screen::{Settings, Overrides}`, `encode`, dc-voice `stream_conn.rs`: unlocks Go Live quality options (`unlockQualityOptions`, `removeResolutionCap` past 720p60), forces preset box dimensions (`forceEncoderSettings`) and unlocked resolution (`preventDownscale`), computes bpp-scaled target/raised max bitrates up to 40 Mbps (`bitsPerPixelPct`, `raiseBitrateCaps`, `minBitrate`), applies explicit GOP/periodic keyframe interval (`keyframeInterval`, 0 leaves encoder default), and disables pacer queue backpressure hold (`preventFramerateReduction`; gravecord already has no idle-silence framerate reduction).',
+    'InstantScreenshare': 'plugin_hooks/instant_screenshare.rs, plugins/instant_screenshare.rs, voice.rs, keybinds.rs: automatically starts a Go Live screen share (or call camera when `includeVideoDevices` is enabled and a camera is chosen) once on connecting to a voice channel (not Stage channels, checking `STREAM` permission in guild channels) with `autoDeafen` / `autoMute` priority, persists the chosen `streamMedia` display/window/camera (resetting to first source if missing), registers the optional `INSTANT_SCREEN_SHARE` keybind gated by `keybindScreenshare` and `focusDiscord`, and provides a `Media source to stream` card picker + `toolboxManagement` switch.',
+    'ScreenRecorder': 'plugin_hooks/screen_recorder.rs, plugins/screen_recorder.rs, composer_plus.rs, ui.rs: adds Start Recording / Stop Recording to the composer "+" attach menu, opens a source picker with system-audio toggle, captures H.264 video and 48 kHz stereo Opus audio via `dc_media::screen::Worker` + `dc_clips::audio::TrackEncoder`, muxes atomically into a playable MP4 via `dc_clips::mp4::write`, and attaches the recording to the active channel composer. GAP: outputs `.mp4` (H.264/Opus) rather than WebM (`MediaRecorder`).',
+    'MoreUserTags': 'plugin_hooks/more_user_tags.rs, plugins/more_user_tags.rs, message_header.rs, ui.rs, dm_profile.rs, profile.rs, profile_other.rs, full_profile.rs, report.rs: adds role and webhook tags (WEBHOOK, OWNER, ADMIN, STAFF, MOD, VC MOD, CHAT MOD) beside names in message headers (`renderMessageDecoration`, cozy pill), the member list (`renderMemberListDecorator`, px pill) and profile popouts/modals (`renderNicknameIcon`) using `dc_state::permissions::member_channel_permissions` and guild ownership, respecting per-tag `text`, `showInChat`, `showInNotChat`, `dontShowForBots`, `showWebhookTagFully` (and hiding owner fallback tags when OWNER is disabled on that surface); `dontShowBotTag` hides Discord\'s APP tag and `noAppsAllowed` renames APP to BOT. `tagSettings` stores an array of per-tag records and also imports Equicord\'s keyed object format unchanged.',
+    'TextReplace': 'plugin_hooks/text_replace.rs, plugins/text_replace.rs, plugins.rs `outgoing_send`, ui.rs `content_colored`: applies `stringRules` (with space-padded edge-strip matching and `\\n` escapes) and `regexRules` (`/pattern/flags` or plain global regexes with JS `$` replacement expansion) filtered by `onlyIfIncludes` and `scope` (`myMessages` on outgoing messages outside exempt support/rules channels, `othersMessages` on incoming messages by other authors, `allMessages` in the Rule Tester and everywhere); card adds Rule Tester, inline invalid-regex diagnostics, and Import/Export JSON. GAP: regexes run on Rust\'s linear-time `regex` engine (no look-around or backreferences; unsupported patterns show an error in the rule editor and are skipped).',
     'BetterSearch': 'plugin_hooks/better_search.rs, search.rs: the search bar takes `includeNsfw:`, `mentionEveryone:` (true or false), `repliedToMessageId:`, `repliedToUserId:`, `mentionsRoleId:`, `commandId:` (17 to 20 digits), `embedType:`, `embedProvider:`, `commandName:` (a word) and `slop:` (0 to 100), keys without regard to case, sent as the snake-case query parameter (`include_nsfw=true`); an answer that does not match stays in the searched text. The keys join the Filters list without icon or label, as the original adds them.',
     'FakeNitro': "plugin_hooks/fake_nitro.rs, go_live.rs `Account::can`: the stream quality part only (`enableStreamQualityBypass`). `canStreamQuality` answers yes, so the Go Live table (module 753070) is open whatever the account and the server's boosts, as the original's two patches (`canStreamQuality:()=>true` and the table without `guildPremiumTier`): no Nitro wheels or upsell on the choices, Gaming resolves to 1440p 60 and Screenshare to Source 15, and the share is sent as the pinned client sends it for Nitro (the preset's box or Source, up to 9 Mb/s). Unlike LimitlessScreenshare nothing off the official table is offered. GAP: the emoji and sticker bypasses and their settings (fake emojis and stickers sent as links and drawn back), `canUseHighVideoUploadQuality`, client themes and app icons are not built; whether Discord's servers hold a free account to a lower quality is not known.",
     'NotificationTitle': 'plugin_hooks/notification_title.rs, notifications.rs: a desktop notification (and the overlay\'s text toast, which takes the same title) is titled with the author\'s name (server nickname or DM name), "{author} replying to {repliedAuthor}" for a reply with its replied message, and outside a one-to-one DM a second line `(#channel, Server)`, `("thread" in #parent, Server)` or `(Group)`.',
@@ -334,6 +359,67 @@ PORTED = {
                       '`roleList` one of their roles (text searched as the original\'s `includes`); '
                       '`shouldPingListed` pings only the listed or everyone else, and `inverseShiftReply` makes '
                       'Shift add the mention instead of removing it. Off, a Shift click replies without the mention.',
+    'AtSomeone': 'crates/dc-state/autocomplete.rs + plugins/at_someone.rs + plugin_hooks/at_someone.rs: adds `@someone` to composer autocomplete (`Global::Someone`) and replaces standalone `@someone` tokens on send with `<@id>` picked from viewable channel or DM participants.',
+    'BetterInvites': 'plugin_hooks/better_invites.rs + invite_embed.rs: shows invite expiration tooltips (`expires_at`), clickable inviter profile avatars & subtitles (`inviter`), and discoverable guild previews on server name click.',
+    'BlurNSFW': 'plugin_hooks/blur_nsfw.rs + ui.rs + embed.rs: blurs attachments, videos, inline media embeds, and rich embed thumbnails in NSFW channels (or all channels with `blurAllChannels`) by `blurAmount` px until hovered, skipping `ignoredChannels`.',
+    'ClientSideBlock': 'plugin_hooks/client_side_block.rs + ui.rs + voice.rs + context_menu.rs: hides messages, replies (`blockedReplyDisplay`), member list rows and empty roles (`hideEmptyRoles`), and voice channels/participants (`hideVc`) for `usersToBlock` and optionally Discord-blocked users (`hideBlockedUsers`), respecting `guildBlackList`/`guildWhiteList` with a Block/Unblock Locally context menu toggle.',
+    'CommandPalette': 'plugins/command_palette.rs + plugin_hooks/command_palette.rs + ui.rs: configurable hotkey palette (`hotkey`, `closeAfterExecute`) searching navigation, settings pages, plugin toggles, status/audio actions, and pinned/recent commands.',
+    'ContentWarning': 'plugins/content_warning.rs + plugin_hooks/content_warning.rs + ui.rs: blurs message content matching `flagged` trigger words until hovered or clicked (`onClick`).',
+    'Declutter': 'plugin_hooks/declutter.rs + ui.rs + home.rs + status_menu.rs + picker.rs + tooltip.rs + settings.rs + member_avatars.rs + nameplates.rs + profile_effects.rs + profile_frames.rs + server_boost.rs: hides avatar decorations, nameplates, profile effects/frames, clan tags, styled member names, Shop/Quests/Library/Family Center rows, server boost banners, Billing settings, composer gift button, unavailable emojis, audio menus, tooltips, badges, orbs, and invisible warnings.',
+    'DraftNavigator': 'plugin_hooks/draft_navigator.rs + ui.rs: composer button and searchable dialog listing unsent channel and DM drafts (`DraftStore`) with 500-char previews and one-click navigation.',
+    'CustomTimestamps': 'plugins/custom_timestamps.rs + plugin_hooks/custom_timestamps.rs + ui.rs: formats cozy, compact, and tooltip timestamps with Moment.js tokens, `[calendar]`, and `[relative]` templates (`plugin-custom-timestamps`), with live preview and reset controls in the plugin card.',
+    'CustomStatusTimeouts': 'plugins/custom_status_timeouts.rs + plugin_hooks/custom_status_timeouts.rs + status_menu.rs: adds configurable seconds/minutes/hours/days/weeks/months timeout presets and `showForeverOnTop` ordering to the status duration menu and custom status clear-after dropdown.',
+    'DecodeBase64': 'plugins/decode_base64.rs + plugin_hooks/decode_base64.rs + menu.rs + hover_bar.rs + ui.rs: detects valid UTF-8 Base64 segments in message content via hover button or message menu and opens a dialog with per-result Copy and Copy All actions.',
+    'ExportMessages': 'plugins/export_messages.rs + plugin_hooks/export_messages.rs + menu.rs + friends.rs: exports any message to Downloads (`openFileAfterExport`) via the message context menu and optionally adds an Export Contacts button (`exportContacts`) in the Friends header.',
+    'GoogleThat': 'plugins/google_that.rs + plugin_hooks/plugin_commands.rs: registers `/googlethat <input>` supporting `defaultEngine`, `customEngineURL`, `hyperlink`, and `embed` formatting.',
+    'HideMedia': 'plugin_hooks/hide_media.rs + hover_bar.rs + ui.rs + embed.rs: toggles hiding attachments and embeds on individual messages from the hover bar.',
+    'HideMessages': 'plugins/hide_messages.rs + plugin_hooks/hide_messages.rs + hover_bar.rs + menu.rs + context_menu.rs + home.rs + ui.rs: temporarily hides individual messages or DMs until restart (`hidePopoverButton`).',
+    'MutualGroupDMs': 'plugin_hooks/mutual_group_dms.rs + dm_profile.rs + full_profile.rs: adds mutual group DM counts in DM/profile mutuals and a browsable Mutual Groups tab on full profiles.',
+    'NoProfileThemes': 'plugin_hooks/no_profile_themes.rs + dm_profile.rs: disables custom Nitro profile theme gradients and colors on other users\' profiles while keeping your own.',
+    'PolishWording': 'plugins/polish_wording.rs + plugin_hooks/polish_wording.rs + plugins.rs: rewrites outgoing messages before send (`fixApostrophes`, `expandContractions`, `fixCapitalization`, `fixPunctuation`, `fixPunctuationFrequency`, `blockedWords`, `quickDisable`) while keeping code spans, mentions, and URLs intact.',
+    'RepeatMessages': 'plugin_hooks/repeat_messages.rs + hover_bar.rs + menu.rs + ui.rs: adds Repeat hover button and context menu entry (Shift+click repeats as reply) with suppressed mentions.',
+    'Signature': 'plugins/signature.rs + plugin_hooks/signature.rs + plugin_commands.rs + context_menu.rs + ui.rs + plugins.rs: appends `textHeader` + `name` to sent messages (`isEnabled`), with composer bar icon (`showIcon`), composer menu toggle (`contextMenu`), and `/signature`.',
+    'UnsuppressEmbeds': 'plugin_hooks/unsuppress_embeds.rs + menu.rs: adds Unsuppress Embeds / Suppress Embeds to the message context menu (`PATCH` flags bit `1 << 2`) for own messages or moderators.',
+    'ViewRaw': 'plugins/view_raw.rs + plugin_hooks/view_raw.rs + hover_bar.rs + menu.rs + context_menu.rs + ui.rs: adds a modal raw-JSON inspector and copy actions for messages (`clickMethod`, `messageContextMenu`), channels, DMs, and servers (`sortKeys`, `stripSensitiveData`).',
+    'CustomUserColors': 'plugins/custom_user_colors.rs + plugin_hooks/custom_user_colors.rs + ui.rs + home.rs + group_manage.rs + context_menu.rs: stores per-user/group hex colors (`plugin-custom-user-colors`) with a Set Color dialog and applies them in chat, member list, replies (`colorInServers`), and DM sidebars (`dmList`), yielding to active `IrcColors`.',
+    'DuplicateCategory': 'plugin_hooks/duplicate_category.rs + context_menu.rs + ui.rs: adds Duplicate Category to category context menus and opens a prefilled Create Category modal with optional permission overwrite cloning.',
+    'FindReply': 'plugin_hooks/find_reply.rs + hover_bar.rs + menu.rs + ui.rs: adds a Find Reply hover button (`hideButtonIfNoReply`) and menu entry that scans channel messages (`includePings`, `includeAuthor`), jumps to replies, and opens a composer reply navigator bar.',
+    'HideChatButtons': 'plugin_hooks/hide_chat_buttons.rs + ui.rs: collapses composer right-side accessory buttons behind a toggle button (`open` default state and `color` danger tint).',
+    'MessageLatency': 'dc-state `Message::nonce` + plugins/message_latency.rs + plugin_hooks/message_latency.rs + message_header.rs: compares message snowflake and nonce timestamps (`latency`, `detectDiscordKotlin`, `showMillis`, `ignoreSelf`) to render signal bars and latency tooltips in message headers.',
+    'NoMosaic': 'plugin_hooks/no_mosaic.rs + ui.rs: disables multi-image mosaic layout so attachments stack vertically at full width, with `inlineVideo` optionally rendering videos as click-to-open tiles.',
+    'NoRoleHeaders': 'plugin_hooks/no_role_headers.rs + member_subscriptions.rs + ui.rs: collapses member list `MemberRow::Group` headers to zero height when enabled.',
+    'OverrideForumDefaults': 'plugin_hooks/override_forum_defaults.rs + forums.rs: seeds `defaultLayout` and `defaultSortOrder` for forum channels without a stored user override.',
+    'PlainFolderIcon': 'plugin_hooks/plain_folder_icon.rs + rail_folders.rs: keeps closed server folders on the plain folder icon rather than mini server icon grids.',
+    'ReplaceGoogleSearch': 'plugins/replace_google_search.rs + plugin_hooks/replace_google_search.rs + actions.rs + menu.rs + context_menu.rs: replaces selected-text Search with Google with a configured search engine or multi-engine submenu (`replacementEngine`, `customEngineName`, `customEngineURL`).',
+    'ShowTimeoutDuration': 'plugins/show_timeout_duration.rs + plugin_hooks/show_timeout_duration.rs + message_header.rs: formats remaining timeout duration from `member.timeout_until` in timeout clock tooltips and optionally inline (`displayStyle`).',
+    'SilenceUsers': 'dc-state `Stores::silenced_author` + unread.rs + notifications.rs + plugins/silence_users.rs + plugin_hooks/silence_users.rs + context_menu.rs + ui.rs: suppresses mention badges and notifications for listed users (`mutedUserIds`) while leaving messages visible, with user/DM context menu toggles.',
+    'StickerBlocker': 'plugins/sticker_blocker.rs + plugin_hooks/sticker_blocker.rs + stickers.rs + menu.rs + context_menu.rs: blocks listed stickers (`blockedStickers`) in chat with configurable placeholder card (`showGif`, `showMessage`, `showButton`) and menu toggle actions.',
+    'StickerPaste': 'plugin_hooks/sticker_paste.rs + stickers.rs: picking a sticker stages it in the composer pending sticker slot instead of sending immediately.',
+    'TalkInReverse': 'plugins/talk_in_reverse.rs + plugin_hooks/talk_in_reverse.rs + plugins.rs + ui.rs: adds a composer toggle button that reverses outgoing message text via `outgoing_send` when active.',
+    'UnitConverter': 'plugins/unit_converter.rs + plugin_hooks/unit_converter.rs + hover_bar.rs + menu.rs + ui.rs: parses metric and imperial units in messages (`myUnits`) and shows a dismissible conversion accessory bar under the message on click.',
+    'UniversalMention': 'plugin_hooks/universal_mention.rs + autocomplete.rs: expands `@` mention autocomplete candidates beyond the current channel to all known users (`globalMention`, `onlyDMUsers`).',
+    'HideServers': 'plugins/hide_servers.rs + plugin_hooks/hide_servers.rs + rail_folders.rs + rail_folder_menu.rs + quickswitcher.rs: right-click a server or folder to hide it from the server rail and Quick Switcher (`plugin-hide-servers`), with a rail Hidden Servers modal and card management (`showIndicator`).',
+    'IgnoreCalls': 'plugin_hooks/ignore_calls.rs + context_menu.rs + incoming_call.rs: adds Ignore Calls / Unignore Calls to user and DM context menus (`permanentlyIgnoredUsers`) and suppresses incoming call cards and ringtones.',
+    'AutoZipper': 'plugins/auto_zipper.rs + plugin_hooks/auto_zipper.rs + upload_area.rs + uploads.rs: packs files matching `extensions` and dropped folders into temporary store-only `.zip` archives using `plugins::zip::stored`.',
+    'BetterMutualServers': 'plugin_hooks/better_mutual_servers.rs + full_profile.rs + dm_profile.rs: displays member join dates and up to two sorted role chips (with a `+N` hidden roles tooltip) inside profile and DM sidebar mutual server rows.',
+    'CleanChannelName': 'plugins/clean_channel_name.rs + plugin_hooks/clean_channel_name.rs + ui.rs + context_menu.rs: strips emojis, small caps, and decorative separators from channel names (preserving unedited names when in `ignoredChannels` or open in channel settings) with a "Keep Original Name" channel context menu toggle.',
+    'CleanerChannelGroups': 'ui.rs + plugin_hooks.rs: hides all child channels of collapsed categories even when they have unread activity.',
+    'CopyFileContents': 'plugin_hooks/copy_file_contents.rs + files.rs + file_actions.rs: adds a Copy File Contents button to plaintext attachment cards and the expanded file preview dialog.',
+    'CopyProfileColors': 'plugin_hooks/copy_profile_colors.rs + context_menu.rs: adds "Copy Profile Colors" and "Copy Server Profile Colors" user context menu entries that copy formatted primary and secondary hex colors.',
+    'CopyStatusUrls': 'plugin_hooks/copy_status_urls.rs + live_activity.rs: right-clicking a presence activity button copies its `button_urls[index]` link.',
+    'DisableCameras': 'dm_call.rs + plugin_hooks.rs: prevents starting or accepting a DM/group call from turning on the camera automatically.',
+    'FixCodeblockGap': 'dc-markdown `parse_with` + ui.rs: consumes an extra trailing newline after closing a fenced code block so text right below has no extra blank gap.',
+    'FixFileExtensions': 'plugins/fix_file_extensions.rs + uploads.rs + plugin_hooks.rs: remaps unsupported attachment extensions (such as `.avi`, `.bmp`, `.ico`, `.aiff`) to previewable formats at upload time, yielding when `AnonymiseFileNames` is active.',
+    'FollowVoiceUser': 'plugins/follow_voice_user.rs + plugin_hooks/follow_voice_user.rs + context_menu.rs + ui.rs: adds a "Follow User" checkbox to friend menus and follows their `VOICE_STATE_UPDATE` channel moves (`onlyWhenInVoice`, `leaveWhenUserLeaves`).',
+    'FrequentQuickSwitcher': 'quickswitcher.rs + plugin_hooks.rs: ranks quick switcher results strictly by descending channel `total_uses` filtered by the search query.',
+    'IrcColors': 'plugins/irc_colors.rs + plugin_hooks/irc_colors.rs + ui.rs: xxHash64-based deterministic HSL username colors across chat and optionally the member list (`memberListColors`), with `lightness`, `saturation`, `seed`, `applyColorOnlyToUsersWithoutColor`, `applyColorOnlyInDms`, and DM hue-distance separation.',
+    'PingNotifications': 'plugin_hooks/ping_notifications.rs + notifications.rs: customizable in-app and desktop notifications for DMs, @mentions, and friends in servers with formatted mentions, `showInActive`, and `ignoreMuted`.',
+    'RecentDMSwitcher': 'plugins/recent_dm_switcher.rs + plugin_hooks/recent_dm_switcher.rs + home.rs + ui.rs: cycles recently opened 1:1 and group DMs on Ctrl+Tab / Ctrl+Shift+Tab with Alt+Tab overlay or toast feedback (`visualStyle`, `overlayMode`, `amountOfUsers`, `overlayRowLength`, `overlayShowAvatars`, `toastDurationMs`) and Clear RDMS History button.',
+    'ScheduledMessages': 'plugins/scheduled_messages.rs + plugin_hooks/scheduled_messages.rs + ui.rs: composer schedule toggle, time/delay modal, per-channel rate-limited background sender (`maxMessagesPerMinute`, `checkIntervalSeconds`), notifications, phantom chat rows, and queue manager dialog.',
+    'ShowBadgesInChat': 'plugin_hooks/show_badges_in_chat.rs + message_header.rs + ui.rs: renders Discord profile flag badges (`showDiscordProfile`) and cached Nitro badges (`showDiscordNitro`) ordered by position beside author names in chat headers, with visibility controls in the plugin card.',
+    'ShowMeYourName': 'plugins/show_me_your_name.rs + plugin_hooks/show_me_your_name.rs + ui.rs + home.rs + autocomplete.rs + voice.rs + reaction_tip.rs + full_profile.rs: template-based formatting (`includedNames`) and brightness/hex styling across messages, replies, mentions, member list, DMs, typing, autocomplete, profiles, voice, and reactions with custom nickname storage.',
+    'StatusPresets': 'plugins/status_presets.rs + plugin_hooks/status_presets.rs + status_menu.rs: adds Keep to the Set Custom Status modal, a Presets submenu in the account status popout, and persistent preset management (`plugin-status-presets`) in the plugin card.',
+    'VCPanelSettings': 'plugin_hooks/vc_panel_settings.rs + voice.rs: renders collapsible output/input volume sliders and output/input/camera selectors in the voice panel with configurable visibility, default collapse (`uncollapseSettingsByDefault`), and headers.',
     'ShowAllMessageButtons': 'plugin_hooks/show_all_message_buttons.rs, hover_bar.rs: the hover bar is the expanded '
                              'one without Shift (`isExpanded` keeps its other conditions: no keyboard mode, no '
                              'picker or menu of the bar open); `noShiftDelete` and `noShiftPin` make its Delete and '
@@ -364,8 +450,60 @@ PORTED = {
     'VolumeBooster': 'User Volume (context menu, call tile menu, call tray) and Stream Volume sliders to their top x '
                      '`multiplier`; the voice engine takes the higher gain. The app syncs no volumes to the account, '
                      'so the original\'s 200% cap on the sync has nothing to cap.',
+    'ChannelBadges': 'plugins/channel_badges.rs + plugin_hooks/channel_badges.rs + ui.rs + threads.rs: draws colored channel-type badges in sidebar channel rows and thread rows (including NSFW, locked, and rules badges) with configurable per-type colors and visibility switches.',
+    'FriendTags': 'plugins/friend_tags.rs + plugin_hooks/friend_tags.rs + context_menu.rs + quickswitcher.rs: stores user-defined friend tag groups in `tagConfiguration` with user context menu toggles and `&tag` filtering in Quick Switcher.',
+    'FriendshipRanks': 'plugins/friendship_ranks.rs + plugin_hooks/friendship_ranks.rs + badge_modal.rs + message_header.rs + ui.rs: computes seven friendship milestone tiers from relationship `since` dates, adds clickable profile badges opening the rank modal, and optionally displays rank icons beside chat headers (`showFriendsInChat`).',
+    'HomeTyping': 'plugin_hooks/home_typing.rs + home.rs: switches the server rail Home button icon to animated typing dots when anyone is typing in DMs.',
+    'JumpTo': 'plugin_hooks/jump_to.rs + menu.rs + context_menu.rs + ui.rs: adds Jump To First Message and Jump To Last Message to channel, thread, and DM menus using channel history fetches from ID `0` or present jumps.',
+    'MessageColors': 'plugins/message_colors.rs + plugin_hooks/message_colors.rs + ui.rs: renders inline color swatches (`LEFT`, `RIGHT`, or `BOTH`) or foreground/background colored spans for hex, `rgb`, `rgba`, `hsl`, and `hsla` tokens in messages (`renderType`, `enableShortHexCodes`, `blockView`).',
+    'PauseInvitesForever': 'plugin_hooks/pause_invites_forever.rs + raid_alerts.rs: restores the indefinite "Pause Indefinitely." duration toggle inside server Security Actions invite pause controls.',
+    'SecretRingToneEnabler': 'plugin_hooks/secret_ringtone.rs + incoming_call.rs: replaces the regular incoming call ringtone (`onlySnow` or snowflake-seeded variants) with the secret ringtone audio variants.',
+    'ShowRolesInChat': 'plugins/show_roles_in_chat.rs + plugin_hooks/show_roles_in_chat.rs + message_header.rs + context_menu.rs: shows the author\'s highest unexcluded role pill (`useRoleColor`, `showBots`) in message headers with role context menu actions to hide or unhide roles (`plugin-show-roles-in-chat-excluded`).',
+    'ShowSongName': 'plugin_hooks/show_song_name.rs + presence.rs: displays the Spotify track title instead of the artist on presence status lines.',
+    'SortFriends': 'plugins/sort_friends.rs + plugin_hooks/sort_friends.rs + friends.rs: sorts pending friend requests newest-first by `since` timestamp and appends receipt dates when `showDates` is enabled.',
+    'StatusWhileActive': 'plugin_hooks/status_while_active.rs + voice.rs + ui.rs: saves your previous status and switches to `statusToSet` while connected to a voice channel, restoring the saved status when disconnecting.',
+    'Title': 'plugin_hooks/title.rs + main.rs + oauth.rs + ui.rs: replaces the default Gravecord window title prefix with the configured `title` text.',
+    'ToneIndicators': 'plugins/tone_indicators.rs + plugin_hooks/message_colors.rs + plugin_hooks/tone_indicators.rs + ui.rs: matches built-in and `customIndicators` tone tags with `prefix` and attaches hover tooltips explaining each tag.',
+    'UnreadCountBadge': 'plugins/unread_count_badge.rs + plugin_hooks/unread_count_badge.rs + ui.rs + threads.rs + unread.rs + mark_read.rs + context_menu.rs: tracks unread counts across creates, deletes, and acks and renders numeric badges on channel and thread rows (`showOnMutedChannels`, `notificationCountLimit`).',
+    'VoiceButtons': 'plugin_hooks/voice_buttons.rs + voice.rs: renders quick DM chat, local or server mute, and deafen buttons on voice channel participant rows with configurable placement, naming, and self-button modes.',
+    'VoiceJoinMessages': 'plugins/voice_join_messages.rs + plugin_hooks/voice_join_messages.rs + ui.rs: emits local ephemeral DM notices when filtered friends join voice channels with optional channel member lists and counts.',
+    'VoiceRejoin': 'plugins/voice_rejoin.rs + plugin_hooks/voice_rejoin.rs + voice.rs + ui.rs: persists active voice channel state across abrupt disconnects or restarts (`rejoinDelay`, `rejoinTimeout`, `applyOnlyToDms`, `preventReconnectIfCallEnded`) and automatically rejoins when eligible.',
+    'AutoJumpToMessage': 'plugin_hooks/auto_jump_to_message.rs + notifications.rs: opens the channel from desktop notifications on unmuted channels when `onlyWhenUnfocused` allows.',
+    'BetterBanReasons': 'plugins/better_ban_reasons.rs + plugin_hooks/better_ban_reasons.rs + member_actions.rs: adds custom ban `reasons` presets, per-reason history deletion defaults, and `isTextInputDefault` in the ban dialog.',
+    'ClickableRoles': 'plugin_hooks/clickable_roles.rs + profile_other.rs + ui.rs: clicking role pills in profile popouts or role headers in the member list opens the role members popout.',
+    'DiscordDevBanner': 'plugins/discord_dev_banner.rs + plugin_hooks/discord_dev_banner.rs + ui.rs: draws a slim developer banner across the top of the window formatted from `format`.',
+    'HopOn': 'plugins/hop_on.rs + plugin_hooks/hop_on.rs + ui.rs: matches incoming messages in the active channel against `regex` and opens `url`.',
+    'Ingtoninator': 'plugins/ingtoninator.rs + plugins.rs `outgoing_send` + plugin_hooks/ingtoninator.rs + ui.rs: suffixes `-ington` to one eligible outgoing word and adds a composer toggle button (`showIcon`, `isEnabled`).',
+    'InRole': 'plugin_hooks/in_role.rs + plugin_commands.rs + context_menu.rs + menu.rs + ui.rs: lists loaded guild members holding a role via `/inrole`, role context menus, or message role mentions.',
+    'LastActive': 'plugin_hooks/last_active.rs + context_menu.rs + menu.rs + ui.rs: adds "Your Last Message" and "User\'s Last Message" menu actions using channel message search to jump to the latest message.',
+    'LoadingQuotes': 'plugins/loading_quotes.rs + plugin_hooks/loading_quotes.rs + splash.rs: replaces startup loading quotes from preset, custom `additionalQuotes` (`additionalQuotesDelimiter`), and seasonal sets (`enableDiscordPresetQuotes`, `enablePluginPresetQuotes`).',
+    'MediaPlaybackSpeed': 'plugin_hooks/media_playback_speed.rs + video_player.rs + video_vod.rs + voice_message.rs + audio_attachment.rs + dc-voice `voice_player.rs`: applies default speeds (`defaultVoiceMessageSpeed`, `defaultVideoSpeed`, `defaultAudioSpeed`) and cycles 0.25x-3.5x on inline players.',
+    'MentionAvatars': 'plugin_hooks/mention_avatars.rs + ui.rs: draws user avatars and role icons inside inline mention chips and optionally hides `@` (`showAtSymbol`).',
+    'MessageBurst': 'plugins/message_burst.rs + plugin_hooks/message_burst.rs + ui.rs: edits your previous message to merge consecutive sends within `timePeriod` (`shouldMergeWithAttachment`, `useSpace`).',
+    'MessageFetchTimer': 'plugin_hooks/message_fetch_timer.rs + jump.rs + ui.rs: times channel message loads and renders the elapsed badge and tooltip in the composer (`showIcon`, `showMs`, `iconColor`).',
+    'MessageNotifier': 'plugin_hooks/message_notifier.rs + ui.rs: raises clickable desktop notifications when tracked `users` send messages outside the current channel.',
+    'NoRPC': 'plugin_hooks/no_rpc.rs + rpc.rs: keeps the local Discord RPC server from starting while enabled.',
+    'ReactionTimestamps': 'plugins/reaction_timestamps.rs + plugin_hooks/reaction_timestamps.rs + reactions_modal.rs + ui.rs: records live reaction timestamps from gateway dispatches and displays them in the reactions modal.',
+    'StreamerModeOn': 'plugin_hooks/streamer_mode_on.rs + voice_video.rs: enables Streamer Mode when starting a Go Live stream and restores it when the stream ends.',
+    'ToggleVideoBind': 'plugins/toggle_video_bind.rs + plugin_hooks/toggle_video_bind.rs + ui.rs: toggles your call camera when `keyBind` is pressed with `reqCtrl`, `reqShift`, and `reqAlt`.',
+    'UrlHighlighter': 'plugins/url_highlighter.rs + plugin_hooks/url_highlighter.rs + embed.rs + ui.rs: highlights URLs matching glob `patterns` (`boldUrls`, `highlightEmbeds`).',
+    'VoiceChatUtilities': 'plugin_hooks/voice_chat_utilities.rs + context_menu.rs: adds a "Voice Tools" submenu on populated voice and stage channels to mention, mute, deafen, disconnect, or move members (`waitAfter`, `waitSeconds`).',
+    'WaitForSlot': 'plugin_hooks/wait_for_slot.rs + context_menu.rs + voice.rs + plugin_notifications.rs + ui.rs: queues on full limited voice channels, notifies with optional sound (`notificationSound`), and joins when a slot opens (`autoJoin`).',
+    'WhosWatching': 'plugin_hooks/whos_watching.rs + voice.rs: shows active stream spectators on hover over the stream icon and in a clickable avatar row below the stream panel (`showPanel`).',
 }
 TESTS = {
+    'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
+    'ImageLink': 'hooks: `off_state_keeps_default_inline_link_hiding`',
+    'JumpToTop': 'hooks: `off_state_adds_no_jump_to_top_button`',
+    'KeepCurrentChannel': 'plugins: `round_trips_saved_place_and_resolves_dm_guild_and_favorites`, hooks `off_state_disables_keep_current_channel_hooks`',
+    'NotificationVolume': 'dc-voice: `volume_is_the_output_volume_times_the_factor_capped_at_one`, hooks `off_state_keeps_none_and_on_scales_slider_value`',
+    'ServerSearch': 'hooks: `off_state_shows_no_server_search_button`',
+    'SplitLargeMessages': 'plugins: `splits_respect_newlines_spaces_character_limit_and_utf16_surrogates`, `slowmode_gate_and_delay_match_original`, hooks `off_state_leaves_submit_path_untouched_and_on_reads_settings`',
+    'EquibopStreamFixes': 'plugins: `unlock_and_resolution_cap_switches_control_720p_vs_higher_60fps`, `bitrates_follow_bpp_and_raise_caps_only_when_enabled`, `screen_settings_force_preset_box_and_validate_raised_bitrate`, hooks `off_state_leaves_stream_unchanged_and_on_applies_overrides`',
+    'InstantScreenshare': 'plugins: `resolves_saved_source_and_falls_back_to_first`, `channel_gate_and_join_audio_precedence_match_original`, hooks `off_state_keeps_auto_start_and_keybind_disabled`',
+    'ScreenRecorder': 'plugins: `collector_writes_valid_mp4_from_h264_and_pcm`, hooks `plus_label_toggles_between_start_and_stop_only_while_on`',
+    'MoreUserTags': 'plugins: `resolves_tags_in_priority_order_with_channel_overwrites`, `hiding_owner_tag_suppresses_lower_permission_tags_for_owner`, `bot_flags_and_webhook_full_setting_follow_original`, registry `list_settings_normalize_arrays_and_keyed_objects_and_scramble`, hooks `app_tag_flags_are_inactive_while_off`',
+    'TextReplace': 'plugins: `string_rules_pad_edges_and_respect_scope_and_only_if_includes`, `regex_rules_parse_flags_and_skip_unsupported_patterns`, `export_and_import_json_merge_non_empty_rules`, hooks `hooks_rewrite_only_when_on_and_respect_exempt_channels`, mods `list_editor_helpers_keep_an_empty_row_last_and_update_cleanly`',
     'BetterSearch': '`filters_read_their_answers_and_name_their_query_keys`',
     'FakeNitro': "`the_stream_bypass_needs_the_plugin_and_its_setting`, go_live `fake_nitro_opens_every_pair_to_a_free_account` (a free account with the bypass gets 720p/1080p/1440p 60 and Source 15/60, no HD upsell, Gaming at 1440p 60, and a 2560x1440 display at 1440p 60 is sent as 2560x1440 at 60 fps and 9 Mb/s with a 2560x1440 `max_resolution`; Source 5 stays Screenshare's).",
     'NotificationTitle': '`the_place_line_names_the_channel_thread_and_server`',
@@ -504,9 +642,146 @@ TESTS = {
     'UnlimitedAccounts': '`unlimited_accounts_lifts_the_five_account_limit`; frames ua-off/ua-on; plugins-off accounts',
     'VoiceStats': '`plugin_hooks::voice_stats::tests` (5), backup import test; frames vs-dm-on/off, vs-full-on',
     'VolumeBooster': '`volume_booster_raises_the_slider_top_by_its_multiplier`; frames vb-off/vb-on; plugins-off user-volume',
+    'AtSomeone': '`replaces_standalone_tokens_only`, `empty_candidates_leaves_message_unchanged`, `off_state_disables_at_someone`, `dc-state` `game_and_time_rows_follow_the_query_and_the_setting`',
+    'AutoZipper': '`parses_extensions_and_matches_filenames`, `zips_targeted_files_and_folders_using_store_zip`, hooks `off_state_leaves_paths_untouched_and_reads_extensions`',
+    'BetterInvites': '`off_state_disables_better_invites_and_formats_expiry`',
+    'BetterMutualServers': '`off_state_and_role_limits_follow_better_mutual_servers`',
+    'CleanChannelName': '`cleans_emojis_pipes_and_small_caps_like_original`, `toggles_ignored_channels_csv_cleanly`, hooks `off_state_ignored_and_editing_preserve_original_channel_name`',
+    'CleanerChannelGroups': '`batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'CopyFileContents': '`off_state_and_tooltips_follow_copy_file_contents`',
+    'CopyProfileColors': '`off_state_and_hex_color_formatting_match_original`',
+    'CopyStatusUrls': '`off_state_disables_copy_status_urls`',
+    'DisableCameras': '`batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'FixCodeblockGap': 'dc-markdown `fix_codeblock_gap_swallows_extra_trailing_newline`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'FixFileExtensions': 'plugins `remaps_unsupported_extensions_and_preserves_tar_and_unknown`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'FollowVoiceUser': 'plugins `follows_friend_moves_and_respects_flags`, hooks `off_state_and_settings_follow_follow_voice_user`',
+    'FrequentQuickSwitcher': 'quickswitcher `frequent_quick_switcher_sorts_by_total_uses_and_filters_by_query`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',
+    'CustomStatusTimeouts': '`plugins::custom_status_timeouts::tests` (2), `plugin_hooks::custom_status_timeouts::tests` (1)',
+    'DecodeBase64': '`plugins::decode_base64::tests` (2), `plugin_hooks::decode_base64::tests` (1)',
+    'ExportMessages': '`plugins::export_messages::tests` (2), `plugin_hooks::export_messages::tests` (1)',
+    'GoogleThat': '`plugins::google_that::tests` (1)',
+    'HideMedia': '`plugin_hooks::hide_media::tests` (1)',
+    'HideMessages': '`plugins::hide_messages::tests` (1), `plugin_hooks::hide_messages::tests` (1)',
+    'MutualGroupDMs': '`plugin_hooks::mutual_group_dms::tests` (1)',
+    'NoProfileThemes': '`plugin_hooks::no_profile_themes::tests` (1)',
+    'PolishWording': '`plugins::polish_wording::tests` (2), `plugin_hooks::polish_wording::tests` (1)',
+    'RepeatMessages': '`plugin_hooks::repeat_messages::tests` (1)',
+    'Signature': '`plugins::signature::tests` (1), `plugin_hooks::signature::tests` (1)',
+    'UnsuppressEmbeds': '`plugin_hooks::unsuppress_embeds::tests` (1)',
+    'ViewRaw': '`plugins::view_raw::tests` (2), `plugin_hooks::view_raw::tests` (1)',
+    'CustomUserColors': '`plugins::custom_user_colors::tests` (1), `plugin_hooks::custom_user_colors::tests` (1)',
+    'DuplicateCategory': '`plugin_hooks::duplicate_category::tests` (1)',
+    'FindReply': '`plugin_hooks::find_reply::tests` (1)',
+    'HideChatButtons': '`plugin_hooks::hide_chat_buttons::tests` (1)',
+    'MessageLatency': '`plugins::message_latency::tests` (2), `plugin_hooks::message_latency::tests` (1)',
+    'NoMosaic': '`plugin_hooks::no_mosaic::tests` (1)',
+    'NoRoleHeaders': '`plugin_hooks::no_role_headers::tests` (1)',
+    'OverrideForumDefaults': '`plugin_hooks::override_forum_defaults::tests` (1)',
+    'PlainFolderIcon': '`plugin_hooks::plain_folder_icon::tests` (1)',
+    'ReplaceGoogleSearch': '`plugins::replace_google_search::tests` (1), `plugin_hooks::replace_google_search::tests` (1)',
+    'ShowTimeoutDuration': '`plugins::show_timeout_duration::tests` (1), `plugin_hooks::show_timeout_duration::tests` (1)',
+    'SilenceUsers': '`plugins::silence_users::tests` (1), `plugin_hooks::silence_users::tests` (1)',
+    'StickerBlocker': '`plugins::sticker_blocker::tests` (1), `plugin_hooks::sticker_blocker::tests` (1)',
+    'StickerPaste': '`plugin_hooks::sticker_paste::tests` (1)',
+    'TalkInReverse': '`plugins::talk_in_reverse::tests` (1), `plugin_hooks::talk_in_reverse::tests` (1)',
+    'UnitConverter': '`plugins::unit_converter::tests` (1), `plugin_hooks::unit_converter::tests` (1)',
+    'UniversalMention': '`plugin_hooks::universal_mention::tests` (1)',
+    'BlurNSFW': '`off_state_and_channel_filters_behave_as_expected`',
+    'ClientSideBlock': '`off_state_and_guild_filters_follow_client_side_block`',
+    'CommandPalette': '`combo_formatting_and_capture`, `scoring_ranks_exact_prefixes_highest`, hooks `off_state_disables_palette_and_setting`',
+    'ContentWarning': '`extracts_and_matches_trigger_words`, `off_state_and_words_follow_settings`',
+    'Declutter': '`off_state_keeps_all_ui_elements_visible`',
+    'DraftNavigator': '`off_state_and_preview_filtering_behave_cleanly`',
+    'CustomTimestamps': '`formats_calendar_relative_and_moment_tokens`, hooks `off_state_keeps_default_timestamps`',
+    'HideServers': '`hides_and_restores_guilds_and_folders`, `off_state_and_indicator_default_follow_settings`',
+    'IgnoreCalls': '`off_state_and_id_parsing`',
+    'IrcColors': '`xxhash64_matches_reference_vectors`, `hsl_conversion_maps_primaries_and_grays`, `off_state_and_filters_follow_irc_colors_rules`',
+    'PingNotifications': '`off_state_defaults_and_mention_formatting`',
+    'RecentDMSwitcher': '`promotes_deduplicates_and_bounds_dm_history`, hooks `off_state_and_step_wrapping_follow_recent_dm_switcher`',
+    'ScheduledMessages': '`rate_limit_caps_due_messages_per_channel`, `parses_relative_delays_and_minutes`, hooks `off_state_and_settings_validation`',
+    'ShowBadgesInChat': '`off_state_and_flag_decoding_follow_show_badges_in_chat`',
+    'ShowMeYourName': '`template_fallbacks_and_deduplication_match_upstream`, `role_color_brightness_adjusts_cleanly`, hooks `off_state_disables_all_places_and_formatting`',
+    'StatusPresets': '`imports_equicord_map_and_deduplicates_kept_presets`, hooks `off_state_disables_status_presets`',
+    'VCPanelSettings': '`off_state_and_defaults_follow_vc_panel_settings`',
+    'ChannelBadges': '`plugins::channel_badges::tests` (2), `plugin_hooks::channel_badges::tests` (1)',
+    'FriendTags': '`plugins::friend_tags::tests` (1), `plugin_hooks::friend_tags::tests` (1)',
+    'FriendshipRanks': '`plugins::friendship_ranks::tests` (2), `plugin_hooks::friendship_ranks::tests` (1)',
+    'HomeTyping': '`plugin_hooks::home_typing::tests` (1)',
+    'JumpTo': '`plugin_hooks::jump_to::tests` (1)',
+    'MessageColors': '`plugins::message_colors::tests` (1), `plugin_hooks::message_colors::tests` (1)',
+    'PauseInvitesForever': '`plugin_hooks::pause_invites_forever::tests` (1)',
+    'SecretRingToneEnabler': '`plugin_hooks::secret_ringtone::tests` (1)',
+    'ShowRolesInChat': '`plugins::show_roles_in_chat::tests` (1), `plugin_hooks::show_roles_in_chat::tests` (1)',
+    'ShowSongName': '`plugin_hooks::show_song_name::tests` (1)',
+    'SortFriends': '`plugins::sort_friends::tests` (1), `plugin_hooks::sort_friends::tests` (1)',
+    'StatusWhileActive': '`plugin_hooks::status_while_active::tests` (1)',
+    'Title': '`plugin_hooks::title::tests` (1)',
+    'ToneIndicators': '`plugins::tone_indicators::tests` (1), `plugin_hooks::tone_indicators::tests` (1)',
+    'UnreadCountBadge': '`plugins::unread_count_badge::tests` (2), `plugin_hooks::unread_count_badge::tests` (1)',
+    'VoiceButtons': '`plugin_hooks::voice_buttons::tests` (1)',
+    'VoiceJoinMessages': '`plugins::voice_join_messages::tests` (1), `plugin_hooks::voice_join_messages::tests` (1)',
+    'VoiceRejoin': '`plugins::voice_rejoin::tests` (1), `plugin_hooks::voice_rejoin::tests` (1)',
+    'AutoJumpToMessage': '`plugin_hooks::auto_jump_to_message::tests` (1)',
+    'BetterBanReasons': '`plugins::better_ban_reasons::tests` (1), `plugin_hooks::better_ban_reasons::tests` (1)',
+    'ClickableRoles': '`plugin_hooks::clickable_roles::tests` (1)',
+    'DiscordDevBanner': '`plugins::discord_dev_banner::tests` (1), `plugin_hooks::discord_dev_banner::tests` (1)',
+    'HopOn': '`plugins::hop_on::tests` (1), `plugin_hooks::hop_on::tests` (1)',
+    'Ingtoninator': '`plugins::ingtoninator::tests` (1), `plugin_hooks::ingtoninator::tests` (1)',
+    'InRole': '`plugin_hooks::in_role::tests` (1)',
+    'LastActive': '`plugin_hooks::last_active::tests` (1)',
+    'LoadingQuotes': '`plugins::loading_quotes::tests` (1), `plugin_hooks::loading_quotes::tests` (1)',
+    'MediaPlaybackSpeed': '`plugin_hooks::media_playback_speed::tests` (1)',
+    'MentionAvatars': '`plugin_hooks::mention_avatars::tests` (1)',
+    'MessageBurst': '`plugins::message_burst::tests` (1), `plugin_hooks::message_burst::tests` (1)',
+    'MessageFetchTimer': '`plugin_hooks::message_fetch_timer::tests` (1)',
+    'MessageNotifier': '`plugin_hooks::message_notifier::tests` (1)',
+    'NoRPC': '`plugin_hooks::no_rpc::tests` (1)',
+    'ReactionTimestamps': '`plugins::reaction_timestamps::tests` (1), `plugin_hooks::reaction_timestamps::tests` (1)',
+    'StreamerModeOn': '`plugin_hooks::streamer_mode_on::tests` (1)',
+    'ToggleVideoBind': '`plugins::toggle_video_bind::tests` (1), `plugin_hooks::toggle_video_bind::tests` (1)',
+    'UrlHighlighter': '`plugins::url_highlighter::tests` (1), `plugin_hooks::url_highlighter::tests` (1)',
+    'VoiceChatUtilities': '`plugin_hooks::voice_chat_utilities::tests` (1)',
+    'WaitForSlot': '`plugin_hooks::wait_for_slot::tests` (1)',
+    'WhosWatching': '`plugin_hooks::whos_watching::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
+    'CommandPalette': {
+        'hotkey': "ported as the plugin card's own hotkey recorder section (`command_palette_settings`, persisted in `plugin-command-palette`), not a setting.",
+    },
+    'CustomTimestamps': {
+        'formats': "ported as persistent Moment.js templates (`plugin-custom-timestamps`), edited in the plugin card's own section (`custom_timestamps_settings`), not a setting.",
+    },
+    'Declutter': {
+        'userProfileHeader': "UI section heading in the upstream card UI; settings appear directly on Declutter.",
+        'accessibilityNotice': "UI notice in the upstream card UI; Discord built-in accessibility username style remains available.",
+        'friendsListHeader': "UI section heading in the upstream card UI; settings appear directly on Declutter.",
+        'miscHeader': "UI section heading in the upstream card UI; settings appear directly on Declutter.",
+    },
+    'HideServers': {
+        'guildsList': "ported as the plugin card's own section (`hide_servers_settings`) and the rail Hidden Servers modal.",
+        'resetHidden': "ported as the Clear/Reset Hidden Servers button in the card section and modal.",
+    },
+    'RecentDMSwitcher': {
+        'clearRdms': "ported as the plugin card's own section (Clear RDMS History button), not a setting.",
+    },
+    'ShowBadgesInChat': {
+        'badgeSettings': "ported as the plugin card's own section (`show_badges_in_chat_settings`), not a setting.",
+    },
+    'StatusPresets': {
+        'StatusPresets': "ported as persistent status presets (`plugin-status-presets`) via Keep in Set Custom Status, the Presets account submenu, and the plugin card's own section, not a setting.",
+    },
+    'VCPanelSettings': {
+        'title1': "section heading in the upstream card UI; settings appear directly on VCPanelSettings.",
+        'title2': "section heading in the upstream card UI; settings appear directly on VCPanelSettings.",
+        'title3': "section heading in the upstream card UI; settings appear directly on VCPanelSettings.",
+    },
+    'TextReplace': {
+        'replace': "ported as the plugin card's own section (Rule Tester and Import/Export JSON) alongside `stringRules` and `regexRules`, not a setting.",
+    },
+    'InstantScreenshare': {
+        'streamMedia': "ported as the plugin card's own section (Media source to stream list and Refresh, stored in `plugin-instant-screenshare`), not a setting.",
+    },
     'BlockKeywords': {
         'regexHelper': "not ported yet: the card's Regex Helper section (a test box listing which pattern matches).",
     },
@@ -606,6 +881,13 @@ NATIVE = {
                     "the rule, this plugin needs its hook there.",
     'NoUnblockToJump': "the app has no 'unblock to jump' dialog yet, so jumping to a blocked or ignored user's message "
                        "already works; when the app adds the dialog, this plugin needs its hook there.",
+    'AlwaysExpandRoles': 'profile popouts and modals (`profile_other.rs`, `full_profile.rs`) already display all member '
+                         'role chips without a collapse toggle or chevron (GAP: main app), so there is no collapsed '
+                         'role list to expand; if role collapsing is added later, `hideArrow` needs its hook there.',
+    'NoOnboardingDelay': 'the server onboarding questionnaire modal (`member_onboarding.rs`) enables Next immediately '
+                         'with no 3-second countdown lock (GAP: main app).',
+    'ShowResourceChannels': "gravecord's channel list and `dc-state` never hide resource channels or check channel "
+                            'flag `1 << 7` (`IS_GUILD_RESOURCE_CHANNEL`), so resource channels always appear directly.',
 }
 
 # Plumbing of the client mod itself: nothing to port.

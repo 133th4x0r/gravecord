@@ -29,12 +29,12 @@ static HASHES: RwLock<Option<Hashes>> = RwLock::new(None);
 /// The list was asked for this session.
 static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The listed digests, sorted for a binary search: tens of thousands of them, which a hash set kept in about twice the
-/// room.
-pub(super) struct Hashes(Box<[[u8; 32]]>);
+/// Truncated 128-bit prefixes of listed SHA-256 digests, sorted for binary search (halves memory while keeping
+/// false-positive probability below 10^-33 for ~44k domains).
+pub(super) struct Hashes(Box<[[u8; 16]]>);
 
 impl Hashes {
-    fn contains(&self, digest: &[u8; 32]) -> bool {
+    fn contains(&self, digest: &[u8; 16]) -> bool {
         self.0.binary_search(digest).is_ok()
     }
 
@@ -50,14 +50,14 @@ impl Hashes {
 
 /// The list as the CDN serves it: an array of hex digests.
 pub(super) fn parse_hashes(body: &serde_json::Value) -> Hashes {
-    let mut hashes: Vec<[u8; 32]> = body
+    let mut hashes: Vec<[u8; 16]> = body
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(serde_json::Value::as_str)
         .filter_map(|hex| {
-            let mut out = [0u8; 32];
-            (hex.len() == 64).then_some(())?;
+            (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(())?;
+            let mut out = [0u8; 16];
             for (index, byte) in out.iter_mut().enumerate() {
                 *byte = u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
             }
@@ -97,8 +97,9 @@ pub(super) fn blocked_domain_in(hashes: &Hashes, url: &str) -> Option<String> {
     let labels: Vec<&str> = host.split('.').collect();
     (0..labels.len()).find_map(|start| {
         let domain = labels[start..].join(".");
-        let digest: [u8; 32] = Sha256::digest(domain.as_bytes()).into();
-        hashes.contains(&digest).then_some(domain)
+        let digest = Sha256::digest(domain.as_bytes());
+        let prefix: [u8; 16] = digest[..16].try_into().ok()?;
+        hashes.contains(&prefix).then_some(domain)
     })
 }
 
@@ -398,6 +399,7 @@ mod tests {
     fn the_list_reads_hex_digests_and_skips_anything_else() {
         let body = serde_json::json!([
             "00002ab0c0d8389e287380567293a8662bd6400d65ed956711da2d4395c46179",
+            "00002ab0c0d8389e287380567293a8662bd6400d65ed956711da2d4395c461zz",
             "short",
             12,
         ]);

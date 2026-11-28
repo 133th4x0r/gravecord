@@ -893,7 +893,10 @@ mod tests {
             .collect();
         waits.sort();
         if let (Some(median), Some(worst)) = (waits.get(waits.len() / 2), waits.last()) {
-            println!("{} frames: read-back median {median:?}, worst {worst:?}", waits.len());
+            println!(
+                "{} frames: read-back median {median:?}, worst {worst:?}",
+                waits.len()
+            );
         }
     }
 }

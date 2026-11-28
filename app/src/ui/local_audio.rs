@@ -495,14 +495,10 @@ impl Root {
         let Some(settings) = self.stores.settings_base64() else {
             return;
         };
-        let Some(ready) = self.cached_ready.as_mut() else {
-            return;
-        };
-        if ready["user_settings_proto"].as_str() == Some(settings.as_str()) {
+        if !self.cached_ready.has_ready() || self.cached_ready.settings_matches(&settings) {
             return;
         }
-        ready["user_settings_proto"] = Value::String(settings);
-        super::start_cache::save_trimmed_ready(ready.clone());
+        self.cached_ready.patch_settings_and_save(settings);
     }
 }
 

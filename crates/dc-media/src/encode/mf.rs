@@ -114,14 +114,14 @@ impl Drop for Activated {
 impl Encoder {
     /// Opens the first hardware encoder that accepts this configuration. A machine with several (an NVIDIA card next
     /// to an integrated GPU) lists them all, and some refuse a configuration that another takes.
-    pub(super) fn new(config: Config) -> Result<Self> {
+    pub(super) fn new_with_gop(config: Config, gop_override: Option<u32>) -> Result<Self> {
         let _runtime = Runtime::open()?;
         // SAFETY: enumeration only; every returned activation object is owned by the Vec.
         let candidates = unsafe { hardware_encoders()? };
         let mut last = Error::unavailable("no hardware H.264 encoder");
         for (index, activate) in candidates.into_iter().enumerate() {
             let name = unsafe { friendly_name(&activate) };
-            match Self::open(config, activate) {
+            match Self::open(config, activate, gop_override) {
                 Ok(encoder) => {
                     tracing::debug!(
                         index,
@@ -147,7 +147,7 @@ impl Encoder {
         Err(last)
     }
 
-    fn open(config: Config, activate: IMFActivate) -> Result<Self> {
+    fn open(config: Config, activate: IMFActivate, gop_override: Option<u32>) -> Result<Self> {
         let runtime = Runtime::open()?;
         // SAFETY: Media Foundation owns returned COM objects; the activation array is cleared before its CoTaskMem
         // allocation is released.
@@ -195,7 +195,14 @@ impl Encoder {
                 &CODECAPI_AVEncMPVDefaultBPictureCount,
                 &VARIANT::from(0_u32),
             );
-            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(config.gop()));
+            let gop = match gop_override {
+                Some(0) => None,
+                Some(frames) => Some(frames.max(1)),
+                None => Some(config.gop()),
+            };
+            if let Some(frames) = gop {
+                let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(frames));
+            }
 
             // An encoder that refuses a type with the colour attributes gets it again without them.
             let output_type = |colour: bool| -> Result<IMFMediaType> {

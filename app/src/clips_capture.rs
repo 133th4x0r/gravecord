@@ -98,6 +98,7 @@ pub fn settings_for(
         cursor: false,
         audio: false,
         max_resolution: Some((out_width, out_height)),
+        overrides: dc_media::screen::Overrides::default(),
     })
 }
 

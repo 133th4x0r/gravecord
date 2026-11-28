@@ -131,18 +131,26 @@ impl Root {
 
     /// The heights the member list draws its rows at, in order.
     pub(super) fn member_row_heights(&self, list: Option<&member_list::MemberList>) -> Vec<f32> {
+        let hide_headers = super::plugin_hooks::no_role_headers::is_enabled();
         list.map(|list| list.rows.as_slice())
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .map(|(index, row)| match row {
-                member_list::Row::Member { user, .. }
-                    if list.and_then(|list| list.group_at(index)).is_none()
-                        && self.has_presence_line(user, self.guild) =>
-                {
-                    44.
+            .map(|(index, row)| {
+                let is_group = matches!(row, member_list::Row::Group { .. })
+                    || list.and_then(|list| list.group_at(index)).is_some();
+                if hide_headers && is_group {
+                    return 0.;
                 }
-                _ => 42.,
+                match row {
+                    member_list::Row::Member { user, .. }
+                        if list.and_then(|list| list.group_at(index)).is_none()
+                            && self.has_presence_line(user, self.guild) =>
+                    {
+                        44.
+                    }
+                    _ => 42.,
+                }
             })
             .collect()
     }

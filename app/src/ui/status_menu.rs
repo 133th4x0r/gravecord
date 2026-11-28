@@ -68,7 +68,7 @@ impl ClearAfter {
     ];
 
     /// `z` in module 431273: Today is a day from now.
-    fn millis(self) -> Option<u64> {
+    pub(super) fn millis(self) -> Option<u64> {
         match self {
             ClearAfter::Today => Some(24 * HOUR),
             ClearAfter::Hours4 => Some(4 * HOUR),
@@ -109,11 +109,13 @@ pub(in crate::ui) enum Submenu {
     /// The durations of this status (index into `STATUSES`).
     Durations(usize),
     Accounts,
+    PluginStatusPresets,
 }
 
 pub(super) struct CustomStatusModal {
     pub input: Entity<Editor>,
     pub clear: ClearAfter,
+    pub custom_clear: Option<(Option<u64>, String)>,
     pub clear_open: bool,
     _events: Subscription,
 }
@@ -208,7 +210,7 @@ impl Root {
         cx.notify();
     }
 
-    fn patch_settings(&mut self, patch: String) {
+    pub(super) fn patch_settings(&mut self, patch: String) {
         // Headless runs set this so a scripted click can never change the account's visible status.
         #[cfg(feature = "capture")]
         if std::env::var_os("GRAVECORD_NO_SETTINGS_WRITE").is_some() {
@@ -262,6 +264,7 @@ impl Root {
         self.custom_status = Some(CustomStatusModal {
             input,
             clear,
+            custom_clear: None,
             clear_open: false,
             _events: events,
         });
@@ -276,11 +279,15 @@ impl Root {
         };
         let text = open.input.read(cx).text().trim().to_owned();
         let now = now_ms();
+        let after_ms = match open.custom_clear {
+            Some((ms, _)) => ms,
+            None => open.clear.millis(),
+        };
         let custom = (!text.is_empty()).then(|| CustomStatus {
             text,
             emoji_id: 0,
             emoji_name: String::new(),
-            expires_at_ms: open.clear.millis().map_or(0, |after| now + after),
+            expires_at_ms: after_ms.map_or(0, |after| now + after),
         });
         let patch = self.stores.set_custom_status(custom.as_ref(), now);
         self.patch_settings(patch);
@@ -552,7 +559,7 @@ impl Root {
                 .flex_col()
                 .children(rows)
         };
-        let first = group(vec![
+        let mut first_rows = vec![
             self.popout_row(
                 "status-edit-profile",
                 pencil,
@@ -590,35 +597,61 @@ impl Root {
                 },
                 Submenu::Statuses,
             ),
-            separator().into_any_element(),
-            self.popout_row(
-                "status-badges",
+        ];
+        if super::plugin_hooks::status_presets_on() {
+            first_rows.push(self.popout_row(
+                "status-presets",
                 icon("pm_badge", 16., "--interactive-text-default").into_any_element(),
-                "Badges",
-                None,
-                false,
-                cx,
-                |this, _, cx| {
-                    this.status_popout = None;
-                    this.open_profile_editor(cx);
-                },
-                Submenu::None,
-            ),
-            separator().into_any_element(),
-            self.popout_row(
-                "status-orbs",
-                icon("pm_orbs", 16., "--interactive-text-default").into_any_element(),
-                "0 Orbs",
+                "Presets",
                 Some(chevron()),
-                false,
+                popout.submenu == Submenu::PluginStatusPresets,
                 cx,
                 |this, _, cx| {
-                    this.status_popout = None;
-                    this.open_settings_page("nitro", cx);
+                    if let Some(popout) = this.status_popout.as_mut() {
+                        popout.submenu = Submenu::PluginStatusPresets;
+                    }
+                    cx.notify();
                 },
-                Submenu::None,
-            ),
-        ]);
+                Submenu::PluginStatusPresets,
+            ));
+        }
+        if !super::plugin_hooks::declutter::hides_account_badges() {
+            first_rows.extend([
+                separator().into_any_element(),
+                self.popout_row(
+                    "status-badges",
+                    icon("pm_badge", 16., "--interactive-text-default").into_any_element(),
+                    "Badges",
+                    None,
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.status_popout = None;
+                        this.open_profile_editor(cx);
+                    },
+                    Submenu::None,
+                ),
+            ]);
+        }
+        if !super::plugin_hooks::declutter::hides_account_orbs() {
+            first_rows.extend([
+                separator().into_any_element(),
+                self.popout_row(
+                    "status-orbs",
+                    icon("pm_orbs", 16., "--interactive-text-default").into_any_element(),
+                    "0 Orbs",
+                    Some(chevron()),
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.status_popout = None;
+                        this.open_settings_page("nitro", cx);
+                    },
+                    Submenu::None,
+                ),
+            ]);
+        }
+        let first = group(first_rows);
         let second = group(vec![self.popout_row(
             "status-switch-accounts",
             icon("pm_account", 16., "--interactive-text-default").into_any_element(),
@@ -799,6 +832,11 @@ impl Root {
         if open == Submenu::Accounts {
             return Some(self.accounts_submenu(cx));
         }
+        if open == Submenu::PluginStatusPresets {
+            return Some(
+                self.status_presets_submenu(menu_surface("--background-surface-higher"), cx),
+            );
+        }
         if !shown {
             return None;
         }
@@ -835,14 +873,22 @@ impl Root {
                                 .text_color(color("--text-strong"))
                                 .child(label),
                         )
-                        .children(detail.map(|detail| {
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-muted"))
-                                .child(detail)
-                        })),
+                        .children(
+                            detail
+                                .filter(|_| {
+                                    !(key == "invisible"
+                                        && super::plugin_hooks::declutter::hides_invisible_warning(
+                                        ))
+                                })
+                                .map(|detail| {
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--text-muted"))
+                                        .child(detail)
+                                }),
+                        ),
                 )
                 .when(key != "online", |this| {
                     this.child(icon("pm_chevron", 16., "--interactive-icon-default"))
@@ -938,33 +984,66 @@ impl Root {
             }])
             .flex()
             .flex_col()
-            .children(
-                DURATIONS
-                    .iter()
-                    .enumerate()
-                    .map(|(position, (label, duration))| {
-                        let duration = *duration;
-                        div()
-                            .id(SharedString::from(format!(
-                                "set-status-submenu-{key}--{position}"
-                            )))
-                            .h(px(34.))
-                            .px(px(8.))
-                            .rounded(px(2.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--text-strong"))
-                            .hover(|style| style.bg(color("--interactive-background-hover")))
-                            .child(*label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.choose_status(key, duration, cx);
-                                cx.stop_propagation();
-                            }))
-                    }),
+            .when_some(
+                super::plugin_hooks::custom_status_timeouts::choices(&DURATIONS),
+                |this, choices| {
+                    this.max_h(px(320.)).overflow_y_scroll().children(
+                        choices.into_iter().enumerate().map(|(position, choice)| {
+                            let duration = choice.duration_ms;
+                            div()
+                                .id(SharedString::from(format!(
+                                    "set-status-submenu-{key}--{position}"
+                                )))
+                                .h(px(34.))
+                                .flex_none()
+                                .px(px(8.))
+                                .rounded(px(2.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--text-strong"))
+                                .hover(|style| style.bg(color("--interactive-background-hover")))
+                                .child(choice.label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_status(key, duration, cx);
+                                    cx.stop_propagation();
+                                }))
+                        }),
+                    )
+                },
+            )
+            .when(
+                super::plugin_hooks::custom_status_timeouts::choices(&DURATIONS).is_none(),
+                |this| {
+                    this.children(DURATIONS.iter().enumerate().map(
+                        |(position, (label, duration))| {
+                            let duration = *duration;
+                            div()
+                                .id(SharedString::from(format!(
+                                    "set-status-submenu-{key}--{position}"
+                                )))
+                                .h(px(34.))
+                                .px(px(8.))
+                                .rounded(px(2.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--text-strong"))
+                                .hover(|style| style.bg(color("--interactive-background-hover")))
+                                .child(*label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_status(key, duration, cx);
+                                    cx.stop_propagation();
+                                }))
+                        },
+                    ))
+                },
             )
             .into_any_element()
     }
@@ -1089,6 +1168,28 @@ impl Root {
                     .child(div().flex_1().min_w(px(0.)).child(open.input.clone())),
             );
         let clear = open.clear;
+        let trigger_label = open
+            .custom_clear
+            .as_ref()
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| clear_label(clear));
+        let custom_clear_choices = super::plugin_hooks::custom_status_timeouts::choices(
+            &ClearAfter::ALL
+                .iter()
+                .map(|c| {
+                    (
+                        match c {
+                            ClearAfter::Today => "Today",
+                            ClearAfter::Hours4 => "For 4 Hours",
+                            ClearAfter::Hour1 => "For 1 Hour",
+                            ClearAfter::Minutes30 => "For 30 Minutes",
+                            ClearAfter::Never => "Don't clear",
+                        },
+                        c.millis(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
         let trigger = div()
             .id("custom-status-clear")
             .relative()
@@ -1102,7 +1203,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--text-strong"))
-            .child(clear_label(clear))
+            .child(trigger_label)
             .child(icon("chevron_down", 16., "--interactive-icon-default"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(open) = this.custom_status.as_mut() {
@@ -1143,54 +1244,117 @@ impl Root {
                                         }
                                     },
                                 ))
-                                .children(ClearAfter::ALL.iter().map(|choice| {
-                                    let choice = *choice;
-                                    div()
-                                        .id(SharedString::from(format!("clear-after-{choice:?}")))
-                                        .h(px(32.))
-                                        .px(px(8.))
-                                        .rounded(px(4.))
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .text_size(px(14.))
-                                        .line_height(px(18.))
-                                        .font_weight(FontWeight(500.))
-                                        .text_color(color("--interactive-text-default"))
-                                        .hover(|style| {
-                                            style
-                                                .bg(color("--interactive-background-hover"))
-                                                .text_color(color("--text-strong"))
-                                        })
-                                        .child(clear_option(choice))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(open) = this.custom_status.as_mut() {
-                                                open.clear = choice;
-                                                open.clear_open = false;
-                                            }
-                                            cx.notify();
-                                            cx.stop_propagation();
+                                .when_some(custom_clear_choices, |this, choices| {
+                                    this.max_h(px(260.)).overflow_y_scroll().children(
+                                        choices.into_iter().enumerate().map(|(ix, choice)| {
+                                            let ms = choice.duration_ms;
+                                            let label = choice.label.clone();
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "clear-after-custom-{ix}"
+                                                )))
+                                                .h(px(32.))
+                                                .flex_none()
+                                                .px(px(8.))
+                                                .rounded(px(4.))
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .text_size(px(14.))
+                                                .line_height(px(18.))
+                                                .font_weight(FontWeight(500.))
+                                                .text_color(color("--interactive-text-default"))
+                                                .hover(|style| {
+                                                    style
+                                                        .bg(color("--interactive-background-hover"))
+                                                        .text_color(color("--text-strong"))
+                                                })
+                                                .child(choice.label)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(open) = this.custom_status.as_mut()
+                                                    {
+                                                        open.custom_clear =
+                                                            Some((ms, label.clone()));
+                                                        open.clear_open = false;
+                                                    }
+                                                    cx.notify();
+                                                    cx.stop_propagation();
+                                                }))
+                                        }),
+                                    )
+                                })
+                                .when(
+                                    super::plugin_hooks::custom_status_timeouts::choices(&DURATIONS)
+                                        .is_none(),
+                                    |this| {
+                                        this.children(ClearAfter::ALL.iter().map(|choice| {
+                                            let choice = *choice;
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "clear-after-{choice:?}"
+                                                )))
+                                                .h(px(32.))
+                                                .px(px(8.))
+                                                .rounded(px(4.))
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .text_size(px(14.))
+                                                .line_height(px(18.))
+                                                .font_weight(FontWeight(500.))
+                                                .text_color(color("--interactive-text-default"))
+                                                .hover(|style| {
+                                                    style
+                                                        .bg(color("--interactive-background-hover"))
+                                                        .text_color(color("--text-strong"))
+                                                })
+                                                .child(clear_option(choice))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(open) = this.custom_status.as_mut()
+                                                    {
+                                                        open.clear = choice;
+                                                        open.custom_clear = None;
+                                                        open.clear_open = false;
+                                                    }
+                                                    cx.notify();
+                                                    cx.stop_propagation();
+                                                }))
                                         }))
-                                })),
+                                    },
+                                ),
                         ),
                     )
                     .with_priority(3),
                 )
             })
             .into_any_element();
+        let mut buttons = vec![modal::button(
+            "custom-status-save",
+            "Save",
+            Tone::Primary,
+            |this, _, cx| {
+                this.save_custom_status(cx);
+            },
+        )];
+        if super::plugin_hooks::status_presets_on() {
+            buttons.insert(
+                0,
+                modal::button(
+                    "custom-status-keep",
+                    "Keep",
+                    Tone::Secondary,
+                    |this, _, cx| {
+                        this.keep_status_preset(cx);
+                    },
+                ),
+            );
+        }
         let spec = modal::Spec {
             id: "custom-status",
             title: "Set your status".into(),
             subtitle: None,
             body: Some(div().child(preview).child(field).into_any_element()),
-            buttons: vec![modal::button(
-                "custom-status-save",
-                "Save",
-                Tone::Primary,
-                |this, _, cx| {
-                    this.save_custom_status(cx);
-                },
-            )],
+            buttons,
             close: Box::new(|this, _, _| this.custom_status = None),
         };
         Some(modal::render_with_input(spec, trigger, cx))

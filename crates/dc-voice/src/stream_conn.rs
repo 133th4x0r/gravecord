@@ -342,6 +342,13 @@ impl Capture {
     }
 }
 
+fn source_overrides(source: Option<StreamSource>) -> screen::Overrides {
+    match source {
+        Some(StreamSource::Screen(s)) => s.overrides,
+        _ => screen::Overrides::default(),
+    }
+}
+
 /// Starts the capture on a blocking thread. Frames and system audio go to the loop through bounded channels and are
 /// dropped when it is behind; a dropped picture sets `dropped`, so the loop asks for a keyframe (the pictures after it
 /// predict from one the viewers never got).
@@ -379,7 +386,15 @@ fn start_capture(
     };
     match source {
         StreamSource::Screen(settings) => {
-            let start = stream_start_bitrate(settings.bitrate);
+            let start = settings.overrides.start_bitrate.map_or_else(
+                || stream_start_bitrate(settings.bitrate),
+                |s| {
+                    s.clamp(
+                        settings.effective_min_bitrate().min(settings.bitrate),
+                        settings.bitrate,
+                    )
+                },
+            );
             #[cfg(windows)]
             let worker = screen::Worker::start_at(settings, start, video, sound);
             #[cfg(not(windows))]
@@ -602,8 +617,9 @@ pub(crate) async fn run(
     // The clip buffer's tap while this sender runs; dropping it, on any exit, frees the buffer.
     let mut _clip_guard: Option<dc_clips::TapGuard> = None;
     let mut sender: Option<VideoSender> = None;
-    // The server's keyframe interval (op 4 or 14), applied to the sender when it starts.
-    let mut keyframe_interval = 0u64;
+    let overrides = source_overrides(source);
+    // The server's keyframe interval (op 4 or 14) or plugin override, applied to the sender when it starts.
+    let mut keyframe_interval = overrides.keyframe_interval_ms.unwrap_or(0);
     let mut announced = false;
     let mut awaiting_keyframe = true;
     let mut live_announced = false;
@@ -942,8 +958,16 @@ pub(crate) async fn run(
                     // Announce the source once, as soon as both ends are ready for it.
                     if !announced && capture.is_some() && ws.is_some() && transport.is_some() && !discovering && !resuming && let Some(source) = source {
                         let bitrate = source.limits().bitrate;
-                        let start = stream_start_bitrate(bitrate);
-                        let mut video = VideoSender::new(video_ssrc, rtx_ssrc, STREAM_MIN_BITRATE, start, bitrate);
+                        let min_bitrate = overrides
+                            .min_bitrate
+                            .unwrap_or(STREAM_MIN_BITRATE)
+                            .clamp(screen::BITRATE_OVERRIDE_MIN, screen::BITRATE_OVERRIDE_MAX)
+                            .min(bitrate);
+                        let start = overrides.start_bitrate.map_or_else(
+                            || stream_start_bitrate(bitrate),
+                            |s| s.clamp(min_bitrate, bitrate),
+                        );
+                        let mut video = VideoSender::new(video_ssrc, rtx_ssrc, min_bitrate, start, bitrate);
                         video.set_keyframe_interval(keyframe_interval);
                         video.set_screen_share(true);
                         video.set_framerate(source.limits().framerate);
@@ -970,7 +994,7 @@ pub(crate) async fn run(
                     }
                     if let Some(capture) = &capture {
                         // Backpressure before the encoder; a picture lost after it restarts the chain.
-                        capture.hold(frames.len() >= HOLD_AT);
+                        capture.hold(!overrides.prevent_frame_drop && frames.len() >= HOLD_AT);
                         if dropped.swap(false, Ordering::AcqRel) {
                             debug!("stream picture queue full; asking for a keyframe");
                             capture.force_keyframe();
@@ -1616,7 +1640,9 @@ pub(crate) async fn run(
                                     return Err("Unexpected stream session description");
                                 }
                                 let mode = mode.ok_or("Unexpected stream session description")?;
-                                if let Some(interval) = signal::keyframe_interval(data) {
+                                if overrides.keyframe_interval_ms.is_none()
+                                    && let Some(interval) = signal::keyframe_interval(data)
+                                {
                                     keyframe_interval = interval;
                                     debug!(interval, "stream keyframe interval");
                                 }
@@ -1653,7 +1679,9 @@ pub(crate) async fn run(
                                 }
                             }
                             Some(VoiceOp::SessionUpdate) => {
-                                if let Some(interval) = signal::keyframe_interval(data) {
+                                if overrides.keyframe_interval_ms.is_none()
+                                    && let Some(interval) = signal::keyframe_interval(data)
+                                {
                                     keyframe_interval = interval;
                                     if let Some(sender) = sender.as_mut() {
                                         sender.set_keyframe_interval(interval);

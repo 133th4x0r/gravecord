@@ -117,6 +117,7 @@ impl Root {
                 self.unread_from = None;
             }
             self.stores.read_states.ack_local(*channel, *message, false);
+            super::plugin_hooks::unread_count_badge::on_local_ack(*channel, *message);
         }
         if self
             .channel

@@ -386,6 +386,12 @@ impl Root {
         guild: Option<Id>,
         sidebar: bool,
     ) -> Option<ProfileTheme> {
+        if super::plugin_hooks::no_profile_themes::blocks(
+            user,
+            self.stores.current_user.as_ref().map(|me| me.id),
+        ) {
+            return None;
+        }
         let body = self.fetched.get(&format!("profile:{user}"))?;
         let known = self.stores.users.get(&user);
         let palette = known.and_then(|known| self.avatar_palette_pair(known));
@@ -430,8 +436,16 @@ impl Root {
     /// palette colour, `PRIMARY_800` while that loads.
     pub(super) fn profile_banner_fill(&self, user: &User, guild: Option<Id>) -> Rgba {
         let body = self.fetched.get(&format!("profile:{}", user.id));
+        let no_themes = super::plugin_hooks::no_profile_themes::blocks(
+            user.id,
+            self.stores.current_user.as_ref().map(|me| me.id),
+        );
         let listed = body.and_then(|body| {
-            let theme = |profile: &Value| profile["theme_colors"][0].as_u64();
+            let theme = |profile: &Value| {
+                (!no_themes)
+                    .then(|| profile["theme_colors"][0].as_u64())
+                    .flatten()
+            };
             let for_guild = guild.is_some_and(|g| {
                 body["guild_member_profile"]["guild_id"].as_str() == Some(g.to_string().as_str())
             });
@@ -762,11 +776,19 @@ impl Root {
         // `an` of module 289287 (a non-user bot: the system account, or a bot tagged `0000`): the names open nothing
         // (`onClickName` is unset) and there is no note button.
         let non_user_bot = user.non_user_bot();
-        let display_name = if guild.is_some() {
-            self.guild_display_name(user)
-        } else {
-            self.dm_display_name(user)
-        };
+        let display_name = self
+            .smyn_first_name(
+                user,
+                guild,
+                super::plugin_hooks::show_me_your_name::Place::ProfilePopout,
+            )
+            .unwrap_or_else(|| {
+                if guild.is_some() {
+                    self.guild_display_name(user)
+                } else {
+                    self.dm_display_name(user)
+                }
+            });
         let open = move |id: &'static str, cx: &mut Context<Self>| {
             div()
                 .id(SharedString::from(format!("{place}-{id}-{user_id}")))
@@ -782,7 +804,7 @@ impl Root {
         // into the 24px line), and `isBot_C2XpHA` on the username row (8px above it, 6px between its items).
         let tag_kind = if user.system {
             Some(super::message_header::AppTag::Official)
-        } else if user.bot {
+        } else if user.bot && !super::plugin_hooks::more_user_tags_hides_bot_tag() {
             Some(super::message_header::AppTag::App {
                 verified: user.verified_bot(),
             })
@@ -822,7 +844,13 @@ impl Root {
                                     self.app_tag_px(kind, format!("{place}-app-tag-{user_id}"), cx)
                                         .mt(px(if large { 7. } else { 3. })),
                                 )
-                            }),
+                            })
+                            .children(self.more_user_tags_profile_tag(user, guild).map(|tag| {
+                                div()
+                                    .flex_none()
+                                    .mt(px(if large { 7. } else { 3. }))
+                                    .child(tag)
+                            })),
                     )
                     .when(!non_user_bot && note_visible.is_some(), |this| {
                         this.child(div().flex_none().self_start().child(note_button))
@@ -880,19 +908,24 @@ impl Root {
                                 cx,
                             ))
                     })
-                    .children(user.tag.as_ref().map(|tag| {
-                        if let Some(url) = tag.badge_url()
-                            && !self.images.contains_key(&url)
-                        {
-                            self.want_image(url.clone(), url, cx);
-                        }
-                        self.profile_server_tag_button(
-                            tag,
-                            palette,
-                            format!("{place}-tag-{user_id}"),
-                            cx,
-                        )
-                    }))
+                    .children(
+                        (!super::plugin_hooks::declutter::hides_clan_tag())
+                            .then_some(user.tag.as_ref())
+                            .flatten()
+                            .map(|tag| {
+                                if let Some(url) = tag.badge_url()
+                                    && !self.images.contains_key(&url)
+                                {
+                                    self.want_image(url.clone(), url, cx);
+                                }
+                                self.profile_server_tag_button(
+                                    tag,
+                                    palette,
+                                    format!("{place}-tag-{user_id}"),
+                                    cx,
+                                )
+                            }),
+                    )
                     .children(self.badge_pill(place, user_id, palette, cx)),
             )
     }
@@ -941,6 +974,9 @@ impl Root {
         let divider = palette.token("--border-subtle");
         let dot_cutout = "--user-profile-overlay-background";
 
+        let server_guild_ids: Vec<Id> = server_ids.iter().map(|(gid, _)| *gid).collect();
+        self.prefetch_mutual_server_members(&server_guild_ids, user_id);
+
         let servers_section = (server_count > 0).then(|| {
             let title = dc_intl::t!("fGlxFS", count = server_count as f64).to_string();
             let rows: Vec<AnyElement> = if servers_open {
@@ -974,6 +1010,14 @@ impl Root {
                             })
                             .into_any_element();
                         let gid = *gid;
+                        let details = self.mutual_server_details(
+                            "dm-sidebar",
+                            gid,
+                            user_id,
+                            subtle,
+                            strong,
+                            cx,
+                        );
                         Some(
                             self.mutual_row(
                                 SharedString::from(format!("dm-sidebar-server-{gid}")),
@@ -983,6 +1027,7 @@ impl Root {
                                 row_hover,
                             )
                             .aria_label(label)
+                            .children(details)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select(gid, None);
                                 cx.notify();
@@ -1182,11 +1227,12 @@ impl Root {
         let servers = body
             .and_then(|body| body["mutual_guilds"].as_array().map(Vec::len))
             .unwrap_or(0);
-        if friends == 0 && servers == 0 {
+        let groups = super::plugin_hooks::mutual_group_dms::mutual_groups(&self.stores, user).len();
+        if friends == 0 && servers == 0 && groups == 0 {
             return None;
         }
-        let both = friends > 0 && servers > 0;
-        let (size, line) = if both { (12., 16.) } else { (14., 18.) };
+        let multi = usize::from(friends > 0) + usize::from(servers > 0) + usize::from(groups > 0) > 1;
+        let (size, line) = if multi { (12., 16.) } else { (14., 18.) };
         let subtle = palette.subtle;
         let section = |id: String| {
             div()
@@ -1224,7 +1270,7 @@ impl Root {
                             .child(dc_intl::t!("5s9jl+", count = friends)),
                     )
                 })
-                .when(both, |this| {
+                .when(friends > 0 && (servers > 0 || groups > 0), |this| {
                     this.child(div().size(px(4.)).rounded_full().bg(subtle))
                 })
                 .when(servers > 0, |this| {
@@ -1241,6 +1287,24 @@ impl Root {
                             }))
                             // Module 791556: the count through 186272 (`eE3oep`).
                             .child(dc_intl::t!("eE3oep", count = servers)),
+                    )
+                })
+                .when(servers > 0 && groups > 0, |this| {
+                    this.child(div().size(px(4.)).rounded_full().bg(subtle))
+                })
+                .when(groups > 0, |this| {
+                    this.child(
+                        section(format!("{place}-mutual-groups"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.profile = None;
+                                this.open_full_profile_tab(
+                                    user,
+                                    super::full_profile::Tab::GroupDms,
+                                    window,
+                                    cx,
+                                )
+                            }))
+                            .child(super::plugin_hooks::mutual_group_dms::count_label(groups)),
                     )
                 })
                 .into_any_element(),
@@ -1719,6 +1783,38 @@ impl Root {
             }
         } else {
             340.
+        }
+    }
+
+    /// Exact width of the DM profile panel when `dm_profile()` will render `Some(_)`, or `None` when it is hidden.
+    /// Mirrors `dm_profile()`'s conditions so the cached `Kind::DmProfile` region matches its root element's width.
+    pub(super) fn dm_profile_region_width(
+        &self,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Option<f32> {
+        if viewport_width < 1132. || !self.show_dm_profile || self.dm_call_shown() {
+            return None;
+        }
+        let channel = self.current_dm()?;
+        let user = self.stores.dm_recipient(channel)?;
+        let ignored = !self.is_blocked(user.id) && self.stores.is_ignored(user.id);
+        let gated = (self.is_blocked(user.id)
+            || (ignored && !self.stores.ignore_speedbump_disabled))
+            && !self.shown_blocked_profiles.contains(&user.id);
+        if gated {
+            return Some(320.);
+        }
+        let redesign = self.sidebar_redesign();
+        let loaded = self.fetched.contains_key(&format!("profile:{}", user.id));
+        let shown = SHOWN_SIDEBAR.get() == Some(user.id);
+        if redesign && !loaded && !shown {
+            return None;
+        }
+        if redesign {
+            Some(320. + 2. * self.sidebar_frame_margins(user.id, viewport_height).side)
+        } else {
+            Some(340.)
         }
     }
 

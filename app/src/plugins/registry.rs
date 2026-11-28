@@ -31,6 +31,106 @@ impl Lit {
     }
 }
 
+/// One field of a record inside [`Kind::List`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ListFieldKind {
+    Text {
+        default: &'static str,
+        max_len: usize,
+        placeholder: &'static str,
+    },
+    Select {
+        options: &'static [(&'static str, Lit)],
+        default: usize,
+    },
+    Switch {
+        default: bool,
+    },
+}
+
+impl ListFieldKind {
+    pub(crate) fn default_value(self) -> Value {
+        match self {
+            ListFieldKind::Text { default, .. } => Value::from(default),
+            ListFieldKind::Select { options, default } => options[default].1.to_value(),
+            ListFieldKind::Switch { default } => Value::Bool(default),
+        }
+    }
+
+    #[cfg_attr(not(any(test, feature = "capture")), allow(dead_code))]
+    pub(crate) fn scrambled(self) -> Value {
+        match self {
+            ListFieldKind::Text { default, .. } => Value::from(format!("{default}x")),
+            ListFieldKind::Select { options, default } => {
+                let other = if default + 1 < options.len() {
+                    options.len() - 1
+                } else {
+                    0
+                };
+                options[other].1.to_value()
+            }
+            ListFieldKind::Switch { default } => Value::Bool(!default),
+        }
+    }
+
+    pub(crate) fn normalize(self, value: &Value) -> Option<Value> {
+        match self {
+            ListFieldKind::Text { max_len, .. } => value
+                .as_str()
+                .map(|text| Value::from(text.chars().take(max_len).collect::<String>())),
+            ListFieldKind::Select { options, .. } => options
+                .iter()
+                .find(|(_, lit)| lit.matches(value))
+                .map(|(_, lit)| lit.to_value()),
+            ListFieldKind::Switch { .. } => value.as_bool().map(Value::Bool),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ListField {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub kind: ListFieldKind,
+}
+
+/// Builds a record object from `fields`, taking overrides from `preset` where named.
+pub(crate) fn default_list_row(
+    fields: &[ListField],
+    preset: &[(&str, Lit)],
+) -> serde_json::Map<String, Value> {
+    fields
+        .iter()
+        .map(|field| {
+            let value = preset
+                .iter()
+                .find(|(key, _)| *key == field.key)
+                .map_or_else(|| field.kind.default_value(), |(_, lit)| lit.to_value());
+            (field.key.to_owned(), value)
+        })
+        .collect()
+}
+
+fn normalize_list_row(
+    fields: &[ListField],
+    object: &serde_json::Map<String, Value>,
+    preset: &[(&str, Lit)],
+) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for field in fields {
+        let value = match object.get(field.key) {
+            Some(value) if !value.is_null() => field.kind.normalize(value)?,
+            _ => preset
+                .iter()
+                .find(|(key, _)| *key == field.key)
+                .map_or_else(|| field.kind.default_value(), |(_, lit)| lit.to_value()),
+        };
+        out.insert(field.key.to_owned(), value);
+    }
+    Some(Value::Object(out))
+}
+
 #[derive(Debug)]
 pub(crate) enum Kind {
     Switch {
@@ -53,6 +153,16 @@ pub(crate) enum Kind {
         default: &'static str,
         max_len: usize,
     },
+    /// A JSON list of records, each following `fields`.
+    List {
+        fields: &'static [ListField],
+        /// Preset rows when the list starts populated (empty for user-authored lists).
+        defaults: &'static [&'static [(&'static str, Lit)]],
+        /// Whether the editor keeps an empty row last with a delete button per row.
+        trailing_empty: bool,
+        /// When set, an Equicord backup object `{ key: { ... } }` normalizes into a list with `key` under this field.
+        object_key: Option<&'static str>,
+    },
 }
 
 #[derive(Debug)]
@@ -71,6 +181,14 @@ impl Setting {
             Kind::Number { default, .. } => number_value(*default),
             Kind::Select { options, default } => options[*default].1.to_value(),
             Kind::Text { default, .. } => Value::from(*default),
+            Kind::List {
+                fields, defaults, ..
+            } => Value::Array(
+                defaults
+                    .iter()
+                    .map(|preset| Value::Object(default_list_row(fields, preset)))
+                    .collect(),
+            ),
         }
     }
 
@@ -92,6 +210,53 @@ impl Setting {
                 options[other].1.to_value()
             }
             Kind::Text { default, .. } => Value::from(format!("{default}x")),
+            Kind::List {
+                fields,
+                defaults,
+                object_key,
+                ..
+            } => {
+                if defaults.is_empty() {
+                    let row: serde_json::Map<String, Value> = fields
+                        .iter()
+                        .map(|field| (field.key.to_owned(), field.kind.scrambled()))
+                        .collect();
+                    return Value::Array(vec![Value::Object(row)]);
+                }
+                let rows = defaults
+                    .iter()
+                    .map(|preset| {
+                        let row: serde_json::Map<String, Value> = fields
+                            .iter()
+                            .map(|field| {
+                                let preset_lit = preset
+                                    .iter()
+                                    .find(|(key, _)| *key == field.key)
+                                    .map(|(_, lit)| *lit);
+                                let value = if Some(field.key) == *object_key {
+                                    preset_lit
+                                        .map_or_else(|| field.kind.default_value(), Lit::to_value)
+                                } else {
+                                    match (field.kind, preset_lit) {
+                                        (
+                                            ListFieldKind::Text { max_len, .. },
+                                            Some(Lit::Str(s)),
+                                        ) => {
+                                            let next: String =
+                                                format!("{s}x").chars().take(max_len).collect();
+                                            Value::from(next)
+                                        }
+                                        _ => field.kind.scrambled(),
+                                    }
+                                };
+                                (field.key.to_owned(), value)
+                            })
+                            .collect();
+                        Value::Object(row)
+                    })
+                    .collect();
+                Value::Array(rows)
+            }
         }
     }
 
@@ -116,6 +281,53 @@ impl Setting {
             Kind::Text { max_len, .. } => value
                 .as_str()
                 .map(|text| Value::from(text.chars().take(*max_len).collect::<String>())),
+            Kind::List {
+                fields,
+                defaults,
+                object_key,
+                ..
+            } => {
+                if let Some(items) = value.as_array() {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let object = item.as_object()?;
+                        out.push(normalize_list_row(fields, object, &[])?);
+                    }
+                    return Some(Value::Array(out));
+                }
+                if let (Some(key_name), Some(map)) = (*object_key, value.as_object()) {
+                    if !map.values().all(Value::is_object) {
+                        return None;
+                    }
+                    if defaults.is_empty() {
+                        let mut keys: Vec<&String> = map.keys().collect();
+                        keys.sort();
+                        let mut out = Vec::with_capacity(keys.len());
+                        for key in keys {
+                            let mut merged = map[key].as_object()?.clone();
+                            merged.insert(key_name.to_owned(), Value::from(key.as_str()));
+                            out.push(normalize_list_row(fields, &merged, &[])?);
+                        }
+                        return Some(Value::Array(out));
+                    }
+                    let mut out = Vec::with_capacity(defaults.len());
+                    for preset in *defaults {
+                        let preset_key = preset.iter().find(|(key, _)| *key == key_name).and_then(
+                            |(_, lit)| match lit {
+                                Lit::Str(s) => Some(*s),
+                                _ => None,
+                            },
+                        )?;
+                        let row = match map.get(preset_key).and_then(Value::as_object) {
+                            Some(entry) => normalize_list_row(fields, entry, preset)?,
+                            None => Value::Object(default_list_row(fields, preset)),
+                        };
+                        out.push(row);
+                    }
+                    return Some(Value::Array(out));
+                }
+                None
+            }
         }
     }
 }
@@ -418,6 +630,46 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
         "hidePremiumOffersCount",
         "the app's Home badge does not count unseen Nitro offers yet (`getUnacknowledgedOffers`), so there is no count to hide",
     ),
+    (
+        "ShowBadgesInChat",
+        "showEquicordDonor",
+        "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",
+    ),
+    (
+        "ShowBadgesInChat",
+        "EquicordDonorPosition",
+        "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",
+    ),
+    (
+        "ShowBadgesInChat",
+        "showEquicordContributor",
+        "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",
+    ),
+    (
+        "ShowBadgesInChat",
+        "EquicordContributorPosition",
+        "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",
+    ),
+    (
+        "ShowBadgesInChat",
+        "showVencordDonor",
+        "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",
+    ),
+    (
+        "ShowBadgesInChat",
+        "VencordDonorPosition",
+        "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",
+    ),
+    (
+        "ShowBadgesInChat",
+        "showVencordContributor",
+        "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",
+    ),
+    (
+        "ShowBadgesInChat",
+        "VencordContributorPosition",
+        "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",
+    ),
 ];
 
 /// Settings shown only while a switch of the same plugin is on (`hidden` in the original); an empty switch is never
@@ -471,6 +723,257 @@ pub(crate) const SHOWN_WHEN: &[(&str, &str, &str)] = &[
     ("Quoter", "showWatermark", ""),
     ("Quoter", "saveAsGif", ""),
 ];
+
+/// MoreUserTags' `tagSettings` record fields and 7 default tags.
+const MORE_USER_TAG_OPTIONS: &[(&str, Lit)] = &[
+    ("Webhook — Messages sent by webhooks", Lit::Str("WEBHOOK")),
+    ("Owner — Owns the server", Lit::Str("OWNER")),
+    (
+        "Admin — Has the administrator permission",
+        Lit::Str("ADMINISTRATOR"),
+    ),
+    (
+        "Staff — Can manage the server, channels or roles",
+        Lit::Str("MODERATOR_STAFF"),
+    ),
+    (
+        "Mod — Can manage messages or kick/ban people",
+        Lit::Str("MODERATOR"),
+    ),
+    (
+        "VC Mod — Can manage voice chats",
+        Lit::Str("VOICE_MODERATOR"),
+    ),
+    ("Chat Mod — Can timeout people", Lit::Str("CHAT_MODERATOR")),
+];
+
+const MORE_USER_TAG_FIELDS: &[ListField] = &[
+    ListField {
+        key: "tag",
+        label: "Tag",
+        description: "",
+        kind: ListFieldKind::Select {
+            options: MORE_USER_TAG_OPTIONS,
+            default: 0,
+        },
+    },
+    ListField {
+        key: "text",
+        label: "Tag Text",
+        description: "",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 32,
+            placeholder: "Text on tag",
+        },
+    },
+    ListField {
+        key: "showInChat",
+        label: "Show in messages",
+        description: "",
+        kind: ListFieldKind::Switch { default: true },
+    },
+    ListField {
+        key: "showInNotChat",
+        label: "Show in member list and profiles",
+        description: "",
+        kind: ListFieldKind::Switch { default: true },
+    },
+];
+
+const MORE_USER_TAG_DEFAULTS: &[&[(&str, Lit)]] = &[
+    &[("tag", Lit::Str("WEBHOOK")), ("text", Lit::Str("Webhook"))],
+    &[("tag", Lit::Str("OWNER")), ("text", Lit::Str("Owner"))],
+    &[
+        ("tag", Lit::Str("ADMINISTRATOR")),
+        ("text", Lit::Str("Admin")),
+    ],
+    &[
+        ("tag", Lit::Str("MODERATOR_STAFF")),
+        ("text", Lit::Str("Staff")),
+    ],
+    &[("tag", Lit::Str("MODERATOR")), ("text", Lit::Str("Mod"))],
+    &[
+        ("tag", Lit::Str("VOICE_MODERATOR")),
+        ("text", Lit::Str("VC Mod")),
+    ],
+    &[
+        ("tag", Lit::Str("CHAT_MODERATOR")),
+        ("text", Lit::Str("Chat Mod")),
+    ],
+];
+
+const FRIEND_TAG_FIELDS: &[ListField] = &[
+    ListField {
+        key: "tagName",
+        label: "Name",
+        description: "Tag name used in &tag quick switcher searches.",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 64,
+            placeholder: "Tag name",
+        },
+    },
+    ListField {
+        key: "userIds",
+        label: "Users",
+        description: "Comma-separated user IDs assigned to this tag.",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 2048,
+            placeholder: "User IDs (comma-separated)",
+        },
+    },
+];
+
+const BAN_REASON_DELETE_OPTIONS: &[(&str, Lit)] = &[
+    ("Discord default", Lit::Str("default")),
+    ("Don't delete any", Lit::Int(0)),
+    ("Previous hour", Lit::Int(3600)),
+    ("Previous 6 hours", Lit::Int(21600)),
+    ("Previous 12 hours", Lit::Int(43200)),
+    ("Previous 24 hours", Lit::Int(86400)),
+    ("Previous 3 days", Lit::Int(259200)),
+    ("Previous 7 days", Lit::Int(604800)),
+];
+
+const BAN_REASON_FIELDS: &[ListField] = &[
+    ListField {
+        key: "text",
+        label: "Reason",
+        description: "Custom ban reason shown in the ban dialog.",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 512,
+            placeholder: "Reason",
+        },
+    },
+    ListField {
+        key: "deleteSeconds",
+        label: "Auto-delete Duration",
+        description: "Message history auto-delete duration when selecting this reason.",
+        kind: ListFieldKind::Select {
+            options: BAN_REASON_DELETE_OPTIONS,
+            default: 0,
+        },
+    },
+];
+
+const URL_PATTERN_FIELDS: &[ListField] = &[
+    ListField {
+        key: "pattern",
+        label: "Pattern",
+        description: "Glob pattern to match URLs (* and ? wildcards).",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 512,
+            placeholder: "*.example.com/*",
+        },
+    },
+    ListField {
+        key: "color",
+        label: "Color",
+        description: "Hex highlight color (#RRGGBB).",
+        kind: ListFieldKind::Text {
+            default: "#eb7396",
+            max_len: 16,
+            placeholder: "#eb7396",
+        },
+    },
+];
+
+/// TextReplace's `scope` select options.
+const TEXT_REPLACE_SCOPES: &[(&str, Lit)] = &[
+    (
+        "Apply to your messages (visible to everyone)",
+        Lit::Str("myMessages"),
+    ),
+    (
+        "Apply to others' messages (only visible to you)",
+        Lit::Str("othersMessages"),
+    ),
+    ("Apply to all messages", Lit::Str("allMessages")),
+];
+
+const TEXT_REPLACE_STRING_FIELDS: &[ListField] = &[
+    ListField {
+        key: "name",
+        label: "Name",
+        description: "An optional name to help you identify this rule.",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 200,
+            placeholder: "Rule name (optional)",
+        },
+    },
+    ListField {
+        key: "find",
+        label: "Find",
+        description: "The text to replace",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 10_000,
+            placeholder: "The text to replace",
+        },
+    },
+    ListField {
+        key: "replace",
+        label: "Replace",
+        description: "The text to replace the found text with",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 10_000,
+            placeholder: "The text to replace the found text with",
+        },
+    },
+    ListField {
+        key: "onlyIfIncludes",
+        label: "Only if includes",
+        description: "Optionally, only apply this rule if the message includes this text.",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 10_000,
+            placeholder: "Only if message includes...",
+        },
+    },
+    ListField {
+        key: "scope",
+        label: "Scope",
+        description: "",
+        kind: ListFieldKind::Select {
+            options: TEXT_REPLACE_SCOPES,
+            default: 0,
+        },
+    },
+];
+
+const TEXT_REPLACE_REGEX_FIELDS: &[ListField] = &[
+    TEXT_REPLACE_STRING_FIELDS[0],
+    ListField {
+        key: "find",
+        label: "Find",
+        description: "The regex pattern",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 10_000,
+            placeholder: "The regex pattern (e.g. /word/gi)",
+        },
+    },
+    TEXT_REPLACE_STRING_FIELDS[2],
+    TEXT_REPLACE_STRING_FIELDS[3],
+    TEXT_REPLACE_STRING_FIELDS[4],
+];
+
+const CONTENT_WARNING_FIELDS: &[ListField] = &[ListField {
+    key: "word",
+    label: "",
+    description: "",
+    kind: ListFieldKind::Text {
+        default: "",
+        max_len: 200,
+        placeholder: "Word",
+    },
+}];
 
 /// Every plugin, in the order the Plugins page lists them (by name).
 pub(crate) const DEFS: &[Def] = &[
@@ -652,6 +1155,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "AtSomeone",
+        name: "AtSomeone",
+        description: "Mention someone randomly",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/atSomeone/index.ts",
+        authors: &["Joona"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "AutoDNDWhilePlaying",
         name: "AutoDNDWhilePlaying",
         description: "Automatically updates your online status (online, idle, dnd) when launching games",
@@ -671,6 +1184,39 @@ pub(crate) const DEFS: &[Def] = &[
                     ("Invisible", Lit::Str("invisible")),
                 ],
                 default: 2,
+            },
+        }],
+    },
+    Def {
+        id: "AutoJumpToMessage",
+        name: "AutoJumpToMessage",
+        description: "Automatically opens the channel from new messages.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/autoJumpToMessage/index.ts",
+        authors: &["k304"],
+        default_on: false,
+        settings: &[Setting {
+            key: "onlyWhenUnfocused",
+            label: "Only When Unfocused",
+            description: "Only automatically jump to messages when Discord's window is unfocused.",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
+        id: "AutoZipper",
+        name: "AutoZipper",
+        description: "Automatically zips specified file types and folders before uploading to Discord",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/autoZipper/index.ts",
+        authors: &["SSnowly"],
+        default_on: false,
+        settings: &[Setting {
+            key: "extensions",
+            label: "Extensions",
+            description: "Comma-separated list of file extensions to auto-zip (e.g., .psd,.blend,.exe,.dmg)",
+            kind: Kind::Text {
+                default: ".psd,.blend,.exe,.dmg,.app,.apk,.iso",
+                max_len: 1000,
             },
         }],
     },
@@ -794,6 +1340,34 @@ pub(crate) const DEFS: &[Def] = &[
                     default: "33, 150, 243",
                     max_len: 32,
                 },
+            },
+        ],
+    },
+    Def {
+        id: "BetterBanReasons",
+        name: "BetterBanReasons",
+        description: "Create custom reasons to use in the Discord ban modal, and/or show a text input by default instead of the options.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/betterBanReasons/index.tsx",
+        authors: &["Inbestigator", "yonn2222"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "reasons",
+                label: "Reasons",
+                description: "Your custom reasons",
+                kind: Kind::List {
+                    fields: BAN_REASON_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+            Setting {
+                key: "isTextInputDefault",
+                label: "Text Input Default",
+                description: "Shows a text input instead of a select menu by default. (Equivalent to clicking the \"Other\" option)",
+                kind: Kind::Switch { default: false },
             },
         ],
     },
@@ -949,6 +1523,26 @@ pub(crate) const DEFS: &[Def] = &[
         origin: Origin::Vencord,
         source: "src/plugins/betterGifPicker/index.ts",
         authors: &["Samwich"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "BetterInvites",
+        name: "BetterInvites",
+        description: "See invites expiration date, view inviter profile and preview servers before joining by clicking the name",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/betterInvites/index.tsx",
+        authors: &["iamme", "thororen"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "BetterMutualServers",
+        name: "BetterMutualServers",
+        description: "Shows roles and join dates in the Mutual Servers list.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/betterMutualServers/index.tsx",
+        authors: &["Z1xus"],
         default_on: false,
         settings: &[],
     },
@@ -1148,6 +1742,43 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "BlurNSFW",
+        name: "BlurNSFW",
+        description: "Blur attachments in NSFW channels until hovered",
+        origin: Origin::Vencord,
+        source: "src/plugins/blurNsfw/index.ts",
+        authors: &["V"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "blurAmount",
+                label: "Blur Amount",
+                description: "Blur Amount (in pixels)",
+                kind: Kind::Number {
+                    default: 10.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "blurAllChannels",
+                label: "Blur All Channels",
+                description: "Blur attachments in all channels (not just NSFW)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "ignoredChannels",
+                label: "Ignored Channels",
+                description: "List of channel IDs to not blur attachments in, separated by a space or comma",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2000,
+                },
+            },
+        ],
+    },
+    Def {
         id: "BypassPinPrompt",
         name: "BypassPinPrompt",
         description: "Bypass the pin prompt when using the pin functions",
@@ -1297,6 +1928,383 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "ChannelBadges",
+        name: "ChannelBadges",
+        description: "Adds badges to channels based on their type",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/channelBadges/index.tsx",
+        authors: &["creations", "thororen"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "oneBadgePerChannel",
+                label: "One Badge Per Channel",
+                description: "Show at most one badge per channel (prioritizing Locked, NSFW, and Rules over type).",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showTextBadge",
+                label: "Show Text Badge",
+                description: "Show badge for text channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showVoiceBadge",
+                label: "Show Voice Badge",
+                description: "Show badge for voice channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showCategoryBadge",
+                label: "Show Category Badge",
+                description: "Show badge for category channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showDirectoryBadge",
+                label: "Show Directory Badge",
+                description: "Show badge for directory channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showAnnouncementThreadBadge",
+                label: "Show Announcement Thread Badge",
+                description: "Show badge for announcement threads.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showPublicThreadBadge",
+                label: "Show Public Thread Badge",
+                description: "Show badge for public threads.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showPrivateThreadBadge",
+                label: "Show Private Thread Badge",
+                description: "Show badge for private threads.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showStageBadge",
+                label: "Show Stage Badge",
+                description: "Show badge for stage channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showAnnouncementBadge",
+                label: "Show Announcement Badge",
+                description: "Show badge for announcement channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showForumBadge",
+                label: "Show Forum Badge",
+                description: "Show badge for forum channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showMediaBadge",
+                label: "Show Media Badge",
+                description: "Show badge for media channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showNSFWBadge",
+                label: "Show NSFW Badge",
+                description: "Show badge for NSFW channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showLockedBadge",
+                label: "Show Locked Badge",
+                description: "Show badge for locked channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showRulesBadge",
+                label: "Show Rules Badge",
+                description: "Show badge for the rules channel.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showUnknownBadge",
+                label: "Show Unknown Badge",
+                description: "Show badge for unknown channel types.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "textBadgeLabel",
+                label: "Text Badge Label",
+                description: "Text badge label",
+                kind: Kind::Text {
+                    default: "Text",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "voiceBadgeLabel",
+                label: "Voice Badge Label",
+                description: "Voice badge label",
+                kind: Kind::Text {
+                    default: "Voice",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "categoryBadgeLabel",
+                label: "Category Badge Label",
+                description: "Category badge label",
+                kind: Kind::Text {
+                    default: "Category",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "announcementBadgeLabel",
+                label: "Announcement Badge Label",
+                description: "Announcement badge label",
+                kind: Kind::Text {
+                    default: "News",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "announcementThreadBadgeLabel",
+                label: "Announcement Thread Badge Label",
+                description: "Announcement Thread badge label",
+                kind: Kind::Text {
+                    default: "News Thread",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "publicThreadBadgeLabel",
+                label: "Public Thread Badge Label",
+                description: "Public Thread badge label",
+                kind: Kind::Text {
+                    default: "Thread",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "privateThreadBadgeLabel",
+                label: "Private Thread Badge Label",
+                description: "Private Thread badge label",
+                kind: Kind::Text {
+                    default: "Private Thread",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "stageBadgeLabel",
+                label: "Stage Badge Label",
+                description: "Stage badge label",
+                kind: Kind::Text {
+                    default: "Stage",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "directoryBadgeLabel",
+                label: "Directory Badge Label",
+                description: "Directory badge label",
+                kind: Kind::Text {
+                    default: "Directory",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "forumBadgeLabel",
+                label: "Forum Badge Label",
+                description: "Forum badge label",
+                kind: Kind::Text {
+                    default: "Forum",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "mediaBadgeLabel",
+                label: "Media Badge Label",
+                description: "Media badge label",
+                kind: Kind::Text {
+                    default: "Media",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "nsfwBadgeLabel",
+                label: "NSFW Badge Label",
+                description: "NSFW badge label",
+                kind: Kind::Text {
+                    default: "NSFW",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "lockedBadgeLabel",
+                label: "Locked Badge Label",
+                description: "Locked badge label",
+                kind: Kind::Text {
+                    default: "Locked",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "rulesBadgeLabel",
+                label: "Rules Badge Label",
+                description: "Rules badge label",
+                kind: Kind::Text {
+                    default: "Rules",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "unknownBadgeLabel",
+                label: "Unknown Badge Label",
+                description: "Unknown badge label",
+                kind: Kind::Text {
+                    default: "Unknown",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "textBadgeColor",
+                label: "Text Badge Color",
+                description: "Text badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "voiceBadgeColor",
+                label: "Voice Badge Color",
+                description: "Voice badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "categoryBadgeColor",
+                label: "Category Badge Color",
+                description: "Category badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "announcementBadgeColor",
+                label: "Announcement Badge Color",
+                description: "Announcement badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "announcementThreadBadgeColor",
+                label: "Announcement Thread Badge Color",
+                description: "Announcement Thread badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "publicThreadBadgeColor",
+                label: "Public Thread Badge Color",
+                description: "Public Thread badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "privateThreadBadgeColor",
+                label: "Private Thread Badge Color",
+                description: "Private Thread badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "stageBadgeColor",
+                label: "Stage Badge Color",
+                description: "Stage badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "directoryBadgeColor",
+                label: "Directory Badge Color",
+                description: "Directory badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "forumBadgeColor",
+                label: "Forum Badge Color",
+                description: "Forum badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "mediaBadgeColor",
+                label: "Media Badge Color",
+                description: "Media badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "nsfwBadgeColor",
+                label: "NSFW Badge Color",
+                description: "NSFW badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "lockedBadgeColor",
+                label: "Locked Badge Color",
+                description: "Locked badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "rulesBadgeColor",
+                label: "Rules Badge Color",
+                description: "Rules badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "unknownBadgeColor",
+                label: "Unknown Badge Color",
+                description: "Unknown badge color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+        ],
+    },
+    Def {
         id: "CharacterCounter",
         name: "CharacterCounter",
         description: "Adds a character counter to the chat input",
@@ -1312,6 +2320,34 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "CleanChannelName",
+        name: "CleanChannelName",
+        description: "Remove emoji and decoration from channel names. Reverts to the original while you're editing the channel.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/cleanChannelName/index.tsx",
+        authors: &["AutumnVN"],
+        default_on: false,
+        settings: &[Setting {
+            key: "ignoredChannels",
+            label: "Ignored Channels",
+            description: "Comma separated list of channel IDs to leave untouched.",
+            kind: Kind::Text {
+                default: "",
+                max_len: 4000,
+            },
+        }],
+    },
+    Def {
+        id: "CleanerChannelGroups",
+        name: "CleanerChannelGroups",
+        description: "Hides all channels in collapsed categories, even if they have unread messages.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/cleanerChannelGroups/index.ts",
+        authors: &["justjxke"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "ClearURLs",
         name: "ClearURLs",
         description: "Removes tracking parameters from links in the messages you send and edit.",
@@ -1320,6 +2356,93 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["adryd", "thororen"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "ClickableRoles",
+        name: "ClickableRoles",
+        description: "Click on roles in user profiles and the member list to see which members have them.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/clickableRoles/index.tsx",
+        authors: &["prism"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "ClientSideBlock",
+        name: "ClientSideBlock",
+        description: "Allows you to locally hide almost all content from any user",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/clientSideBlock/index.tsx",
+        authors: &["Samwich", "KamiRu"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "hideVc",
+                label: "Hide VC",
+                description: "Hide voice channels containing blocked users.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "usersToBlock",
+                label: "Users To Block",
+                description: "User IDs seperated by a comma and a space",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 4000,
+                },
+            },
+            Setting {
+                key: "hideBlockedUsers",
+                label: "Hide Blocked Users",
+                description: "Should blocked users should also be hidden everywhere",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "hideBlockedMessages",
+                label: "Hide Blocked Messages",
+                description: "Should messages from blocked users should be hidden fully (same as the old noblockedmessages plugin)",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "hideEmptyRoles",
+                label: "Hide Empty Roles",
+                description: "Should role headers be hidden if all of their members are blocked",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "blockedReplyDisplay",
+                label: "Blocked Reply Display",
+                description: "What should display instead of the message when someone replies to someone you have hidden",
+                kind: Kind::Select {
+                    options: &[
+                        (
+                            "Display text saying a hidden message was replied to",
+                            Lit::Str("displayText"),
+                        ),
+                        ("Literally nothing", Lit::Str("hideReply")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "guildBlackList",
+                label: "Guild Black List",
+                description: "Guild ids to disable functionality in",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 4000,
+                },
+            },
+            Setting {
+                key: "guildWhiteList",
+                label: "Guild White List",
+                description: "Guild ids to enable functionality in",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 4000,
+                },
+            },
+        ],
     },
     Def {
         id: "ClipsEnhancements",
@@ -1367,6 +2490,49 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "CommandPalette",
+        name: "CommandPalette",
+        description: "Raycast style command palette for running actions anywhere in Discord",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/commandPalette/index.tsx",
+        authors: &["justjxke"],
+        default_on: false,
+        settings: &[Setting {
+            key: "closeAfterExecute",
+            label: "Close After Execute",
+            description: "Close the palette after running a command.",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
+        id: "ContentWarning",
+        name: "ContentWarning",
+        description: "Allows you to specify certain trigger words that will be blurred by default. Hovering/Clicking on the blurred content will reveal it.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/contentWarning/index.tsx",
+        authors: &["camila314"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "flagged",
+                label: "Flagged Words",
+                description: "Trigger words whose matching messages are blurred until hovered or clicked.",
+                kind: Kind::List {
+                    fields: CONTENT_WARNING_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+            Setting {
+                key: "onClick",
+                label: "Reveal On Click",
+                description: "Only show trigger content on click instead of hover",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
         id: "CopyEmojiMarkdown",
         name: "CopyEmojiMarkdown",
         description: "Allows you to copy emojis as formatted string (<:blobcatcozy:1026533070955872337>)",
@@ -1380,6 +2546,36 @@ pub(crate) const DEFS: &[Def] = &[
             description: "Copy the raw unicode character instead of :name: for default emojis (👽)",
             kind: Kind::Switch { default: true },
         }],
+    },
+    Def {
+        id: "CopyFileContents",
+        name: "CopyFileContents",
+        description: "Adds a button to text file attachments to copy their contents",
+        origin: Origin::Vencord,
+        source: "src/plugins/copyFileContents/index.tsx",
+        authors: &["Obsidian", "Nuckyz"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "CopyProfileColors",
+        name: "CopyProfileColors",
+        description: "A plugin to copy people's profile gradient colors to clipboard.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/copyProfileColors/index.tsx",
+        authors: &["Crxa", "Cortex", "Gir0fa"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "CopyStatusUrls",
+        name: "CopyStatusUrls",
+        description: "Copy the users status url when you right-click it",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/copyStatusUrls/index.ts",
+        authors: &["sadan"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "CopyUserMention",
@@ -1666,6 +2862,247 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "CustomStatusTimeouts",
+        name: "CustomStatusTimeouts",
+        description: "Adds configurable timeout presets to the status menu.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/customStatusTimeouts/index.tsx",
+        authors: &["Kiri", "thororen"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showForeverOnTop",
+                label: "Show Forever On Top",
+                description: "Places the Forever option at the top of the status timeout list.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "extraSeconds",
+                label: "Extra Seconds",
+                description: "Comma-separated list of seconds to add.",
+                kind: Kind::Text {
+                    default: "15, 30, 45",
+                    max_len: 120,
+                },
+            },
+            Setting {
+                key: "extraMinutes",
+                label: "Extra Minutes",
+                description: "Comma-separated list of minutes to add.",
+                kind: Kind::Text {
+                    default: "5, 10, 30",
+                    max_len: 120,
+                },
+            },
+            Setting {
+                key: "extraHours",
+                label: "Extra Hours",
+                description: "Comma-separated list of hours to add.",
+                kind: Kind::Text {
+                    default: "2, 4, 6, 12",
+                    max_len: 120,
+                },
+            },
+            Setting {
+                key: "extraDays",
+                label: "Extra Days",
+                description: "Comma-separated list of days to add.",
+                kind: Kind::Text {
+                    default: "1, 2",
+                    max_len: 120,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "CustomTimestamps",
+        name: "CustomTimestamps",
+        description: "Custom timestamps on messages and tooltips",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/customTimestamps/index.tsx",
+        authors: &["Rini", "nvhhr", "Suffocate", "Obsidian"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "CustomUserColors",
+        name: "CustomUserColors",
+        description: "Lets you add a custom color to any user, anywhere.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/customUserColors/index.tsx",
+        authors: &["mochienya"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "dmList",
+                label: "DM List",
+                description: "Users with custom colors defined will have their name in the DM list colored.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "colorInServers",
+                label: "Color in Servers",
+                description: "If name colors should be changed within servers.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "Declutter",
+        name: "Declutter",
+        description: "Cleans up Discord by removing non-essential UI elements like profile effects, shop tabs, boosts, and more.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/declutter/index.tsx",
+        authors: &["Leon135", "prism", "Kyuuhachi", "SomeAspy"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "removeAvatarDecoration",
+                label: "Remove Avatar Decorations",
+                description: "Remove avatar decorations.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeNameplate",
+                label: "Remove Nameplates",
+                description: "Remove nameplates.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeProfileEffect",
+                label: "Remove Profile Effects",
+                description: "Remove profile animation effects on open.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeProfileFrame",
+                label: "Remove Profile Frames",
+                description: "Remove profile frames.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeClanTag",
+                label: "Remove Clan Tags",
+                description: "Remove clan tags.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeDisplayNameStyles",
+                label: "Remove Display Name Styles",
+                description: "Remove animated/styled display names in the member list.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "alwaysShowUsername",
+                label: "Always Show Username",
+                description: "Always show username instead of status.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeShopAboveDms",
+                label: "Remove Shop Above DMs",
+                description: "Remove shops above DMs list.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeQuestsAboveDms",
+                label: "Remove Quests Above DMs",
+                description: "Remove quests above DMs list.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeLibraryAboveDms",
+                label: "Remove Library Above DMs",
+                description: "Remove library above DMs list.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeFamilyCenterAboveDms",
+                label: "Remove Family Center Above DMs",
+                description: "Remove family center above DMs list.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeServerBoostInfo",
+                label: "Remove Server Boost Info",
+                description: "Remove server boost info above channel list.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeBillingSettings",
+                label: "Remove Billing Settings",
+                description: "Remove billing settings.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeGiftButton",
+                label: "Remove Gift Button",
+                description: "Remove gift button.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeUnavailableEmojiPicker",
+                label: "Remove Unavailable Emojis",
+                description: "Remove unavailable categories from the emoji picker.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeAudioMenus",
+                label: "Remove Audio Menus",
+                description: "Remove menus next to mute and deafen buttons.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeButtonTooltips",
+                label: "Remove Button Tooltips",
+                description: "Remove button tooltips.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeAccountPopoutBadges",
+                label: "Remove Account Popout Badges",
+                description: "Remove badges from the account popout.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeAccountPopoutOrbs",
+                label: "Remove Account Popout Orbs",
+                description: "Remove orbs from the account popout.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeInvisibleWarning",
+                label: "Remove Invisible Warning",
+                description: "Remove the invisible status warning from the account popout.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "DecodeBase64",
+        name: "DecodeBase64",
+        description: "Decode Base64 content of any message and copy the decoded text.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/baseDecoder/index.tsx",
+        authors: &["ThePirateStoner"],
+        default_on: false,
+        settings: &[Setting {
+            key: "clickMethod",
+            label: "Click Method",
+            description: "Change the mouse click that opens Decode Base64 vs copying decoded text.",
+            kind: Kind::Select {
+                options: &[
+                    ("Left Click to decode the base64 content.", Lit::Str("Left")),
+                    (
+                        "Right click to decode the base64 content.",
+                        Lit::Str("Right"),
+                    ),
+                ],
+                default: 0,
+            },
+        }],
+    },
+    Def {
         id: "Decor",
         name: "Decor",
         description: "Create and use your own custom avatar decorations, or pick your favorite from the presets.",
@@ -1702,6 +3139,34 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "DisableCameras",
+        name: "DisableCameras",
+        description: "Disables cameras in a call by default",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/disableCameras/index.tsx",
+        authors: &["Joona"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "DiscordDevBanner",
+        name: "DiscordDevBanner",
+        description: "Enables the Discord developer banner, in which displays the build-ID",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/discordDevBanner/index.tsx",
+        authors: &["krystalskullofficial", "thororen"],
+        default_on: false,
+        settings: &[Setting {
+            key: "format",
+            label: "Banner Format",
+            description: "Format string supporting {buildChannel}, {buildNumber}, {buildHash}, {equicordVersion}, {equicordHash}, {equicordPlatform}, {clientName}, {clientVersion}, {newline}.",
+            kind: Kind::Text {
+                default: "{equicordIcon} Equicord {equicordVersion} ({equicordHash})",
+                max_len: 512,
+            },
+        }],
+    },
+    Def {
         id: "DontRoundMyTimestamps",
         name: "DontRoundMyTimestamps",
         description: "Always rounds relative timestamps down, so 7.6y becomes 7y instead of 8y",
@@ -1727,6 +3192,106 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "DraftNavigator",
+        name: "DraftNavigator",
+        description: "Search unsent drafts, preview their text, and jump to the channel.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/draftNavigator/index.tsx",
+        authors: &["rot"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "DuplicateCategory",
+        name: "DuplicateCategory",
+        description: "Adds an option to duplicate a category with the same permissions.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/duplicateCategory/index.tsx",
+        authors: &["lethied"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "EquibopStreamFixes",
+        name: "EquibopStreamFixes",
+        description: "Tries to fix stream quality on Equibop by patching Discord's encoder and quality restrictions.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/equibopStreamFixes.equibop/index.tsx",
+        authors: &["creations"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "unlockQualityOptions",
+                label: "Unlock Quality Options",
+                description: "Unlock stream quality options regardless of Nitro status",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeResolutionCap",
+                label: "Remove Resolution Cap",
+                description: "Allow resolutions above 720p at 60fps",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "forceEncoderSettings",
+                label: "Force Encoder Settings",
+                description: "Force encoder to use configured resolution/fps",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "preventDownscale",
+                label: "Prevent Downscale",
+                description: "Prevent Discord from downscaling stream resolution",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "keyframeInterval",
+                label: "Keyframe Interval (ms)",
+                description: "Keyframe interval in ms (0 = encoder default, 5000 = every 5s)",
+                kind: Kind::Number {
+                    default: 5000.,
+                    min: 0.,
+                    max: 60000.,
+                    step: 500.,
+                },
+            },
+            Setting {
+                key: "minBitrate",
+                label: "Min Bitrate (kbps)",
+                description: "Minimum encoder bitrate in kbps",
+                kind: Kind::Number {
+                    default: 500.,
+                    min: 100.,
+                    max: 20000.,
+                    step: 50.,
+                },
+            },
+            Setting {
+                key: "raiseBitrateCaps",
+                label: "Raise Bitrate Caps",
+                description: "Raise default desktop bitrate caps (600kbps target -> 10Mbps, 3.5Mbps max -> 40Mbps)",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "preventFramerateReduction",
+                label: "Prevent Framerate Reduction",
+                description: "Prevent Discord from reducing stream framerate when not speaking",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "bitsPerPixelPct",
+                label: "Bits Per Pixel (%)",
+                description: "Bits per pixel percentage for target bitrate (8 = 0.08 bpp, 12 = 0.12bpp)",
+                kind: Kind::Number {
+                    default: 8.,
+                    min: 1.,
+                    max: 50.,
+                    step: 1.,
+                },
+            },
+        ],
+    },
+    Def {
         id: "Experiments",
         name: "Experiments",
         description: "Enable Access to Experiments & other dev-only features in Discord!",
@@ -1735,6 +3300,29 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["Megumin", "V", "Nickyux", "BanTheNons", "Nuckyz"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "ExportMessages",
+        name: "ExportMessages",
+        description: "Allows you to export any message to a file.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/exportMessages/index.tsx",
+        authors: &["veygax", "dat_insanity"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "openFileAfterExport",
+                label: "Open File After Export",
+                description: "Open the exported file after saving.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "exportContacts",
+                label: "Export Contacts",
+                description: "Add an Export Contacts button to the Friends header.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
     },
     Def {
         id: "ExpressionCloner",
@@ -1877,6 +3465,55 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "FindReply",
+        name: "FindReply",
+        description: "Jumps to the earliest reply to a message in a channel.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/findReply/index.tsx",
+        authors: &["newwares"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "includePings",
+                label: "Include Pings",
+                description: "Will also search for messages that @ the author directly.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "includeAuthor",
+                label: "Include Author",
+                description: "Will also search for messages that reply to the author in general, not just that exact message.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "hideButtonIfNoReply",
+                label: "Hide Button If No Reply",
+                description: "Hides the button if there are no replies to the message.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "FixCodeblockGap",
+        name: "FixCodeblockGap",
+        description: "Removes the gap between codeblocks and text below it",
+        origin: Origin::Vencord,
+        source: "src/plugins/fixCodeblockGap/index.ts",
+        authors: &["Grzesiek11"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "FixFileExtensions",
+        name: "FixFileExtensions",
+        description: "Fixes file extensions by renaming them to a compatible supported format if possible",
+        origin: Origin::Vencord,
+        source: "src/plugins/fixFileExtensions/index.tsx",
+        authors: &["thororen"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "FixImagesQuality",
         name: "FixImagesQuality",
         description: "Improves quality of images by loading them at their original resolution.",
@@ -1907,6 +3544,39 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "FollowVoiceUser",
+        name: "FollowVoiceUser",
+        description: "Follow a friend in voice chat.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/followVoiceUser/index.tsx",
+        authors: &["TheArmagan"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "onlyWhenInVoice",
+                label: "Only When In Voice",
+                description: "Only follow the user when you are in a voice channel",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "leaveWhenUserLeaves",
+                label: "Leave When User Leaves",
+                description: "Leave the voice channel when the user leaves.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "FrequentQuickSwitcher",
+        name: "FrequentQuickSwitcher",
+        description: "Rewrites and filters the quick switcher results to be your most frequent channels",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/frequentQuickSwitcher/index.tsx",
+        authors: &["Samwich"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "FriendInvites",
         name: "FriendInvites",
         description: "Create and manage friend invite links via slash commands (/create friend invite, /view friend invites, /revoke friend invites).",
@@ -1915,6 +3585,41 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["afn", "Dziurwa"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "FriendshipRanks",
+        name: "FriendshipRanks",
+        description: "Adds badges showcasing how long you have been friends with a user for",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/friendshipRanks/index.tsx",
+        authors: &["Samwich", "luca.beyer"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showFriendsInChat",
+            label: "Show Friends In Chat",
+            description: "Show friendship rank icon next to friend names in chat.",
+            kind: Kind::Switch { default: false },
+        }],
+    },
+    Def {
+        id: "FriendTags",
+        name: "FriendTags",
+        description: "Allows you to filter by custom tags in the quick switcher by starting a search with &",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/friendTags/index.tsx",
+        authors: &["Samwich"],
+        default_on: false,
+        settings: &[Setting {
+            key: "tagConfiguration",
+            label: "Tags",
+            description: "Manage custom friend tag groups for &tag Quick Switcher search.",
+            kind: Kind::List {
+                fields: FRIEND_TAG_FIELDS,
+                defaults: &[],
+                trailing_empty: true,
+                object_key: None,
+            },
+        }],
     },
     Def {
         id: "FullSearchContext",
@@ -2192,6 +3897,58 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "GoogleThat",
+        name: "GoogleThat",
+        description: "Adds a command to send a search engine link.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/googleThat/index.tsx",
+        authors: &["Samwich", "krystalskullofficial"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "hyperlink",
+                label: "Hyperlink",
+                description: "Send links as markdown hyperlinks with the query as the label.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "embed",
+                label: "Embed",
+                description: "Allow link embeds instead of wrapping the URL in angle brackets.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "defaultEngine",
+                label: "Default Engine",
+                description: "The search engine to use.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Google", Lit::Str("Google")),
+                        ("Bing", Lit::Str("Bing")),
+                        ("Yahoo", Lit::Str("Yahoo")),
+                        ("DuckDuckGo", Lit::Str("DuckDuckGo")),
+                        ("Baidu", Lit::Str("Baidu")),
+                        ("Yandex", Lit::Str("Yandex")),
+                        ("Ecosia", Lit::Str("Ecosia")),
+                        ("Ask", Lit::Str("Ask")),
+                        ("AOL", Lit::Str("AOL")),
+                        ("LetMeGoogleThatForYou", Lit::Str("LetMeGoogleThatForYou")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "customEngineURL",
+                label: "Custom Engine URL",
+                description: "Custom search engine URL prefix overriding Default Engine.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 512,
+                },
+            },
+        ],
+    },
+    Def {
         id: "GreetStickerPicker",
         name: "GreetStickerPicker",
         description: "Allows you to use any greet sticker instead of only the random one by right-clicking the 'Wave to say hi!' button",
@@ -2211,6 +3968,108 @@ pub(crate) const DEFS: &[Def] = &[
                 default: 0,
             },
         }],
+    },
+    Def {
+        id: "HideChatButtons",
+        name: "HideChatButtons",
+        description: "Able to hide the chat buttons.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/hideChatButtons/index.tsx",
+        authors: &["iamme"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "color",
+                label: "Color Red When Open",
+                description: "Color the toggle button red when open.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "open",
+                label: "Opened by Default",
+                description: "Keep the chat bar buttons expanded by default.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "HideMedia",
+        name: "HideMedia",
+        description: "Hide attachments and embeds for individual messages via hover button.",
+        origin: Origin::Vencord,
+        source: "src/plugins/hideAttachments/index.tsx",
+        authors: &["V", "c0nnorgg"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "HideMessages",
+        name: "HideMessages",
+        description: "Temporarily hide messages and DMs until you restart.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/hideMessages/index.tsx",
+        authors: &["yash"],
+        default_on: false,
+        settings: &[Setting {
+            key: "hidePopoverButton",
+            label: "Hide Popover Button",
+            description: "Hide the Hide Message button from the message hover toolbar.",
+            kind: Kind::Switch { default: false },
+        }],
+    },
+    Def {
+        id: "HideServers",
+        name: "HideServers",
+        description: "Allows you to hide servers from the guild list and quick switcher by right clicking them",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/hideServers/index.tsx",
+        authors: &["bep", "Panniku"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showIndicator",
+            label: "Show Indicator",
+            description: "Show menu to unhide servers at the bottom of the list",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
+        id: "HomeTyping",
+        name: "HomeTyping",
+        description: "Changes the home button to a typing indicator if someone in your dms is typing",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/homeTyping/index.tsx",
+        authors: &["Samwich"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "HopOn",
+        name: "HopOn",
+        description: "Hop on! Opens a configurable URL when a message matches a custom regex in the current channel.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/hopOn/index.tsx",
+        authors: &["lillith <3"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "regex",
+                label: "Regex",
+                description: "Regex to trigger on",
+                kind: Kind::Text {
+                    default: "hop on (?:fortnite|fn)",
+                    max_len: 512,
+                },
+            },
+            Setting {
+                key: "url",
+                label: "URL",
+                description: "URL to open",
+                kind: Kind::Text {
+                    default: "com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true",
+                    max_len: 1024,
+                },
+            },
+        ],
     },
     Def {
         id: "IgnoreActivities",
@@ -2270,6 +4129,49 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
         ],
+    },
+    Def {
+        id: "IgnoreCalls",
+        name: "IgnoreCalls",
+        description: "Allows you to ignore calls from specific users or dm groups.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/ignoreCalls/index.tsx",
+        authors: &["TheArmagan", "thororen"],
+        default_on: false,
+        settings: &[Setting {
+            key: "permanentlyIgnoredUsers",
+            label: "Permanently Ignored Users",
+            description: "User IDs (comma + space) who should be permanetly ignored",
+            kind: Kind::Text {
+                default: "",
+                max_len: 4000,
+            },
+        }],
+    },
+    Def {
+        id: "ImageFilename",
+        name: "ImageFilename",
+        description: "Display the file name of images & GIFs as a tooltip when hovering over them",
+        origin: Origin::Vencord,
+        source: "src/plugins/imageFilename/index.ts",
+        authors: &["V"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showFullUrl",
+            label: "Show Full URL",
+            description: "Show the full URL of the image instead of just the file name. Always enabled for GIFs because they usually have no meaningful file name",
+            kind: Kind::Switch { default: false },
+        }],
+    },
+    Def {
+        id: "ImageLink",
+        name: "ImageLink",
+        description: "Never hide image links in messages, even if it's the only content",
+        origin: Origin::Vencord,
+        source: "src/plugins/imageLink/index.ts",
+        authors: &["Kyuuhachi", "Sqaaakoi"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "ImageZoom",
@@ -2340,6 +4242,92 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "Ingtoninator",
+        name: "Ingtoninator",
+        description: "Suffixes 'ington' to a random word in your message",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/ingtoninator/index.tsx",
+        authors: &["zyqunix", "BioTomateDE"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showIcon",
+                label: "Show Icon",
+                description: "Show a button to toggle the Ingtoninator plugin",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "isEnabled",
+                label: "Enabled",
+                description: "Enable or disable the Ingtoninator",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "InRole",
+        name: "InRole",
+        description: "Know who is in a role with the role context menu or /inrole command (read plugin info!)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/inRole/index.tsx",
+        authors: &["nin0dev"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "InstantScreenshare",
+        name: "InstantScreenshare",
+        description: "Instantly screenshare when joining a voice channel with support for desktop sources, windows, and video input devices (cameras, capture cards)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/instantScreenshare/index.tsx",
+        authors: &["HAHALOSAH", "thororen", "mart"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "includeVideoDevices",
+                label: "Include Video Devices",
+                description: "Include video input devices (cameras, capture cards) in the source list",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "autoMute",
+                label: "Auto Mute",
+                description: "Automatically mute your microphone when joining a voice channel",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "autoDeafen",
+                label: "Auto Deafen",
+                description: "Automatically deafen when joining a voice channel (also mutes you)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "instantScreenshare",
+                label: "Instant Screenshare",
+                description: "Enables automatic screenshare feature",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "keybindScreenshare",
+                label: "Keybind Screenshare",
+                description: "Screenshare by keybind in discord keybind settings",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "focusDiscord",
+                label: "Focus Required For Keybind",
+                description: "Only start screenshare with keybind when Discord is focused",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "toolboxManagement",
+                label: "Enable Instant Screenshare",
+                description: "Enable/Disable Instant Screenshare",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "InviteDefaults",
         name: "InviteDefaults",
         description: "Allows you to edit the default values when creating server invites.",
@@ -2391,6 +4379,96 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "IrcColors",
+        name: "IrcColors",
+        description: "Makes username colors in chat unique, like in IRC clients",
+        origin: Origin::Vencord,
+        source: "src/plugins/ircColors/index.ts",
+        authors: &["Grzesiek11", "jamesbt365"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "lightness",
+                label: "Lightness",
+                description: "Lightness, in %. Change if the colors are too light or too dark",
+                kind: Kind::Number {
+                    default: 70.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "saturation",
+                label: "Saturation",
+                description: "Saturation, in %. Change if the colors are too vibrant or dull",
+                kind: Kind::Number {
+                    default: 100.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "seed",
+                label: "Seed",
+                description: "Changing this will shuffle everyone's username color to a new color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 200,
+                },
+            },
+            Setting {
+                key: "memberListColors",
+                label: "Member List Colors",
+                description: "Replace role colors in the member list",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "applyColorOnlyToUsersWithoutColor",
+                label: "Apply Color Only To Users Without Color",
+                description: "Apply colors only to users who don't have a predefined color",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "applyColorOnlyInDms",
+                label: "Apply Color Only In DMs",
+                description: "Apply colors only in direct messages; do not apply colors in servers.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "JumpTo",
+        name: "JumpTo",
+        description: "Adds context menu options to jump to the start or bottom of a channel/DM.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/jumpTo/index.tsx",
+        authors: &["Samwich", "thororen"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "JumpToTop",
+        name: "JumpToTop",
+        description: "Adds a button to jump to the first message in a channel",
+        origin: Origin::Vencord,
+        source: "src/plugins/jumpToTop/index.tsx",
+        authors: &["Kaerion"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "KeepCurrentChannel",
+        name: "KeepCurrentChannel",
+        description: "Attempt to navigate to the channel you were in before switching accounts or loading Discord.",
+        origin: Origin::Vencord,
+        source: "src/plugins/keepCurrentChannel/index.ts",
+        authors: &["Nuckyz"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "KeywordNotify",
         name: "KeywordNotify",
         description: "Sends a notification if a given message matches certain keywords or regexes",
@@ -2417,6 +4495,16 @@ pub(crate) const DEFS: &[Def] = &[
                 },
             },
         ],
+    },
+    Def {
+        id: "LastActive",
+        name: "LastActive",
+        description: "A plugin to jump to last active message from yourself or another user in a channel/server.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/lastActive/index.tsx",
+        authors: &["Crxa"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "LimitlessScreenshare",
@@ -2458,6 +4546,97 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "LoadingQuotes",
+        name: "LoadingQuotes",
+        description: "Replace Discords loading quotes",
+        origin: Origin::Vencord,
+        source: "src/plugins/loadingQuotes/index.ts",
+        authors: &["V", "KraXen72", "UlyssesZhan"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "replaceEvents",
+                label: "Replace Events",
+                description: "Should this plugin also apply during events with special event themed quotes? (e.g. Halloween)",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "enablePluginPresetQuotes",
+                label: "Enable Plugin Preset Quotes",
+                description: "Enable the quotes preset by this plugin",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "enableDiscordPresetQuotes",
+                label: "Enable Discord Preset Quotes",
+                description: "Enable Discord's preset quotes (including event quotes, during events)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "additionalQuotes",
+                label: "Additional Quotes",
+                description: "Additional custom quotes to possibly appear, separated by the below delimiter",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 4000,
+                },
+            },
+            Setting {
+                key: "additionalQuotesDelimiter",
+                label: "Additional Quotes Delimiter",
+                description: "Delimiter for additional quotes",
+                kind: Kind::Text {
+                    default: "|",
+                    max_len: 32,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "MediaPlaybackSpeed",
+        name: "MediaPlaybackSpeed",
+        description: "Allows changing the (default) playback speed of media embeds",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/mediaPlaybackSpeed/index.tsx",
+        authors: &["D3SOX"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "defaultVoiceMessageSpeed",
+                label: "Voice messages",
+                description: "Default playback speed for voice messages",
+                kind: Kind::Number {
+                    default: 1.,
+                    min: 0.25,
+                    max: 3.5,
+                    step: 0.25,
+                },
+            },
+            Setting {
+                key: "defaultVideoSpeed",
+                label: "Videos",
+                description: "Default playback speed for videos",
+                kind: Kind::Number {
+                    default: 1.,
+                    min: 0.25,
+                    max: 3.5,
+                    step: 0.25,
+                },
+            },
+            Setting {
+                key: "defaultAudioSpeed",
+                label: "Audios",
+                description: "Default playback speed for audio attachments",
+                kind: Kind::Number {
+                    default: 1.,
+                    min: 0.25,
+                    max: 3.5,
+                    step: 0.25,
+                },
+            },
+        ],
+    },
+    Def {
         id: "MemberCount",
         name: "MemberCount",
         description: "Shows the number of online members, total members, and users in voice channels on the server - in the member list and tooltip.",
@@ -2483,6 +4662,55 @@ pub(crate) const DEFS: &[Def] = &[
                 label: "Voice activity",
                 description: "Show voice activity with member count in the member list.",
                 kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "MentionAvatars",
+        name: "MentionAvatars",
+        description: "Shows user avatars and role icons inside mentions",
+        origin: Origin::Vencord,
+        source: "src/plugins/mentionAvatars/index.tsx",
+        authors: &["V", "SerStars"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showAtSymbol",
+            label: "Show @ Symbol",
+            description: "Whether the the @ symbol should be displayed on user mentions",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
+        id: "MessageBurst",
+        name: "MessageBurst",
+        description: "Merges messages sent within a time period with your previous sent message if no one else sends a message before you.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/messageBurst/index.ts",
+        authors: &["port22exposed"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "timePeriod",
+                label: "Time Period",
+                description: "The duration of bursts (in seconds).",
+                kind: Kind::Number {
+                    default: 3.,
+                    min: 1.,
+                    max: 60.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "shouldMergeWithAttachment",
+                label: "Merge With Attachment",
+                description: "Should the message be merged if the last message has an attachment?",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "useSpace",
+                label: "Use Space",
+                description: "Whether to add a space between messages when merging instead of new lines.",
+                kind: Kind::Switch { default: false },
             },
         ],
     },
@@ -2647,6 +4875,121 @@ pub(crate) const DEFS: &[Def] = &[
                 key: "useSelectionForQuote",
                 label: "Quote the selection",
                 description: "When quoting, use the selected text if there is one.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "MessageColors",
+        name: "MessageColors",
+        description: "Displays color codes like #FF0042 inside of messages",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/messageColors/index.tsx",
+        authors: &["Hen"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "renderType",
+                label: "Render Type",
+                description: "How color codes are displayed in messages.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Block nearby", Lit::Int(0)),
+                        ("Text color", Lit::Int(1)),
+                        ("Background color", Lit::Int(2)),
+                    ],
+                    default: 1,
+                },
+            },
+            Setting {
+                key: "enableShortHexCodes",
+                label: "Enable Short Hex Codes",
+                description: "Highlight short 3-digit hex codes like #f0a.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "blockView",
+                label: "Block Side",
+                description: "Which side of the color code shows the swatch block.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Left side", Lit::Int(0)),
+                        ("Right side", Lit::Int(1)),
+                        ("Both sides", Lit::Int(2)),
+                    ],
+                    default: 1,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "MessageFetchTimer",
+        name: "MessageFetchTimer",
+        description: "Shows how long it took to fetch messages for the current channel",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/messageFetchTimer/index.tsx",
+        authors: &["GroupXyz"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showIcon",
+                label: "Show Icon",
+                description: "Show fetch time icon in message bar",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showMs",
+                label: "Show Milliseconds",
+                description: "Show milliseconds in timing",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "iconColor",
+                label: "Icon Color",
+                description: "Icon color (hex or CSS color value)",
+                kind: Kind::Text {
+                    default: "#00d166",
+                    max_len: 32,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "MessageLatency",
+        name: "MessageLatency",
+        description: "Displays an indicator for messages that took >= N seconds to send.",
+        origin: Origin::Vencord,
+        source: "src/plugins/messageLatency/index.tsx",
+        authors: &["arHSM"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "latency",
+                label: "Latency Threshold",
+                description: "Threshold in seconds for the latency indicator.",
+                kind: Kind::Number {
+                    default: 2.0,
+                    min: 0.0,
+                    max: 300.0,
+                    step: 1.0,
+                },
+            },
+            Setting {
+                key: "detectDiscordKotlin",
+                label: "Detect Old Android Clients",
+                description: "Detect old Discord Android clients.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showMillis",
+                label: "Show Milliseconds",
+                description: "Include millisecond precision in latency deltas.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "ignoreSelf",
+                label: "Ignore Self",
+                description: "Do not add latency indicators to your own messages.",
                 kind: Kind::Switch { default: false },
             },
         ],
@@ -2984,6 +5327,24 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "MessageNotifier",
+        name: "MessageNotifier",
+        description: "Get toasts for when chosen users send a message",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/messageNotifier/index.ts",
+        authors: &["cassie", "mochie"],
+        default_on: false,
+        settings: &[Setting {
+            key: "users",
+            label: "Users",
+            description: "Comma separated list of user ids to get message toasts for",
+            kind: Kind::Text {
+                default: "",
+                max_len: 4000,
+            },
+        }],
+    },
+    Def {
         id: "MessagePeek",
         name: "MessagePeek",
         description: "Shows the last message preview and timestamp in the Direct Messages list.",
@@ -3052,6 +5413,60 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "MoreUserTags",
+        name: "MoreUserTags",
+        description: "Adds tags for webhooks and moderative roles (owner, admin, etc.)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/moreUserTags/index.tsx",
+        authors: &[
+            "Cynosphere",
+            "sunnie",
+            "RyanCaoDev",
+            "LordElias",
+            "AutumnVN",
+            "Hen",
+            "meowabyte",
+        ],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "dontShowForBots",
+                label: "Don't show for bots",
+                description: "Don't show extra tags for bots (excluding webhooks)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "dontShowBotTag",
+                label: "Hide APP / BOT tag",
+                description: "Only show extra tags for bots / Hide [APP] text",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showWebhookTagFully",
+                label: "Show Webhook tag in followed channels",
+                description: "Show Webhook tag in followed channels like announcements",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "noAppsAllowed",
+                label: "Replace APP with BOT",
+                description: "Replaces app for bot",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "tagSettings",
+                label: "Tag settings",
+                description: "Text and visibility for each role or webhook tag.",
+                kind: Kind::List {
+                    fields: MORE_USER_TAG_FIELDS,
+                    defaults: MORE_USER_TAG_DEFAULTS,
+                    trailing_empty: false,
+                    object_key: Some("tag"),
+                },
+            },
+        ],
+    },
+    Def {
         id: "MuteChannelMentions",
         name: "MuteChannelMentions",
         description: "Hides mention badges from the channels you pick, both on the channel and on the server icon.                       Nothing is sent to Discord.",
@@ -3076,6 +5491,16 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
         ],
+    },
+    Def {
+        id: "MutualGroupDMs",
+        name: "MutualGroupDMs",
+        description: "Shows mutual group DMs in profiles.",
+        origin: Origin::Vencord,
+        source: "src/plugins/mutualGroupDMs/index.tsx",
+        authors: &["amia"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "NewGuildSettings",
@@ -3211,6 +5636,21 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "NoMosaic",
+        name: "NoMosaic",
+        description: "Removes Discord image mosaic.",
+        origin: Origin::Vencord,
+        source: "src/plugins/noMosaic/index.ts",
+        authors: &["AutumnVN"],
+        default_on: false,
+        settings: &[Setting {
+            key: "inlineVideo",
+            label: "Inline Video",
+            description: "Play videos inline without opening the media viewer modal.",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
         id: "NoNitroUpsell",
         name: "NoNitroUpsell",
         description: "Removes all of Discord's nitro upsells by tricking the client into thinking you have nitro.",
@@ -3248,6 +5688,16 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
         ],
+    },
+    Def {
+        id: "NoProfileThemes",
+        name: "NoProfileThemes",
+        description: "Completely removes Nitro profile themes from everyone but yourself.",
+        origin: Origin::Vencord,
+        source: "src/plugins/noProfileThemes/index.ts",
+        authors: &["TheKodeToad"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "NoReplyMention",
@@ -3297,6 +5747,26 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "NoRoleHeaders",
+        name: "NoRoleHeaders",
+        description: "Removes the role headers in the member list.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/noRoleHeaders/index.ts",
+        authors: &["Samwich"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "NoRPC",
+        name: "NoRPC",
+        description: "Disables Discord's RPC server.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/noRPC.discordDesktop/index.ts",
+        authors: &["Cynosphere"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "NoServerEmojis",
         name: "NoServerEmojis",
         description: "Do not show server emojis in the autocomplete menu.",
@@ -3343,6 +5813,26 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["Kyuuhachi"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "NotificationVolume",
+        name: "NotificationVolume",
+        description: "Save your ears and set a separate volume for notifications and in-app sounds",
+        origin: Origin::Vencord,
+        source: "src/plugins/notificationVolume/index.ts",
+        authors: &["philipbry"],
+        default_on: false,
+        settings: &[Setting {
+            key: "notificationVolume",
+            label: "Notification volume",
+            description: "Volume multiplier (0 to 100%) for notification and in-app sounds",
+            kind: Kind::Number {
+                default: 100.,
+                min: 0.,
+                max: 100.,
+                step: 1.,
+            },
+        }],
     },
     Def {
         id: "NoTypingAnimation",
@@ -3459,6 +5949,48 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "OverrideForumDefaults",
+        name: "OverrideForumDefaults",
+        description: "Allows you to override default forum layout and sort order.",
+        origin: Origin::Vencord,
+        source: "src/plugins/overrideForumDefaults/index.tsx",
+        authors: &["Inbestigator"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "defaultLayout",
+                label: "Default Layout",
+                description: "Which forum layout to use as default.",
+                kind: Kind::Select {
+                    options: &[("List", Lit::Int(1)), ("Gallery", Lit::Int(2))],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "defaultSortOrder",
+                label: "Default Sort Order",
+                description: "Which forum sort order to use as default.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Recently Active", Lit::Int(0)),
+                        ("Date Posted", Lit::Int(1)),
+                    ],
+                    default: 0,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "PauseInvitesForever",
+        name: "PauseInvitesForever",
+        description: "Brings back the option to pause invites indefinitely that stupit Discord removed.",
+        origin: Origin::Vencord,
+        source: "src/plugins/pauseInvitesForever/index.tsx",
+        authors: &["Dolfies", "amia"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "PermissionsViewer",
         name: "PermissionsViewer",
         description: "View the permissions a user or channel has, and the roles of a server",
@@ -3518,12 +6050,63 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "PingNotifications",
+        name: "PingNotifications",
+        description: "Customizable notifications with improved mention formatting",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/pingNotifications/index.tsx",
+        authors: &["smuki"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "friends",
+                label: "Friends",
+                description: "Notify when friends send messages in servers",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "mentions",
+                label: "Mentions",
+                description: "Notify when someone @mentions you directly",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "dms",
+                label: "Direct Messages",
+                description: "Notify for direct messages (DMs)",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showInActive",
+                label: "Show In Active Channel",
+                description: "Show notifications even for currently active channel",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "ignoreMuted",
+                label: "Ignore Muted",
+                description: "Skip notifications from muted servers, channels, or users",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "PinIcon",
         name: "PinIcon",
         description: "Adds a pin icon to pinned messages",
         origin: Origin::Equicord,
         source: "src/equicordplugins/pinIcon/index.tsx",
         authors: &["i am me"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "PlainFolderIcon",
+        name: "PlainFolderIcon",
+        description: "Do not show the small server icons in closed folders.",
+        origin: Origin::Vencord,
+        source: "src/plugins/plainFolderIcon/index.ts",
+        authors: &["botato"],
         default_on: false,
         settings: &[],
     },
@@ -3577,6 +6160,67 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Vencord", Lit::Str("vencord")),
                     ],
                     default: 0,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "PolishWording",
+        name: "PolishWording",
+        description: "Tweaks your messages to look nicer and have better grammar.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/polishWording/index.ts",
+        authors: &["Samwich", "WKoA"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "quickDisable",
+                label: "Quick Disable",
+                description: "Prefix a message with \\ to skip polishing on that send.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "blockedWords",
+                label: "Blocked Words",
+                description: "Comma-separated words to leave untouched.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 512,
+                },
+            },
+            Setting {
+                key: "fixApostrophes",
+                label: "Fix Apostrophes",
+                description: "Fix missing apostrophes in common contractions.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "expandContractions",
+                label: "Expand Contractions",
+                description: "Expand contractions into full words.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "fixCapitalization",
+                label: "Fix Capitalization",
+                description: "Capitalize the start of sentences and standalone 'I'.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "fixPunctuation",
+                label: "Fix Punctuation",
+                description: "Append a period when a message has no ending punctuation.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "fixPunctuationFrequency",
+                label: "Fix Punctuation Frequency",
+                description: "Percentage of eligible messages that receive ending punctuation.",
+                kind: Kind::Number {
+                    default: 100.,
+                    min: 0.,
+                    max: 100.,
+                    step: 5.,
                 },
             },
         ],
@@ -3670,6 +6314,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "ReactionTimestamps",
+        name: "ReactionTimestamps",
+        description: "Shows each reaction time in the reaction popout.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/reactionTimestamps/index.tsx",
+        authors: &["Kurt"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "ReadAllNotificationsButton",
         name: "ReadAllNotificationsButton",
         description: "Read all server notifications with a single button click!",
@@ -3683,6 +6337,81 @@ pub(crate) const DEFS: &[Def] = &[
             description: "Show a small text button instead of a server list icon.",
             kind: Kind::Switch { default: false },
         }],
+    },
+    Def {
+        id: "RecentDMSwitcher",
+        name: "RecentDMSwitcher",
+        description: "Ctrl+Tab between most recently used DMs (Ctrl+Shift+Tab reverse)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/recentDMSwitcher/index.tsx",
+        authors: &["mmeta"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "visualStyle",
+                label: "Visual Style",
+                description: "Visual indicator style while cycling",
+                kind: Kind::Select {
+                    options: &[
+                        ("Overlay (Alt+Tab style)", Lit::Str("overlay")),
+                        ("Toast (status message)", Lit::Str("toast")),
+                        ("Off", Lit::Str("off")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "overlayMode",
+                label: "Overlay Mode",
+                description: "Overlay content",
+                kind: Kind::Select {
+                    options: &[
+                        ("Row of recent", Lit::Str("row")),
+                        ("Current only", Lit::Str("current")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "amountOfUsers",
+                label: "Amount Of Users",
+                description: "Number of users to show in overlay",
+                kind: Kind::Number {
+                    default: 20.,
+                    min: 10.,
+                    max: 50.,
+                    step: 10.,
+                },
+            },
+            Setting {
+                key: "overlayRowLength",
+                label: "Overlay Row Length",
+                description: "Number of recent DMs to show in row",
+                kind: Kind::Number {
+                    default: 5.,
+                    min: 3.,
+                    max: 7.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "overlayShowAvatars",
+                label: "Overlay Show Avatars",
+                description: "Show avatars in overlay",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "toastDurationMs",
+                label: "Toast Duration Ms",
+                description: "Toast hide delay (ms)",
+                kind: Kind::Number {
+                    default: 600.,
+                    min: 300.,
+                    max: 2000.,
+                    step: 100.,
+                },
+            },
+        ],
     },
     Def {
         id: "RelationshipNotifier",
@@ -3728,6 +6457,68 @@ pub(crate) const DEFS: &[Def] = &[
                 label: "Groups",
                 description: "Notify when removed from a group chat",
                 kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "RepeatMessages",
+        name: "RepeatMessages",
+        description: "Allows you to repeat messages quickly (Shift+click repeats as a reply).",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/repeatMessages/index.tsx",
+        authors: &["tolgchu", "thororen"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "ReplaceGoogleSearch",
+        name: "ReplaceGoogleSearch",
+        description: "Replaces the Google search selection action with different engines.",
+        origin: Origin::Vencord,
+        source: "src/plugins/replaceGoogleSearch/index.tsx",
+        authors: &["Moxxie", "Ethan"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "customEngineName",
+                label: "Custom Engine Name",
+                description: "Name of the custom search engine.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 100,
+                },
+            },
+            Setting {
+                key: "customEngineURL",
+                label: "Custom Engine URL",
+                description: "URL prefix of your custom search engine (query appended at the end).",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 500,
+                },
+            },
+            Setting {
+                key: "replacementEngine",
+                label: "Replacement Engine",
+                description: "Replace with a specific search engine instead of adding a submenu.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Off", Lit::Str("off")),
+                        ("Custom Engine", Lit::Str("custom")),
+                        ("Google", Lit::Str("Google")),
+                        ("DuckDuckGo", Lit::Str("DuckDuckGo")),
+                        ("Brave", Lit::Str("Brave")),
+                        ("Bing", Lit::Str("Bing")),
+                        ("Yahoo", Lit::Str("Yahoo")),
+                        ("Yandex", Lit::Str("Yandex")),
+                        ("GitHub", Lit::Str("GitHub")),
+                        ("Reddit", Lit::Str("Reddit")),
+                        ("Wikipedia", Lit::Str("Wikipedia")),
+                        ("Startpage", Lit::Str("Startpage")),
+                        ("Kagi", Lit::Str("Kagi")),
+                    ],
+                    default: 0,
+                },
             },
         ],
     },
@@ -3861,6 +6652,61 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "ScheduledMessages",
+        name: "ScheduledMessages",
+        description: "Schedule messages to be sent at a specific time or after a delay.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/scheduledMessages/index.tsx",
+        authors: &["mmeta", "prism"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "maxMessagesPerMinute",
+                label: "Max Messages Per Minute",
+                description: "Max scheduled messages per channel that can fire in the same minute.",
+                kind: Kind::Number {
+                    default: 3.,
+                    min: 1.,
+                    max: 5.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "checkIntervalSeconds",
+                label: "Check Interval (Seconds)",
+                description: "How often to check for messages to send (seconds).",
+                kind: Kind::Number {
+                    default: 10.,
+                    min: 5.,
+                    max: 60.,
+                    step: 5.,
+                },
+            },
+            Setting {
+                key: "showNotifications",
+                label: "Show Notifications",
+                description: "Show toast notifications when messages are sent.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showPhantomMessages",
+                label: "Show Phantom Messages",
+                description: "Show scheduled messages as phantom messages in chat.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "ScreenRecorder",
+        name: "ScreenRecorder",
+        description: "Adds an option to record your screen and upload the recording to the channel",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/screenRecorder.equibop/index.tsx",
+        authors: &["AutumnVN"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "SearchFix",
         name: "SearchFix",
         description: "Fixes the annoying \"We dropped the magnifying glass!\" error.",
@@ -3869,6 +6715,21 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["Jaxx"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "SecretRingToneEnabler",
+        name: "SecretRingToneEnabler",
+        description: "Always play the secret version of the discord ringtone (except during special ringtone events)",
+        origin: Origin::Vencord,
+        source: "src/plugins/secretRingTone/index.ts",
+        authors: &["Andrew-DLO", "Fiery", "RamziAH"],
+        default_on: false,
+        settings: &[Setting {
+            key: "onlySnow",
+            label: "Only Snow Halation",
+            description: "Always play the Snow Halation variant instead of alternating.",
+            kind: Kind::Switch { default: false },
+        }],
     },
     Def {
         id: "SedEnhanced",
@@ -3945,6 +6806,16 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "ServerSearch",
+        name: "ServerSearch",
+        description: "Navigate your servers better with a quick search button",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/serverSearch/index.tsx",
+        authors: &["camila314"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "ShowAllMessageButtons",
         name: "ShowAllMessageButtons",
         description: "Always show all message buttons no matter if you are holding the shift key or not.",
@@ -3970,6 +6841,119 @@ pub(crate) const DEFS: &[Def] = &[
                 label: "No Quick Reacts",
                 description: "Hide quick reacts. By default, showing the full menu hides quick react buttons.",
                 kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "ShowBadgesInChat",
+        name: "ShowBadgesInChat",
+        description: "Shows the message author's badges beside their name in chat.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/showBadgesInChat/index.tsx",
+        authors: &["Inbestigator", "KrystalSkull"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showEquicordDonor",
+                label: "Show Equicord Donor",
+                description: "Enable to show Equicord Donor badges in chat.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "EquicordDonorPosition",
+                label: "Equicord Donor Position",
+                description: "The position of the Equicord Donor badges.",
+                kind: Kind::Number {
+                    default: 0.,
+                    min: 0.,
+                    max: 20.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "showEquicordContributor",
+                label: "Show Equicord Contributor",
+                description: "Enable to show Equicord Contributor badges in chat.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "EquicordContributorPosition",
+                label: "Equicord Contributor Position",
+                description: "The position of the Equicord Contributor badge.",
+                kind: Kind::Number {
+                    default: 1.,
+                    min: 0.,
+                    max: 20.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "showVencordDonor",
+                label: "Show Vencord Donor",
+                description: "Enable to show Vencord donor badges in chat.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "VencordDonorPosition",
+                label: "Vencord Donor Position",
+                description: "The position of the Vencord Donor badges.",
+                kind: Kind::Number {
+                    default: 4.,
+                    min: 0.,
+                    max: 20.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "showVencordContributor",
+                label: "Show Vencord Contributor",
+                description: "Enable to show Vencord contributor badges in chat.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "VencordContributorPosition",
+                label: "Vencord Contributor Position",
+                description: "The position of the Vencord Contributor badge.",
+                kind: Kind::Number {
+                    default: 5.,
+                    min: 0.,
+                    max: 20.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "showDiscordProfile",
+                label: "Show Discord Profile",
+                description: "Enable to show Discord profile badges in chat.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "DiscordProfilePosition",
+                label: "Discord Profile Position",
+                description: "The position of the Discord profile badges.",
+                kind: Kind::Number {
+                    default: 6.,
+                    min: 0.,
+                    max: 20.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "showDiscordNitro",
+                label: "Show Discord Nitro",
+                description: "Enable to show Discord Nitro badges in chat.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "DiscordNitroPosition",
+                label: "Discord Nitro Position",
+                description: "The position of the Discord Nitro badge.",
+                kind: Kind::Number {
+                    default: 7.,
+                    min: 0.,
+                    max: 20.,
+                    step: 1.,
+                },
             },
         ],
     },
@@ -4048,6 +7032,349 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
         ],
+    },
+    Def {
+        id: "ShowMeYourName",
+        name: "ShowMeYourName",
+        description: "Display any permutation of custom nicknames, friend nicknames, server nicknames, display names, and usernames in chat.",
+        origin: Origin::Equicord,
+        source: "src/plugins/showMeYourName/index.tsx",
+        authors: &["Riolubruh", "Kyuuhachi", "Grzesiek11"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "messages",
+                label: "Messages",
+                description: "Display custom name format in messages.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "replies",
+                label: "Replies",
+                description: "Display custom name format in replies.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "mentions",
+                label: "Mentions",
+                description: "Display custom name format in mentions.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "typingIndicator",
+                label: "Typing Indicator",
+                description: "Display the first available name listed in your custom name format in the typing indicator.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "memberList",
+                label: "Member List",
+                description: "Display the first available name listed in your custom name format in the members list, DMs list, friends list, and Active Now.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "searchAutocomplete",
+                label: "Search Autocomplete",
+                description: "Display the first available name listed in your custom name format in mention and search autocomplete.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "profilePopout",
+                label: "Profile Popout",
+                description: "Display the first available name listed in your custom name format in profile popouts.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "voiceChannels",
+                label: "Voice Channels",
+                description: "Display the first available name listed in your custom name format in voice channels.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "reactions",
+                label: "Reactions",
+                description: "Display the first available name listed in your custom name format in reaction tooltips and popouts.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "styleDirectMessagesList",
+                label: "Style DMs List",
+                description: "Show display name effects on unselected DM entries without requiring hover.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "styleDirectMessagesMessages",
+                label: "Style DM Messages",
+                description: "Show display name effects on DM message authors without requiring hover.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "styleFriendsList",
+                label: "Style Friends List",
+                description: "Show display name effects on friends list entries without requiring hover.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "styleActiveNow",
+                label: "Style Active Now",
+                description: "Show display name effects on Active Now entries without requiring hover.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "discriminators",
+                label: "Bot Discriminators",
+                description: "Append discriminators to usernames for bots.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "hideDefaultAtSign",
+                label: "Hide @ Sign",
+                description: "Hide the default `@` symbol before names in mentions and replies.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "truncateAllNamesWithStreamerMode",
+                label: "Streamer Mode Truncation",
+                description: "Truncate all names, not just usernames, while in Streamer Mode.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "removeDuplicates",
+                label: "Remove Duplicates",
+                description: "If any of the names are equivalent, remove duplicates.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "ignoreFonts",
+                label: "Ignore Custom Fonts",
+                description: "Use default fonts for non-primary names.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "ignoreEffects",
+                label: "Ignore Effects",
+                description: "Use only the primary role color and omit display name effects for non-primary names.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "animateEffects",
+                label: "Animate Effects",
+                description: "Animate role gradients and display name effects on non-primary names.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "alwaysAnimateEffects",
+                label: "Always Animate Effects",
+                description: "Force display name effects to animate even without hover.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "gradientGlow",
+                label: "Gradient Glow",
+                description: "Add a glow to animated user gradients.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "nameSeparator",
+                label: "Name Separator",
+                description: "Separator used between displayed name parts.",
+                kind: Kind::Text {
+                    default: " ",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "friendNameOnlyInDirectMessages",
+                label: "Friend Name Only in DMs",
+                description: "Only display friend names when in DMs, not in servers.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "customNameOnlyInDirectMessages",
+                label: "Custom Name Only in DMs",
+                description: "Only display custom names when in DMs, not in servers.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "includedNames",
+                label: "Name Template",
+                description: "Placeholders: {custom}, {friend}, {nick}, {display}, {user}. Supports fallbacks with commas and up to 3 prefix/suffix chars.",
+                kind: Kind::Text {
+                    default: "{custom, friend, nick} [{display}] (@{user})",
+                    max_len: 160,
+                },
+            },
+            Setting {
+                key: "customNameColor",
+                label: "Custom Name Color",
+                description: "Color for {custom} when secondary (Role, Role+-N, or #hex).",
+                kind: Kind::Text {
+                    default: "Role-25",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "friendNameColor",
+                label: "Friend Name Color",
+                description: "Color for {friend} when secondary (Role, Role+-N, or #hex).",
+                kind: Kind::Text {
+                    default: "Role-25",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "nicknameColor",
+                label: "Nickname Color",
+                description: "Color for {nick} when secondary (Role, Role+-N, or #hex).",
+                kind: Kind::Text {
+                    default: "Role-25",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "displayNameColor",
+                label: "Display Name Color",
+                description: "Color for {display} when secondary (Role, Role+-N, or #hex).",
+                kind: Kind::Text {
+                    default: "Role-25",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "usernameColor",
+                label: "Username Color",
+                description: "Color for {user} when secondary (Role, Role+-N, or #hex).",
+                kind: Kind::Text {
+                    default: "Role-25",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "triggerNameRerender",
+                label: "Trigger Name Rerender",
+                description: "Trigger a name rerender when toggled.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "ShowRolesInChat",
+        name: "ShowRolesInChat",
+        description: "Shows a user's highest role next to their name in chat messages. Hide/show specific roles in their context menu (right-click).",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/showRolesInChat/index.tsx",
+        authors: &["luca.beyer"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showBots",
+                label: "Show Bots",
+                description: "Show highest role next to bot messages.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "useRoleColor",
+                label: "Use Role Color",
+                description: "Tint the role icon using the role's color.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "ShowSongName",
+        name: "ShowSongName",
+        description: "Shows song name instead of artist for Spotify activity",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/showSongName/index.tsx",
+        authors: &["prism"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "ShowTimeoutDuration",
+        name: "ShowTimeoutDuration",
+        description: "Shows how much longer a user's timeout will last in the tooltip or next to the icon.",
+        origin: Origin::Vencord,
+        source: "src/plugins/showTimeoutDuration/index.tsx",
+        authors: &["Ven", "Sqaaakoi"],
+        default_on: false,
+        settings: &[Setting {
+            key: "displayStyle",
+            label: "Display Style",
+            description: "How to display the timeout duration.",
+            kind: Kind::Select {
+                options: &[
+                    ("In the Tooltip", Lit::Str("tooltip")),
+                    ("Next to the timeout icon", Lit::Str("ssalggnikool")),
+                ],
+                default: 1,
+            },
+        }],
+    },
+    Def {
+        id: "Signature",
+        name: "Signature",
+        description: "Automatically appends a signature line to the end of your messages.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/signature/index.tsx",
+        authors: &["V", "rini", "Im_Banana", "krystalskullofficial"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "name",
+                label: "Signature",
+                description: "Text appended as your signature.",
+                kind: Kind::Text {
+                    default: "a chronic discord user",
+                    max_len: 200,
+                },
+            },
+            Setting {
+                key: "textHeader",
+                label: "Text Header",
+                description: "Prefix inserted before the signature (for example > or -#).",
+                kind: Kind::Text {
+                    default: ">",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "showIcon",
+                label: "Show Icon",
+                description: "Show a quick toggle icon in the chat bar.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "contextMenu",
+                label: "Context Menu",
+                description: "Allow toggling Signature from the composer context menu.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "isEnabled",
+                label: "Enabled",
+                description: "Append signature to sent messages.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "SilenceUsers",
+        name: "SilenceUsers",
+        description: "Silences @mention pings and server badge counts from specific users.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/silenceUsers/index.ts",
+        authors: &["dka"],
+        default_on: false,
+        settings: &[Setting {
+            key: "mutedUserIds",
+            label: "Muted User IDs",
+            description: "Comma-separated Discord user IDs to silence pings and server badge counts.",
+            kind: Kind::Text {
+                default: "",
+                max_len: 4000,
+            },
+        }],
     },
     Def {
         id: "SilentMessageToggle",
@@ -4209,6 +7536,73 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "SortFriends",
+        name: "SortFriends",
+        description: "Sorts friend requests by date of receipt",
+        origin: Origin::Vencord,
+        source: "src/plugins/sortFriendRequests/index.tsx",
+        authors: &["Megumin", "gii"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showDates",
+            label: "Show Dates",
+            description: "Show request receipt date on pending friend request rows.",
+            kind: Kind::Switch { default: false },
+        }],
+    },
+    Def {
+        id: "SplitLargeMessages",
+        name: "SplitLargeMessages",
+        description: "Splits oversized messages into Discord-sized chunks before sending.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/splitLargeMessages/index.ts",
+        authors: &["Reycko", "justjxke"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "sendDelay",
+                label: "Send Delay",
+                description: "Minimum delay between each chunk in seconds.",
+                kind: Kind::Number {
+                    default: 1.,
+                    min: 0.5,
+                    max: 10.,
+                    step: 0.5,
+                },
+            },
+            Setting {
+                key: "splitMode",
+                label: "Split Mode",
+                description: "Prefer this boundary when splitting a message.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Newlines", Lit::Str("newlines")),
+                        ("Spaces", Lit::Str("spaces")),
+                        ("Strict character limit", Lit::Str("characters")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "splitInSlowmode",
+                label: "Split in Slowmode",
+                description: "Allow splitting in slowmode when its delay is within the configured maximum.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "slowmodeMax",
+                label: "Slowmode Max",
+                description: "Maximum slowmode duration allowed when splitting messages.",
+                kind: Kind::Number {
+                    default: 5.,
+                    min: 1.,
+                    max: 30.,
+                    step: 1.,
+                },
+            },
+        ],
+    },
+    Def {
         id: "SpotifyCrack",
         name: "SpotifyCrack",
         description: "Free listen along, no auto-pausing in voice chat, and allows activity to continue playing when idling",
@@ -4240,6 +7634,39 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["katlyn"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "StatusPresets",
+        name: "StatusPresets",
+        description: "Allows you to remember your statuses and set them later",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/statusPresets/index.tsx",
+        authors: &["iamme"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "StatusWhileActive",
+        name: "StatusWhileActive",
+        description: "Automatically updates your online status when in a voice channel.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/statusWhileActive.desktop/index.ts",
+        authors: &["smuki"],
+        default_on: false,
+        settings: &[Setting {
+            key: "statusToSet",
+            label: "Status To Set",
+            description: "Status to set while in a voice channel.",
+            kind: Kind::Select {
+                options: &[
+                    ("Online", Lit::Str("online")),
+                    ("Idle", Lit::Str("idle")),
+                    ("Do Not Disturb", Lit::Str("dnd")),
+                    ("Invisible", Lit::Str("invisible")),
+                ],
+                default: 2,
+            },
+        }],
     },
     Def {
         id: "SteamStatusSync",
@@ -4317,6 +7744,54 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
         ],
+    },
+    Def {
+        id: "StickerBlocker",
+        name: "StickerBlocker",
+        description: "Allows you to block stickers from being displayed.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/stickerBlocker/index.tsx",
+        authors: &["Samwich"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showGif",
+                label: "Show GIF",
+                description: "Whether to show the blocked sticker placeholder badge.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showMessage",
+                label: "Show Blocked ID",
+                description: "Whether to show a message detailing which sticker ID was blocked.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showButton",
+                label: "Show Unblock Button",
+                description: "Whether to show a button to unblock the sticker.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "blockedStickers",
+                label: "Blocked Stickers",
+                description: "Comma-separated list of blocked sticker IDs.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 4000,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "StickerPaste",
+        name: "StickerPaste",
+        description: "Makes picking a sticker insert it into the composer instead of sending immediately.",
+        origin: Origin::Vencord,
+        source: "src/plugins/stickerPaste/index.ts",
+        authors: &["ImBanana"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "Streaks",
@@ -4405,6 +7880,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "StreamerModeOn",
+        name: "StreamerModeOn",
+        description: "Automatically enables streamer mode when you start streaming in Discord",
+        origin: Origin::Vencord,
+        source: "src/plugins/streamerModeOnStream/index.ts",
+        authors: &["icedmarina"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "StreamingCodecDisabler",
         name: "StreamingCodecDisabler",
         description: "Disable video codecs of your choice for streaming and cameras.",
@@ -4480,6 +7965,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "TalkInReverse",
+        name: "TalkInReverse",
+        description: "Reverses message content before sending when enabled via the chat bar toggle.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/talkInReverse/index.tsx",
+        authors: &["Tolgchu"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "TenorGifSearch",
         name: "GifProviderSwitcher",
         description: "Allows you to use Tenor or Giphy GIF search instead of Klipy",
@@ -4500,6 +7995,124 @@ pub(crate) const DEFS: &[Def] = &[
                 default: 0,
             },
         }],
+    },
+    Def {
+        id: "TextReplace",
+        name: "TextReplace",
+        description: "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server",
+        origin: Origin::Vencord,
+        source: "src/plugins/textReplace/index.tsx",
+        authors: &["AutumnVN", "TheKodeToad", "Etorix", "Ape", "rot"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "stringRules",
+                label: "Simple Replacements",
+                description: "Simple find and replace rules. For example, find 'brb' and replace it with 'be right back'",
+                kind: Kind::List {
+                    fields: TEXT_REPLACE_STRING_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+            Setting {
+                key: "regexRules",
+                label: "Regex Replacements",
+                description: "More powerful replacements using Regular Expressions. This section is for advanced users. If you don't understand it, just ignore it",
+                kind: Kind::List {
+                    fields: TEXT_REPLACE_REGEX_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "Title",
+        name: "Title",
+        description: "Replaces the window title prefix",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/title/index.ts",
+        authors: &["Kyuuhachi"],
+        default_on: false,
+        settings: &[Setting {
+            key: "title",
+            label: "Title",
+            description: "Window title prefix",
+            kind: Kind::Text {
+                default: "Equicord",
+                max_len: 120,
+            },
+        }],
+    },
+    Def {
+        id: "ToggleVideoBind",
+        name: "ToggleVideoBind",
+        description: "Adds a customizable bind to toggle webcam.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/toggleVideoBind/index.ts",
+        authors: &["mochie"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "keyBind",
+                label: "Key Bind",
+                description: "The key to toggle webcam when pressed.",
+                kind: Kind::Text {
+                    default: "KeyX",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "reqCtrl",
+                label: "Require Ctrl",
+                description: "Require control to be held.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "reqShift",
+                label: "Require Shift",
+                description: "Require shift to be held.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "reqAlt",
+                label: "Require Alt",
+                description: "Require alt to be held.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "ToneIndicators",
+        name: "ToneIndicators",
+        description: "Show tooltips for tone indicators like /srs, /gen, etc. in sent messages.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/toneIndicators/index.tsx",
+        authors: &["justjxke"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "prefix",
+                label: "Prefix",
+                description: "Prefix character(s) for tone indicators.",
+                kind: Kind::Text {
+                    default: "/",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "customIndicators",
+                label: "Custom Indicators",
+                description: "Custom tone indicators (format: jk=Joking; srs=Serious)",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 1000,
+                },
+            },
+        ],
     },
     Def {
         id: "Translate+",
@@ -4633,6 +8246,50 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "UnitConverter",
+        name: "UnitConverter",
+        description: "Converts metric units to imperial units and vice versa.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/unitConverter/index.tsx",
+        authors: &["sadan"],
+        default_on: false,
+        settings: &[Setting {
+            key: "myUnits",
+            label: "My Units",
+            description: "The units you use and want measurements converted into.",
+            kind: Kind::Select {
+                options: &[
+                    ("Imperial", Lit::Str("imperial")),
+                    ("Metric", Lit::Str("metric")),
+                ],
+                default: 0,
+            },
+        }],
+    },
+    Def {
+        id: "UniversalMention",
+        name: "UniversalMention",
+        description: "Mention any user in autocomplete regardless of channel access.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/universalMention/index.tsx",
+        authors: &["justjxke"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "globalMention",
+                label: "Global Mention",
+                description: "Mention users from any known server, not only the current channel.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "onlyDMUsers",
+                label: "Only DM Users",
+                description: "Restrict cross-server autocomplete to users you have DMs with.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
         id: "UnlimitedAccounts",
         name: "UnlimitedAccounts",
         description: "Lets the account switcher hold more than five accounts.",
@@ -4671,6 +8328,73 @@ pub(crate) const DEFS: &[Def] = &[
                 step: 1.,
             },
         }],
+    },
+    Def {
+        id: "UnreadCountBadge",
+        name: "UnreadCountBadge",
+        description: "Shows unread message count badges on channels in the channel list",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/unreadBadgeCount/index.tsx",
+        authors: &["Joona"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showOnMutedChannels",
+                label: "Show On Muted Channels",
+                description: "Show unread count badges on muted channels.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "notificationCountLimit",
+                label: "Cap At 99+",
+                description: "Display 99+ when unread count exceeds 99.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "UnsuppressEmbeds",
+        name: "UnsuppressEmbeds",
+        description: "Adds a message context menu option to unsuppress or suppress embeds.",
+        origin: Origin::Vencord,
+        source: "src/plugins/unsuppressEmbeds/index.tsx",
+        authors: &["rad", "HypedDomi"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "UrlHighlighter",
+        name: "UrlHighlighter",
+        description: "Highlights URLs in messages that match your patterns.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/urlHighlighter/index.tsx",
+        authors: &["prism"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "patterns",
+                label: "URL Patterns",
+                description: "URL patterns to highlight using glob patterns.",
+                kind: Kind::List {
+                    fields: URL_PATTERN_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+            Setting {
+                key: "boldUrls",
+                label: "Bold URLs",
+                description: "Make highlighted URLs bold.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "highlightEmbeds",
+                label: "Highlight Embeds",
+                description: "Also highlight URLs in embed content.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
     },
     Def {
         id: "UserMessagesPronouns",
@@ -4815,6 +8539,83 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "VCPanelSettings",
+        name: "VCPanelSettings",
+        description: "Control voice settings right from the voice panel",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/vcPanelSettings/index.tsx",
+        authors: &["nin0dev"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "uncollapseSettingsByDefault",
+                label: "Uncollapse Settings By Default",
+                description: "Automatically uncollapse voice settings by default",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "outputVolume",
+                label: "Output Volume",
+                description: "Show an output volume slider",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "inputVolume",
+                label: "Input Volume",
+                description: "Show an input volume slider",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "outputDevice",
+                label: "Output Device",
+                description: "Show an output device selector",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "inputDevice",
+                label: "Input Device",
+                description: "Show an input device selector",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "camera",
+                label: "Camera",
+                description: "Show a camera selector",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showOutputVolumeHeader",
+                label: "Show Output Volume Header",
+                description: "Show header above output volume slider",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showInputVolumeHeader",
+                label: "Show Input Volume Header",
+                description: "Show header above input volume slider",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showOutputDeviceHeader",
+                label: "Show Output Device Header",
+                description: "Show header above output device selector",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showInputDeviceHeader",
+                label: "Show Input Device Header",
+                description: "Show header above input device selector",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showVideoDeviceHeader",
+                label: "Show Video Device Header",
+                description: "Show header above camera selector",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
         id: "ViewIcons",
         name: "ViewIcons",
         description: "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu.",
@@ -4855,6 +8656,135 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "ViewRaw",
+        name: "ViewRaw",
+        description: "Copy and view the raw content or data of any message, channel, or guild.",
+        origin: Origin::Vencord,
+        source: "src/plugins/viewRaw/index.tsx",
+        authors: &["King Fish", "V", "rad", "lillith"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "clickMethod",
+                label: "Click Method",
+                description: "Which mouse button on the toolbar icon opens View Raw.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Left Click to view the raw content.", Lit::Str("Left")),
+                        ("Right click to view the raw content.", Lit::Str("Right")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "messageContextMenu",
+                label: "Message Context Menu",
+                description: "Add View Raw and Copy Raw to the message context menu.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "sortKeys",
+                label: "Sort Keys",
+                description: "Sort JSON keys alphabetically.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "stripSensitiveData",
+                label: "Strip Sensitive Data",
+                description: "Remove email, phone, and token fields before display.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "VoiceButtons",
+        name: "VoiceButtons",
+        description: "Quickly DM, mute, or deafen any user right from the voice-call panel.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/voiceButtons/index.tsx",
+        authors: &["nicola02nb", "omaw"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showChatButton",
+                label: "Show Chat Button",
+                description: "Show the quick DM button.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showMuteButton",
+                label: "Show Mute Button",
+                description: "Show the quick mute button.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showDeafenButton",
+                label: "Show Deafen Button",
+                description: "Show the quick deafen button.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "muteSoundboard",
+                label: "Mute Soundboard On Deafen",
+                description: "Also mute soundboard audio when local-deafening.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "disableVideo",
+                label: "Disable Video On Deafen",
+                description: "Also disable video when local-deafening.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "useServer",
+                label: "Use Server Mute / Deafen",
+                description: "Use server mute/deafen actions when permitted.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "serverSelf",
+                label: "Server Action On Self",
+                description: "Use server mute/deafen on yourself when enabled.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showButtonsSelf",
+                label: "Own User Buttons",
+                description: "How buttons appear on your own voice row.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Display", Lit::Str("display")),
+                        ("Hide", Lit::Str("hide")),
+                        ("Disable", Lit::Str("disable")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "whichNameToShow",
+                label: "Tooltip Name Format",
+                description: "Which user name to display in button tooltips.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Both", Lit::Str("both")),
+                        ("Global Name", Lit::Str("global")),
+                        ("Username", Lit::Str("username")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "buttonPosition",
+                label: "Button Position",
+                description: "Where voice buttons sit relative to voice icons.",
+                kind: Kind::Select {
+                    options: &[("Left", Lit::Str("left")), ("Right", Lit::Str("right"))],
+                    default: 0,
+                },
+            },
+        ],
+    },
+    Def {
         id: "VoiceChatDoubleClick",
         name: "VoiceChatDoubleClick",
         description: "Join voice chats via double click instead of single click",
@@ -4865,6 +8795,39 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "VoiceChatUtilities",
+        name: "VoiceChatUtilities",
+        description: "This plugin allows you to perform multiple actions on an entire channel (move, mute, disconnect, etc.) (originally by dutake)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/voiceChatUtils/index.tsx",
+        authors: &["D3SOX", "nickwoah"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "waitAfter",
+                label: "Actions Before Wait",
+                description: "Amount of API actions to perform before waiting (to avoid rate limits)",
+                kind: Kind::Number {
+                    default: 5.,
+                    min: 1.,
+                    max: 20.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "waitSeconds",
+                label: "Wait Seconds",
+                description: "Time to wait between each action (in seconds)",
+                kind: Kind::Number {
+                    default: 2.,
+                    min: 1.,
+                    max: 10.,
+                    step: 0.5,
+                },
+            },
+        ],
+    },
+    Def {
         id: "VoiceDownload",
         name: "VoiceDownload",
         description: "Adds a download to voice messages. (Opens a new browser tab)",
@@ -4873,6 +8836,71 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["puv"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "VoiceJoinMessages",
+        name: "VoiceJoinMessages",
+        description: "Recieve client-side ephemeral messages when your friends join voice channels",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/voiceJoinMessages/index.ts",
+        authors: &["Sqaaakoi", "thororen"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "friendDirectMessages",
+                label: "Friend DM Notices",
+                description: "Show local notices in friends' DMs when they join a voice channel.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "friendDirectMessagesShowMembers",
+                label: "Show Other Members",
+                description: "List other members currently in the voice channel.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "friendDirectMessagesShowMemberCount",
+                label: "Show Member Count",
+                description: "Show the count of other members in the voice channel.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "friendDirectMessagesSelf",
+                label: "Notify Same Channel",
+                description: "Show notices even when you are in the same voice channel.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "friendDirectMessagesSilent",
+                label: "Silent Notices",
+                description: "Mark generated local notices with the silent flag.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "allowedFriends",
+                label: "Allowed Friend IDs",
+                description: "Comma or space separated friend IDs (empty allows all friends).",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2048,
+                },
+            },
+            Setting {
+                key: "ignoredFriends",
+                label: "Ignored Friend IDs",
+                description: "Comma or space separated friend IDs to exclude.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2048,
+                },
+            },
+            Setting {
+                key: "ignoreBlockedUsers",
+                label: "Ignore Blocked Users",
+                description: "Skip join notices for blocked users.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
     },
     Def {
         id: "VoiceMessages",
@@ -4956,6 +8984,59 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "VoiceRejoin",
+        name: "VoiceRejoin",
+        description: "Rejoins DM/Server call automatically when restarting Discord.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/voiceRejoin/index.tsx",
+        authors: &["omaw", "Key"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "rejoinDelay",
+                label: "Rejoin Delay (s)",
+                description: "Seconds to wait before rejoining.",
+                kind: Kind::Number {
+                    default: 2.,
+                    min: 1.,
+                    max: 10.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "rejoinTimeout",
+                label: "Rejoin Timeout (s)",
+                description: "Stop trying to rejoin after this many seconds since disconnect.",
+                kind: Kind::Number {
+                    default: 30.,
+                    min: 5.,
+                    max: 120.,
+                    step: 5.,
+                },
+            },
+            Setting {
+                key: "preventReconnectIfCallEnded",
+                label: "Prevent Reconnect If Call Ended",
+                description: "Skip rejoining if nobody else is in the call.",
+                kind: Kind::Select {
+                    options: &[
+                        ("None", Lit::Str("none")),
+                        ("DMs only", Lit::Str("dms")),
+                        ("Servers only", Lit::Str("servers")),
+                        ("DMs and Servers", Lit::Str("both")),
+                    ],
+                    default: 3,
+                },
+            },
+            Setting {
+                key: "applyOnlyToDms",
+                label: "Apply Only To DMs",
+                description: "Only auto-rejoin DM and group DM calls.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
         id: "VoiceStats",
         name: "VoiceStats",
         description: "Shows how long you've spent in voice with each user in their profile.",
@@ -4986,6 +9067,29 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "WaitForSlot",
+        name: "WaitForSlot",
+        description: "Automatically join a full voice channel when a slot opens.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/waitForSlot/index.tsx",
+        authors: &["omaw", "prism"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "autoJoin",
+                label: "Auto Join",
+                description: "Join the channel immediately instead of showing a notice.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "notificationSound",
+                label: "Notification Sound",
+                description: "Play a sound when a slot becomes available.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "WhoReacted",
         name: "WhoReacted",
         description: "Renders the avatars of users who reacted to a message",
@@ -4997,6 +9101,21 @@ pub(crate) const DEFS: &[Def] = &[
             key: "clickableAvatars",
             label: "Clickable avatars",
             description: "While this is enabled, clicking a reacting user's avatar will open their profile instead of adding the reaction",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
+        id: "WhosWatching",
+        name: "WhosWatching",
+        description: "Hover over the screenshare icon to view what users are watching your stream",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/whosWatching/index.tsx",
+        authors: &["fres", "thororen"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showPanel",
+            label: "Show Panel",
+            description: "Show spectators under screenshare panel",
             kind: Kind::Switch { default: true },
         }],
     },
@@ -5106,5 +9225,128 @@ mod tests {
             Some(Value::from("REPLY"))
         );
         assert_eq!(select.normalize(&Value::from("SPIN")), None);
+    }
+
+    #[test]
+    fn list_settings_normalize_arrays_and_keyed_objects_and_scramble() {
+        const SCOPES: &[(&str, Lit)] = &[
+            ("Mine", Lit::Str("myMessages")),
+            ("All", Lit::Str("allMessages")),
+        ];
+        const RULE_FIELDS: &[ListField] = &[
+            ListField {
+                key: "find",
+                label: "Find",
+                description: "",
+                kind: ListFieldKind::Text {
+                    default: "",
+                    max_len: 100,
+                    placeholder: "Find",
+                },
+            },
+            ListField {
+                key: "scope",
+                label: "Scope",
+                description: "",
+                kind: ListFieldKind::Select {
+                    options: SCOPES,
+                    default: 0,
+                },
+            },
+            ListField {
+                key: "enabled",
+                label: "Enabled",
+                description: "",
+                kind: ListFieldKind::Switch { default: true },
+            },
+        ];
+        let list = Setting {
+            key: "rules",
+            label: "Rules",
+            description: "",
+            kind: Kind::List {
+                fields: RULE_FIELDS,
+                defaults: &[],
+                trailing_empty: true,
+                object_key: None,
+            },
+        };
+        assert_eq!(list.default_value(), serde_json::json!([]));
+        let imported = serde_json::json!([{"find": "brb", "id": "ignored"}]);
+        assert_eq!(
+            list.normalize(&imported),
+            Some(serde_json::json!([{"find": "brb", "scope": "myMessages", "enabled": true}]))
+        );
+        assert_eq!(
+            list.normalize(&serde_json::json!([{"find": "x", "scope": "bad"}])),
+            None
+        );
+        assert_eq!(list.normalize(&serde_json::json!("not a list")), None);
+        let scrambled = list.scrambled();
+        assert_ne!(scrambled, list.default_value());
+        assert_eq!(list.normalize(&scrambled).as_ref(), Some(&scrambled));
+
+        const TAGS: &[(&str, Lit)] = &[
+            ("Webhook", Lit::Str("WEBHOOK")),
+            ("Owner", Lit::Str("OWNER")),
+        ];
+        const TAG_FIELDS: &[ListField] = &[
+            ListField {
+                key: "tag",
+                label: "Tag",
+                description: "",
+                kind: ListFieldKind::Select {
+                    options: TAGS,
+                    default: 0,
+                },
+            },
+            ListField {
+                key: "text",
+                label: "Text",
+                description: "",
+                kind: ListFieldKind::Text {
+                    default: "",
+                    max_len: 32,
+                    placeholder: "Tag text",
+                },
+            },
+            ListField {
+                key: "showInChat",
+                label: "Show in messages",
+                description: "",
+                kind: ListFieldKind::Switch { default: true },
+            },
+        ];
+        const TAG_DEFAULTS: &[&[(&str, Lit)]] = &[
+            &[("tag", Lit::Str("WEBHOOK")), ("text", Lit::Str("Webhook"))],
+            &[("tag", Lit::Str("OWNER")), ("text", Lit::Str("Owner"))],
+        ];
+        let keyed = Setting {
+            key: "tagSettings",
+            label: "Tags",
+            description: "",
+            kind: Kind::List {
+                fields: TAG_FIELDS,
+                defaults: TAG_DEFAULTS,
+                trailing_empty: false,
+                object_key: Some("tag"),
+            },
+        };
+        let legacy = serde_json::json!({
+            "OWNER": {"text": "Boss", "showInChat": false}
+        });
+        assert_eq!(
+            keyed.normalize(&legacy),
+            Some(serde_json::json!([
+                {"tag": "WEBHOOK", "text": "Webhook", "showInChat": true},
+                {"tag": "OWNER", "text": "Boss", "showInChat": false},
+            ]))
+        );
+        let keyed_scrambled = keyed.scrambled();
+        assert_ne!(keyed_scrambled, keyed.default_value());
+        assert_eq!(
+            keyed.normalize(&keyed_scrambled).as_ref(),
+            Some(&keyed_scrambled)
+        );
     }
 }

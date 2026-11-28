@@ -172,7 +172,7 @@ impl Root {
             .collect()
     }
 
-    fn favorite_channel(&self, id: Id) -> Option<(Id, &Channel)> {
+    pub(super) fn favorite_channel(&self, id: Id) -> Option<(Id, &Channel)> {
         self.stores.guilds.iter().find_map(|guild| {
             guild
                 .channels
@@ -199,6 +199,7 @@ impl Root {
                 self.history.replaying = true;
                 self.select_home(None);
                 self.favorites_view = true;
+                self.keep_current_channel_record_favorites(None);
                 self.history.replaying = replaying;
                 self.history.visit(from, self.route());
                 self.request_images();
@@ -217,6 +218,7 @@ impl Root {
             None => self.select_home(Some(channel)),
         }
         self.favorites_view = true;
+        self.keep_current_channel_record_favorites(Some(channel));
         self.history.replaying = replaying;
         self.history.visit(from, self.route());
         self.request_images();
@@ -1997,13 +1999,12 @@ impl Root {
                                     .bold_opacity(0.9),
                                 ),
                         )
-                        .when(mentions > 0, |row| {
-                            row.child(super::unread_badges::number(
-                                mentions,
-                                "--badge-notification-background",
-                                None,
-                            ))
-                        }),
+                        .children(super::unread_badges::animated_number(
+                            super::motion::key(&("favorite-dm-badge", id)),
+                            mentions,
+                            "--badge-notification-background",
+                            None,
+                        )),
                 )
                 .into_any_element(),
         )

@@ -735,9 +735,12 @@ impl Root {
                             .bg(color("--text-strong"))
                     }))
                     .child(self.with_tip(format!("rail-dm-{id}"), Tip::rail(tip_body), tile, cx))
-                    .children((count > 0).then(|| {
-                        unread_badges::rail_number(count, false, probe.then_some("dm-rail-badge"))
-                    }))
+                    .children(unread_badges::animated_rail_number(
+                        super::motion::key(&("dm-rail-badge", id)),
+                        count,
+                        false,
+                        probe.then_some("dm-rail-badge"),
+                    ))
                     // Module 396655 (`tO`), 771640 (`oi`), 862328 (`BlobMask`): 20×20 outer cutout at
                     // (left: 38px, top: -2px) with 16×16 inner circle at (left: 40px, top: 0px) and 12×12 white icon.
                     .children(upper_badge.map(|(glyph, bg)| {

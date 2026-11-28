@@ -77,6 +77,20 @@ impl Root {
         let avatar = self.images.get(&avatar_source(user).0).cloned();
         let group = SharedString::from(format!("reactor-{}", user.id));
         let user_id = user.id;
+        let time_label = self.view_reactions.as_ref().and_then(|view| {
+            let reaction = view.message.reactions.get(view.selected)?;
+            super::plugin_hooks::reaction_timestamps::timestamp_label(
+                view.message.channel_id,
+                view.message.id,
+                user.id,
+                &reaction.name,
+                reaction.emoji_id,
+            )
+        });
+        let sub_text = match time_label {
+            Some(ts) => format!("{} at {ts}", user.username),
+            None => user.username.clone(),
+        };
         div()
             .id(SharedString::from(format!("reactor-row-{}", user.id)))
             .group(group.clone())
@@ -118,7 +132,7 @@ impl Root {
                             .text_size(px(12.))
                             .line_height(px(14.))
                             .text_color(color("--text-muted"))
-                            .child(user.username.clone()),
+                            .child(sub_text),
                     ),
             )
             .when(mine, |this| {

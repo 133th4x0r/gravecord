@@ -229,6 +229,19 @@ impl Root {
         }
     }
 
+    /// A jump from a reply preview, remembering `reply` for the return bar (`jumpReturnTargetId`).
+    pub(super) fn jump_to_reply_checked(
+        &mut self,
+        message: &Message,
+        reply: Id,
+        cx: &mut Context<Self>,
+    ) {
+        if self.jump_allowed(message) {
+            self.jump_to_message_id(message.channel_id, message.id, true, Some(reply));
+        }
+        cx.notify();
+    }
+
     /// `blockedSystemMessage_cKojhe`: the 16px blocked icon in the gutter, the count in `--text-default`, an em dash,
     /// and Show/Hide in `--text-muted`. 26px tall (2px padding around a 22px line).
     pub(super) fn blocked_row(

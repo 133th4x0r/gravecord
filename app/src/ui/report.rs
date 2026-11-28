@@ -472,6 +472,10 @@ impl Root {
             shown.author.flags | shown.author.public_flags,
             false,
         )
+        .filter(|kind| {
+            !(matches!(kind, super::message_header::AppTag::App { .. })
+                && super::plugin_hooks::more_user_tags_hides_bot_tag())
+        })
         .map(|kind| self.app_tag_chip(kind, shown.id, cx));
         let wrapper = div()
             .relative()

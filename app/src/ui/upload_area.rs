@@ -326,8 +326,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         // `preventUnwantedDrop` of module 65593: a drop holding anything but files (a folder) is refused with
-        // "Invalid file type".
-        if !all_files(paths.paths()) {
+        // "Invalid file type" unless AutoZipper is active to pack folders and targeted extensions.
+        let raw_paths = paths.paths();
+        if !all_files(raw_paths) && !super::plugin_hooks::auto_zipper::can_accept_drop(raw_paths) {
             self.upload_error = Some(super::upload_error::UploadError::Plain {
                 title: dc_intl::t("azO1Pe"),
                 help: dc_intl::t("Koklr/").to_owned(),
@@ -340,7 +341,7 @@ impl Root {
             self.on_drop_files(paths, cx);
             return;
         };
-        let paths = paths.paths().to_vec();
+        let paths = super::plugin_hooks::auto_zipper::prepare_paths(raw_paths.to_vec());
         let sizes: Vec<u64> = paths
             .iter()
             .filter_map(|path| std::fs::metadata(path).ok())

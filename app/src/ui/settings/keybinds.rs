@@ -16,6 +16,7 @@ use super::{Page, Root, color, mask_icon};
 use crate::net::Update;
 use crate::storage;
 use crate::ui::keyboard::help::{Section, combo, sections};
+use crate::ui::plugin_hooks::instant_screenshare_keybind_on;
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, Modifiers, MouseButton, SharedString, div,
     prelude::*, px,
@@ -110,6 +111,16 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ),
     (OVERLAY_CHAT, "Activate Overlay Chat", ""),
 ];
+
+const INSTANT_SCREEN_SHARE: &str = "INSTANT_SCREEN_SHARE";
+
+fn plugin_action() -> Option<(&'static str, &'static str, &'static str)> {
+    instant_screenshare_keybind_on().then_some((
+        INSTANT_SCREEN_SHARE,
+        "Instant Screenshare",
+        "Toggle Instant Screenshare stream in your voice channel.",
+    ))
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub(in crate::ui) struct Keybind {
@@ -296,6 +307,8 @@ pub(in crate::ui) fn visible(list: &[Keybind]) -> Vec<Keybind> {
 fn label_of(action: &str) -> &'static str {
     ACTIONS
         .iter()
+        .copied()
+        .chain(plugin_action())
         .find(|(value, ..)| *value == action)
         .map_or("", |(_, label, _)| label)
 }
@@ -318,6 +331,8 @@ pub(in crate::ui) enum Effect {
     SoundboardHold(bool),
     /// `SOUNDBOARD`: the wheel opens to stay or closes (on the key going up).
     SoundboardToggle,
+    /// Not in the pinned client: InstantScreenshare (`INSTANT_SCREEN_SHARE`).
+    InstantScreenshare,
 }
 
 /// The decision of `ACTIONS`' callbacks (`U[action]`, module 532624): toggles act on the key going down, holds on
@@ -335,6 +350,9 @@ pub(in crate::ui) fn effect(action: &str, down: bool, push_to_talk: bool) -> Opt
         OVERLAY_LOCK => (!down).then_some(Effect::ToggleOverlayLock),
         SOUNDBOARD_HOLD => Some(Effect::SoundboardHold(down)),
         SOUNDBOARD_TOGGLE => (!down).then_some(Effect::SoundboardToggle),
+        INSTANT_SCREEN_SHARE => {
+            (down && instant_screenshare_keybind_on()).then_some(Effect::InstantScreenshare)
+        }
         _ => None,
     }
 }
@@ -642,6 +660,7 @@ impl Root {
             Effect::ToggleOverlayLock => self.overlay_toggle_lock(cx),
             Effect::SoundboardHold(down) => self.soundboard_hold_keybind(down, cx),
             Effect::SoundboardToggle => self.soundboard_toggle_keybind(cx),
+            Effect::InstantScreenshare => self.instant_screenshare_keybind_trigger(cx),
         }
         cx.notify();
     }
@@ -920,6 +939,8 @@ impl Root {
         };
         let description = ACTIONS
             .iter()
+            .copied()
+            .chain(plugin_action())
             .find(|(value, ..)| *value == keybind.action)
             .map_or("", |(_, _, description)| dc_intl::tr(description));
         div()
@@ -1026,6 +1047,8 @@ impl Root {
         let id = keybind.id.clone();
         let rows: Vec<AnyElement> = ACTIONS
             .iter()
+            .copied()
+            .chain(plugin_action())
             .enumerate()
             .map(|(index, (value, text, _))| {
                 let id = id.clone();

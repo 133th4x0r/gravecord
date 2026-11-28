@@ -552,8 +552,24 @@ impl Root {
                 )
         };
         let subtitle = match kind {
-            RELATIONSHIP_INCOMING => dc_intl::tr("Incoming Friend Request").to_owned(),
-            RELATIONSHIP_OUTGOING => dc_intl::tr("Outgoing Friend Request").to_owned(),
+            RELATIONSHIP_INCOMING => {
+                let base = dc_intl::tr("Incoming Friend Request");
+                match super::plugin_hooks::sort_friends::date_suffix(
+                    self.stores.relationship_since.get(&id).map(String::as_str),
+                ) {
+                    Some(date) => format!("{base} — {date}"),
+                    None => base.to_owned(),
+                }
+            }
+            RELATIONSHIP_OUTGOING => {
+                let base = dc_intl::tr("Outgoing Friend Request");
+                match super::plugin_hooks::sort_friends::date_suffix(
+                    self.stores.relationship_since.get(&id).map(String::as_str),
+                ) {
+                    Some(date) => format!("{base} — {date}"),
+                    None => base.to_owned(),
+                }
+            }
             _ => status_label(&status).to_owned(),
         };
         let actions: Vec<AnyElement> = match kind {
@@ -807,15 +823,16 @@ impl Root {
                     cx.listener(move |this, _, window, cx| this.set_friends_tab(which, window, cx)),
                 )
                 .child(label)
-                .when(which == FriendsTab::Pending && requests > 0, |tab| {
-                    tab.child(
-                        super::unread_badges::number(
-                            requests,
-                            "--badge-notification-background",
-                            Some("pending-request-badge"),
-                        )
-                        .ml(px(8.)),
+                .children(if which == FriendsTab::Pending {
+                    super::unread_badges::animated_number(
+                        super::motion::key("friends-pending-badge"),
+                        requests,
+                        "--badge-notification-background",
+                        Some("pending-request-badge"),
                     )
+                    .map(|badge| badge.ml(px(8.)))
+                } else {
+                    None
                 })
         };
         let adding = current == FriendsTab::Add;
@@ -926,6 +943,42 @@ impl Root {
                             ),
                         cx,
                     ),
+                )
+                .when(
+                    super::plugin_hooks::export_messages::export_contacts_on(),
+                    |bar| {
+                        bar.child(
+                            div().pl(px(8.)).child(
+                                self.with_tip(
+                                    "export-contacts",
+                                    Tip::text("Export Contacts", Side::Bottom),
+                                    div()
+                                        .id("export-contacts")
+                                        .group("export-contacts")
+                                        .size(px(32.))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tip = None;
+                                            this.export_contacts(cx);
+                                        }))
+                                        .child(
+                                            icon("clips_download", 20., "--text-muted").group_hover(
+                                                "export-contacts",
+                                                |style| {
+                                                    style.text_color(color(
+                                                        "--interactive-text-default",
+                                                    ))
+                                                },
+                                            ),
+                                        ),
+                                    cx,
+                                ),
+                            ),
+                        )
+                    },
                 ),
             )
     }
@@ -1547,6 +1600,11 @@ fn pending_people_rows(
             user.display_name().to_lowercase(),
         )
     });
+    super::plugin_hooks::sort_friends::maybe_sort_pending(
+        &mut list,
+        &stores.relationship_since,
+        RELATIONSHIP_INCOMING,
+    );
     list
 }
 

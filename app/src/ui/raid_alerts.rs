@@ -552,6 +552,8 @@ impl Root {
         };
 
         let invites_disabled = modal.invites_permanently_disabled;
+        let pause_forever_link =
+            self.pause_invites_forever_link(modal.guild_id, invites_disabled, cx);
         let duration_pills = DURATION_OPTIONS.iter().map(|&(hours, label)| {
             let selected = modal.duration_hours == hours;
             div()
@@ -633,11 +635,15 @@ impl Root {
                                     .text_size(px(13.))
                                     .line_height(px(18.))
                                     .text_color(color("--text-muted"))
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(4.))
                                     .child(if invites_disabled {
                                         dc_intl::t("9GPbsV")
                                     } else {
                                         dc_intl::t("qPJkZh")
-                                    }),
+                                    })
+                                    .children(pause_forever_link),
                             ),
                     )
                     .child(toggle_pill(

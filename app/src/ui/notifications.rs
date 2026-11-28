@@ -264,11 +264,20 @@ impl Root {
         );
         // Not in the pinned client: OnePingPerDM's one sound per unread DM (`plugin_hooks.rs`).
         let decision = super::plugin_hooks::one_ping_per_dm(&self.stores, message, decision);
+        // Not in the pinned client: PingNotifications (`plugin_hooks/ping_notifications.rs`).
+        self.ping_notifications_dispatch(message, decision.desktop, cx);
         if let Some(sound) = decision.sound {
             self.notification_sound(sound, cx);
         }
         if decision.flash && !self.notification_focused {
             self.notification_runtime.flash(true);
+        }
+        if let Some(channel) = message["channel_id"]
+            .as_str()
+            .and_then(|id| id.parse::<Id>().ok())
+            && let Some(author) = dc_state::User::from_value(&message["author"])
+        {
+            self.auto_jump_on_notification(channel, author.id, cx);
         }
         if !decision.desktop {
             return;

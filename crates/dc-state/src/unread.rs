@@ -284,7 +284,10 @@ fn mention_with(
 pub fn message_mention(stores: &Stores, message: &Value, now: DateTime<Utc>) -> Option<Importance> {
     let me = stores.current_user.as_ref()?.id;
     let channel = crate::id(&message["channel_id"])?;
-    crate::id(&message["author"]["id"])?;
+    let author = crate::id(&message["author"]["id"])?;
+    if stores.is_silenced_author(author) {
+        return None;
+    }
     let kind = message["type"].as_u64().unwrap_or(0);
     let blocked = notifications::blocked_or_ignored_for_message(stores, message);
     mention_with(stores, channel, kind, blocked, now, |roles, se, sr| {
@@ -299,7 +302,9 @@ pub(crate) fn stored_message_mention(
     now: DateTime<Utc>,
 ) -> Option<Importance> {
     let me = stores.current_user.as_ref()?.id;
-    if message.author.id == me && message.kind != 46 {
+    if (message.author.id == me && message.kind != 46)
+        || stores.is_silenced_author(message.author.id)
+    {
         return None;
     }
     let blocked = message.blocked

@@ -341,6 +341,9 @@ impl Root {
         for item in roots {
             match item {
                 Item::Guild(id) => {
+                    if self.is_rail_guild_hidden(*id) {
+                        continue;
+                    }
                     if let Some(guild) = self.stores.guild(*id) {
                         out.push(
                             self.rail_draggable(*id, false, None, AVATAR, cx, |this, cx| {
@@ -349,7 +352,12 @@ impl Root {
                         );
                     }
                 }
-                Item::Folder(folder) => out.push(self.rail_folder(folder, cx)),
+                Item::Folder(folder) => {
+                    if self.is_rail_folder_hidden(folder) {
+                        continue;
+                    }
+                    out.push(self.rail_folder(folder, cx));
+                }
             }
         }
         // The target over Add a Server: it sits in the rail's flow with no height, so the tile after it keeps its place.
@@ -578,11 +586,15 @@ impl Root {
             f32::from(listed),
             css(FOLDER_MS, Ease::Linear),
         );
-        let slide = motion::value(
-            motion::key(&("folder-slide", id)),
-            f32::from(expanded),
-            css(FOLDER_MS, Ease::EaseOut),
-        );
+        let slide = if super::plugin_hooks::plain_folder_icon::is_enabled() {
+            1.
+        } else {
+            motion::value(
+                motion::key(&("folder-slide", id)),
+                f32::from(expanded),
+                css(FOLDER_MS, Ease::EaseOut),
+            )
+        };
         let n = folder.guilds.len() as f32;
         let label = self.folder_label(folder);
         let over = self.rail_folders.over;
@@ -648,7 +660,12 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(8.));
-            for (index, guild_id) in folder.guilds.iter().enumerate() {
+            for (index, guild_id) in folder
+                .guilds
+                .iter()
+                .filter(|guild_id| !self.is_rail_guild_hidden(**guild_id))
+                .enumerate()
+            {
                 let Some(guild) = self.stores.guild(*guild_id) else {
                     continue;
                 };
@@ -794,8 +811,13 @@ impl Root {
                 .h(px(AVATAR))
                 .child(motion::rail::pill(row_key, selected, unread))
         });
-        let badge = (!expanded && mentions > 0)
-            .then(|| unread_badges::rail_number(mentions, high == 0, None).right(px(10.)));
+        let badge = unread_badges::animated_rail_number(
+            motion::key(&("folder-badge", id)),
+            if expanded { 0 } else { mentions },
+            high == 0,
+            None,
+        )
+        .map(|badge| badge.right(px(10.)));
         div()
             .relative()
             .w(px(WIDTH))

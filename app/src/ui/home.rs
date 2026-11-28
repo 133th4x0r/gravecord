@@ -58,6 +58,8 @@ impl Root {
         // `CHANNEL_SELECT` of module 578818: opening the system DM clears the urgent message flag.
         self.urgent_message_channel_selected(channel);
         super::last_channel::remember_home();
+        self.keep_current_channel_record_home(channel);
+        self.recent_dm_record(channel);
         let from = self.route();
         self.history.visit(
             from,
@@ -84,6 +86,10 @@ impl Root {
         self.nitro_open = false;
         self.guild_guide_open = false;
         self.channel_browser_open = false;
+        if channel != self.channel {
+            super::motion::arrival::clear();
+            super::motion::reactions::clear();
+        }
         self.guild = None;
         self.channel = channel;
         // A message menu and the delete question act on the channel that was open when they were asked.
@@ -153,6 +159,11 @@ impl Root {
                 .text_color(motion::rail::tile_foreground(row_key, selected))
                 .into_any_element(),
         };
+        let glyph: AnyElement = if self.home_typing_active() {
+            super::typing_avatar::three_dots(3.).into_any_element()
+        } else {
+            glyph
+        };
         div()
             .relative()
             .w(px(72.))
@@ -202,13 +213,12 @@ impl Root {
                     cx,
                 ),
             )
-            .when(requests > 0, |tile| {
-                tile.child(super::unread_badges::rail_number(
-                    requests,
-                    false,
-                    Some("home-request-badge"),
-                ))
-            })
+            .children(super::unread_badges::animated_rail_number(
+                super::motion::key("home-request-badge"),
+                requests,
+                false,
+                Some("home-request-badge"),
+            ))
             .children(self.tutorial_friends_list_tip(cx))
     }
 
@@ -268,33 +278,35 @@ impl Root {
                             .text_color(color(tint))
                             .child(label.to_owned()),
                     )
-                    .when(id == "friends" && self.friend_request_count() > 0, |row| {
-                        row.child(
-                            super::unread_badges::number(
-                                self.friend_request_count(),
-                                "--badge-notification-background",
-                                Some("friends-request-badge"),
-                            )
-                            .mr(px(16.)),
+                    .children(if id == "friends" {
+                        super::unread_badges::animated_number(
+                            super::motion::key("friends-request-badge"),
+                            self.friend_request_count(),
+                            "--badge-notification-background",
+                            Some("friends-request-badge"),
                         )
+                        .map(|badge| badge.mr(px(16.)))
+                    } else {
+                        None
                     })
                     // `IL`: the badge counts message requests, not spam, and only above zero.
                     // NoPendingCount hides the badge, not the row (`getRealMessageRequestCount` keeps it listed).
-                    .when(
-                        id == "message-requests"
-                            && self.stores.message_requests_count() > 0
-                            && !super::plugin_hooks::hide_message_request_count(),
-                        |row| {
-                            row.child(
-                                super::unread_badges::number(
-                                    self.stores.message_requests_count() as u64,
-                                    "--badge-notification-background",
-                                    Some("message-requests-badge"),
-                                )
-                                .mr(px(16.)),
-                            )
-                        },
-                    ),
+                    .children(if id == "message-requests" {
+                        let count = if super::plugin_hooks::hide_message_request_count() {
+                            0
+                        } else {
+                            self.stores.message_requests_count() as u64
+                        };
+                        super::unread_badges::animated_number(
+                            super::motion::key("message-requests-badge"),
+                            count,
+                            "--badge-notification-background",
+                            Some("message-requests-badge"),
+                        )
+                        .map(|badge| badge.mr(px(16.)))
+                    } else {
+                        None
+                    }),
             )
     }
 
@@ -367,7 +379,7 @@ impl Root {
         // Not in the pinned client: MessagePeek's age of the last message (`plugin_hooks/message_peek.rs`). The row's
         // right end holds the call's time or the blocked mark while those show.
         let (peek_time, peek_inline) =
-            match self.message_peek_time(id, hovered, timer.is_some() || marked) {
+            match self.message_peek_time(id, hovered, row_selected, timer.is_some() || marked) {
                 Some((time, true)) => (None, Some(time)),
                 Some((time, false)) => (Some(time), None),
                 None => (None, None),
@@ -500,6 +512,10 @@ impl Root {
                                                 .text_size(px(16.))
                                                 .line_height(px(20.))
                                                 .font_weight(look.weight())
+                                                .when_some(
+                                                    super::plugin_hooks::custom_user_colors::dm_list_color_rgb(recipient.id),
+                                                    |this, rgb| this.text_color(gpui::rgb(rgb)),
+                                                )
                                                 .child(
                                                     super::name_styles::name(
                                                         format!("dm-name-{id}"),
@@ -512,10 +528,14 @@ impl Root {
                                                             None
                                                         }
                                                         .as_ref(),
-                                                        dm_name_display(
-                                                            selected,
+                                                        self.smyn_dm_display_mode(
+                                                            dm_name_display(
+                                                                selected,
+                                                                hovered,
+                                                                context_menu_open,
+                                                            ),
                                                             hovered,
-                                                            context_menu_open,
+                                                            selected,
                                                         ),
                                                     )
                                                     .bold_opacity(DM_BOLD_FONT_OPACITY),
@@ -582,7 +602,9 @@ impl Root {
                                             );
                                             match self.message_peek(
                                                 channel,
+                                                Some(&recipient),
                                                 presence.is_some(),
+                                                hovered,
                                                 look.text,
                                                 cx,
                                             ) {
@@ -661,9 +683,13 @@ impl Root {
 
     /// `chipletContainerInner_k8jyN7`: the server tag after a name, 4px on, a 14px badge and 12/16 semibold text.
     pub(super) fn server_tag_chip(&self, tag: &dc_state::ServerTag) -> gpui::Div {
-        let badge = tag
-            .badge_url()
-            .and_then(|url| self.images.get(&url).cloned());
+        let badge = tag.badge_url().and_then(|url| {
+            let found = self.images.get(&url).cloned();
+            if found.is_none() {
+                self.images.want(url.clone(), url);
+            }
+            found
+        });
         div()
             .flex_none()
             .ml(px(7.5))
@@ -738,6 +764,9 @@ impl Root {
             for (index, category, channels) in &layout.sections {
                 pin_sections.push(self.pin_dms_header(*index, category, cx));
                 for id in channels {
+                    if super::plugin_hooks::hide_messages::is_channel_hidden(*id) {
+                        continue;
+                    }
                     if category.collapsed && self.channel != Some(*id) {
                         continue;
                     }
@@ -752,7 +781,9 @@ impl Root {
         }
         let rows: Vec<AnyElement> = listed
             .into_iter()
-            .filter(|_| !dm_collapsed)
+            .filter(|channel| {
+                !dm_collapsed && !super::plugin_hooks::hide_messages::is_channel_hidden(channel.id)
+            })
             .filter_map(|channel| self.dm_row(channel, cx))
             .collect();
         div()
@@ -980,39 +1011,49 @@ impl Root {
                             None => row,
                         }
                     })
-                    .child(
-                        self.home_link("shop", "home_shop", dc_intl::tr("Shop"), shop_selected)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.open_shop(cx)))
-                            .relative()
-                            // The NEW pill is gone once the page is open (the Shop capture has none).
-                            .when(!shop_selected && !quests_selected, |row| {
-                                row.child(
-                                    div()
-                                        .parity("shop-new-badge")
-                                        .absolute()
-                                        // The inset row's 16px end padding, plus its 8px outer gap.
-                                        .right(px(24.))
-                                        .top(px(12.))
-                                        .h(px(16.))
-                                        .px(px(8.))
-                                        .rounded(px(8.))
-                                        .bg(color("--badge-expressive-background"))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color("--badge-expressive-text"))
-                                        .child(dc_intl::tr("NEW")),
-                                )
-                            }),
+                    .children(
+                        (!super::plugin_hooks::declutter::hides_home_link("shop")).then(|| {
+                            self.home_link("shop", "home_shop", dc_intl::tr("Shop"), shop_selected)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.open_shop(cx)))
+                                .relative()
+                                // The NEW pill is gone once the page is open (the Shop capture has none).
+                                .when(!shop_selected && !quests_selected, |row| {
+                                    row.child(
+                                        div()
+                                            .parity("shop-new-badge")
+                                            .absolute()
+                                            // The inset row's 16px end padding, plus its 8px outer gap.
+                                            .right(px(24.))
+                                            .top(px(12.))
+                                            .h(px(16.))
+                                            .px(px(8.))
+                                            .rounded(px(8.))
+                                            .bg(color("--badge-expressive-background"))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(color("--badge-expressive-text"))
+                                            .child(dc_intl::tr("NEW")),
+                                    )
+                                })
+                        }),
                     )
                     // `ID` of module 596339 after the Shop (`shouldShowFamilyCenterRow`); its close button opens module 371158.
                     // GAP: the row opens the Family Center panel of User Settings, not the `/family-center` page (`lU` of
                     // module 890623), which is not built.
-                    .children(self.family_center_row_shown().then(|| {
-                        self.home_link("family-center", "roles_group", dc_intl::t("Rkdixs"), false)
+                    .children(
+                        (self.family_center_row_shown()
+                            && !super::plugin_hooks::declutter::hides_home_link("family-center"))
+                        .then(|| {
+                            self.home_link(
+                                "family-center",
+                                "roles_group",
+                                dc_intl::t("Rkdixs"),
+                                false,
+                            )
                             .group("family-center-row")
                             .cursor_pointer()
                             .on_click(
@@ -1024,15 +1065,18 @@ impl Root {
                                 ),
                             )
                             .relative()
-                    }))
-                    .child(
-                        self.home_link(
-                            "quests",
-                            "home_quests",
-                            dc_intl::tr("Quests"),
-                            quests_selected,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.open_quests(cx))),
+                        }),
+                    )
+                    .children(
+                        (!super::plugin_hooks::declutter::hides_home_link("quests")).then(|| {
+                            self.home_link(
+                                "quests",
+                                "home_quests",
+                                dc_intl::tr("Quests"),
+                                quests_selected,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.open_quests(cx)))
+                        }),
                     )
                     .child(
                         div()

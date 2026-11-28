@@ -37,6 +37,12 @@ enum Does {
     Refresh,
     /// SilentTyping's `/silent-typing` (`silent_typing.rs`).
     SilentTyping,
+    /// GoogleThat's `/googlethat <input>`.
+    GoogleThat,
+    /// Signature's `/signature [value]`.
+    Signature,
+    /// InRole's `/inrole <role>`.
+    InRole,
 }
 
 struct Command {
@@ -76,6 +82,24 @@ const COMMANDS: &[Command] = &[
         name: "silent-typing",
         description: "Hide your typing indicator from chat.",
         does: Does::SilentTyping,
+    },
+    Command {
+        plugin: "GoogleThat",
+        name: "googlethat",
+        description: "Send a search engine link for a query.",
+        does: Does::GoogleThat,
+    },
+    Command {
+        plugin: "Signature",
+        name: "signature",
+        description: "Toggle appending your signature to outgoing messages.",
+        does: Does::Signature,
+    },
+    Command {
+        plugin: "InRole",
+        name: "inrole",
+        description: "Know who is in a role",
+        does: Does::InRole,
     },
     Command {
         plugin: "MessageTags",
@@ -223,6 +247,24 @@ impl Root {
                         false,
                     )],
                     Does::SilentTyping => silent_typing_options(),
+                    Does::GoogleThat => vec![super::super::slash::Opt::new(
+                        "input",
+                        super::super::slash::STRING,
+                        "The search query",
+                        true,
+                    )],
+                    Does::Signature => vec![super::super::slash::Opt::new(
+                        "value",
+                        super::super::slash::BOOLEAN,
+                        "Enable or disable signature (omit to toggle)",
+                        false,
+                    )],
+                    Does::InRole => vec![super::super::slash::Opt::new(
+                        "role",
+                        super::super::slash::ROLE,
+                        "The role",
+                        true,
+                    )],
                     _ => Vec::new(),
                 };
                 built_in(
@@ -327,6 +369,49 @@ impl Root {
                     &switches,
                     channel,
                 );
+            }
+            Does::GoogleThat => {
+                let query = string_value(filled, "input");
+                if !query.trim().is_empty() {
+                    let message = crate::plugins::with(|state| {
+                        let engine = state.value("GoogleThat", "defaultEngine");
+                        let custom = state.value("GoogleThat", "customEngineURL");
+                        let hyperlink = state.value("GoogleThat", "hyperlink");
+                        let embed = state.value("GoogleThat", "embed");
+                        let options = crate::plugins::google_that::Options {
+                            default_engine: engine.as_str().unwrap_or("Google").to_owned(),
+                            custom_engine_url: custom.as_str().unwrap_or("").to_owned(),
+                            hyperlink: hyperlink.as_bool().unwrap_or(false),
+                            embed: embed.as_bool().unwrap_or(true),
+                        };
+                        crate::plugins::google_that::format_search_message(&options, &query)
+                    });
+                    self.send(message);
+                }
+            }
+            Does::Signature => {
+                let next = match filled
+                    .iter()
+                    .find(|step| step.opt.name == "value")
+                    .and_then(|step| step.value.as_bool())
+                {
+                    Some(enabled) => {
+                        super::signature::set_signature_enabled(enabled);
+                        enabled
+                    }
+                    None => super::signature::toggle_signature(),
+                };
+                let status = if next { "enabled" } else { "disabled" };
+                self.clyde_says(channel, &format!("Signature {status}."), "Clyde");
+            }
+            Does::InRole => {
+                let Some(guild_id) = self.guild_of_channel(channel) else {
+                    self.clyde_says(channel, "Make sure that you are in a server.", "Clyde");
+                    return;
+                };
+                if let Ok(role_id) = string_value(filled, "role").parse::<Id>() {
+                    self.open_in_role_modal(guild_id, role_id, cx);
+                }
             }
             Does::Refresh => {
                 // `APPLICATION_COMMAND_INDEX_FETCH_REQUEST` for the channel's (or server's) index, fetched again.

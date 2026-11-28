@@ -26,22 +26,25 @@ enum Command {
 }
 
 pub struct Speech {
-    commands: Sender<Command>,
+    commands: std::sync::Mutex<Option<Sender<Command>>>,
     speaking: Arc<AtomicBool>,
 }
 
 impl Speech {
     pub fn new() -> Self {
-        if silent() {
-            let (commands, _) = mpsc::channel::<Command>();
-            return Self {
-                commands,
-                speaking: Arc::new(AtomicBool::new(false)),
-            };
+        Self {
+            commands: std::sync::Mutex::new(None),
+            speaking: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn ensure_worker(&self) -> Option<Sender<Command>> {
+        let mut slot = self.commands.lock().ok()?;
+        if let Some(sender) = slot.as_ref() {
+            return Some(sender.clone());
         }
         let (commands, received) = mpsc::channel::<Command>();
-        let speaking = Arc::new(AtomicBool::new(false));
-        let flag = speaking.clone();
+        let flag = self.speaking.clone();
         std::thread::Builder::new()
             .name("speech".into())
             .spawn(move || {
@@ -49,11 +52,17 @@ impl Speech {
                     Ok(voice) => voice,
                     Err(error) => {
                         tracing::warn!("text to speech unavailable: {error}");
+                        flag.store(false, Ordering::SeqCst);
                         return;
                     }
                 };
                 loop {
-                    match received.recv_timeout(Duration::from_millis(200)) {
+                    let next = if flag.load(Ordering::SeqCst) {
+                        received.recv_timeout(Duration::from_millis(200))
+                    } else {
+                        received.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    };
+                    match next {
                         Ok(Command::Speak(text, rate)) => {
                             // `TTSStore.speechRate`: 1 is the voice's normal pace; the engine's own range bounds it.
                             let rate = if rate > 0. { rate } else { 1. };
@@ -64,6 +73,8 @@ impl Speech {
                             // `interrupt`: a new message replaces the one being read.
                             if voice.speak(text, true).is_ok() {
                                 flag.store(true, Ordering::SeqCst);
+                            } else {
+                                flag.store(false, Ordering::SeqCst);
                             }
                         }
                         Ok(Command::Stop) => {
@@ -80,8 +91,9 @@ impl Speech {
                     }
                 }
             })
-            .ok();
-        Self { commands, speaking }
+            .ok()?;
+        *slot = Some(commands.clone());
+        Some(commands)
     }
 
     pub fn speak(&self, text: String, rate: f32) {
@@ -94,7 +106,11 @@ impl Speech {
                 .push(format!("speak rate={rate:.2} text={text:?}"));
             return;
         }
-        let _ = self.commands.send(Command::Speak(text, rate));
+        if let Some(commands) = self.ensure_worker() {
+            let _ = commands.send(Command::Speak(text, rate));
+        } else {
+            self.speaking.store(false, Ordering::SeqCst);
+        }
     }
 
     pub fn stop(&self) {
@@ -106,7 +122,11 @@ impl Speech {
                 .push("stop".to_owned());
             return;
         }
-        let _ = self.commands.send(Command::Stop);
+        if let Some(commands) = self.commands.lock().ok().and_then(|slot| slot.clone()) {
+            let _ = commands.send(Command::Stop);
+        } else {
+            self.speaking.store(false, Ordering::SeqCst);
+        }
     }
 
     pub fn is_speaking(&self) -> bool {

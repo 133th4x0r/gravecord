@@ -205,6 +205,12 @@ pub fn gain(output_gain: f32, volume: f32) -> f32 {
     (output_gain * volume).clamp(0.0, 1.0)
 }
 
+/// Applies an external notification-volume multiplier (`multiplier` in `0.0..=1.0`) to the
+/// capped output-adjusted gain: `multiplier * min(outputVolume / 100 * volume, 1)`.
+pub fn gain_with_multiplier(output_gain: f32, volume: f32, multiplier: f32) -> f32 {
+    (gain(output_gain, volume) * multiplier).clamp(0.0, 1.0)
+}
+
 /// The sound as the device wants it: its rate and channel count, with `gain` applied. Resampling is linear;
 /// mono feeds every channel, stereo feeds the first two, and a mono device gets the mean.
 pub fn render(sound: &Decoded, rate: u32, channels: usize, gain: f32) -> Vec<f32> {
@@ -245,15 +251,44 @@ pub fn render(sound: &Decoded, rate: u32, channels: usize, gain: f32) -> Vec<f32
 /// Plays `sound` once on `output` at `volume` (the factor `Ak` takes, 1 for most), on its own thread. Returns at once;
 /// a missing speaker or a failed stream is logged as a warning and the handle reports finished.
 pub fn play(sound: Arc<Decoded>, volume: f32, output: Output, handle: &Handle) {
-    spawn_play(sound, volume, output, false, handle);
+    spawn_play(sound, volume, 1.0, output, false, handle);
+}
+
+/// Plays `sound` once on `output` at `volume` scaled by `multiplier`.
+pub fn play_scaled(
+    sound: Arc<Decoded>,
+    volume: f32,
+    multiplier: f32,
+    output: Output,
+    handle: &Handle,
+) {
+    spawn_play(sound, volume, multiplier, output, false, handle);
 }
 
 /// Plays `sound` in a loop on `output` at `volume` until `handle.stop()` is called.
 pub fn play_looped(sound: Arc<Decoded>, volume: f32, output: Output, handle: &Handle) {
-    spawn_play(sound, volume, output, true, handle);
+    spawn_play(sound, volume, 1.0, output, true, handle);
 }
 
-fn spawn_play(sound: Arc<Decoded>, volume: f32, output: Output, looped: bool, handle: &Handle) {
+/// Plays `sound` in a loop on `output` at `volume` scaled by `multiplier` until `handle.stop()` is called.
+pub fn play_looped_scaled(
+    sound: Arc<Decoded>,
+    volume: f32,
+    multiplier: f32,
+    output: Output,
+    handle: &Handle,
+) {
+    spawn_play(sound, volume, multiplier, output, true, handle);
+}
+
+fn spawn_play(
+    sound: Arc<Decoded>,
+    volume: f32,
+    multiplier: f32,
+    output: Output,
+    looped: bool,
+    handle: &Handle,
+) {
     let handle = handle.clone();
     let done = handle.finished.clone();
     let spawned = std::thread::Builder::new()
@@ -261,7 +296,7 @@ fn spawn_play(sound: Arc<Decoded>, volume: f32, output: Output, looped: bool, ha
         .spawn({
             let handle = handle.clone();
             move || {
-                if let Err(error) = run(&sound, volume, output, looped, &handle) {
+                if let Err(error) = run(&sound, volume, multiplier, output, looped, &handle) {
                     warn!(?output, "sound not played: {error}");
                 }
                 handle.finished.store(true, Ordering::Release);
@@ -297,6 +332,7 @@ fn advance_position(samples_len: usize, start: usize, count: usize, looped: bool
 fn run(
     sound: &Decoded,
     volume: f32,
+    multiplier: f32,
     output: Output,
     looped: bool,
     handle: &Handle,
@@ -320,7 +356,7 @@ fn run(
         sound,
         config.sample_rate(),
         channels,
-        gain(prefs().output_gain(), volume),
+        gain_with_multiplier(prefs().output_gain(), volume, multiplier),
     ));
     let total = samples.len();
     if looped && total == 0 {
@@ -467,6 +503,9 @@ mod tests {
         assert_eq!(gain(2.0, 1.0), 1.0, "the 200 % slider cannot go past unity");
         assert_eq!(gain(2.0, 0.4), 0.8);
         assert_eq!(gain(0.0, 1.0), 0.0);
+        assert_eq!(gain_with_multiplier(2.0, 1.0, 0.5), 0.5);
+        assert_eq!(gain_with_multiplier(1.0, 0.4, 0.25), 0.1);
+        assert_eq!(gain_with_multiplier(1.0, 1.0, 0.0), 0.0);
     }
 
     #[test]
@@ -512,7 +551,7 @@ mod tests {
             samples: vec![0.1; 480],
         };
         // Stopped before it starts: returns without opening a device.
-        assert!(run(&sound, 1.0, Output::Default, false, &handle).is_ok());
+        assert!(run(&sound, 1.0, 1.0, Output::Default, false, &handle).is_ok());
         assert!(handle.is_stopped() && !handle.is_finished());
     }
 

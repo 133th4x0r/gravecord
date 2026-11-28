@@ -271,9 +271,10 @@ impl Pending {
 
     /// What the message sends for this card.
     pub fn upload(self) -> crate::net::Upload {
-        // Not in the pinned client: AnonymiseFileNames renames the file as it is sent (`plugin_hooks.rs`).
-        let name =
-            super::plugin_hooks::anonymised_name(&self.name, self.anonymise).unwrap_or(self.name);
+        // Not in the pinned client: AnonymiseFileNames renames the file as it is sent (`plugin_hooks.rs`);
+        // FixFileExtensions remaps extensions when AnonymiseFileNames is off.
+        let name = super::plugin_hooks::anonymised_name(&self.name, self.anonymise)
+            .unwrap_or_else(|| super::plugin_hooks::fix_file_extension(&self.name));
         crate::net::Upload {
             path: self.path,
             name,
@@ -394,6 +395,8 @@ fn decode_video_preview(path: &std::path::Path) -> Option<VideoPreview> {
 
 impl Root {
     pub(crate) fn attach_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // Not in the pinned client: AutoZipper packs listed extensions and dropped folders.
+        let paths = super::plugin_hooks::auto_zipper::prepare_paths(paths);
         // A batch the official client refuses (empty, over the limit, too many) adds none of its files.
         let sizes: Vec<u64> = paths
             .iter()

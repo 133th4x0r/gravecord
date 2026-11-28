@@ -98,6 +98,15 @@ impl Root {
             return None;
         }
         let name = |user: Id| {
+            if let Some(known) = self.stores.users.get(&user)
+                && let Some(formatted) = self.smyn_first_name(
+                    known,
+                    guild,
+                    super::show_me_your_name::Place::TypingIndicator,
+                )
+            {
+                return formatted;
+            }
             let nick = guild
                 .and_then(|guild| self.stores.members.get(guild, user))
                 .and_then(|member| member.nick.clone());

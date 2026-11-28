@@ -68,6 +68,9 @@ impl Root {
     }
 
     pub(super) fn sidebar_has_boosts(&self) -> bool {
+        if super::plugin_hooks::declutter::hides_server_boost_info() {
+            return false;
+        }
         self.current_guild()
             .zip(self.stores.me())
             .is_some_and(|(guild, me)| {

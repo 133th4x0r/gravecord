@@ -35,6 +35,14 @@ pub(super) const MAX_RETRIES: u32 = 5;
 pub(super) const REST_MS: u64 = 10_000;
 /// How long a picture the server refused (a 404) rests before a new demand sends it again.
 pub(super) const REST_PERMANENT_MS: u64 = 300_000;
+/// Most encoded bytes kept for pictures not currently on screen.
+pub(super) const ENCODED_BUDGET: usize = 8 * 1024 * 1024;
+/// Off-screen encoded pictures untouched for this long are evicted even under `ENCODED_BUDGET`.
+pub(super) const ENCODED_IDLE_MS: u64 = 45_000;
+/// Recently drawn or newly arrived pictures are kept across eviction ticks for at least this long.
+pub(super) const ENCODED_RECENT_MS: u64 = 5_000;
+/// Minimum elapsed time before `Images::get` rewrites a key's touch timestamp.
+const TOUCH_GRANULARITY_MS: u64 = 1_000;
 
 /// Why a download failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,32 +279,160 @@ impl Retries {
     }
 }
 
-/// The downloaded pictures by key, with their retry state. It reads as the map it wraps; `get` also notes a draw
-/// that misses a picture which failed and rests, so that `Root::image_demands` can ask for it again: a picture the
-/// view shows again is retried without every draw site asking for it itself.
+/// The downloaded pictures by key, with their retry state, LRU touch timestamps, and re-fetch URLs.
+/// `get` refreshes a picture's recency and notes a draw that misses a resting or evicted picture, so
+/// `Root::image_demands` asks for it again without every draw site tracking its own URL.
 #[derive(Default)]
 pub(super) struct Images {
     map: HashMap<String, Arc<Image>>,
     pub(super) retries: Retries,
     misses: RefCell<Vec<String>>,
+    wants: RefCell<Vec<(String, String)>>,
+    touched: RefCell<HashMap<String, u64>>,
+    urls: HashMap<String, String>,
+    evicted: HashSet<String>,
     wake: Wake,
 }
 
 impl Images {
-    /// The picture of `key`, when it arrived. A miss of a resting picture is remembered for the next frame.
+    /// Records the URL for `key` so it can be loaded again from disk cache or CDN if its encoded bytes are evicted.
+    pub(super) fn remember_url(&mut self, key: &str, url: &str) {
+        self.evicted.remove(key);
+        match self.urls.get_mut(key) {
+            Some(existing) if existing == url => {}
+            Some(existing) => url.clone_into(existing),
+            None => {
+                self.urls.insert(key.to_owned(), url.to_owned());
+            }
+        }
+    }
+
+    /// Inserts a picture and stamps its recency.
+    pub(super) fn insert(&mut self, key: String, image: Arc<Image>) -> Option<Arc<Image>> {
+        self.insert_at(key, image, now_ms())
+    }
+
+    fn insert_at(&mut self, key: String, image: Arc<Image>, at_ms: u64) -> Option<Arc<Image>> {
+        self.evicted.remove(&key);
+        self.touched.borrow_mut().insert(key.clone(), at_ms);
+        self.map.insert(key, image)
+    }
+
+    /// The picture of `key`, when it arrived. A miss of a resting or evicted picture is remembered for demand flush.
     pub(super) fn get<Q>(&self, key: &Q) -> Option<&Arc<Image>>
     where
         String: Borrow<Q>,
         Q: Hash + Eq + ?Sized + AsRef<str>,
     {
+        self.get_at(key, now_ms())
+    }
+
+    fn get_at<Q>(&self, key: &Q, at_ms: u64) -> Option<&Arc<Image>>
+    where
+        String: Borrow<Q>,
+        Q: Hash + Eq + ?Sized + AsRef<str>,
+    {
         let found = self.map.get(key);
-        if found.is_none() && self.retries.is_resting(key) {
+        if found.is_some() {
+            let mut touched = self.touched.borrow_mut();
+            match touched.get_mut(key) {
+                Some(last) => {
+                    if at_ms.saturating_sub(*last) >= TOUCH_GRANULARITY_MS {
+                        *last = at_ms;
+                    }
+                }
+                None => {
+                    touched.insert(key.as_ref().to_owned(), at_ms);
+                }
+            }
+        } else if self.retries.is_resting(key) || self.evicted.contains(key) {
             self.misses.borrow_mut().push(key.as_ref().to_owned());
         }
         found
     }
 
-    /// The resting pictures the views missed since the last call, each once.
+    /// Queues an on-demand request for a missing picture from a `&self` draw path.
+    pub(super) fn want(&self, key: String, url: String) {
+        if !self.map.contains_key(&key) {
+            self.wants.borrow_mut().push((key, url));
+        }
+    }
+
+    /// Whether any resting/evicted misses or draw-side wants are waiting to be flushed.
+    pub(super) fn has_pending_demands(&self) -> bool {
+        !self.misses.borrow().is_empty() || !self.wants.borrow().is_empty()
+    }
+
+    /// The on-demand requests queued by draw paths since the last flush.
+    pub(super) fn take_wants(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.wants.borrow_mut())
+    }
+
+    /// If `key` was evicted from memory, clears its evicted mark and returns its remembered URL.
+    pub(super) fn take_evicted_url(&mut self, key: &str) -> Option<String> {
+        self.evicted
+            .remove(key)
+            .then(|| self.urls.get(key).cloned())
+            .flatten()
+    }
+
+    /// Evicts off-screen encoded pictures that are idle or push encoded bytes past `ENCODED_BUDGET`, oldest first.
+    /// Returns the evicted keys so the caller can drop them from its requested set.
+    pub(super) fn evict(&mut self, at_ms: u64, protected_ids: &HashSet<u64>) -> Vec<String> {
+        self.evict_with(
+            at_ms,
+            protected_ids,
+            ENCODED_BUDGET,
+            ENCODED_IDLE_MS,
+            ENCODED_RECENT_MS,
+        )
+    }
+
+    fn evict_with(
+        &mut self,
+        at_ms: u64,
+        protected_ids: &HashSet<u64>,
+        budget: usize,
+        idle_ms: u64,
+        recent_ms: u64,
+    ) -> Vec<String> {
+        let mut total_bytes: usize = self.map.values().map(|image| image.bytes().len()).sum();
+        let mut touched = self.touched.borrow_mut();
+        touched.retain(|key, _| self.map.contains_key(key));
+        let mut candidates: Vec<(String, u64, usize)> = self
+            .map
+            .iter()
+            .filter_map(|(key, image)| {
+                // Only evict pictures whose URL is known so a later draw reloads them seamlessly.
+                if !self.urls.contains_key(key) || protected_ids.contains(&image.id) {
+                    return None;
+                }
+                let last = touched.get(key).copied().unwrap_or(0);
+                if at_ms.saturating_sub(last) < recent_ms {
+                    return None;
+                }
+                Some((key.clone(), last, image.bytes().len()))
+            })
+            .collect();
+        drop(touched);
+        candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let mut dropped = Vec::new();
+        for (key, last, bytes) in candidates {
+            let stale = at_ms.saturating_sub(last) >= idle_ms;
+            if !stale && total_bytes <= budget {
+                break;
+            }
+            if self.map.remove(&key).is_some() {
+                self.touched.borrow_mut().remove(&key);
+                self.evicted.insert(key.clone());
+                total_bytes = total_bytes.saturating_sub(bytes);
+                dropped.push(key);
+            }
+        }
+        dropped
+    }
+
+    /// The resting or evicted pictures the views missed since the last call, each once.
     pub(super) fn take_misses(&self) -> Vec<String> {
         let mut misses = std::mem::take(&mut *self.misses.borrow_mut());
         misses.sort_unstable();
@@ -643,5 +779,60 @@ mod tests {
         assert!(!complete(b"GIF89a...."));
         assert!(complete(b"<svg/>"));
         assert!(!complete(b""));
+    }
+
+    fn dummy_image(seed: u8, bytes: usize) -> Arc<Image> {
+        Arc::new(Image::from_bytes(gpui::ImageFormat::Png, vec![seed; bytes]))
+    }
+
+    #[test]
+    fn encoded_lru_evicts_oldest_over_budget_and_keeps_protected_and_recent() {
+        let mut images = Images::default();
+        let protected_img = dummy_image(1, 60);
+        let protected_id = protected_img.id;
+        images.remember_url("a", "https://cdn/a.png");
+        images.remember_url("b", "https://cdn/b.png");
+        images.remember_url("c", "https://cdn/c.png");
+        images.remember_url("d", "https://cdn/d.png");
+        images.insert_at("a".into(), protected_img, 1_000);
+        images.insert_at("b".into(), dummy_image(2, 60), 2_000);
+        images.insert_at("c".into(), dummy_image(3, 60), 3_000);
+        images.insert_at("d".into(), dummy_image(4, 60), 9_000);
+        // Synthetic picture without a remembered URL is never evicted.
+        images.insert_at("sprite:0".into(), dummy_image(5, 60), 1_000);
+
+        let protected = HashSet::from([protected_id]);
+        // Budget 200, total 300: `b` (t=2000) and `c` (t=3000) are oldest eligible; dropping both brings total to 180.
+        let dropped = images.evict_with(10_000, &protected, 200, 60_000, 5_000);
+        assert_eq!(dropped, vec!["b".to_owned(), "c".to_owned()]);
+        assert!(images.contains_key("a"), "on-screen picture stays");
+        assert!(images.contains_key("d"), "recently inserted picture stays");
+        assert!(images.contains_key("sprite:0"), "non-URL picture stays");
+        assert!(!images.contains_key("b"));
+        assert!(!images.contains_key("c"));
+    }
+
+    #[test]
+    fn encoded_idle_evicts_stale_entries_and_reloads_on_miss() {
+        let mut images = Images::default();
+        images.remember_url("old", "https://cdn/old.png");
+        images.remember_url("refreshed", "https://cdn/refreshed.png");
+        images.insert_at("old".into(), dummy_image(10, 10), 1_000);
+        images.insert_at("refreshed".into(), dummy_image(11, 10), 1_000);
+        // Reading `refreshed` at t=40_000 refreshes its recency.
+        assert!(images.get_at("refreshed", 40_000).is_some());
+
+        let dropped = images.evict_with(50_000, &HashSet::new(), 1024, 45_000, 5_000);
+        assert_eq!(dropped, vec!["old".to_owned()]);
+        assert!(images.contains_key("refreshed"));
+
+        // A later draw that misses `old` queues it for transparent reload from its remembered URL.
+        assert!(images.get_at("old", 55_000).is_none());
+        assert_eq!(images.take_misses(), vec!["old".to_owned()]);
+        assert_eq!(
+            images.take_evicted_url("old"),
+            Some("https://cdn/old.png".to_owned())
+        );
+        assert_eq!(images.take_evicted_url("old"), None);
     }
 }

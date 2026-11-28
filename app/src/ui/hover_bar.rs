@@ -172,6 +172,20 @@ pub(super) struct Caps {
     /// Not in the pinned client: ShowAllMessageButtons with `noQuickReacts` off keeps the quick reactions in the
     /// expanded bar (`plugin_hooks/show_all_message_buttons.rs`).
     pub quick_expanded: bool,
+    /// Not in the pinned client: HideMedia (`plugin_hooks/hide_media.rs`).
+    pub hide_media: bool,
+    /// Not in the pinned client: HideMessages (`plugin_hooks/hide_messages.rs`).
+    pub hide_message: bool,
+    /// Not in the pinned client: DecodeBase64 (`plugin_hooks/decode_base64.rs`).
+    pub decode_base64: bool,
+    /// Not in the pinned client: RepeatMessages (`plugin_hooks/repeat_messages.rs`).
+    pub repeat_message: bool,
+    /// Not in the pinned client: ViewRaw (`plugin_hooks/view_raw.rs`).
+    pub view_raw: bool,
+    /// Not in the pinned client: FindReply (`plugin_hooks/find_reply.rs`).
+    pub find_reply: bool,
+    /// Not in the pinned client: UnitConverter (`plugin_hooks/unit_converter.rs`).
+    pub unit_converter: bool,
 }
 
 /// One button of the bar, in its order.
@@ -201,6 +215,20 @@ pub(super) enum Button {
     Translate,
     /// Not in the pinned client: MessageLogger's Clear history (`plugin_hooks/message_logger.rs`).
     ClearHistory,
+    /// Not in the pinned client: HideMedia (`plugin_hooks/hide_media.rs`).
+    HideMedia,
+    /// Not in the pinned client: HideMessages (`plugin_hooks/hide_messages.rs`).
+    HideMessage,
+    /// Not in the pinned client: DecodeBase64 (`plugin_hooks/decode_base64.rs`).
+    DecodeBase64,
+    /// Not in the pinned client: RepeatMessages (`plugin_hooks/repeat_messages.rs`).
+    RepeatMessage,
+    /// Not in the pinned client: ViewRaw (`plugin_hooks/view_raw.rs`).
+    ViewRaw,
+    /// Not in the pinned client: FindReply (`plugin_hooks/find_reply.rs`).
+    FindReply,
+    /// Not in the pinned client: UnitConverter (`plugin_hooks/unit_converter.rs`).
+    UnitConverter,
 }
 
 /// The buttons of `nA`, left to right. The expanded bar (Shift held) leads with the shortcuts and drops the quick
@@ -250,6 +278,27 @@ pub(super) fn buttons(caps: Caps) -> Vec<Button> {
     }
     if caps.translate {
         out.push(Button::Translate);
+    }
+    if caps.hide_media {
+        out.push(Button::HideMedia);
+    }
+    if caps.hide_message {
+        out.push(Button::HideMessage);
+    }
+    if caps.decode_base64 {
+        out.push(Button::DecodeBase64);
+    }
+    if caps.repeat_message {
+        out.push(Button::RepeatMessage);
+    }
+    if caps.view_raw {
+        out.push(Button::ViewRaw);
+    }
+    if caps.find_reply {
+        out.push(Button::FindReply);
+    }
+    if caps.unit_converter {
+        out.push(Button::UnitConverter);
     }
     if caps.can_react {
         out.push(Button::AddReaction);
@@ -402,6 +451,16 @@ impl Root {
             deleted: super::plugin_hooks::message_logger_highlight(message.id).is_some(),
             quick_expanded: super::plugin_hooks::show_all_message_buttons()
                 .is_some_and(|settings| settings.quick_reacts),
+            hide_media: super::plugin_hooks::hide_media::hide_media_on()
+                && (!message.attachments.is_empty() || !message.embeds.is_empty()),
+            hide_message: super::plugin_hooks::hide_messages::show_popover_button(),
+            decode_base64: super::plugin_hooks::decode_base64::on() && !message.content.is_empty(),
+            repeat_message: super::plugin_hooks::repeat_messages::on()
+                && (!message.content.is_empty() || !message.attachments.is_empty()),
+            view_raw: super::plugin_hooks::view_raw::on(),
+            find_reply: self.find_reply_button_visible(message),
+            unit_converter: super::plugin_hooks::unit_converter::is_enabled()
+                && !message.content.trim().is_empty(),
         }
     }
 }
@@ -443,6 +502,13 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::DownloadAll => (super::plugin_hooks::DOWNLOAD_ALL, "plugin_cloud_download"),
         Button::Translate => ("Translate", "plugin_translate"),
         Button::ClearHistory => ("Clear history", "plugin_history"),
+        Button::HideMedia => ("Hide / Show Media", "clips_eye"),
+        Button::HideMessage => ("Hide Message", "eye_slash"),
+        Button::DecodeBase64 => ("Decode Base64", "file_language"),
+        Button::RepeatMessage => ("Repeat (Shift: Reply)", "system_refresh"),
+        Button::ViewRaw => ("View Raw", "clips_copy"),
+        Button::FindReply => ("Jump to Reply", "menu_reply"),
+        Button::UnitConverter => ("Convert Units", "system_refresh"),
     }
 }
 

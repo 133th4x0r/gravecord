@@ -422,12 +422,14 @@ fn play_inner(sound: &str, volume: f32, output: Output, looped: bool) -> Handle 
         debug!(sound, "no sound file for this name");
         return handle;
     };
-    let start_playback = move |decoded: Arc<Decoded>, h: &Handle| {
-        if looped {
-            dc_voice::sound::play_looped(decoded, volume, output, h);
-        } else {
-            dc_voice::sound::play(decoded, volume, output, h);
+    let multiplier = crate::ui::plugin_hooks::notification_volume_factor();
+    let start_playback = move |decoded: Arc<Decoded>, h: &Handle| match (looped, multiplier) {
+        (true, Some(factor)) => {
+            dc_voice::sound::play_looped_scaled(decoded, volume, factor, output, h)
         }
+        (false, Some(factor)) => dc_voice::sound::play_scaled(decoded, volume, factor, output, h),
+        (true, None) => dc_voice::sound::play_looped(decoded, volume, output, h),
+        (false, None) => dc_voice::sound::play(decoded, volume, output, h),
     };
     let cached = cache()
         .lock()

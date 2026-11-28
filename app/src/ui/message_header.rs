@@ -252,7 +252,16 @@ impl Root {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mark = div()
+        let custom = self
+            .guild
+            .and_then(|guild| self.stores.members.get(guild, message.author.id))
+            .and_then(|member| member.timeout_until.as_deref())
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .and_then(|until| {
+                super::plugin_hooks::show_timeout_duration::display_for(until, chrono::Utc::now())
+            });
+        let mut mark = div()
             .flex_none()
             .flex()
             .items_center()
@@ -265,9 +274,24 @@ impl Root {
                 12.,
                 "--icon-feedback-critical",
             ));
+        let tip_text: SharedString = match custom {
+            Some((inline, tooltip)) => {
+                if let Some(countdown) = inline {
+                    mark = mark.gap(px(4.)).child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-feedback-critical"))
+                            .child(countdown),
+                    );
+                }
+                tooltip.into()
+            }
+            None => dc_intl::t("AeYyL+").into(),
+        };
         self.with_tip(
             format!("message-timeout-{}", message.id),
-            Tip::body(Body::Text(dc_intl::t("AeYyL+").into()), Side::Top),
+            Tip::body(Body::Text(tip_text), Side::Top),
             mark,
             cx,
         )
@@ -284,11 +308,17 @@ impl Root {
         let author = &message.author;
         let id = message.id;
         // `y.Cw`: the server tag, which is a button opening the server's profile.
-        if let Some(tag) = author.tag.as_ref() {
+        if !super::plugin_hooks::declutter::hides_clan_tag()
+            && let Some(tag) = author.tag.as_ref()
+        {
             let guild = tag.guild_id;
-            let badge = tag
-                .badge_url()
-                .and_then(|url| self.images.get(&url).cloned());
+            let badge = tag.badge_url().and_then(|url| {
+                let found = self.images.get(&url).cloned();
+                if found.is_none() {
+                    self.images.want(url.clone(), url);
+                }
+                found
+            });
             let key = format!("message-tag-{id}");
             let chip = div()
                 .id(SharedString::from(key.clone()))
@@ -398,9 +428,16 @@ impl Root {
             is_crosspost(message),
             app_tag(author.bot, author.flags | author.public_flags, forum_owner),
         );
-        if let Some(kind) = kind {
+        if let Some(kind) = kind
+            && !(matches!(kind, AppTag::App { .. })
+                && super::plugin_hooks::more_user_tags_hides_bot_tag())
+        {
             chips.push(self.app_tag_chip(kind, id, cx));
         }
+        // Not in the pinned client: MoreUserTags (`plugin_hooks/more_user_tags.rs`).
+        chips.extend(self.more_user_tags_message_tag(message));
+        // Not in the pinned client: ShowBadgesInChat (`plugin_hooks/show_badges_in_chat.rs`).
+        chips.extend(self.show_badges_in_chat(author, id, cx));
         // Not in the pinned client: PlatformIndicators (`plugin_hooks/platform_indicators.rs`).
         chips.extend(self.platform_icons(
             author.id,
@@ -415,6 +452,10 @@ impl Root {
             super::plugin_hooks::VoicePlace::Message,
             cx,
         ));
+        // Not in the pinned client: ShowRolesInChat (`plugin_hooks/show_roles_in_chat.rs`).
+        chips.extend(self.show_roles_in_chat_badge(author, id, cx));
+        // Not in the pinned client: FriendshipRanks (`plugin_hooks/friendship_ranks.rs`).
+        chips.extend(self.friendship_rank_chat_icon(author.id, id, cx));
         chips
     }
 
@@ -426,26 +467,29 @@ impl Root {
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if message.flags & dc_state::SUPPRESS_NOTIFICATIONS_FLAG == 0 {
+        let silent = (message.flags & dc_state::SUPPRESS_NOTIFICATIONS_FLAG != 0).then(|| {
+            let key = format!("message-silent-{}", message.id);
+            // `vertical-align: top` plus `top: .1875rem` on the 22px line: 3px above and below, as the row centers it.
+            let bell = div()
+                .size(px(16.))
+                .child(icon("bell_z", 16., "--interactive-text-default"));
+            div().mx(px(4.)).flex().items_center().child(self.with_tip(
+                key,
+                Tip::body(Body::Text(dc_intl::t("RO/KYj").into()), Side::Top),
+                bell,
+                cx,
+            ))
+        });
+        let latency = self.message_latency_badge(message, cx);
+        if silent.is_none() && latency.is_none() {
             return None;
         }
-        let key = format!("message-silent-{}", message.id);
-        // `vertical-align: top` plus `top: .1875rem` on the 22px line: 3px above and below, as the row centers it.
-        let bell = div()
-            .size(px(16.))
-            .child(icon("bell_z", 16., "--interactive-text-default"));
-        let tipped = self.with_tip(
-            key,
-            Tip::body(Body::Text(dc_intl::t("RO/KYj").into()), Side::Top),
-            bell,
-            cx,
-        );
         Some(
             div()
-                .mx(px(4.))
                 .flex()
                 .items_center()
-                .child(tipped)
+                .children(silent)
+                .children(latency)
                 .into_any_element(),
         )
     }
@@ -509,7 +553,13 @@ impl Root {
                     .child(match kind {
                         AppTag::OriginalPoster => dc_intl::tr("OP"),
                         AppTag::Server => dc_intl::tr("SERVER"),
-                        AppTag::App { .. } => dc_intl::tr("APP"),
+                        AppTag::App { .. } => {
+                            if super::plugin_hooks::more_user_tags_replaces_app() {
+                                "BOT"
+                            } else {
+                                dc_intl::tr("APP")
+                            }
+                        }
                         AppTag::Official => dc_intl::t("lKQ7Wt"),
                     }),
             );
@@ -580,7 +630,13 @@ impl Root {
                         AppTag::Official => dc_intl::t("lKQ7Wt"),
                         AppTag::OriginalPoster => dc_intl::tr("OP"),
                         AppTag::Server => dc_intl::tr("SERVER"),
-                        AppTag::App { .. } => dc_intl::tr("APP"),
+                        AppTag::App { .. } => {
+                            if super::plugin_hooks::more_user_tags_replaces_app() {
+                                "BOT"
+                            } else {
+                                dc_intl::tr("APP")
+                            }
+                        }
                     }),
             )
     }
@@ -599,42 +655,42 @@ impl Root {
             return None;
         }
         let image = match (picture.icon_url(role, 40), picture.unicode_emoji.as_deref()) {
-            (Some(url), _) => self.images.get(&role_icon_key(role, &url))?.clone(),
-            (None, Some(emoji)) => self.images.get(&format!("emoji:{emoji}"))?.clone(),
+            (Some(url), _) => {
+                let key = role_icon_key(role, &url);
+                match self.images.get(&key) {
+                    Some(image) => image.clone(),
+                    None => {
+                        self.images.want(key, url);
+                        return None;
+                    }
+                }
+            }
+            (None, Some(emoji)) => {
+                let key = format!("emoji:{emoji}");
+                match self.images.get(&key) {
+                    Some(image) => image.clone(),
+                    None => {
+                        if let Some(file) = dc_tokens::emoji_file(emoji) {
+                            self.images.want(
+                                key,
+                                format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                            );
+                        }
+                        return None;
+                    }
+                }
+            }
             (None, None) => return None,
         };
         Some(img(image).size(px(size)).into_any_element())
     }
 
-    /// The role icons the open channel's authors show, and those of the server's roles that the profile chips show.
+    /// The role icons the open channel's authors show.
     pub(super) fn request_role_icon_images(&mut self) {
         let Some(guild) = self.current_guild() else {
             return;
         };
         let guild_id = guild.id;
-        let guild_shows = guild.features.iter().any(|feature| feature == "ROLE_ICONS");
-        let mut chips: Vec<(Id, RoleIcon)> = guild
-            .role_icons
-            .iter()
-            .filter(|(_, picture)| guild_shows || picture.subscription)
-            .map(|(role, picture)| (*role, picture.clone()))
-            .collect();
-        chips.sort_by_key(|(role, _)| *role);
-        for (role, picture) in chips {
-            if let Some(url) = picture.icon_url(role, 40) {
-                self.request_image(role_icon_key(role, &url), url);
-            } else if let Some(glyph) = picture.unicode_emoji
-                && let Some(file) = dc_tokens::emoji_file(&glyph)
-            {
-                self.request_image(
-                    format!("emoji:{glyph}"),
-                    format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
-                );
-            }
-        }
-        let Some(guild) = self.current_guild() else {
-            return;
-        };
         let Some(messages) = self
             .channel
             .and_then(|channel| self.stores.messages.get(&channel))
@@ -1364,6 +1420,7 @@ mod tests {
             reference_guild_id: Some(5),
             sticker_items: Vec::new(),
             extra: Default::default(),
+            nonce: None,
         }
     }
 

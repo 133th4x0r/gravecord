@@ -221,13 +221,12 @@ impl Root {
                             })
                             .child(label),
                     )
-                    .when(event_mentions > 0, |this| {
-                        this.child(super::unread_badges::number(
-                            event_mentions,
-                            "--background-feedback-notification",
-                            None,
-                        ))
-                    }),
+                    .children(super::unread_badges::animated_number(
+                        super::motion::key(&("guild-events-badge", self.guild.unwrap_or(0))),
+                        event_mentions,
+                        "--background-feedback-notification",
+                        None,
+                    )),
             )
             .into_any_element()
     }

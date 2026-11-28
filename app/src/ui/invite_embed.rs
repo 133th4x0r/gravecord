@@ -791,6 +791,10 @@ impl Root {
                 count(members, dc_intl::tr("Member"), dc_intl::tr("Members")),
             ))
             .into_any_element();
+        let expiry_badge = self.better_invites_expiry_badge(code, body, cx);
+        let inviter_row = self.better_invites_inviter_row(code, body, &name, cx);
+        let discoverable = super::plugin_hooks::better_invites::on()
+            && super::plugin_hooks::better_invites::is_discoverable(guild);
         let header: AnyElement = div()
             .my(px(8.))
             .px(px(16.))
@@ -800,11 +804,30 @@ impl Root {
             .child(
                 div()
                     .h(px(20.))
-                    .text_size(px(16.))
-                    .line_height(px(20.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(color("--text-strong"))
-                    .child(name),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("invite-guild-name-{code}")))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(16.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-strong"))
+                            .when(discoverable, |title| {
+                                title.cursor_pointer().hover(|s| s.underline()).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.better_invites_preview_guild(id, cx);
+                                    }),
+                                )
+                            })
+                            .child(name),
+                    )
+                    .children(expiry_badge),
             )
             .child(stats)
             .child(
@@ -876,6 +899,7 @@ impl Root {
                 .children(banner)
                 .child(avatar)
                 .child(header)
+                .children(inviter_row)
                 .child(div().h(px(8.)))
                 .children(self.invite_roles_list(&invite_roles(body), cx))
                 .child(div().px(px(16.)).pb(px(16.)).child(button))

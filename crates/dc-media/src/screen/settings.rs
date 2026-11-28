@@ -31,6 +31,9 @@ pub const BITRATE_STANDARD: u32 = 3_500_000;
 pub const BITRATE_HIGH: u32 = 9_000_000;
 /// The lowest rate a share is asked to run at (`desktopBitrate.min`).
 pub const BITRATE_MIN: u32 = 500_000;
+/// Bounds for plugin-overridden stream encoder bitrates (`EquibopStreamFixes`).
+pub const BITRATE_OVERRIDE_MIN: u32 = 10_000;
+pub const BITRATE_OVERRIDE_MAX: u32 = 40_000_000;
 
 /// A picker resolution: the capture's height, or the source's own size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -216,6 +219,18 @@ pub enum SourceId {
     Window(u64),
 }
 
+/// Optional stream encoder and rate overrides configured by plugins.
+///
+/// Leaving every field at its default preserves the pinned client's behavior identically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Overrides {
+    pub min_bitrate: Option<u32>,
+    pub max_bitrate: Option<u32>,
+    pub start_bitrate: Option<u32>,
+    pub keyframe_interval_ms: Option<u64>,
+    pub prevent_frame_drop: bool,
+}
+
 /// One share. Build it with [`Settings::new`] and check it with [`Settings::validate`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -232,6 +247,7 @@ pub struct Settings {
     /// What the stream says it sends at most (`maxResolution` of the stream parameters): the preset's
     /// [`preset_box`], or `None` for the source's own size (`type: "source"`, 0 x 0).
     pub max_resolution: Option<(u32, u32)>,
+    pub overrides: Overrides,
 }
 
 impl Settings {
@@ -254,6 +270,7 @@ impl Settings {
             cursor,
             audio,
             max_resolution: preset_box(resolution),
+            overrides: Overrides::default(),
         })
     }
 
@@ -279,6 +296,14 @@ impl Settings {
             cursor,
             audio,
             max_resolution: preset_box(resolution),
+            overrides: Overrides::default(),
+        })
+    }
+
+    /// The lower bitrate bound for this share (`BITRATE_MIN` unless overridden).
+    pub fn effective_min_bitrate(&self) -> u32 {
+        self.overrides.min_bitrate.map_or(BITRATE_MIN, |bps| {
+            bps.clamp(BITRATE_OVERRIDE_MIN, BITRATE_OVERRIDE_MAX)
         })
     }
 
@@ -300,15 +325,19 @@ impl Settings {
         if !(1..=MAX_FPS).contains(&self.fps) {
             return bad("frame rate must be between 1 and 240");
         }
-        if !(BITRATE_MIN..=BITRATE_HIGH).contains(&self.bitrate) {
-            return bad("bitrate must be between 500 kb/s and 9 Mb/s");
+        let floor = self.effective_min_bitrate().min(BITRATE_MIN);
+        let ceiling = self.overrides.max_bitrate.map_or(BITRATE_HIGH, |cap| {
+            cap.clamp(BITRATE_HIGH, BITRATE_OVERRIDE_MAX)
+        });
+        if !(floor..=ceiling).contains(&self.bitrate) {
+            return bad("bitrate out of bounds");
         }
         Ok(())
     }
 
     /// A requested transport rate held to this share's bounds.
     pub fn clamp_bitrate(&self, requested: u32) -> u32 {
-        requested.clamp(BITRATE_MIN, self.bitrate)
+        requested.clamp(self.effective_min_bitrate().min(self.bitrate), self.bitrate)
     }
 }
 
@@ -505,6 +534,7 @@ mod tests {
             cursor: true,
             audio: true,
             max_resolution: Some((1280, 720)),
+            overrides: Overrides::default(),
         };
         good.validate().unwrap();
         let bad = [
@@ -590,5 +620,28 @@ mod tests {
         assert_eq!(Resolution::from_height(1080), Some(Resolution::P1080));
         assert_eq!(Resolution::from_height(0), Some(Resolution::Source));
         assert_eq!(Resolution::from_height(900), None);
+    }
+
+    #[test]
+    fn overrides_expand_bitrate_bounds_when_set_and_keep_defaults_when_unset() {
+        let source = display(1920, 1080);
+        let mut settings = Settings::new(&source, Resolution::P1080, 60, true, false).unwrap();
+        assert_eq!(settings.effective_min_bitrate(), BITRATE_MIN);
+        assert_eq!(settings.clamp_bitrate(100_000), BITRATE_MIN);
+
+        settings.bitrate = 25_000_000;
+        assert!(settings.validate().is_err());
+
+        settings.overrides = Overrides {
+            min_bitrate: Some(250_000),
+            max_bitrate: Some(25_000_000),
+            start_bitrate: Some(12_000_000),
+            keyframe_interval_ms: Some(1000),
+            prevent_frame_drop: true,
+        };
+        settings.validate().unwrap();
+        assert_eq!(settings.effective_min_bitrate(), 250_000);
+        assert_eq!(settings.clamp_bitrate(100_000), 250_000);
+        assert_eq!(settings.clamp_bitrate(30_000_000), 25_000_000);
     }
 }

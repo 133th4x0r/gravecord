@@ -1,26 +1,33 @@
-//! Not in the pinned client: the arrival of a message this account sends, taken from Discord's native client
-//! ("Phoenix"), a deliberate departure. The pinned build shows a new message at once.
+//! Not in the pinned client: the arrival of a new message (both local sends and incoming `MESSAGE_CREATE`
+//! dispatches in the open channel), taken from Discord's native client ("Phoenix"), a deliberate departure. The
+//! pinned build shows new messages at once.
 //!
-//! Phoenix wraps the row in `MessageArrival` (`discord-desktop-features-ui/src/features_ui/message_arrival.rs`). It
-//! keeps three slots per row: `grow` and `fade`, each run from 0 to 1 by a transition of 300 ms with the curve its
-//! motion layer numbers 4 (`ease-in-out`, `cubic-bezier(.42, 0, .58, 1)`), and `height`, the row's measured height.
-//! The row is drawn `height * grow` tall with its content at the top and not clipped, at opacity `fade`. In a list
-//! held at its bottom this pushes the rows above up by the new row's height over the same 300 ms, which is what the
-//! recording of a send shows. Under reduced motion Phoenix swaps the transition for an instant one; here the
-//! transition is `.full_motion()`, which snaps.
-//!
-//! The run starts when the row of the local send is first drawn (the pending row, before the server confirms it), and
-//! only for a send made while the list was at its bottom. Rows that are not arriving are drawn exactly as before:
-//! nothing wraps them.
+//! Phoenix wraps the row in `MessageArrival` (`discord-desktop-features-ui/src/features_ui/message_arrival.rs`) and
+//! gates incoming rows in `discord-desktop/src/chat/arrivals.rs` (RVAs `0x58ba88a`, `0x9f43e0f`):
+//! * `grow` and `fade` each run from 0 to 1 over 300 ms with curve 4 (`ease-in-out`, `cubic-bezier(.42, 0, .58, 1)`),
+//!   and `height` tracks the row's measured height.
+//! * The row is drawn `height * grow` tall with its content at the top and not clipped, at opacity `fade`. In a list
+//!   held at its bottom this pushes the rows above up by the new row's height over 300 ms.
+//! * Incoming messages animate only while viewing the present, with the window focused, motion not reduced, the
+//!   channel already loaded, batches of at most 3 messages, and fewer than 10 arrivals in the preceding 5000 ms.
+//! * Switching channels clears active arrivals so loaded history never animates. Under reduced motion the transition
+//!   snaps immediately. Rows that are not arriving are drawn plain.
 
 use super::{Css, Ease, key, value_from};
 use dc_state::Id;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, canvas, div, px};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// `MessageArrival`'s `grow` and `fade`: 300 ms, curve 4 of Phoenix's motion layer (`ease-in-out`).
 pub const ARRIVAL: Css = Css::new(300., Ease::EaseInOut).full_motion();
+
+/// Maximum number of incoming messages in one update that animate (`arrivals.rs`, `0x58ba946`: `cmp r14, 3`).
+pub const MAX_BATCH: usize = 3;
+
+/// Busy-channel rate limiter (`0x9f43e0f`): suppress arrivals when at least 10 occurred within the last 5000 ms.
+pub const RATE_LIMIT_COUNT: usize = 10;
+pub const RATE_LIMIT_WINDOW_MS: f64 = 5000.;
 
 /// How long a recorded arrival is kept. A run takes 300 ms; one whose row stopped being drawn (a channel switch) or
 /// never was is forgotten after this, so it cannot replay later.
@@ -36,9 +43,12 @@ struct Arrival {
 
 #[derive(Default)]
 struct Arrivals {
+    channel: Option<Id>,
     by_message: HashMap<Id, Arrival>,
     /// The natural height of each arriving row, measured on the previous frame.
     heights: HashMap<u64, f32>,
+    /// Timestamps of recent incoming arrival events on the motion clock, for the busy-channel limiter.
+    recent: VecDeque<f64>,
 }
 
 thread_local! {
@@ -49,15 +59,24 @@ fn with<R>(f: impl FnOnce(&mut Arrivals) -> R) -> R {
     ARRIVALS.with(|arrivals| f(&mut arrivals.borrow_mut()))
 }
 
+fn prune_stale(arrivals: &mut Arrivals, now: f64) {
+    arrivals
+        .by_message
+        .retain(|_, arrival| now - arrival.recorded < FORGET_MS);
+    let live: Vec<u64> = arrivals.by_message.values().map(|a| a.key).collect();
+    arrivals.heights.retain(|key, _| live.contains(key));
+}
+
+/// Clears all in-flight arrivals and rate-limiter history (called on channel switches).
+pub fn clear() {
+    with(|arrivals| *arrivals = Arrivals::default());
+}
+
 /// Records that the row of `message` (a local send) arrives now.
 pub fn begin(message: Id) {
     let now = super::now();
     with(|arrivals| {
-        arrivals
-            .by_message
-            .retain(|_, arrival| now - arrival.recorded < FORGET_MS);
-        let live: Vec<u64> = arrivals.by_message.values().map(|a| a.key).collect();
-        arrivals.heights.retain(|key, _| live.contains(key));
+        prune_stale(arrivals, now);
         arrivals.by_message.insert(
             message,
             Arrival {
@@ -66,6 +85,57 @@ pub fn begin(message: Id) {
             },
         );
     });
+}
+
+/// Records incoming messages in `channel` under Phoenix's gating rules (`arrivals.rs`, `0x58ba88a`).
+/// Returns `true` when at least one new arrival run was started.
+pub fn begin_incoming(channel: Id, ids: &[Id], at_present: bool, channel_ready: bool) -> bool {
+    let now = super::now();
+    let focused = super::window_active();
+    let reduced = super::reduced();
+    with(|arrivals| {
+        if arrivals.channel.is_some_and(|prev| prev != channel) {
+            arrivals.by_message.clear();
+            arrivals.heights.clear();
+            arrivals.recent.clear();
+        }
+        arrivals.channel = Some(channel);
+        while arrivals
+            .recent
+            .front()
+            .is_some_and(|&ts| now - ts >= RATE_LIMIT_WINDOW_MS)
+        {
+            arrivals.recent.pop_front();
+        }
+        let fresh_count = ids
+            .iter()
+            .filter(|id| !arrivals.by_message.contains_key(id))
+            .count();
+        if fresh_count == 0 {
+            return false;
+        }
+        let busy = arrivals.recent.len() >= RATE_LIMIT_COUNT;
+        arrivals.recent.push_back(now);
+        if busy || !at_present || !focused || reduced || !channel_ready || ids.len() > MAX_BATCH {
+            return false;
+        }
+        prune_stale(arrivals, now);
+        let mut started = false;
+        for &message in ids {
+            if arrivals.by_message.contains_key(&message) {
+                continue;
+            }
+            arrivals.by_message.insert(
+                message,
+                Arrival {
+                    key: key(&("message-arrival", message)),
+                    recorded: now,
+                },
+            );
+            started = true;
+        }
+        started
+    })
 }
 
 /// The server's message `to` took the place of the local row `from`: the run goes on under the new id.
@@ -297,5 +367,90 @@ mod tests {
         begin(2);
         assert!(!is_arriving(1));
         assert_eq!(progress(1), None);
+    }
+
+    #[test]
+    fn incoming_message_animates_with_the_same_300ms_ease_in_out_curve() {
+        reset_motion();
+        reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        frame(0., false);
+        assert!(begin_incoming(100, &[55], true, true));
+        assert_eq!(progress(55), Some(0.));
+        frame(150., false);
+        let mid = progress(55).expect("running");
+        assert!((mid - 0.5).abs() < 0.01, "{mid}");
+        frame(300., false);
+        assert_eq!(progress(55), None);
+        assert!(!is_arriving(55));
+    }
+
+    #[test]
+    fn incoming_gating_respects_batch_cap_focus_present_ready_and_reduced_motion() {
+        reset_motion();
+        reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        frame(0., false);
+        // Batch of 4 exceeds MAX_BATCH (3).
+        assert!(!begin_incoming(100, &[1, 2, 3, 4], true, true));
+        assert!(!is_arriving(1));
+        // Scrolled away from present.
+        assert!(!begin_incoming(100, &[5], false, true));
+        // Channel still loading / not ready.
+        assert!(!begin_incoming(100, &[6], true, false));
+        // Reduced motion.
+        frame(16., true);
+        assert!(!begin_incoming(100, &[7], true, true));
+        // Unfocused window.
+        crate::ui::motion::set_window_active(false);
+        frame(32., false);
+        assert!(!begin_incoming(100, &[8], true, true));
+        crate::ui::motion::set_window_active(true);
+        // Batch of 3 passes.
+        frame(48., false);
+        assert!(begin_incoming(100, &[9, 10, 11], true, true));
+        assert!(is_arriving(9) && is_arriving(10) && is_arriving(11));
+    }
+
+    #[test]
+    fn busy_channel_rate_limiter_suppresses_after_10_arrivals_in_5_seconds() {
+        reset_motion();
+        reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        for i in 0..RATE_LIMIT_COUNT {
+            frame((i as f64) * 100., false);
+            assert!(
+                begin_incoming(200, &[1000 + i as Id], true, true),
+                "arrival {i}"
+            );
+        }
+        // 11th arrival within 5000 ms is suppressed.
+        frame(1500., false);
+        assert!(!begin_incoming(200, &[2000], true, true));
+        assert!(!is_arriving(2000));
+        // After the 5000 ms window passes for earlier entries, arrivals animate again.
+        frame(5100., false);
+        assert!(begin_incoming(200, &[2001], true, true));
+        assert!(is_arriving(2001));
+    }
+
+    #[test]
+    fn channel_switch_clear_cancels_arrivals_and_echo_keeps_existing_run() {
+        reset_motion();
+        reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        frame(0., false);
+        begin(10);
+        let _ = progress(10);
+        frame(100., false);
+        let before = progress(10).expect("running");
+        replaced(10, 99);
+        // Incoming hook seeing the echoed server id does not restart its run.
+        assert!(!begin_incoming(300, &[99], true, true));
+        assert_eq!(progress(99), Some(before));
+
+        clear();
+        assert!(!is_arriving(99));
+        assert_eq!(progress(99), None);
     }
 }

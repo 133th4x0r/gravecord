@@ -222,6 +222,9 @@ impl Root {
             .is_none_or(|call| call.channel != channel)
             && self.voice_channel_is_full(guild, channel)
         {
+            if self.wait_for_slot_prompt(guild, channel, cx) {
+                return;
+            }
             self.open_voice_alert(super::voice_alerts::VoiceAlert::ChannelFull, cx);
             return;
         }
@@ -251,6 +254,7 @@ impl Root {
             call.controls.disconnect();
             // Nothing of the call that is left goes on in the next one: the streams watched and sent there end.
             self.streams_stop_all(cx);
+            self.instant_screenshare_on_voice_end();
         }
         self.soundboard_stop();
         self.soundboard_echo.set_channel(Some(channel));
@@ -274,6 +278,7 @@ impl Root {
             self.show_call_channel(guild, channel, cx);
         }
         self.sync_dm_call_idle_timer(cx);
+        self.status_while_active_sync(cx);
         cx.notify();
     }
 
@@ -515,6 +520,7 @@ impl Root {
 
     pub(super) fn leave_voice(&mut self, cx: &mut Context<Self>) {
         self.voice_left_by_hand(cx);
+        self.voice_rejoin_on_leave();
         self.end_voice(true, cx);
     }
 
@@ -575,6 +581,7 @@ impl Root {
         self.soundboard_stop();
         self.soundboard_echo.set_channel(None);
         self.streams_stop_all(cx);
+        self.instant_screenshare_on_voice_end();
         self.leave_activity_on_call_end(cx);
         // Out of voice, Voice Activity is allowed again (`wA` with no channel).
         self.vad = super::vad_permission::VadState::default();
@@ -591,6 +598,7 @@ impl Root {
             }
             self.voice_call_ended();
         }
+        self.status_while_active_sync(cx);
         // The layout chosen in a call is that call's: the next one starts with its chat, its people and the grid.
         self.dmc.no_chat = false;
         self.vv.members_hidden = false;
@@ -766,6 +774,7 @@ impl Root {
                 // Voice always establishes before Go Live streams start (`921747.js` / `225123.js`).
                 self.stream_pending_watch(cx);
                 self.dm_auto_watch(cx);
+                self.instant_screenshare_on_voice_connect(first_connect, cx);
             }
             dc_voice::Event::SpeakingChanged { user_id, speaking } => {
                 // `SPEAKING` of the account itself is activity to `IdleStore` (module 885576).
@@ -1437,100 +1446,118 @@ impl Root {
             .into_any_element()
         };
         // Module 483364 chooses the game card before stream metadata; they are one panel.
-        let stream_row =
-            own_stream
-                .as_ref()
-                .filter(|_| self.panel_running_game().is_none())
-                .map(|info| {
-                    let name = info.name.clone().unwrap_or_default();
-                    let stop = self.with_tip(
-                        "voice-stream-stop-tip",
-                        Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
-                        div()
-                            .id("voice-stream-stop")
-                            .size(px(32.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color("--interactive-background-hover")))
-                            .on_click(cx.listener(|this, _, _, cx| this.stream_stop(cx)))
-                            .child(super::icon(
-                                "voice_stream_stop",
-                                20.,
-                                "--interactive-text-default",
-                            )),
-                        cx,
-                    );
+        let stream_row = own_stream
+            .as_ref()
+            .filter(|_| self.panel_running_game().is_none())
+            .map(|info| {
+                let name = info.name.clone().unwrap_or_default();
+                let stop = self.with_tip(
+                    "voice-stream-stop-tip",
+                    Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
                     div()
-                        .ml(px(-1.))
-                        .h(px(57.))
-                        .px(px(12.))
-                        .py(px(12.))
+                        .id("voice-stream-stop")
+                        .size(px(32.))
+                        .rounded(px(8.))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .bg(color("--background-surface-high"))
-                        .border_b_1()
-                        .border_color(color("--background-mod-subtle"))
-                        .child(
-                            div()
-                                .relative()
-                                .size(px(32.))
-                                .flex_none()
-                                // `icon_Yjv1d0`: the source's icon, or its first letter on a colour taken from the name.
-                                .child(match info.icon.clone() {
-                                    Some(image) => {
-                                        img(image).size(px(32.)).rounded(px(4.)).into_any_element()
-                                    }
-                                    None => div()
-                                        .size(px(32.))
-                                        .rounded(px(4.))
-                                        .flex()
-                                        .items_start()
-                                        .justify_center()
-                                        .bg(gpui::rgb(source_color(&name)))
-                                        .text_size(px(16.))
-                                        .line_height(px(34.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(color("--white"))
-                                        .child(source_letter(&name))
-                                        .into_any_element(),
-                                })
-                                // `svg-mask-status-screenshare`: the badge's corner is cut out of the icon.
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(16.))
-                                        .top(px(19.))
-                                        .w(px(16.))
-                                        .h(px(13.))
-                                        .rounded_tl(px(4.))
-                                        .bg(color("--background-surface-high")),
-                                )
-                                .child(div().absolute().left(px(19.)).top(px(20.)).child(
-                                    super::icon("voice_member_camera", 14., "--text-strong"),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_size(px(16.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-strong"))
-                                .child(name),
-                        )
-                        .child(stop)
-                });
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color("--interactive-background-hover")))
+                        .on_click(cx.listener(|this, _, _, cx| this.stream_stop(cx)))
+                        .child(super::icon(
+                            "voice_stream_stop",
+                            20.,
+                            "--interactive-text-default",
+                        )),
+                    cx,
+                );
+                let icon_box = div()
+                    .relative()
+                    .size(px(32.))
+                    .flex_none()
+                    // `icon_Yjv1d0`: the source's icon, or its first letter on a colour taken from the name.
+                    .child(match info.icon.clone() {
+                        Some(image) => img(image).size(px(32.)).rounded(px(4.)).into_any_element(),
+                        None => div()
+                            .size(px(32.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_start()
+                            .justify_center()
+                            .bg(gpui::rgb(source_color(&name)))
+                            .text_size(px(16.))
+                            .line_height(px(34.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color("--white"))
+                            .child(source_letter(&name))
+                            .into_any_element(),
+                    })
+                    // `svg-mask-status-screenshare`: the badge's corner is cut out of the icon.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(16.))
+                            .top(px(19.))
+                            .w(px(16.))
+                            .h(px(13.))
+                            .rounded_tl(px(4.))
+                            .bg(color("--background-surface-high")),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(19.))
+                            .top(px(20.))
+                            .child(super::icon("voice_member_camera", 14., "--text-strong")),
+                    );
+                let icon_cell = if let Some(tip_text) =
+                    super::plugin_hooks::whos_watching::tooltip_text(&self.stores, &info.viewer_ids)
+                {
+                    self.with_tip(
+                        "whos-watching-icon-tip",
+                        Tip::body(Body::Text(tip_text.into()), Side::Top),
+                        icon_box,
+                        cx,
+                    )
+                    .into_any_element()
+                } else {
+                    icon_box.into_any_element()
+                };
+                div()
+                    .ml(px(-1.))
+                    .h(px(57.))
+                    .px(px(12.))
+                    .py(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .bg(color("--background-surface-high"))
+                    .border_b_1()
+                    .border_color(color("--background-mod-subtle"))
+                    .child(icon_cell)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(16.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--text-strong"))
+                            .child(name),
+                    )
+                    .child(stop)
+            });
+        let whos_watching = own_stream
+            .as_ref()
+            .filter(|_| self.panel_running_game().is_none())
+            .and_then(|info| self.whos_watching_panel(&info.viewer_ids, cx));
         Some(
             div()
                 .flex()
                 .flex_col()
                 .children(stream_row)
+                .children(whos_watching)
                 .child(
                     div()
                         // `wrapper_9U6LUN`: a pixel into the panel's border on the left.
@@ -1653,7 +1680,8 @@ impl Root {
                                 .child(div().flex_1().child(screen))
                                 .child(div().flex_1().child(activity))
                                 .child(div().flex_1().child(soundboard))
-                        })),
+                        }))
+                        .children(self.vc_panel_settings_section(cx)),
                 )
                 .into_any_element(),
         )
@@ -1779,6 +1807,7 @@ impl Root {
         self.stores
             .voice_members(guild, channel)
             .into_iter()
+            .filter(|state| !self.client_side_block_hides_voice_member(state.user_id, guild))
             .map(|state| {
                 let user = self
                     .stores
@@ -1814,6 +1843,22 @@ impl Root {
                 // (`plugin_hooks/role_color_everywhere.rs`).
                 let role_look =
                     self.role_color_everywhere(super::plugin_hooks::RolePlace::VoiceUsers, member);
+                let buttons_left = self.voice_member_buttons(
+                    guild,
+                    channel,
+                    &user,
+                    state,
+                    super::plugin_hooks::voice_buttons::ButtonPosition::Left,
+                    cx,
+                );
+                let buttons_right = self.voice_member_buttons(
+                    guild,
+                    channel,
+                    &user,
+                    state,
+                    super::plugin_hooks::voice_buttons::ButtonPosition::Right,
+                    cx,
+                );
                 div()
                     .id(gpui::SharedString::from(format!("{prefix}-{member}")))
                     .on_mouse_up(
@@ -1930,22 +1975,31 @@ impl Root {
                                     "--channels-default"
                                 }),
                             })
-                            .child(match role_look.and_then(|look| look.gradient) {
-                                Some(colors) => super::role_gradient::name(
-                                    user.display_name().to_owned(),
-                                    colors,
-                                )
-                                .into_any_element(),
-                                None => super::name_styles::name(
-                                    format!("voice-member-name-{}", user.id),
-                                    user.display_name().to_owned(),
-                                    self.name_styles(&user, Some(guild)).as_ref(),
-                                    super::name_styles::Display::Font,
-                                )
-                                .into_any_element(),
+                            .child({
+                                let voice_name = self
+                                    .smyn_first_name(
+                                        &user,
+                                        Some(guild),
+                                        super::plugin_hooks::show_me_your_name::Place::VoiceChannels,
+                                    )
+                                    .unwrap_or_else(|| user.display_name().to_owned());
+                                match role_look.and_then(|look| look.gradient) {
+                                    Some(colors) => {
+                                        super::role_gradient::name(voice_name, colors)
+                                            .into_any_element()
+                                    }
+                                    None => super::name_styles::name(
+                                        format!("voice-member-name-{}", user.id),
+                                        voice_name,
+                                        self.name_styles(&user, Some(guild)).as_ref(),
+                                        super::name_styles::Display::Font,
+                                    )
+                                    .into_any_element(),
+                                }
                             })
                             .children(timer_under),
                     )
+                    .children(buttons_left)
                     // `icons_YUoOxm` (`Kc`, module 293277): the microphone mark, then the headphones mark, 16px in
                     // `--channels-default`, a server's in `--icon-feedback-critical` (`iconServer_YUoOxm`).
                     .children(marks.iter().map(|&(mark, server)| {
@@ -1984,6 +2038,7 @@ impl Root {
                         )
                     })
                     .children(timer_icon)
+                    .children(buttons_right)
                     .into_any_element()
             })
             .collect()

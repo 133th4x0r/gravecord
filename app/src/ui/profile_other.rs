@@ -151,8 +151,13 @@ impl Root {
                                 .into_any_element(),
                         )
                     });
-                    let weak = self.weak.clone();
+                    let weak_right = self.weak.clone();
+                    let weak_left = self.weak.clone();
+                    let clickable = super::plugin_hooks::clickable_roles::is_enabled();
+                    let probe_key = format!("profile-role-{id}");
                     div()
+                        .id(gpui::SharedString::from(probe_key.clone()))
+                        .relative()
                         .min_h(px(24.))
                         .max_w_full()
                         .pl(px(2.))
@@ -162,12 +167,24 @@ impl Root {
                         .rounded(px(8.))
                         .flex()
                         .items_center()
+                        .when(clickable, |this| {
+                            let key = probe_key.clone();
+                            this.cursor_pointer().on_mouse_up(
+                                gpui::MouseButton::Left,
+                                move |_, _, app: &mut gpui::App| {
+                                    let _ = weak_left.update(app, |this, cx| {
+                                        this.clickable_role_open(id, &key, cx);
+                                    });
+                                },
+                            )
+                        })
+                        .child(self.anchor_probe(&probe_key))
                         // Module 166005 `K`: the chip's `dev-context` menu (Copy Role ID) in developer mode, in the
                         // popout and the full profile alike.
                         .on_mouse_up(
                             gpui::MouseButton::Right,
                             move |event: &gpui::MouseUpEvent, _, app: &mut gpui::App| {
-                                let _ = weak.update(app, |this, cx| {
+                                let _ = weak_right.update(app, |this, cx| {
                                     if this.open_role_chip_menu(id, event.position, cx) {
                                         cx.stop_propagation();
                                     }
@@ -286,7 +303,13 @@ impl Root {
         let strong: Hsla = palette.text;
         let body = self.fetched.get(&format!("profile:{id}"));
         let private = !bot && body.is_some_and(|body| body["private"] == true);
-        let display_name = self.guild_display_name(&user);
+        let display_name = self
+            .smyn_first_name(
+                &user,
+                self.guild,
+                super::plugin_hooks::show_me_your_name::Place::ProfilePopout,
+            )
+            .unwrap_or_else(|| self.guild_display_name(&user));
         let presence = self.stores.status(id).to_owned();
         let banner = if palette.themed {
             palette.top
@@ -479,27 +502,34 @@ impl Root {
                 .flex_col()
                 .child(
                     div()
-                        .id("popout-display-name")
-                        .cursor_pointer()
-                        .hover(|style| style.underline())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.profile = None;
-                            this.open_full_profile(id, window, cx);
-                        }))
                         .h(px(24.))
-                        .text_size(px(20.))
-                        .line_height(px(24.))
-                        .font_weight(FontWeight(600.))
-                        .text_color(strong)
-                        .child(super::name_styles::probed(
-                            super::name_styles::name(
-                                format!("popout-name-{id}"),
-                                display_name.clone(),
-                                self.name_styles(&user, self.guild).as_ref(),
-                                super::name_styles::Display::Animated,
-                            ),
-                            "profile-name-styled",
-                        )),
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("popout-display-name")
+                                .cursor_pointer()
+                                .hover(|style| style.underline())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.profile = None;
+                                    this.open_full_profile(id, window, cx);
+                                }))
+                                .text_size(px(20.))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(strong)
+                                .child(super::name_styles::probed(
+                                    super::name_styles::name(
+                                        format!("popout-name-{id}"),
+                                        display_name.clone(),
+                                        self.name_styles(&user, self.guild).as_ref(),
+                                        super::name_styles::Display::Animated,
+                                    ),
+                                    "profile-name-styled",
+                                )),
+                        )
+                        // Not in the pinned client: MoreUserTags (`plugin_hooks/more_user_tags.rs`).
+                        .children(self.more_user_tags_profile_tag(&user, self.guild)),
                 )
                 .child(
                     div()

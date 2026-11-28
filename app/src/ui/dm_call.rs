@@ -486,7 +486,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.join_voice(0, channel, cx);
-        if video {
+        if video && !super::plugin_hooks::disable_cameras_on() {
             // `selectVoiceChannel(channel, true)`: the camera is on from the start.
             self.voice_camera_start(cx);
         }

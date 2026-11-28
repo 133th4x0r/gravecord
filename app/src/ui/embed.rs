@@ -463,19 +463,27 @@ impl Root {
                 };
                 let block_key = (key.0, key.1 + index as u32);
                 let spoilers = Self::spoiler_run_starts(&spans);
-                let pieces = spans
-                    .iter()
-                    .zip(&spoilers)
-                    .map(|(span, start)| {
-                        self.piece_with_spoiler(span, *start, block_key, base, (size, 400., line))
-                    })
-                    .collect();
+                let pieces = super::plugin_hooks::url_highlighter::with_embed(|| {
+                    spans
+                        .iter()
+                        .zip(&spoilers)
+                        .map(|(span, start)| {
+                            self.piece_with_spoiler(
+                                span,
+                                *start,
+                                block_key,
+                                base,
+                                (size, 400., line),
+                            )
+                        })
+                        .collect()
+                });
                 let element = crate::inline::inline(pieces, px(line)).selectable(
                     block_key,
                     self.selection.clone(),
                     super::hsla_from(super::SELECTION),
                 );
-                self.wire_inline_spans(element, &spans, &spoilers, block_key, &[])
+                self.wire_inline_spans(element, &spans, &spoilers, block_key, &[], &[])
             }))
             .into_any_element()
     }
@@ -524,12 +532,18 @@ impl Root {
     }
 
     pub(super) fn hides_inline_media_content(&self, message: &Message) -> bool {
+        if super::plugin_hooks::image_link_keeps_url() {
+            return false;
+        }
         self.pref_on("chat_embeds_render_embeds", true)
             && self.pref_on("chat_inline_media_links", true)
             && content_is_inline_media(message)
     }
 
     pub(super) fn embeds(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if super::plugin_hooks::hide_media::is_hidden(message.id) {
+            return None;
+        }
         // "Show embeds and link previews" off hides them under every message.
         if !self.pref_on("chat_embeds_render_embeds", true) {
             return None;
@@ -730,40 +744,42 @@ impl Root {
                 } else {
                     vec![None; spans.len()]
                 };
-                let pieces = spans
-                    .iter()
-                    .zip(&spoilers)
-                    .map(|(span, start)| {
-                        let rendered = if interactive {
-                            span.clone()
-                        } else {
-                            let mut inert = span.clone();
-                            inert.style.spoiler = false;
-                            if matches!(inert.kind, Kind::Link(_) | Kind::Channel(_)) {
-                                inert.kind = Kind::Text;
-                            }
-                            inert
-                        };
-                        let mut piece = self.piece_with_spoiler(
-                            &rendered,
-                            *start,
-                            row_key,
-                            base,
-                            (size, 600., line),
-                        );
-                        // A title that is a link is an `anchorUnderlineOnHover_R6ReNl`; the pieces draw their own
-                        // decoration, so the wrapper's hover style cannot reach them.
-                        piece.hover_underline |= hover_underline;
-                        piece
-                    })
-                    .collect();
+                let pieces = super::plugin_hooks::url_highlighter::with_embed(|| {
+                    spans
+                        .iter()
+                        .zip(&spoilers)
+                        .map(|(span, start)| {
+                            let rendered = if interactive {
+                                span.clone()
+                            } else {
+                                let mut inert = span.clone();
+                                inert.style.spoiler = false;
+                                if matches!(inert.kind, Kind::Link(_) | Kind::Channel(_)) {
+                                    inert.kind = Kind::Text;
+                                }
+                                inert
+                            };
+                            let mut piece = self.piece_with_spoiler(
+                                &rendered,
+                                *start,
+                                row_key,
+                                base,
+                                (size, 600., line),
+                            );
+                            // A title that is a link is an `anchorUnderlineOnHover_R6ReNl`; the pieces draw their own
+                            // decoration, so the wrapper's hover style cannot reach them.
+                            piece.hover_underline |= hover_underline;
+                            piece
+                        })
+                        .collect()
+                });
                 let element = crate::inline::inline(pieces, px(line)).selectable(
                     row_key,
                     self.selection.clone(),
                     super::hsla_from(super::SELECTION),
                 );
                 if interactive {
-                    self.wire_inline_spans(element, &spans, &spoilers, row_key, &[])
+                    self.wire_inline_spans(element, &spans, &spoilers, row_key, &[], &[])
                 } else {
                     element
                 }
@@ -784,24 +800,28 @@ impl Root {
     ) -> gpui::Stateful<gpui::Div> {
         let picture = self.images.get(&key).cloned();
         let (clicked, open, hovered) = (message.clone(), key.clone(), key.clone());
-        let media_hit = super::lightbox::items_of(message)
+        let item = super::lightbox::items_of(message)
             .into_iter()
-            .find(|item| item.key == key)
-            .map(|item| {
-                if item.is_video || !super::menu::can_save_image(&item.url) {
-                    super::menu::Hit::Video {
-                        url: item.url.clone(),
-                        src: item.url,
-                    }
-                } else {
-                    super::menu::Hit::Media {
-                        url: item.url,
-                        key: item.key,
-                    }
+            .find(|item| item.key == key);
+        let filename_tip = item
+            .as_ref()
+            .filter(|item| !item.is_video && playable)
+            .and_then(|item| super::plugin_hooks::image_filename_tip(&item.url));
+        let media_hit = item.map(|item| {
+            if item.is_video || !super::menu::can_save_image(&item.url) {
+                super::menu::Hit::Video {
+                    url: item.url.clone(),
+                    src: item.url,
                 }
-            });
+            } else {
+                super::menu::Hit::Media {
+                    url: item.url,
+                    key: item.key,
+                }
+            }
+        });
         let (width, height) = (px(size.0), px(size.1));
-        div()
+        let picture_box = div()
             .id(SharedString::from(format!("picture-{key}")))
             .flex_none()
             .relative()
@@ -850,7 +870,19 @@ impl Root {
             .when(
                 self.images.get(&key).is_none() && self.image_has_failed(&key),
                 |this| this.child(self.image_failed(cx)),
-            )
+            );
+        match filename_tip {
+            Some(tip) => self.with_tip(
+                format!("img-fn-embed-{key}"),
+                super::tooltip::Tip::body(
+                    super::tooltip::Body::Text(tip.into()),
+                    super::tooltip::Side::Top,
+                ),
+                picture_box,
+                cx,
+            ),
+            None => picture_box,
+        }
     }
 
     /// `ed` and module 153440's player before it plays: the poster at the video's size with the round play button
@@ -1392,7 +1424,16 @@ impl Root {
         let hide_media = self.embed_media_hidden();
         let reason = self.embed_obscure_reason(message, embed);
         if embed_layout::is_inline(embed, hide_media) {
-            return self.inline_media(message, index, embed, reason, cx);
+            return self
+                .inline_media(message, index, embed, reason, cx)
+                .map(|el| {
+                    self.with_blur_nsfw(
+                        el,
+                        message.channel_id,
+                        format!("embed-inline-{message_id}-{index}"),
+                        8.,
+                    )
+                });
         }
         let visible = reason.is_none_or(|_| is_embed_revealed(message_id, index));
         let animate_icons = visible
@@ -1642,18 +1683,22 @@ impl Root {
             .flatten()
             .map(|size| {
                 let size = (size.0 as f32, size.1 as f32);
-                div()
-                    .flex_none()
-                    .ml(px(16.))
-                    .mt(px(8.))
-                    .child(self.embed_picture(
-                        message,
-                        image_key(message_id, index, "thumbnail"),
-                        size,
-                        false,
-                        visible,
-                        cx,
-                    ))
+                div().flex_none().ml(px(16.)).mt(px(8.)).child(
+                    self.with_blur_nsfw(
+                        self.embed_picture(
+                            message,
+                            image_key(message_id, index, "thumbnail"),
+                            size,
+                            false,
+                            visible,
+                            cx,
+                        )
+                        .into_any_element(),
+                        message.channel_id,
+                        format!("embed-thumb-{message_id}-{index}"),
+                        4.,
+                    ),
+                )
             });
         let footer = self.embed_footer(message_id, index, embed, animate_icons, cx);
         if !has_content && thumbnail.is_none() && media.is_none() && footer.is_none() {

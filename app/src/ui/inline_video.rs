@@ -6,11 +6,11 @@ use super::{
 use crate::net::Request;
 use dc_state::{Embed, Id};
 use gpui::{
-    AnyElement, Context, Corners, IntoElement, RenderImage, SharedString, Window, canvas, div,
-    prelude::*, px,
+    AnyElement, Context, Corners, EntityId, IntoElement, RenderImage, SharedString, Window, canvas,
+    div, prelude::*, px,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     sync::Arc,
     time::Instant,
@@ -44,6 +44,8 @@ struct Entry {
     bytes: usize,
     clock: Playback,
     frame: Option<(usize, Arc<RenderImage>)>,
+    /// The region view that last registered this clip (used to keep reused regions' clips alive).
+    view: Option<EntityId>,
 }
 
 pub(super) struct Cache {
@@ -247,6 +249,7 @@ impl Cache {
                     .and_then(|entry| entry.encoded.clone())
             })
             .flatten();
+        let view = super::motion::current_view();
         let entry = self.entries.entry(key.to_owned()).or_insert_with(|| Entry {
             url: url.to_owned(),
             size,
@@ -263,9 +266,11 @@ impl Cache {
             bytes: 0,
             clock: Playback::default(),
             frame: None,
+            view,
         });
         entry.epoch = self.epoch;
         entry.always_play = always_play;
+        entry.view = view;
         if entry.size != size && !entry.decoding {
             entry.size = size;
             entry.clip = None;
@@ -273,7 +278,27 @@ impl Cache {
         }
     }
 
+    #[cfg(test)]
     fn prepare(&mut self, focused: bool, autoplay: bool) -> Preparation {
+        self.prepare_with_reused(focused, autoplay, &HashSet::new())
+    }
+
+    fn prepare_with_reused(
+        &mut self,
+        focused: bool,
+        autoplay: bool,
+        reused: &HashSet<EntityId>,
+    ) -> Preparation {
+        if !reused.is_empty() {
+            for (key, entry) in &mut self.entries {
+                if entry.view.is_some_and(|view| reused.contains(&view)) {
+                    entry.epoch = self.epoch;
+                    if let Some(&was_visible) = self.visible.get(key) {
+                        self.seen.entry(key.clone()).or_insert(was_visible);
+                    }
+                }
+            }
+        }
         self.epoch += 1;
         let mut out = Preparation::default();
         self.visible = std::mem::take(&mut self.seen);
@@ -443,10 +468,12 @@ impl Root {
 
     pub(super) fn prepare_inline_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let autoplay = self.pref_on("animate_gifs", true) && !crate::ui::motion::reduced();
-        let work = self
-            .inline_videos
-            .borrow_mut()
-            .prepare(window.is_window_active(), autoplay);
+        let reused = super::regions::reused();
+        let work = self.inline_videos.borrow_mut().prepare_with_reused(
+            window.is_window_active(),
+            autoplay,
+            &reused,
+        );
         for image in work.retired {
             cx.drop_image(image, Some(window));
         }

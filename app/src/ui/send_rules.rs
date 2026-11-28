@@ -73,131 +73,7 @@ pub(super) fn search_replace(content: &str) -> Option<SearchReplace> {
     })
 }
 
-/// One match for [`expand`]: the matched text, the text before and after it, and the groups by number and name.
-pub(super) struct Found<'a> {
-    pub matched: &'a str,
-    pub before: &'a str,
-    pub after: &'a str,
-    /// `groups[0]` is group 1; `None` for a group that took no part. Empty for a text search.
-    pub groups: Vec<Option<&'a str>>,
-    /// Named groups, if the pattern has any (`$<name>` is literal otherwise).
-    pub named: Option<Vec<(&'a str, Option<&'a str>)>>,
-}
-
-/// JavaScript's `GetSubstitution`: `$$`, `$&`, `` $` ``, `$'`, `$n` / `$nn` for an existing group and `$<name>` with
-/// named groups; anything else stays as written. A text search has no groups, so `$1` stays `$1`.
-pub(super) fn expand(replacement: &str, found: &Found) -> String {
-    let bytes = replacement.as_bytes();
-    let mut out = String::with_capacity(replacement.len());
-    let mut index = 0;
-    let count = found.groups.len();
-    let group = |n: usize| found.groups[n - 1].unwrap_or("");
-    while index < bytes.len() {
-        if bytes[index] != b'$' || index + 1 >= bytes.len() {
-            let next = replacement[index..]
-                .chars()
-                .next()
-                .map_or(1, char::len_utf8);
-            out.push_str(&replacement[index..index + next]);
-            index += next;
-            continue;
-        }
-        match bytes[index + 1] {
-            b'$' => {
-                out.push('$');
-                index += 2;
-            }
-            b'&' => {
-                out.push_str(found.matched);
-                index += 2;
-            }
-            b'`' => {
-                out.push_str(found.before);
-                index += 2;
-            }
-            b'\'' => {
-                out.push_str(found.after);
-                index += 2;
-            }
-            digit @ b'0'..=b'9' => {
-                let one = usize::from(digit - b'0');
-                let two = bytes
-                    .get(index + 2)
-                    .filter(|next| next.is_ascii_digit())
-                    .map(|next| one * 10 + usize::from(next - b'0'));
-                if let Some(two) = two.filter(|two| (1..=count).contains(two)) {
-                    out.push_str(group(two));
-                    index += 3;
-                } else if (1..=count).contains(&one) {
-                    out.push_str(group(one));
-                    index += 2;
-                } else {
-                    out.push('$');
-                    index += 1;
-                }
-            }
-            b'<' if found.named.is_some() => {
-                let rest = &replacement[index + 2..];
-                match rest.find('>') {
-                    Some(end) => {
-                        let name = &rest[..end];
-                        let value = found
-                            .named
-                            .as_ref()
-                            .and_then(|named| named.iter().find(|(known, _)| *known == name))
-                            .and_then(|(_, value)| *value)
-                            .unwrap_or("");
-                        out.push_str(value);
-                        index += 2 + end + 1;
-                    }
-                    None => {
-                        out.push('$');
-                        index += 1;
-                    }
-                }
-            }
-            _ => {
-                out.push('$');
-                index += 1;
-            }
-        }
-    }
-    out
-}
-
-/// `String.prototype.replace` / `replaceAll` with a text to find: the first or every place it is, the replacement
-/// expanded at each. An empty text is found before every character and at the end.
-pub(super) fn replace_text(text: &str, find: &str, replacement: &str, global: bool) -> String {
-    let mut places: Vec<usize> = Vec::new();
-    if find.is_empty() {
-        places.push(0);
-        if global {
-            places.extend(text.char_indices().map(|(at, ch)| at + ch.len_utf8()));
-        }
-    } else if global {
-        places.extend(text.match_indices(find).map(|(at, _)| at));
-    } else {
-        places.extend(text.find(find));
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for at in places {
-        out.push_str(&text[last..at]);
-        out.push_str(&expand(
-            replacement,
-            &Found {
-                matched: find,
-                before: &text[..at],
-                after: &text[at + find.len()..],
-                groups: Vec::new(),
-                named: None,
-            },
-        ));
-        last = at + find.len();
-    }
-    out.push_str(&text[last..]);
-    out
-}
+pub(super) use crate::plugins::outgoing_text::replace_text;
 
 impl Root {
     /// `getLastEditableMessage`: your newest message that can be edited (module 697470: sent, a user message, not a
@@ -352,6 +228,7 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::outgoing_text::{Found, expand};
 
     #[test]
     fn the_reaction_rule_takes_the_name_between_the_colons() {

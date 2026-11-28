@@ -39,6 +39,12 @@ pub(super) enum Target {
         role: Id,
         guild: Id,
     },
+    /// Not in the pinned client: a ShowRolesInChat badge in a message header (`plugin_hooks/show_roles_in_chat.rs`).
+    PluginChatRole {
+        guild: Id,
+        role: Id,
+        user: Id,
+    },
     PluginPermissionUser(Id),
     /// Not in the pinned client: the "Wave to say hi!" button of a join message (GreetStickerPicker,
     /// `plugin_hooks/greet_sticker_picker.rs`).
@@ -466,6 +472,45 @@ pub(super) enum Act {
     PluginCopyStickerLink,
     PluginOpenStickerLink,
     PluginRemoveFromRecents,
+    /// Not in the pinned client: IgnoreCalls' "Ignore Calls" / "Unignore Calls" (`plugin_hooks/ignore_calls.rs`).
+    PluginIgnoreCalls,
+    /// Not in the pinned client: HideServers' "Hide Server" (`plugin_hooks/hide_servers.rs`).
+    PluginHideServer,
+    /// Not in the pinned client: ClientSideBlock's "Block Locally" / "Unblock Locally" (`plugin_hooks/client_side_block.rs`).
+    PluginClientSideBlock,
+    /// Not in the pinned client: CleanChannelName's "Keep Original Name" (`plugin_hooks/clean_channel_name.rs`).
+    PluginCleanChannelNameIgnore,
+    /// Not in the pinned client: CopyProfileColors (`plugin_hooks/copy_profile_colors.rs`).
+    PluginCopyProfileColors,
+    PluginCopyServerProfileColors,
+    /// Not in the pinned client: FollowVoiceUser's "Follow User" (`plugin_hooks/follow_voice_user.rs`).
+    PluginFollowVoiceUser,
+    /// Not in the pinned client: HideMessages' "Hide DM" (`plugin_hooks/hide_messages.rs`).
+    PluginHideDm,
+    /// Not in the pinned client: ViewRaw's "View Raw" (`plugin_hooks/view_raw.rs`).
+    PluginViewRaw,
+    /// Not in the pinned client: Signature's composer toggle (`plugin_hooks/signature.rs`).
+    PluginToggleSignature,
+    /// Not in the pinned client: CustomUserColors' "Set Color" (`plugin_hooks/custom_user_colors.rs`).
+    PluginSetCustomColor,
+    /// Not in the pinned client: DuplicateCategory's "Duplicate Category" (`plugin_hooks/duplicate_category.rs`).
+    PluginDuplicateCategory,
+    /// Not in the pinned client: ReplaceGoogleSearch's engine submenu (`plugin_hooks/replace_google_search.rs`).
+    PluginReplaceGoogleSearch,
+    /// Not in the pinned client: SilenceUsers' "Silence User"/"Unsilence User" (`plugin_hooks/silence_users.rs`).
+    PluginSilenceUser,
+    /// Not in the pinned client: StickerBlocker's "Block Sticker"/"Unblock Sticker" (`plugin_hooks/sticker_blocker.rs`).
+    PluginBlockSticker,
+    /// Not in the pinned client: FriendTags' "Tag" submenu (`plugin_hooks/friend_tags.rs`).
+    PluginFriendTags,
+    /// Not in the pinned client: JumpTo's "Jump To First Message" (`plugin_hooks/jump_to.rs`).
+    PluginJumpToFirst,
+    /// Not in the pinned client: JumpTo's "Jump To Last Message" (`plugin_hooks/jump_to.rs`).
+    PluginJumpToLast,
+    /// Not in the pinned client: ShowRolesInChat's hide/show role toggle (`plugin_hooks/show_roles_in_chat.rs`).
+    PluginToggleChatRole,
+    /// Not in the pinned client: ShowRolesInChat's "Unhide Roles in Chat" submenu (`plugin_hooks/show_roles_in_chat.rs`).
+    PluginUnhideChatRoles,
     /// "Edit Tags" of a forum post (module 565846): a submenu of the forum's tags, five at most.
     EditTags,
     /// "Copy Link" of a GIF picker result (`gif-picker`, module 400017).
@@ -522,13 +567,23 @@ pub(super) enum Act {
     CopyContact,
     /// Module 945896 / 777933 (`native-send-sms`): "Send Text Message" (`+wbjMW`).
     SendSms,
+    /// Not in the pinned client: LastActive's "Your Last Message" (`plugin_hooks/last_active.rs`).
+    PluginLastActiveSelf,
+    /// Not in the pinned client: LastActive's "User's Last Message" (`plugin_hooks/last_active.rs`).
+    PluginLastActiveUser,
+    /// Not in the pinned client: InRole's "View Members in Role" (`plugin_hooks/in_role.rs`).
+    PluginInRole,
+    /// Not in the pinned client: VoiceChatUtilities' "Voice Tools" submenu (`plugin_hooks/voice_chat_utilities.rs`).
+    PluginVoiceTools,
+    /// Not in the pinned client: WaitForSlot's "Join Queue" / "Leave Queue" (`plugin_hooks/wait_for_slot.rs`).
+    PluginWaitForSlot,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 206] = [
+    pub(super) const ALL: [Act; 231] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -702,6 +757,26 @@ impl Act {
         Act::PluginCopyStickerLink,
         Act::PluginOpenStickerLink,
         Act::PluginRemoveFromRecents,
+        Act::PluginIgnoreCalls,
+        Act::PluginHideServer,
+        Act::PluginClientSideBlock,
+        Act::PluginCleanChannelNameIgnore,
+        Act::PluginCopyProfileColors,
+        Act::PluginCopyServerProfileColors,
+        Act::PluginFollowVoiceUser,
+        Act::PluginHideDm,
+        Act::PluginViewRaw,
+        Act::PluginToggleSignature,
+        Act::PluginSetCustomColor,
+        Act::PluginDuplicateCategory,
+        Act::PluginReplaceGoogleSearch,
+        Act::PluginSilenceUser,
+        Act::PluginBlockSticker,
+        Act::PluginFriendTags,
+        Act::PluginJumpToFirst,
+        Act::PluginJumpToLast,
+        Act::PluginToggleChatRole,
+        Act::PluginUnhideChatRoles,
         Act::PluginMakeGif,
         Act::ViewAsRole,
         Act::ConnectSpotify,
@@ -735,6 +810,11 @@ impl Act {
         Act::DevicePermissions,
         Act::CopyContact,
         Act::SendSms,
+        Act::PluginLastActiveSelf,
+        Act::PluginLastActiveUser,
+        Act::PluginInRole,
+        Act::PluginVoiceTools,
+        Act::PluginWaitForSlot,
     ];
 
     #[cfg(test)]
@@ -946,6 +1026,31 @@ impl Act {
             Act::PluginSilentTyping => 203,
             Act::PluginCopyUserMention => 204,
             Act::PluginCopyEmojiMarkdown => 205,
+            Act::PluginIgnoreCalls => 206,
+            Act::PluginHideServer => 207,
+            Act::PluginClientSideBlock => 208,
+            Act::PluginCleanChannelNameIgnore => 209,
+            Act::PluginCopyProfileColors => 210,
+            Act::PluginCopyServerProfileColors => 211,
+            Act::PluginFollowVoiceUser => 212,
+            Act::PluginHideDm => 213,
+            Act::PluginViewRaw => 214,
+            Act::PluginToggleSignature => 215,
+            Act::PluginSetCustomColor => 216,
+            Act::PluginDuplicateCategory => 217,
+            Act::PluginReplaceGoogleSearch => 218,
+            Act::PluginSilenceUser => 219,
+            Act::PluginBlockSticker => 220,
+            Act::PluginFriendTags => 221,
+            Act::PluginJumpToFirst => 222,
+            Act::PluginJumpToLast => 223,
+            Act::PluginToggleChatRole => 224,
+            Act::PluginUnhideChatRoles => 225,
+            Act::PluginLastActiveSelf => 226,
+            Act::PluginLastActiveUser => 227,
+            Act::PluginInRole => 228,
+            Act::PluginVoiceTools => 229,
+            Act::PluginWaitForSlot => 230,
         }
     }
 }
@@ -1044,7 +1149,32 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginCopyStickerLink
         | Act::PluginOpenStickerLink
         | Act::PluginRemoveFromRecents
-        | Act::PluginMakeGif => Wired,
+        | Act::PluginIgnoreCalls
+        | Act::PluginHideServer
+        | Act::PluginClientSideBlock
+        | Act::PluginCleanChannelNameIgnore
+        | Act::PluginCopyProfileColors
+        | Act::PluginCopyServerProfileColors
+        | Act::PluginFollowVoiceUser
+        | Act::PluginHideDm
+        | Act::PluginViewRaw
+        | Act::PluginToggleSignature
+        | Act::PluginSetCustomColor
+        | Act::PluginDuplicateCategory
+        | Act::PluginReplaceGoogleSearch
+        | Act::PluginSilenceUser
+        | Act::PluginBlockSticker
+        | Act::PluginFriendTags
+        | Act::PluginJumpToFirst
+        | Act::PluginJumpToLast
+        | Act::PluginToggleChatRole
+        | Act::PluginUnhideChatRoles
+        | Act::PluginMakeGif
+        | Act::PluginLastActiveSelf
+        | Act::PluginLastActiveUser
+        | Act::PluginInRole
+        | Act::PluginVoiceTools
+        | Act::PluginWaitForSlot => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::ViewAllActivity
@@ -1268,7 +1398,7 @@ impl Row {
         self
     }
 
-    fn caret(mut self) -> Self {
+    pub(in crate::ui) fn caret(mut self) -> Self {
         self.caret = true;
         self
     }
@@ -1295,7 +1425,7 @@ impl Row {
         self
     }
 
-    fn check(mut self, on: bool) -> Self {
+    pub(super) fn check(mut self, on: bool) -> Self {
         self.check = Some(on);
         self
     }
@@ -4967,9 +5097,12 @@ impl Root {
             ],
             // Not in the pinned client: SilentTyping's submenu before Send Message Button
             // (`plugin_hooks/silent_typing.rs`).
-            Target::Composer => self.with_silent_typing_row(composer_items(
-                &self.context.composer.clone().unwrap_or_default(),
-            )),
+            Target::Composer => super::plugin_hooks::signature::with_composer_row(
+                self.with_silent_typing_row(composer_items(
+                    &self.context.composer.clone().unwrap_or_default(),
+                )),
+                target,
+            ),
             Target::TextArea => text_area_items(&self.context.composer.clone().unwrap_or_default()),
             Target::AppDirectory(_) => app_directory_items(developer),
             Target::LauncherApp(_) => launcher_app_items(developer),
@@ -4983,6 +5116,9 @@ impl Root {
             Target::AttachmentLink => attachment_link_items(),
             Target::ForumTag(_) => forum_tag_items(),
             Target::RoleChip(_) => role_chip_items(),
+            Target::PluginChatRole { guild, role, user } => {
+                self.show_roles_in_chat_items(guild, role, user)
+            }
             Target::RaidAlert(_) => raid_alert_items(),
             Target::ModerationUser {
                 user,
@@ -5157,7 +5293,27 @@ impl Root {
                 .map(|(name, color)| Entry::Row(Row::new(Act::Noop, name.clone()).role_dot(*color)))
                 .collect(),
             Target::PickerSticker(sticker) => {
-                picker_sticker_items(self.sticker_favorited(sticker), developer)
+                let mut rows = picker_sticker_items(self.sticker_favorited(sticker), developer);
+                if super::plugin_hooks::sticker_blocker::is_enabled() {
+                    let blocked = super::plugin_hooks::sticker_blocker::is_sticker_blocked(sticker);
+                    rows.push(Entry::Separator);
+                    rows.push(Entry::Row(
+                        Row::new(
+                            Act::PluginBlockSticker,
+                            if blocked {
+                                "Unblock Sticker"
+                            } else {
+                                "Block Sticker"
+                            },
+                        )
+                        .icon(if blocked {
+                            "clips_eye"
+                        } else {
+                            "circle_warning"
+                        }),
+                    ));
+                }
+                rows
             }
             Target::PickerGif => gif_picker_items(),
             Target::PickerEmoji => {
@@ -5246,14 +5402,30 @@ impl Root {
                                     && self.has_unread_or_mentions(thread.id)
                             })
                     });
-                    category_items(
+                    let mut rows = category_items(
                         unread,
                         collapsed,
                         can_manage,
                         developer,
                         level,
                         self.list_opt_in_for(guild, &known),
-                    )
+                    );
+                    if can_manage && super::plugin_hooks::duplicate_category::is_enabled() {
+                        let pos = rows
+                            .iter()
+                            .position(|entry| {
+                                matches!(entry, Entry::Row(row) if row.act == Act::DeleteChannel)
+                            })
+                            .map_or(rows.len(), |idx| idx + 1);
+                        rows.insert(
+                            pos,
+                            Entry::Row(Row::new(
+                                Act::PluginDuplicateCategory,
+                                "Duplicate Category",
+                            )),
+                        );
+                    }
+                    rows
                 } else if known.flags & (1 << 19) != 0 {
                     // Module 907647 (`IS_MODERATOR_REPORT_CHANNEL = 524_288`): report-to-mod channel menu.
                     target = Target::ModReportChannel(id);
@@ -5428,7 +5600,31 @@ impl Root {
                 let Some(text) = self.context.text_selection_target.as_deref() else {
                     return;
                 };
-                text_selection_items(text)
+                let mut rows = text_selection_items(text);
+                if let Some(mode) = super::plugin_hooks::replace_google_search::menu_mode() {
+                    for entry in &mut rows {
+                        if let Entry::Row(row) = entry
+                            && row.act == Act::SearchGoogle
+                        {
+                            match &mode {
+                                crate::plugins::replace_google_search::SearchMenuMode::Direct {
+                                    label,
+                                    ..
+                                } => {
+                                    row.label = label.clone();
+                                }
+                                crate::plugins::replace_google_search::SearchMenuMode::Submenu(
+                                    _,
+                                ) => {
+                                    *row = Row::new(Act::PluginReplaceGoogleSearch, "Search Text")
+                                        .icon("search")
+                                        .caret();
+                                }
+                            }
+                        }
+                    }
+                }
+                rows
             }
             Target::ModReportChannel(id) => {
                 let Some(guild) = self.guild_of_channel(id) else {
@@ -5720,6 +5916,31 @@ impl Root {
                         Entry::Row(Row::new(Act::FavoritesNickname, dc_intl::t("dilOF6"))),
                     );
                 }
+                if super::plugin_hooks::custom_user_colors::is_enabled() {
+                    items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(Act::PluginSetCustomColor, "Set Color")));
+                }
+                if super::plugin_hooks::silence_users::is_enabled()
+                    && let Some(uid) = self.dm_user(channel)
+                    && self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .is_none_or(|me| me.id != uid)
+                {
+                    let silenced = super::plugin_hooks::silence_users::is_silenced(uid);
+                    items.push(Entry::Row(
+                        Row::new(
+                            Act::PluginSilenceUser,
+                            if silenced {
+                                "Unsilence User"
+                            } else {
+                                "Silence User"
+                            },
+                        )
+                        .check(silenced),
+                    ));
+                }
                 items
             }
             Target::OverlayUser {
@@ -5919,6 +6140,33 @@ impl Root {
                         }
                     }
                 }
+                let show_color = super::plugin_hooks::custom_user_colors::is_enabled();
+                let show_silence = super::plugin_hooks::silence_users::is_enabled()
+                    && self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .is_none_or(|me| me.id != user);
+                if show_color || show_silence {
+                    rows.push(Entry::Separator);
+                    if show_color {
+                        rows.push(Entry::Row(Row::new(Act::PluginSetCustomColor, "Set Color")));
+                    }
+                    if show_silence {
+                        let silenced = super::plugin_hooks::silence_users::is_silenced(user);
+                        rows.push(Entry::Row(
+                            Row::new(
+                                Act::PluginSilenceUser,
+                                if silenced {
+                                    "Unsilence User"
+                                } else {
+                                    "Silence User"
+                                },
+                            )
+                            .check(silenced),
+                        ));
+                    }
+                }
                 rows
             }
         };
@@ -5962,6 +6210,29 @@ impl Root {
         let items = self.with_expression_manager_rows(items, target);
         // Not in the pinned client: GifMaker's row (`plugin_hooks/gif_maker.rs`).
         let items = self.with_gif_maker_row(items, target);
+        // Not in the pinned client: IgnoreCalls' row (`plugin_hooks/ignore_calls.rs`).
+        let items = self.with_ignore_calls_row(items, target);
+        // Not in the pinned client: HideServers' row (`plugin_hooks/hide_servers.rs`).
+        let items = self.with_hide_server_row(items, target);
+        // Not in the pinned client: ClientSideBlock's row (`plugin_hooks/client_side_block.rs`).
+        let items = self.with_client_side_block_row(items, target);
+        // Not in the pinned client: CleanChannelName's row (`plugin_hooks/clean_channel_name.rs`).
+        let items = self.with_clean_channel_name_row(items, target);
+        // Not in the pinned client: CopyProfileColors' rows (`plugin_hooks/copy_profile_colors.rs`).
+        let items = self.with_copy_profile_colors_rows(items, target);
+        // Not in the pinned client: FollowVoiceUser's row (`plugin_hooks/follow_voice_user.rs`).
+        let items = self.with_follow_voice_user_row(items, target);
+        // Not in the pinned client: HideMessages' "Hide DM" (`plugin_hooks/hide_messages.rs`).
+        let items = self.with_hide_dm_row(items, target);
+        // Not in the pinned client: ViewRaw's "View Raw" (`plugin_hooks/view_raw.rs`).
+        let items = self.with_view_raw_row(items, target);
+        let items = self.with_friend_tags_row(items, target);
+        let items = self.with_jump_to_rows(items, target);
+        let items = self.with_chat_role_row(items, target);
+        let items = self.with_in_role_row(items, target);
+        let items = self.with_last_active_rows(items, target);
+        let items = self.with_voice_chat_utilities_row(items, target);
+        let items = self.with_wait_for_slot_row(items, target);
         self.close_all_context_menus();
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let at = flip_above(at, menu_height(&items), self.viewport.1);
@@ -6176,6 +6447,7 @@ impl Root {
             state.manual = false;
         }
         self.stores.read_states.ack_local(channel, latest, false);
+        super::plugin_hooks::unread_count_badge::on_local_ack(channel, latest);
         self.data_revision += 1;
         if self.channel == Some(channel) {
             self.rebuild_rows();
@@ -6305,6 +6577,159 @@ impl Root {
             }
             // Not in the pinned client: GifMaker (`plugin_hooks/gif_maker.rs`).
             (Act::PluginMakeGif, target) => self.gif_maker_open_target(target, cx),
+            (
+                Act::PluginLastActiveSelf,
+                Target::Channel(channel) | Target::Thread(channel) | Target::Dm(channel),
+            ) => self.jump_to_last_active(channel, None, cx),
+            (
+                Act::PluginLastActiveUser,
+                Target::User { user, .. } | Target::OverlayUser { user, .. },
+            ) => {
+                if let Some(channel) = self.channel {
+                    self.jump_to_last_active(channel, Some(user), cx);
+                }
+            }
+            (Act::PluginLastActiveUser, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    self.jump_to_last_active(channel, Some(user), cx);
+                }
+            }
+            (
+                Act::PluginInRole,
+                Target::Role { role, guild } | Target::PluginPermissionRole { role, guild },
+            ) => self.open_in_role_modal(guild, role, cx),
+            (Act::PluginInRole, Target::RoleChip(role)) => {
+                if let Some(guild) = self.guild {
+                    self.open_in_role_modal(guild, role, cx);
+                }
+            }
+            (Act::PluginVoiceTools, _) => {}
+            (Act::PluginWaitForSlot, Target::Channel(channel)) => {
+                self.wait_for_slot_toggle(channel, cx);
+            }
+            // Not in the pinned client: IgnoreCalls (`plugin_hooks/ignore_calls.rs`).
+            (Act::PluginIgnoreCalls, target) => self.ignore_calls_toggle(target, cx),
+            // Not in the pinned client: HideServers (`plugin_hooks/hide_servers.rs`).
+            (Act::PluginHideServer, Target::Guild(guild)) => {
+                self.hide_server_action(guild, cx);
+            }
+            // Not in the pinned client: ClientSideBlock (`plugin_hooks/client_side_block.rs`).
+            (Act::PluginClientSideBlock, target) => {
+                self.client_side_block_toggle_target(target, cx);
+            }
+            // Not in the pinned client: CleanChannelName (`plugin_hooks/clean_channel_name.rs`).
+            (
+                Act::PluginCleanChannelNameIgnore,
+                Target::Channel(id) | Target::Thread(id) | Target::Category(id),
+            ) => {
+                super::plugin_hooks::clean_channel_name::toggle_ignored(id);
+                cx.notify();
+            }
+            // Not in the pinned client: CopyProfileColors (`plugin_hooks/copy_profile_colors.rs`).
+            (Act::PluginCopyProfileColors, target) => {
+                self.copy_profile_colors_action(target, false, cx);
+            }
+            (Act::PluginCopyServerProfileColors, target) => {
+                self.copy_profile_colors_action(target, true, cx);
+            }
+            // Not in the pinned client: FollowVoiceUser (`plugin_hooks/follow_voice_user.rs`).
+            (Act::PluginFollowVoiceUser, target) => {
+                self.follow_voice_user_toggle(target, cx);
+            }
+            (Act::PluginHideDm, Target::Dm(channel)) => {
+                super::plugin_hooks::hide_messages::hide_dm(channel);
+                cx.notify();
+            }
+            (Act::PluginToggleSignature, Target::Composer) => {
+                super::plugin_hooks::signature::toggle_signature();
+                cx.notify();
+            }
+            (Act::PluginDuplicateCategory, Target::Category(category)) => {
+                self.open_duplicate_category(category, window, cx);
+            }
+            (Act::PluginSetCustomColor, Target::User { user, .. }) => {
+                let label = self
+                    .stores
+                    .users
+                    .get(&user)
+                    .map(|u| u.display_name().to_owned())
+                    .unwrap_or_else(|| user.to_string());
+                self.open_set_custom_color(user, label, window, cx);
+            }
+            (Act::PluginSetCustomColor, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    let label = self
+                        .stores
+                        .users
+                        .get(&user)
+                        .map(|u| u.display_name().to_owned())
+                        .unwrap_or_else(|| user.to_string());
+                    self.open_set_custom_color(user, label, window, cx);
+                } else {
+                    let label = self
+                        .stores
+                        .private_channels
+                        .iter()
+                        .find(|dm| dm.id == channel)
+                        .and_then(|dm| dm.name.clone())
+                        .unwrap_or_else(|| "Group DM".to_owned());
+                    self.open_set_custom_color(channel, label, window, cx);
+                }
+            }
+            (Act::PluginSilenceUser, Target::User { user, .. }) => {
+                super::plugin_hooks::silence_users::toggle_silenced(user);
+                self.rebuild_rows();
+                cx.notify();
+            }
+            (Act::PluginSilenceUser, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    super::plugin_hooks::silence_users::toggle_silenced(user);
+                    self.rebuild_rows();
+                    cx.notify();
+                }
+            }
+            (Act::PluginViewRaw, Target::Guild(guild_id)) => {
+                if let Some(guild) = self.stores.guild(guild_id).cloned() {
+                    self.open_view_raw_guild(&guild, cx);
+                }
+            }
+            (Act::PluginViewRaw, Target::Channel(channel_id)) => {
+                if let Some((guild_id, channel)) = self.stores.guilds.iter().find_map(|g| {
+                    g.channels
+                        .iter()
+                        .find(|c| c.id == channel_id)
+                        .map(|c| (g.id, c.clone()))
+                }) {
+                    self.open_view_raw_channel(&channel, Some(guild_id), cx);
+                }
+            }
+            (Act::PluginViewRaw, Target::Dm(channel_id)) => {
+                if let Some(dm) = self
+                    .stores
+                    .private_channels
+                    .iter()
+                    .find(|dm| dm.id == channel_id)
+                    .cloned()
+                {
+                    self.open_view_raw_dm(&dm, cx);
+                }
+            }
+            (Act::PluginJumpToFirst, Target::Channel(ch) | Target::Thread(ch) | Target::Dm(ch)) => {
+                self.jump_to_channel_edge(ch, true, cx);
+            }
+            (Act::PluginJumpToLast, Target::Channel(ch) | Target::Thread(ch) | Target::Dm(ch)) => {
+                self.jump_to_channel_edge(ch, false, cx);
+            }
+            (
+                Act::PluginToggleChatRole,
+                Target::PluginChatRole { role, .. }
+                | Target::Role { role, .. }
+                | Target::RoleChip(role),
+            ) => {
+                super::plugin_hooks::show_roles_in_chat::toggle_excluded_role(role);
+                cx.notify();
+            }
+            (Act::PluginFriendTags | Act::PluginUnhideChatRoles, _) => {}
             // Not in the pinned client: MessageLogger (`plugin_hooks/message_logger.rs`).
             (Act::PluginClearMessageLog, target) => {
                 if let Some(channel) = self.message_logger_menu_channel(target) {
@@ -6426,6 +6851,10 @@ impl Root {
             }
             (Act::FavoriteExpression, Target::PickerSticker(sticker)) => {
                 self.toggle_favorite_sticker(sticker, cx);
+            }
+            (Act::PluginBlockSticker, Target::PickerSticker(sticker)) => {
+                super::plugin_hooks::sticker_blocker::toggle_sticker_block(sticker);
+                cx.notify();
             }
             (Act::CopyExpressionLink, Target::PickerSticker(sticker)) => {
                 if let Some(known) = self.stores.stickers.sticker(sticker) {
@@ -6730,10 +7159,9 @@ impl Root {
             }
             (Act::SearchGoogle, Target::TextSelection) => {
                 if let Some(text) = self.context.text_selection_target.clone() {
-                    cx.open_url(&format!(
-                        "https://www.google.com/search?q={}",
-                        dc_http::percent_encode(&text)
-                    ));
+                    cx.open_url(
+                        &super::plugin_hooks::replace_google_search::direct_search_url(&text),
+                    );
                 }
             }
             (Act::CopySelection, Target::TextSelection) => {
@@ -7090,6 +7518,7 @@ impl Root {
                     | Target::EditProfileMenu(guild) => guild,
                     Target::RtcChannel { channel, .. } => channel,
                     Target::Role { role, .. }
+                    | Target::PluginChatRole { role, .. }
                     | Target::PluginPermissionRole { role, .. }
                     | Target::CommandPermRole { role, .. } => role,
                     Target::PluginPermissionUser(user) => user,
@@ -8352,6 +8781,31 @@ impl Root {
             Act::PluginSilentTyping => self.silent_typing_sub_rows(),
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => self.message_logger_enhanced_sub_rows(target),
+            Act::PluginFriendTags => self.friend_tags_sub_rows(target),
+            Act::PluginVoiceTools => self.voice_tools_sub_rows(target),
+            Act::PluginUnhideChatRoles => {
+                if let Target::PluginChatRole { guild, user, .. } = target {
+                    self.show_roles_unhide_sub_rows(guild, user)
+                } else {
+                    Vec::new()
+                }
+            }
+            Act::PluginReplaceGoogleSearch => {
+                if let Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(
+                    engines,
+                )) = super::plugin_hooks::replace_google_search::menu_mode()
+                {
+                    engines
+                        .into_iter()
+                        .map(|(name, _)| SubRow {
+                            label: name,
+                            ..SubRow::default()
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
             Act::EditTags => match target {
                 Target::Thread(thread) => self
                     .post_tags(thread)
@@ -8553,6 +9007,34 @@ impl Root {
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => {
                 self.message_logger_enhanced_run_sub(target, index, cx);
+            }
+            Act::PluginFriendTags => {
+                self.friend_tags_toggle_index(target, index);
+                cx.notify();
+            }
+            Act::PluginUnhideChatRoles => {
+                if let Target::PluginChatRole { guild, user, .. } = target
+                    && let Some((role_id, _)) = self
+                        .show_roles_hidden_list(guild, user)
+                        .into_iter()
+                        .nth(index)
+                {
+                    super::plugin_hooks::show_roles_in_chat::toggle_excluded_role(role_id);
+                    cx.notify();
+                }
+            }
+            Act::PluginVoiceTools => self.voice_tools_run(target, index, cx),
+            Act::PluginReplaceGoogleSearch => {
+                if let Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(engines)) =
+                    super::plugin_hooks::replace_google_search::menu_mode()
+                    && let Some((_, url_prefix)) = engines.into_iter().nth(index)
+                    && let Some(text) = self.context.text_selection_target.clone()
+                {
+                    cx.open_url(&crate::plugins::replace_google_search::search_url(
+                        &url_prefix,
+                        &text,
+                    ));
+                }
             }
             Act::EditTags => {
                 if let (Some(row), Target::Thread(thread)) = (row, target)

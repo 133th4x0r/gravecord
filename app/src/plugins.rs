@@ -18,26 +18,87 @@ pub(crate) mod clear_urls;
 pub(crate) mod clip_upload;
 pub(crate) mod custom_rpc;
 pub(crate) mod decor;
+pub(crate) mod equibop_stream_fixes;
 pub(crate) mod experiments;
 mod experiments_table;
 pub(crate) mod gif_maker;
 pub(crate) mod gif_provider;
+pub(crate) mod image_filename;
+pub(crate) mod instant_screenshare;
+pub(crate) mod keep_current_channel;
 pub(crate) mod keyword_notify;
 pub(crate) mod limitless_screenshare;
 pub(crate) mod message_logger_enhanced;
+pub(crate) mod more_user_tags;
 pub(crate) mod outgoing_text;
 pub(crate) mod quoter;
 mod registry;
+pub(crate) mod screen_recorder;
 pub(crate) mod sed_enhanced;
+pub(crate) mod split_large_messages;
 mod state;
 pub(crate) mod streaks;
+pub(crate) mod text_replace;
 pub(crate) mod translate_plus;
 pub(crate) mod voice_message_transcriber;
 pub(crate) mod zip;
 pub(crate) mod zip_preview;
 
+pub(crate) mod at_someone;
+pub(crate) mod auto_zipper;
+pub(crate) mod better_ban_reasons;
+pub(crate) mod channel_badges;
+pub(crate) mod clean_channel_name;
+pub(crate) mod command_palette;
+pub(crate) mod content_warning;
+pub(crate) mod custom_status_timeouts;
+pub(crate) mod custom_timestamps;
+pub(crate) mod custom_user_colors;
+pub(crate) mod decode_base64;
+pub(crate) mod discord_dev_banner;
+pub(crate) mod export_messages;
+pub(crate) mod fix_file_extensions;
+pub(crate) mod follow_voice_user;
+pub(crate) mod friend_tags;
+pub(crate) mod friendship_ranks;
+pub(crate) mod google_that;
+pub(crate) mod hide_messages;
+pub(crate) mod hide_servers;
+pub(crate) mod hop_on;
+pub(crate) mod ingtoninator;
+pub(crate) mod irc_colors;
+pub(crate) mod loading_quotes;
+pub(crate) mod message_burst;
+pub(crate) mod message_colors;
+pub(crate) mod message_latency;
+pub(crate) mod polish_wording;
+pub(crate) mod reaction_timestamps;
+pub(crate) mod recent_dm_switcher;
+pub(crate) mod replace_google_search;
+pub(crate) mod scheduled_messages;
+pub(crate) mod show_me_your_name;
+pub(crate) mod show_roles_in_chat;
+pub(crate) mod show_timeout_duration;
+pub(crate) mod signature;
+pub(crate) mod silence_users;
+pub(crate) mod sort_friends;
+pub(crate) mod status_presets;
+pub(crate) mod sticker_blocker;
+pub(crate) mod talk_in_reverse;
+pub(crate) mod toggle_video_bind;
+pub(crate) mod tone_indicators;
+pub(crate) mod unit_converter;
+pub(crate) mod unread_count_badge;
+pub(crate) mod url_highlighter;
+pub(crate) mod view_raw;
+pub(crate) mod voice_join_messages;
+pub(crate) mod voice_rejoin;
+
 pub(crate) use backup::{Report, export, import};
-pub(crate) use registry::{DEFS, Def, IDLE_SETTINGS, Kind, SHOWN_WHEN, Setting, def};
+pub(crate) use registry::{
+    DEFS, Def, IDLE_SETTINGS, Kind, ListField, ListFieldKind, SHOWN_WHEN, Setting, def,
+    default_list_row,
+};
 pub(crate) use state::State;
 
 use std::cell::RefCell;
@@ -228,17 +289,24 @@ pub(crate) fn outgoing(content: &str) -> String {
 }
 
 /// The text sent for a new message: [`outgoing`], then the plugins that only listen before a send
-/// (`onBeforeMessageSend` alone), in their order: SendTimestamps, WriteUpperCase.
-pub(crate) fn outgoing_send(content: &str) -> String {
+/// (`onBeforeMessageSend` alone), in their order: TextReplace, SendTimestamps, WriteUpperCase, PolishWording, Signature.
+pub(crate) fn outgoing_send(content: &str, channel: Option<dc_state::Id>) -> String {
     let mut content = outgoing(content);
+    content = crate::ui::text_replace_send(&content, channel);
     if crate::ui::send_timestamps_on() {
         content = outgoing_text::send_timestamps(&content, chrono::Local::now());
     }
-    match crate::ui::write_upper_case_words() {
-        Some(blocked) => outgoing_text::write_upper_case(&content, &blocked),
-        None => content,
+    if let Some(blocked) = crate::ui::write_upper_case_words() {
+        content = outgoing_text::write_upper_case(&content, &blocked);
     }
+    content = crate::ui::polish_wording_send(&content);
+    content = crate::ui::ingtoninator_send(&content);
+    content = crate::ui::signature_send(&content);
+    crate::ui::talk_in_reverse_send(&content)
 }
+
+#[cfg(test)]
+pub(crate) use registry::Lit;
 
 #[cfg(test)]
 mod tests {

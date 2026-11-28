@@ -4,12 +4,96 @@ mod account_panel;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
 mod always_animate;
+pub(in crate::ui) mod at_someone;
 mod auto_dnd_while_playing;
+pub(in crate::ui) mod auto_jump_to_message;
+pub(in crate::ui) mod auto_zipper;
 mod better_activities;
 mod better_audio_player;
+pub(in crate::ui) mod better_ban_reasons;
 mod better_folders;
 mod better_forwards;
 mod better_gif_alt_text;
+pub(in crate::ui) mod better_invites;
+pub(in crate::ui) mod better_mutual_servers;
+mod blur_nsfw;
+pub(in crate::ui) mod clean_channel_name;
+pub(in crate::ui) mod clickable_roles;
+pub(in crate::ui) mod client_side_block;
+pub(in crate::ui) mod command_palette;
+mod content_warning;
+pub(in crate::ui) mod copy_file_contents;
+pub(in crate::ui) mod copy_profile_colors;
+pub(in crate::ui) mod copy_status_urls;
+pub(in crate::ui) mod custom_status_timeouts;
+mod custom_timestamps;
+pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_time};
+pub(in crate::ui) mod custom_user_colors;
+pub(in crate::ui) mod declutter;
+pub(in crate::ui) mod decode_base64;
+pub(in crate::ui) mod discord_dev_banner;
+pub(in crate::ui) mod draft_navigator;
+pub(in crate::ui) mod duplicate_category;
+pub(in crate::ui) mod export_messages;
+pub(in crate::ui) mod find_reply;
+pub(in crate::ui) mod follow_voice_user;
+pub(in crate::ui) mod hide_chat_buttons;
+pub(in crate::ui) mod hide_media;
+pub(in crate::ui) mod hide_messages;
+pub(in crate::ui) mod hide_servers;
+pub(in crate::ui) mod hop_on;
+mod ignore_calls;
+pub(in crate::ui) mod in_role;
+pub(in crate::ui) mod ingtoninator;
+pub(crate) use ingtoninator::ingtoninator_send;
+mod irc_colors;
+pub(in crate::ui) mod last_active;
+pub(in crate::ui) mod loading_quotes;
+pub(in crate::ui) mod media_playback_speed;
+pub(in crate::ui) mod mention_avatars;
+pub(in crate::ui) mod message_burst;
+pub(in crate::ui) mod message_fetch_timer;
+pub(in crate::ui) mod message_latency;
+pub(in crate::ui) mod message_notifier;
+pub(in crate::ui) mod mutual_group_dms;
+pub(in crate::ui) mod no_mosaic;
+pub(in crate::ui) mod no_profile_themes;
+pub(in crate::ui) mod no_role_headers;
+pub(in crate::ui) mod no_rpc;
+pub(crate) use no_rpc::disabled as no_rpc_disabled;
+pub(in crate::ui) mod override_forum_defaults;
+mod ping_notifications;
+pub(in crate::ui) mod plain_folder_icon;
+mod polish_wording;
+pub(crate) use polish_wording::polish_wording_send;
+pub(in crate::ui) mod reaction_timestamps;
+mod recent_dm_switcher;
+pub(in crate::ui) mod repeat_messages;
+pub(in crate::ui) mod replace_google_search;
+pub(in crate::ui) mod scheduled_messages;
+mod show_badges_in_chat;
+pub(in crate::ui) mod show_me_your_name;
+pub(in crate::ui) mod show_timeout_duration;
+pub(in crate::ui) mod signature;
+pub(crate) use signature::signature_send;
+pub(in crate::ui) mod silence_users;
+mod status_presets;
+pub(in crate::ui) use status_presets::status_presets_on;
+pub(in crate::ui) mod sticker_blocker;
+pub(in crate::ui) mod sticker_paste;
+pub(in crate::ui) mod streamer_mode_on;
+pub(in crate::ui) mod talk_in_reverse;
+pub(crate) use talk_in_reverse::talk_in_reverse_send;
+pub(in crate::ui) mod toggle_video_bind;
+pub(in crate::ui) mod unit_converter;
+pub(in crate::ui) mod universal_mention;
+pub(in crate::ui) mod unsuppress_embeds;
+pub(in crate::ui) mod url_highlighter;
+mod vc_panel_settings;
+pub(in crate::ui) mod view_raw;
+pub(in crate::ui) mod voice_chat_utilities;
+pub(in crate::ui) mod wait_for_slot;
+pub(in crate::ui) mod whos_watching;
 pub(in crate::ui) use better_gif_alt_text::better_gif_alt_text;
 mod better_plus_reacts;
 pub(in crate::ui) use better_forwards::{
@@ -19,14 +103,17 @@ pub(in crate::ui) use better_forwards::{
 pub(in crate::ui) use better_plus_reacts::{better_plus_reacts_rule, better_plus_reacts_trigger};
 mod better_role_context;
 mod better_search;
-pub(in crate::ui) use better_search::{better_search_filter, better_search_key, better_search_keys};
 pub(in crate::ui) use better_role_context::role_icon_format_setting;
+pub(in crate::ui) use better_search::{
+    better_search_filter, better_search_key, better_search_keys,
+};
 mod better_role_dot;
 mod bigger_stream_preview;
 mod block_keywords;
 mod bypass_status;
 pub(in crate::ui) use block_keywords::block_keywords_blocks;
 mod call_timer;
+pub(in crate::ui) mod channel_badges;
 mod character_counter;
 mod clip_upload;
 pub(in crate::ui) mod clips_enhancements;
@@ -36,12 +123,16 @@ mod custom_rpc;
 mod decor;
 pub(in crate::ui) use decor::{decor_decoration, decor_tag};
 mod download_all;
+mod equibop_stream_fixes;
+pub(in crate::ui) mod friend_tags;
+pub(in crate::ui) mod friendship_ranks;
+pub(in crate::ui) use equibop_stream_fixes::{equibop_can_stream, equibop_screen_settings};
 mod experiments;
 pub(in crate::ui) use experiments::experiments_on;
 mod expression_manager;
 mod fake_nitro;
-pub(in crate::ui) use fake_nitro::fake_nitro_stream_quality;
 pub(crate) use expression_manager::sticker_url as expression_sticker_url;
+pub(in crate::ui) use fake_nitro::fake_nitro_stream_quality;
 mod fix_youtube_embeds;
 pub(in crate::ui) use fix_youtube_embeds::{
     VideoDescription, toggle_video_description, video_description,
@@ -58,8 +149,18 @@ pub(in crate::ui) use gif_provider_switcher::{
 };
 mod global_badges;
 mod greet_sticker_picker;
+pub(in crate::ui) mod home_typing;
 mod ignore_activities;
+mod image_filename;
+pub(in crate::ui) mod jump_to;
+pub(in crate::ui) use image_filename::image_filename_tip;
+mod image_link;
+pub(in crate::ui) use image_link::image_link_keeps_url;
 mod image_zoom;
+mod instant_screenshare;
+pub(in crate::ui) use instant_screenshare::instant_screenshare_keybind_on;
+mod jump_to_top;
+mod keep_current_channel;
 mod keyword_notify;
 pub(in crate::ui) use keyword_notify::TAB_LABEL as KEYWORD_TAB_LABEL;
 mod limitless_screenshare;
@@ -69,6 +170,7 @@ pub(in crate::ui) use limitless_screenshare::{
 };
 mod member_count;
 mod message_clicks;
+pub(in crate::ui) mod message_colors;
 mod message_logger;
 pub(in crate::ui) use message_logger::{
     message_logger_attachment_gray, message_logger_deleted, message_logger_highlight,
@@ -88,13 +190,21 @@ pub(in crate::ui) use more_quick_reactions::{
 };
 mod more_commands;
 pub(crate) use more_commands::outgoing as more_commands_outgoing;
+mod more_user_tags;
+pub(in crate::ui) use more_user_tags::{
+    hides_bot_tag as more_user_tags_hides_bot_tag,
+    replaces_app_with_bot as more_user_tags_replaces_app,
+};
 mod mute_channel_mentions;
 mod new_guild_settings;
 mod no_blocked_messages;
 pub(in crate::ui) use no_blocked_messages::on as no_blocked_messages_on;
 mod no_reply_mention;
 mod notification_title;
+mod notification_volume;
+pub(crate) use notification_volume::notification_volume_factor;
 mod open_in_app;
+pub(in crate::ui) mod pause_invites_forever;
 mod permissions_viewer;
 pub(in crate::ui) use permissions_viewer::{permissions_viewer, permissions_viewer_popout_open};
 mod pin_dms;
@@ -111,16 +221,21 @@ mod reply_timestamp;
 pub(in crate::ui) use relationship_notifier::relationship_removed_by_you;
 pub(in crate::ui) use reply_timestamp::reply_timestamp;
 mod role_color_everywhere;
+mod screen_recorder;
 mod search_fix;
+pub(in crate::ui) mod secret_ringtone;
 mod sed_enhanced;
 mod send_timestamps;
 mod server_info;
 pub(in crate::ui) use search_fix::search_fix;
 pub(in crate::ui) use server_info::server_info_on;
 mod server_list_indicators;
+mod server_search;
 mod service_auth;
 mod show_all_message_buttons;
 mod show_connections;
+pub(in crate::ui) mod show_roles_in_chat;
+pub(in crate::ui) mod show_song_name;
 pub(in crate::ui) use show_all_message_buttons::{
     expanded as show_all_expanded, show_all_message_buttons, unconfirmed as show_all_unconfirmed,
 };
@@ -130,7 +245,10 @@ pub(in crate::ui) use show_hidden_things::{
 };
 mod silent_message_toggle;
 mod silent_typing;
+pub(in crate::ui) mod sort_friends;
+pub(in crate::ui) mod status_while_active;
 pub(in crate::ui) use silent_typing::{silent_typing_hides_chat_bar, silent_typing_hides_dm_list};
+mod split_large_messages;
 mod spotify_crack;
 pub(in crate::ui) use spotify_crack::spotify_no_auto_pause;
 pub(crate) use spotify_crack::spotify_premium_forced;
@@ -139,6 +257,11 @@ mod streaks;
 mod streaming_codec_disabler;
 pub(in crate::ui) use streaming_codec_disabler::sync_streaming_codecs;
 mod super_reaction_tweaks;
+mod text_replace;
+pub(crate) mod title;
+pub(in crate::ui) mod tone_indicators;
+pub(in crate::ui) mod unread_count_badge;
+pub(crate) use text_replace::text_replace_send;
 mod translate_plus;
 pub(in crate::ui) use translate_plus::translate_plus;
 mod typing_indicator;
@@ -160,7 +283,10 @@ mod voice_chat_double_click;
 pub(in crate::ui) use voice_chat_double_click::{
     voice_chat_double_click, voice_chat_double_click_active_now, voice_chat_double_click_mention,
 };
+pub(in crate::ui) mod voice_buttons;
+pub(in crate::ui) mod voice_join_messages;
 mod voice_messages;
+pub(in crate::ui) mod voice_rejoin;
 mod voice_stats;
 mod who_reacted;
 mod zip_preview;
@@ -602,7 +728,7 @@ fn regex_tar(name: &str) -> Option<usize> {
 }
 
 /// The name an upload is sent with now (see [`anonymised_name_in`]).
-pub(super) fn anonymised_name(name: &str, choice: Option<bool>) -> Option<String> {
+pub(in crate::ui) fn anonymised_name(name: &str, choice: Option<bool>) -> Option<String> {
     if crate::plugins::bypassed() {
         return None;
     }
@@ -612,6 +738,52 @@ pub(super) fn anonymised_name(name: &str, choice: Option<bool>) -> Option<String
             rand::random_range(0..count.max(1))
         })
     })
+}
+
+pub(in crate::ui) fn fix_file_extension_in(state: &State, name: &str) -> String {
+    if crate::plugins::bypassed()
+        || !state.is_on("FixFileExtensions")
+        || state.is_on("AnonymiseFileNames")
+    {
+        return name.to_owned();
+    }
+    crate::plugins::fix_file_extensions::fix_filename(name)
+}
+
+pub(in crate::ui) fn fix_file_extension(name: &str) -> String {
+    crate::plugins::with(|state| fix_file_extension_in(state, name))
+}
+
+pub(in crate::ui) fn disable_cameras_blocks_video_in(state: &State) -> bool {
+    !crate::plugins::bypassed() && state.is_on("DisableCameras")
+}
+
+pub(in crate::ui) fn disable_cameras_on() -> bool {
+    crate::plugins::with(disable_cameras_blocks_video_in)
+}
+
+pub(in crate::ui) fn cleaner_channel_groups_on_in(state: &State) -> bool {
+    !crate::plugins::bypassed() && state.is_on("CleanerChannelGroups")
+}
+
+pub(in crate::ui) fn cleaner_channel_groups_on() -> bool {
+    crate::plugins::with(cleaner_channel_groups_on_in)
+}
+
+pub(in crate::ui) fn fix_codeblock_gap_on_in(state: &State) -> bool {
+    !crate::plugins::bypassed() && state.is_on("FixCodeblockGap")
+}
+
+pub(in crate::ui) fn fix_codeblock_gap_on() -> bool {
+    crate::plugins::with(fix_codeblock_gap_on_in)
+}
+
+pub(in crate::ui) fn frequent_quick_switcher_on_in(state: &State) -> bool {
+    !crate::plugins::bypassed() && state.is_on("FrequentQuickSwitcher")
+}
+
+pub(in crate::ui) fn frequent_quick_switcher_on() -> bool {
+    crate::plugins::with(frequent_quick_switcher_on_in)
 }
 
 /// Whether an upload card shows the anonymise switch, and what it says while untouched (`anonymiseByDefault`).
@@ -977,7 +1149,21 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "VoiceMessageTranscriber"
             | "KeywordNotify"
             | "MessageLoggerEnhanced"
+            | "TextReplace"
+            | "InstantScreenshare"
     )
+}
+
+/// Optional validation error shown inside a `Kind::List` row card.
+pub(in crate::ui) fn list_row_error(
+    id: &str,
+    key: &str,
+    row: &serde_json::Value,
+) -> Option<String> {
+    match (id, key) {
+        ("TextReplace", "regexRules") => text_replace::regex_rule_error(row),
+        _ => None,
+    }
 }
 
 impl super::Root {
@@ -1023,6 +1209,17 @@ impl super::Root {
             "VoiceMessageTranscriber" => Some(self.transcriber_settings(cx)),
             "KeywordNotify" => Some(self.keyword_notify_settings(cx)),
             "MessageLoggerEnhanced" => Some(self.message_logger_enhanced_settings(cx)),
+            "TextReplace" => Some(self.text_replace_settings(cx)),
+            "InstantScreenshare" => Some(self.instant_screenshare_settings(cx)),
+            "CustomTimestamps" => Some(self.custom_timestamps_settings(cx)),
+            "CommandPalette" => Some(self.command_palette_settings(cx)),
+            "DraftNavigator" => Some(self.draft_navigator_settings(cx)),
+            "HideServers" => Some(self.hide_servers_settings(cx)),
+            "RecentDMSwitcher" => Some(self.recent_dm_switcher_settings(cx)),
+            "ScheduledMessages" => Some(self.scheduled_messages_settings(cx)),
+            "ShowBadgesInChat" => Some(self.show_badges_in_chat_settings(cx)),
+            "ShowMeYourName" => Some(self.show_me_your_name_settings(cx)),
+            "StatusPresets" => Some(self.status_presets_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1053,12 +1250,68 @@ impl super::Root {
     }
 }
 
+#[cfg(feature = "capture")]
+pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor>> {
+    let mut out = command_palette::editors();
+    out.extend(draft_navigator::editors());
+    out.extend(scheduled_messages::editors());
+    out.extend(show_me_your_name::card_editors());
+    out
+}
+
+pub(super) fn action_chip(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    primary: bool,
+    disabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::{
+        FontWeight, InteractiveElement, ParentElement, Styled, div, prelude::FluentBuilder as _, px,
+    };
+    let (bg, hover_bg, fg, border) = if primary {
+        (
+            "--control-primary-background-default",
+            "--control-primary-background-hover",
+            "--white",
+            "--control-primary-background-default",
+        )
+    } else {
+        (
+            "--control-secondary-background-default",
+            "--control-secondary-background-hover",
+            "--control-secondary-text-default",
+            "--control-secondary-border-default",
+        )
+    };
+    div()
+        .id(id.into())
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(super::color(border))
+        .bg(super::color(bg))
+        .when(disabled, |s| s.opacity(0.5))
+        .when(!disabled, |s| {
+            s.cursor_pointer()
+                .hover(move |st| st.bg(super::color(hover_bg)))
+        })
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.))
+        .font_weight(FontWeight(600.))
+        .text_color(super::color(fg))
+        .child(label.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn with_on(id: &str) -> State {
+    pub(in crate::ui) fn with_on(id: &str) -> State {
         let mut state = State::default();
         state.set_enabled(id, true);
         state
@@ -1124,6 +1377,29 @@ mod tests {
             assert!(!send_timestamps_on_in(&state));
             assert!(custom_idle::Settings::read(&state).is_none());
             assert!(silent_typing::Settings::read(&state).is_none());
+            assert!(!better_invites::on_in(&state));
+            assert!(blur_nsfw::read_in(&state).is_none());
+            assert!(client_side_block::read_in(&state).is_none());
+            assert!(!command_palette::read_close_after_execute(&state));
+            assert!(content_warning::read_in(&state).is_none());
+            assert!(!custom_timestamps::on_in(&state));
+            assert!(declutter::read_in(&state).is_none());
+            assert!(!draft_navigator::on_in(&state));
+            assert!(hide_servers::read_show_indicator(&state).is_none());
+            assert!(ignore_calls::read_in(&state).is_none());
+            assert!(irc_colors::read_in(&state).is_none());
+            assert!(ping_notifications::read_in(&state).is_none());
+            assert!(recent_dm_switcher::read_in(&state).is_none());
+            assert!(scheduled_messages::read_in(&state).is_none());
+            assert!(show_badges_in_chat::read_in(&state).is_none());
+            assert!(show_me_your_name::read_in(&state).is_none());
+            assert!(!status_presets::on_in(&state));
+            assert!(vc_panel_settings::read_in(&state).is_none());
+            assert!(!hide_servers::guild_hidden_in_folder(
+                !crate::plugins::bypassed() && state.is_on("HideServers"),
+                1,
+                None,
+            ));
             assert!(reply_ping_control::Settings::read(&state).is_none());
             assert!(!user_voice_show::shown_in(
                 &state,
@@ -1145,6 +1421,38 @@ mod tests {
             assert!(!no_server_emojis_skip_in(&state, 1, Some(2)));
             assert_eq!(invite_defaults_in(&state), None);
             assert!(!state.is_on("WriteUpperCase"));
+            assert_eq!(
+                text_replace::text_replace_send_in(&state, "brb", Some(1)),
+                None
+            );
+            assert_eq!(
+                text_replace::text_replace_incoming_in(&state, "brb", 2, Some(1)),
+                None
+            );
+            assert!(more_user_tags::read(&state).is_none());
+            assert!(!more_user_tags::hides_bot_tag_in(&state));
+            assert_eq!(more_user_tags::app_tag_text_in(&state), "APP");
+            assert_eq!(
+                equibop_stream_fixes::equibop_can_stream_in(
+                    &state,
+                    dc_media::screen::Resolution::P1440,
+                    60
+                ),
+                None
+            );
+            assert!(instant_screenshare::read(&state).is_none());
+            assert!(!instant_screenshare::keybind_on_in(&state));
+            assert_eq!(screen_recorder::plus_label_in(&state, false), None);
+            assert_eq!(notification_volume::factor_in(&state), None);
+            assert!(!keep_current_channel::on_in(&state));
+            assert!(!server_search::on_in(&state));
+            assert!(!jump_to_top::on_in(&state));
+            assert!(!image_link::keeps_in(&state));
+            assert_eq!(
+                image_filename::tip_in(&state, "https://cdn.discordapp.com/attachments/1/2/a.png"),
+                None
+            );
+            assert!(split_large_messages::read(&state).is_none());
             assert!(!hide_count_in(&state, "hideMessageRequestsCount"));
             for def in crate::plugins::DEFS {
                 assert!(!state.is_on(def.id), "{} is off", def.id);
@@ -1656,5 +1964,32 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn batch_e_switch_helpers_are_off_by_default_and_act_when_enabled() {
+        let off = State::default();
+        assert_eq!(fix_file_extension_in(&off, "clip.avi"), "clip.avi");
+        assert!(!disable_cameras_blocks_video_in(&off));
+        assert!(!cleaner_channel_groups_on_in(&off));
+        assert!(!fix_codeblock_gap_on_in(&off));
+        assert!(!frequent_quick_switcher_on_in(&off));
+
+        let fix_ext = with_on("FixFileExtensions");
+        assert_eq!(fix_file_extension_in(&fix_ext, "clip.avi"), "clip.mp4");
+        assert_eq!(fix_file_extension_in(&fix_ext, "photo.bmp"), "photo.jpg");
+
+        let mut both = fix_ext;
+        both.set_enabled("AnonymiseFileNames", true);
+        assert_eq!(fix_file_extension_in(&both, "clip.avi"), "clip.avi");
+
+        assert!(disable_cameras_blocks_video_in(&with_on("DisableCameras")));
+        assert!(cleaner_channel_groups_on_in(&with_on(
+            "CleanerChannelGroups"
+        )));
+        assert!(fix_codeblock_gap_on_in(&with_on("FixCodeblockGap")));
+        assert!(frequent_quick_switcher_on_in(&with_on(
+            "FrequentQuickSwitcher"
+        )));
     }
 }

@@ -335,6 +335,14 @@ impl Root {
         });
         let primary = cx.focus_handle();
         let key = format!("{KEY}{}", input.entity_id());
+        let ban_cfg = (kind == Kind::Ban)
+            .then(super::plugin_hooks::better_ban_reasons::config)
+            .flatten();
+        let total_ban_options = super::plugin_hooks::better_ban_reasons::combined_reasons(
+            ban_cfg.as_ref(),
+            &BAN_REASONS,
+        )
+        .len();
         self.member_action = Some(Dialog {
             kind,
             guild,
@@ -342,7 +350,14 @@ impl Root {
             name,
             input,
             _events: events,
-            option: (kind == Kind::Timeout).then_some(0),
+            option: match kind {
+                Kind::Timeout => Some(0),
+                Kind::Ban => super::plugin_hooks::better_ban_reasons::initial_option(
+                    ban_cfg.as_ref(),
+                    total_ban_options,
+                ),
+                _ => None,
+            },
             delete: 1,
             missing_reason: false,
             pending: false,
@@ -444,9 +459,14 @@ impl Root {
         let request = match dialog.kind {
             Kind::Kick => kick_request(dialog.guild, dialog.user, reason, dialog.key.clone()),
             Kind::Ban => {
-                let canned = dialog.option.filter(|index| *index + 1 < BAN_REASONS.len());
+                let ban_cfg = super::plugin_hooks::better_ban_reasons::config();
+                let reasons = super::plugin_hooks::better_ban_reasons::combined_reasons(
+                    ban_cfg.as_ref(),
+                    &BAN_REASONS,
+                );
+                let canned = dialog.option.filter(|index| *index + 1 < reasons.len());
                 let text = match (dialog.option, canned) {
-                    (_, Some(index)) => BAN_REASONS[index].to_owned(),
+                    (_, Some(index)) => reasons[index].clone(),
                     _ => reason.to_string(),
                 };
                 // `IrYX1y`: a ban needs a reason, one of the canned ones or the text under Other.
@@ -720,10 +740,19 @@ impl Root {
                         .child(text)
                 }))
         };
+        let ban_cfg = (dialog.kind == Kind::Ban)
+            .then(super::plugin_hooks::better_ban_reasons::config)
+            .flatten();
+        let effective_ban_reasons = super::plugin_hooks::better_ban_reasons::combined_reasons(
+            ban_cfg.as_ref(),
+            &BAN_REASONS,
+        );
         // The ban reasons are radio rows: a 20px ring at the left, the label 32px in.
-        let radios = |labels: Vec<&'static str>, selected: Option<usize>| {
+        let radios = |labels: Vec<String>, selected: Option<usize>| {
+            let cfg = ban_cfg.clone();
             div().flex().flex_col().gap(px(16.)).pt(px(8.)).children(
                 labels.into_iter().enumerate().map(|(index, text)| {
+                    let row_cfg = cfg.clone();
                     div()
                         .id(gpui::SharedString::from(format!("ban-reason-{index}")))
                         .relative()
@@ -744,6 +773,15 @@ impl Root {
                             if let Some(dialog) = this.member_action.as_mut() {
                                 dialog.option = Some(index);
                                 dialog.missing_reason = false;
+                                if let Some(delete_idx) =
+                                    super::plugin_hooks::better_ban_reasons::delete_override(
+                                        row_cfg.as_ref(),
+                                        index,
+                                        &DELETE_HISTORY,
+                                    )
+                                {
+                                    dialog.delete = delete_idx;
+                                }
                             }
                             cx.notify();
                         }))
@@ -891,9 +929,9 @@ impl Root {
                                         .child("Ban reason must be provided"),
                                 )
                             })
-                            .child(radios(BAN_REASONS.to_vec(), dialog.option))
+                            .child(radios(effective_ban_reasons.clone(), dialog.option))
                             .map(|d| {
-                                if dialog.option == Some(BAN_REASONS.len() - 1) {
+                                if dialog.option == Some(effective_ban_reasons.len() - 1) {
                                     d.child(field)
                                 } else {
                                     d.pb(px(12.))
