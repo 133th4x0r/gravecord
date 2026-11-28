@@ -151,6 +151,8 @@ pub struct LoginView {
     country_popout_open: bool,
     /// Module 916226: search query editor inside the country code popout (`hGOODh`).
     country_query: Entity<Editor>,
+    /// Drawn inside the Add Account dialog (module 365225) instead of as the page.
+    embedded: bool,
 }
 
 /// Module 916226 / `628387.Vl`: detects phone-like login input (`len >= 3 && /^[-() \d]+$/`).
@@ -230,6 +232,9 @@ impl LoginView {
                 let mut editor = Editor::new(editor_style(), cx);
                 editor.set_keeps_text(true);
                 editor.set_masked(masked);
+                // The form's `<input>`s are in the tab order: Tab from the email reaches the password, also where the
+                // window's own Tab handling moves the focus (the Add Account dialog).
+                editor.set_tab_stop(true, cx);
                 editor
             });
             cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
@@ -284,6 +289,7 @@ impl LoginView {
             country_idx: default_country_index(),
             country_popout_open: false,
             country_query,
+            embedded: false,
         };
         this.send(Command::StartQr);
         cx.spawn(async move |this, cx| {
@@ -323,6 +329,31 @@ impl LoginView {
     /// Where the keyboard starts: the email field.
     pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
         window.focus(&self.email.focus_handle(cx), cx);
+    }
+
+    /// Module 365225 (`isMultiAccount`): the form is drawn as the Add Account dialog's body, its other steps (the
+    /// Multi-Factor slide, a disabled account) take the dialog's place, and nothing of the page is drawn.
+    pub fn embed(&mut self) {
+        self.embedded = true;
+    }
+
+    /// The Add Account dialog shows its title and buttons round the form: false while a step of its own (the
+    /// Multi-Factor slide, a disabled or deleted account) stands in for the dialog.
+    pub fn shows_form(&self) -> bool {
+        !matches!(
+            self.dialog,
+            Dialog::Mfa(_) | Dialog::Disabled | Dialog::Deletion
+        )
+    }
+
+    /// A login is on its way (Continue shows its loading dots).
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Continue (`handleLogin`).
+    pub fn submit(&mut self, cx: &mut Context<Self>) {
+        self.log_in(cx);
     }
 
     pub fn has_art(&self) -> bool {
@@ -1256,7 +1287,14 @@ impl LoginView {
             .child(div().flex_1().min_w(px(0.)).child(editor.clone()))
     }
 
-    fn login_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The email (or phone) and password fields with their labels and errors, as the page and the Add Account dialog
+    /// draw them.
+    fn form_fields(
+        &mut self,
+        label_gap: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Div, gpui::Div) {
         let email_focused = self.email.focus_handle(cx).is_focused(window);
         let password_focused = self.password.focus_handle(cx).is_focused(window);
         let email_error = self.login_error.clone();
@@ -1447,7 +1485,7 @@ impl LoginView {
         let email_field = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(label_gap))
             .child(label("Email or Phone Number", true))
             .child(
                 div()
@@ -1460,7 +1498,7 @@ impl LoginView {
         let password_field = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(label_gap))
             .child(label("Password", true))
             .child(
                 div()
@@ -1502,6 +1540,47 @@ impl LoginView {
                     .children(password_error.as_deref().map(field_error)),
             );
 
+        (email_field, password_field)
+    }
+
+    /// The page's card, or the Add Account dialog's body when embedded.
+    fn card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.embedded {
+            self.add_account_body(window, cx)
+        } else {
+            self.login_card(window, cx)
+        }
+    }
+
+    /// `renderDefault` of module 365225: the form beside the QR code, 32 apart, as the Add Account dialog's body
+    /// (`design/dom/rail/accounts-modal-add-login`). Its title, Back and Continue are the dialog's.
+    fn add_account_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (email_field, password_field) = self.form_fields(9., window, cx);
+        let form = div()
+            .w(px(358.))
+            .pt(px(84.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(email_field.mb(px(19.)))
+            .child(password_field)
+            .child(
+                div().mt(px(4.)).child(
+                    text_button("add-account-forgot", "Forgot your password?")
+                        .on_click(cx.listener(|this, _, _, cx| this.forgot_password(cx))),
+                ),
+            );
+        div()
+            .px(px(24.))
+            .flex()
+            .gap(px(32.))
+            .child(form)
+            .child(div().pt(px(16.)).child(self.qr_panel(cx)))
+            .into_any_element()
+    }
+
+    fn login_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (email_field, password_field) = self.form_fields(8., window, cx);
         let log_in = button_with(
             "login-submit",
             if self.busy {
@@ -2466,7 +2545,7 @@ impl Render for LoginView {
         );
         self.sync_captcha(window, width, height, cx);
         let (center, overlay): (AnyElement, Option<AnyElement>) = match &self.dialog {
-            Dialog::None => (self.login_card(window, cx), None),
+            Dialog::None => (self.card(window, cx), None),
             Dialog::Mfa(mfa) => (self.mfa_dialog(mfa, cx), None),
             Dialog::Disabled => (self.account_dialog(true, cx), None),
             Dialog::Deletion => (self.account_dialog(false, cx), None),
@@ -2481,7 +2560,7 @@ impl Render for LoginView {
                     "Okay",
                     cx,
                 );
-                (self.login_card(window, cx), Some(note))
+                (self.card(window, cx), Some(note))
             }
             // Module 365225's ONE_TIME_LOGIN modal (189213): the title, the body in body-md (`--text-default`) and Okay.
             Dialog::OneTimeLogin => {
@@ -2495,9 +2574,9 @@ impl Render for LoginView {
                     dc_intl::t("BddRzS"),
                     cx,
                 );
-                (self.login_card(window, cx), Some(note))
+                (self.card(window, cx), Some(note))
             }
-            Dialog::Captcha(_) => (self.login_card(window, cx), Some(self.captcha_dialog(cx))),
+            Dialog::Captcha(_) => (self.card(window, cx), Some(self.captcha_dialog(cx))),
             Dialog::PhoneVerification => {
                 let note = self.notice(
                     "phone-verification",
@@ -2508,7 +2587,7 @@ impl Render for LoginView {
                     "Okay",
                     cx,
                 );
-                (self.login_card(window, cx), Some(note))
+                (self.card(window, cx), Some(note))
             }
             Dialog::Suspended => {
                 let note = self.notice(
@@ -2520,9 +2599,45 @@ impl Render for LoginView {
                     "Okay",
                     cx,
                 );
-                (self.login_card(window, cx), Some(note))
+                (self.card(window, cx), Some(note))
             }
         };
+        if self.embedded {
+            let pose = crate::ui::motion::modal_pose("login-dialog");
+            if overlay.is_some() && (pose.opacity < 1. || pose.scrim < 1.) {
+                window.request_animation_frame();
+            }
+            return div()
+                .id("login")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key))
+                .font_family(super::SANS)
+                .font_features(super::kerning())
+                .text_size(px(16.))
+                .line_height(px(22.))
+                .text_color(color("--text-default"))
+                .child(center)
+                .children(overlay.map(|dialog| {
+                    deferred(
+                        div()
+                            .id("login-scrim")
+                            .occlude()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(px(width))
+                            .h(px(height))
+                            .bg(pose.dim(rgba(0x000000b8)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx)))
+                            .child(div().posed(pose).child(dialog)),
+                    )
+                    .with_priority(3)
+                }))
+                .into_any_element();
+        }
         div()
             .id("login")
             .track_focus(&self.focus)
@@ -2577,6 +2692,7 @@ impl Render for LoginView {
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(div().absolute().top_0().right_0().child(window_controls()))
+            .into_any_element()
     }
 }
 
@@ -2598,5 +2714,73 @@ mod email_or_phone_tests {
         assert!(!fuzzy_country_match("xyz", "Turkey", "+90"));
         assert_eq!(dc_intl::t("hGOODh"), "Search a country");
         assert_eq!(dc_intl::t("PoWNfe"), "None");
+    }
+}
+
+// gpui's test context comes with the capture feature's `test-support`.
+#[cfg(all(test, feature = "capture"))]
+mod add_account_tests {
+    use super::*;
+
+    fn embedded(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<LoginView>,
+        &mut gpui::VisualTestContext,
+        UnboundedReceiver<Command>,
+    ) {
+        let (commands, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, events) = tokio::sync::mpsc::unbounded_channel();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut login = LoginView::new(commands, events, None, cx);
+            login.embed();
+            login
+        });
+        cx.run_until_parked();
+        (view, cx, sent)
+    }
+
+    /// The Add Account dialog's form takes the keyboard: the email field has the focus once drawn, typing lands in
+    /// it, Tab moves to the password, and Continue sends both to the auth controller.
+    #[gpui::test]
+    fn the_add_account_form_takes_typing_and_logs_in(cx: &mut gpui::TestAppContext) {
+        let (view, cx, mut sent) = embedded(cx);
+        assert!(matches!(sent.try_recv(), Ok(Command::StartQr)));
+        cx.simulate_input("me@example.com");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("hunter2");
+        view.update(cx, |login, cx| {
+            assert_eq!(login.email.read(cx).text(), "me@example.com");
+            assert_eq!(login.password.read(cx).text(), "hunter2");
+            assert!(login.shows_form());
+            login.submit(cx);
+            assert!(login.is_busy());
+        });
+        match sent.try_recv() {
+            Ok(Command::Login {
+                login,
+                password,
+                undelete,
+            }) => {
+                assert_eq!(login, "me@example.com");
+                assert_eq!(password.as_str(), "hunter2");
+                assert!(!undelete);
+            }
+            _ => panic!("Continue sent no login"),
+        }
+    }
+
+    /// Continue with an empty form marks both fields required and sends nothing.
+    #[gpui::test]
+    fn an_empty_add_account_form_is_not_sent(cx: &mut gpui::TestAppContext) {
+        let (view, cx, mut sent) = embedded(cx);
+        let _ = sent.try_recv();
+        view.update(cx, |login, cx| {
+            login.submit(cx);
+            assert_eq!(login.login_error.as_deref(), Some(REQUIRED));
+            assert_eq!(login.password_error.as_deref(), Some(REQUIRED));
+            assert!(!login.is_busy());
+        });
+        assert!(sent.try_recv().is_err());
     }
 }

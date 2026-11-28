@@ -223,6 +223,7 @@ impl Shell {
                 RootEvent::AccountSeen(id) => this.keep_account_token(*id),
                 RootEvent::AccountRemoved(id) => this.forget_account_token(*id),
                 RootEvent::SwitchAccount(id) => this.switch_account(*id, window, cx),
+                RootEvent::AddAccount => this.add_account(window, cx),
                 RootEvent::LogOut => {
                     if !crate::inert::skip("log out") {
                         crate::ui::start_cache::forget();
@@ -275,6 +276,39 @@ impl Shell {
     /// is the one the preview set.
     fn show_login(&mut self, offline: bool, window: &mut Window, cx: &mut Context<Self>) {
         crate::ui::set_theme(dc_tokens::Theme::Darker);
+        let login = self.new_login(offline, cx);
+        login.update(cx, |login, cx| login.focus_first(window, cx));
+        self._subscriptions =
+            vec![
+                cx.subscribe_in(&login, window, |this, _, event, window, cx| match event {
+                    LoginEvent::Success(token) => this.signed_in(token.clone(), window, cx),
+                }),
+            ];
+        self.load_art(&login, cx);
+        self.screen = Screen::Login(login);
+        self._pump = None;
+        cx.notify();
+    }
+
+    /// The login screen's pictures (the artwork, the QR code's logo): from the CDN once, then from disk.
+    fn load_art(&mut self, login: &Entity<LoginView>, cx: &mut Context<Self>) {
+        let (art_tx, mut art_rx) = mpsc::unbounded_channel();
+        if let Ok(client) = dc_http::Client::new(Token::new(""), Identity::new()) {
+            self.handle.spawn(async move {
+                let _ = art_tx.send(login_art::load(&client).await);
+            });
+        }
+        let view = login.downgrade();
+        self._art = Some(cx.spawn(async move |_, cx| {
+            if let Some(bytes) = art_rx.recv().await {
+                let art = Art::from_bytes(bytes);
+                let _ = view.update(cx, |login, cx| login.set_art(art, cx));
+            }
+        }));
+    }
+
+    /// A login screen with its own auth controller and avatar fetcher. `offline` starts no controller.
+    fn new_login(&mut self, offline: bool, cx: &mut Context<Self>) -> Entity<LoginView> {
         // The controller spawns its tasks on the current runtime.
         let guard = self.handle.enter();
         let started = (!offline).then(|| dc_auth::spawn(dc_auth::Config::pinned()));
@@ -296,7 +330,7 @@ impl Shell {
         let client = dc_http::Client::new(Token::new(""), Identity::new())
             .ok()
             .map(std::sync::Arc::new);
-        if let Some(client) = client.clone() {
+        if let Some(client) = client {
             self.handle.spawn(async move {
                 while let Some((user, hash)) = avatar_request_rx.recv().await {
                     if let Some(bytes) = login_art::avatar(&client, &user, &hash).await {
@@ -305,32 +339,41 @@ impl Shell {
                 }
             });
         }
-        let login =
-            cx.new(|cx| LoginView::new(commands, events, Some((avatar_request_tx, avatar_rx)), cx));
-        login.update(cx, |login, cx| login.focus_first(window, cx));
-        self._subscriptions =
-            vec![
-                cx.subscribe_in(&login, window, |this, _, event, window, cx| match event {
-                    LoginEvent::Success(token) => this.signed_in(token.clone(), window, cx),
-                }),
-            ];
-        // The artwork comes from the CDN once, then from disk.
-        let (art_tx, mut art_rx) = mpsc::unbounded_channel();
-        if let Some(client) = client {
-            self.handle.spawn(async move {
-                let _ = art_tx.send(login_art::load(&client).await);
-            });
+        cx.new(|cx| LoginView::new(commands, events, Some((avatar_request_tx, avatar_rx)), cx))
+    }
+
+    /// The Add Account dialog opened (module 365225): a login screen drawn inside it. Its success switches to the new
+    /// account as `switchAccountToken` does: this session ends without retiring its token (kept under its account
+    /// for Switch Accounts), and one opens with the new token. An inert run makes the form with no controller, so
+    /// nothing it does reaches Discord.
+    fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Main(root) = &self.screen else {
+            return;
+        };
+        let root = root.clone();
+        let login = self.new_login(crate::inert::on(), cx);
+        login.update(cx, |login, _| login.embed());
+        self.load_art(&login, cx);
+        self._subscriptions.push(
+            cx.subscribe_in(&login, window, |this, _, event, window, cx| match event {
+                LoginEvent::Success(token) => this.added_account(token.clone(), window, cx),
+            }),
+        );
+        root.update(cx, |root, cx| root.set_add_account_login(login, cx));
+    }
+
+    /// The Add Account dialog signed in: the new account's session replaces this one.
+    fn added_account(&mut self, token: Token, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::inert::skip("add account") {
+            return;
         }
-        let view = login.clone();
-        self._art = Some(cx.spawn(async move |_, cx| {
-            if let Some(bytes) = art_rx.recv().await {
-                let art = Art::from_bytes(bytes);
-                view.update(cx, |login, cx| login.set_art(art, cx));
-            }
-        }));
-        self.screen = Screen::Login(login);
+        if let Some(session) = self.session.take() {
+            session.abort();
+        }
         self._pump = None;
-        cx.notify();
+        crate::ui::start_cache::forget();
+        self.switched = true;
+        self.signed_in(token, window, cx);
     }
 
     /// The signed in account's token goes into its own credential entry, so Switch Accounts can come back to it.
