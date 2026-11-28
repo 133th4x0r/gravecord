@@ -7,7 +7,8 @@ use super::{
 use crate::parity::Parity;
 use dc_state::{Id, User};
 use gpui::{
-    AnyElement, Context, Corners, IntoElement, RenderImage, Window, canvas, div, prelude::*, px,
+    AnyElement, Context, Corners, EntityId, IntoElement, RenderImage, Window, canvas, div,
+    prelude::*, px,
 };
 use image::{Rgba, RgbaImage};
 use std::{
@@ -65,6 +66,13 @@ pub(super) struct Cache {
     /// Clips left still for want of room in `CLIP_BUDGET`, until the set of playing plates changes.
     over_budget: HashSet<Id>,
     active_skus: Vec<Id>,
+    /// The view each plate was last painted in, so a tick redraws only those views (`None`: not known).
+    drawn_in: HashMap<Id, Option<EntityId>>,
+    /// The plates playing after the last `prepare`.
+    playing: Vec<Id>,
+    /// Frames of the playing clips already scaled to a plate's height, by sku, frame index and height: a clip
+    /// loops, and scaling a frame of the file's size down is most of what painting a plate costs.
+    scaled: HashMap<(Id, usize, u32), Arc<RgbaImage>>,
 }
 
 impl Default for Cache {
@@ -86,6 +94,9 @@ impl Default for Cache {
             visible: HashSet::new(),
             over_budget: HashSet::new(),
             active_skus: Vec::new(),
+            drawn_in: HashMap::new(),
+            playing: Vec::new(),
+            scaled: HashMap::new(),
         }
     }
 }
@@ -112,8 +123,28 @@ struct Preparation {
 }
 
 impl Cache {
-    fn prepare(&mut self, active: &[(Id, Id, bool)], members: &[(Id, Id)]) -> Preparation {
-        self.visible = std::mem::take(&mut self.seen);
+    /// `reused`: the region views that were not built in the frame before. A plate in one was not painted, but its
+    /// last picture is still on screen (gpui reused the view's frame): it stays visible and in use.
+    fn prepare(
+        &mut self,
+        active: &[(Id, Id, bool)],
+        members: &[(Id, Id)],
+        reused: &HashSet<EntityId>,
+    ) -> Preparation {
+        let mut visible = std::mem::take(&mut self.seen);
+        let now_instant = Instant::now();
+        for user in &self.visible {
+            if let Some(Some(view)) = self.drawn_in.get(user)
+                && reused.contains(view)
+                && !visible.contains(user)
+            {
+                visible.insert(*user);
+                if let Some(at) = self.touched.get_mut(user) {
+                    *at = now_instant;
+                }
+            }
+        }
+        self.visible = visible;
         let active: Vec<(Id, Id, bool)> = active
             .iter()
             .filter(|(user, _, _)| self.visible.contains(user))
@@ -166,10 +197,14 @@ impl Cache {
             }
         }
         self.animations.retain(|sku, _| active_skus.contains(sku));
+        self.scaled
+            .retain(|(sku, _, _), _| self.animations.contains_key(sku));
         self.clocks.retain(|user, _| member_users.contains(user));
         self.frozen.retain(|user, _| member_users.contains(user));
         self.decoded.retain(|sku, _| member_skus.contains(sku));
         let mut preparation = Preparation::default();
+        self.playing.clear();
+        let mut shortest: Option<std::time::Duration> = None;
         for (user, sku, hovered) in active {
             if let Some(Some(clip)) = self.animations.get(sku) {
                 let (known, clock) = self
@@ -185,6 +220,9 @@ impl Cache {
                 self.frozen
                     .insert(*user, (*sku, index, clip.frames[index].clone()));
                 if clock.playing {
+                    self.playing.push(*user);
+                    let delay = clip.shortest_delay();
+                    shortest = Some(shortest.map_or(delay, |known| known.min(delay)));
                     let deadline = self.epoch + now + clip.next_delay(clock.elapsed);
                     preparation.deadline = Some(
                         preparation
@@ -194,10 +232,13 @@ impl Cache {
                 }
             }
         }
-        // One wake per slot of the 60 Hz grid, however many plates play out of step.
+        // Every plate's next frame waits for the next tick of one grid counted from the cache's start, as long as the
+        // shortest frame of the playing clips (60 Hz at the finest): plates out of step share their wakes, and no
+        // frame is skipped.
+        let grid = shortest.map_or(GRID, |shortest| shortest.max(GRID));
         preparation.deadline = preparation
             .deadline
-            .map(|wake| super::gif_tiles::on_grid(wake, Instant::now()));
+            .map(|wake| shared_tick(wake, self.epoch, grid, Instant::now()));
         let idle: HashSet<_> = super::member_avatars::idle_keys(&self.touched, Instant::now())
             .into_iter()
             .collect();
@@ -211,6 +252,7 @@ impl Cache {
         });
         self.touched
             .retain(|user, _| self.frames.contains_key(user));
+        self.drawn_in.retain(|user, _| member_users.contains(user));
         self.retired_frames += preparation.retired.len() as u64;
         self.encoded.retain(|sku, _| {
             if member_skus.contains(sku) || self.decoding.contains(sku) {
@@ -237,6 +279,19 @@ impl Cache {
         preparation
     }
 
+    /// The views the playing plates are painted in, or `None` when that is not known for one of them, where only a
+    /// redraw of the main view reaches it.
+    fn playing_views(&self) -> Option<Vec<EntityId>> {
+        let mut views = Vec::new();
+        for user in &self.playing {
+            let view = (*self.drawn_in.get(user)?)?;
+            if !views.contains(&view) {
+                views.push(view);
+            }
+        }
+        (!views.is_empty()).then_some(views)
+    }
+
     fn frame(&mut self, user: Id, sku: Id, encoded: &[u8], spec: Spec) -> Option<Frame> {
         self.touched.insert(user, Instant::now());
         self.seen.insert(user);
@@ -254,8 +309,13 @@ impl Cache {
                 newly_seen,
             });
         }
-        let source = if let Some((_, _, source)) = frozen {
-            source.clone()
+        let picture = if let Some((_, index, source)) = frozen {
+            let index = *index;
+            let source = source.clone();
+            self.scaled
+                .entry((sku, index, spec.height))
+                .or_insert_with(|| Arc::new(scale_to_height(&source, spec.height)))
+                .clone()
         } else {
             self.decoded
                 .entry(sku)
@@ -264,10 +324,10 @@ impl Cache {
                         .ok()
                         .map(|image| Arc::new(image.to_rgba8()))
                 })
-                .as_ref()?
-                .clone()
+                .as_ref()
+                .map(|source| Arc::new(scale_to_height(source, spec.height)))?
         };
-        let mut buffer = compose(&source, spec);
+        let mut buffer = compose_scaled(&picture, spec);
         for pixel in buffer.pixels_mut() {
             pixel.0.swap(0, 2);
         }
@@ -294,6 +354,25 @@ impl Cache {
     }
 }
 
+/// The finest wake grid: one display frame at 60 Hz.
+const GRID: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
+
+/// The first tick of the grid of `grid` counted from `epoch` at or after `wake`, and after `now`.
+fn shared_tick(wake: Instant, epoch: Instant, grid: std::time::Duration, now: Instant) -> Instant {
+    let step = grid.as_nanos().max(1);
+    let tick = |nanos: u128| epoch + std::time::Duration::from_nanos(nanos as u64);
+    let at = tick(
+        wake.saturating_duration_since(epoch)
+            .as_nanos()
+            .div_ceil(step)
+            * step,
+    );
+    if at > now {
+        return at;
+    }
+    tick((now.saturating_duration_since(epoch).as_nanos() / step + 1) * step)
+}
+
 /// The memory a decoded clip holds: every frame's pixels.
 fn clip_bytes(clip: &Clip) -> usize {
     clip.frames.iter().map(|frame| frame.as_raw().len()).sum()
@@ -317,17 +396,22 @@ fn gradient_alpha(position: f32, hovered: bool, selected: bool, placement: Place
     }
 }
 
-fn compose(source: &RgbaImage, spec: Spec) -> RgbaImage {
-    let picture_width = ((source.width() as f32 * spec.height as f32
-        / source.height().max(1) as f32)
-        .round() as u32)
+/// The picture at `height`, its width in proportion.
+fn scale_to_height(source: &RgbaImage, height: u32) -> RgbaImage {
+    let width = ((source.width() as f32 * height as f32 / source.height().max(1) as f32).round()
+        as u32)
         .max(1);
-    let picture = image::imageops::resize(
-        source,
-        picture_width,
-        spec.height,
-        image::imageops::FilterType::Triangle,
-    );
+    image::imageops::resize(source, width, height, image::imageops::FilterType::Triangle)
+}
+
+#[cfg(test)]
+fn compose(source: &RgbaImage, spec: Spec) -> RgbaImage {
+    compose_scaled(&scale_to_height(source, spec.height), spec)
+}
+
+/// The plate from a picture already at the plate's height: placed at the right, masked and over its tint.
+fn compose_scaled(picture: &RgbaImage, spec: Spec) -> RgbaImage {
+    let picture_width = picture.width();
     let left = spec.width as i64 - picture_width as i64;
     let start = f32::from_bits(spec.mask_start);
     let transition = 50. * f32::from_bits(spec.scale);
@@ -374,7 +458,11 @@ fn compose(source: &RgbaImage, spec: Spec) -> RgbaImage {
 
 impl Root {
     pub(super) fn release_nameplates(&mut self, cx: &mut gpui::App) {
-        let images = self.nameplates.borrow_mut().prepare(&[], &[]).retired;
+        let images = self
+            .nameplates
+            .borrow_mut()
+            .prepare(&[], &[], &HashSet::new())
+            .retired;
         // The active window is back in App's window map when deferred effects run.
         cx.defer(move |cx| {
             for image in images {
@@ -505,7 +593,11 @@ impl Root {
                 ))
             })
             .collect();
-        let preparation = self.nameplates.borrow_mut().prepare(&active, &members);
+        let reused = super::regions::take_reused();
+        let preparation = self
+            .nameplates
+            .borrow_mut()
+            .prepare(&active, &members, &reused);
         for image in preparation.retired {
             cx.drop_image(image, Some(window));
         }
@@ -558,7 +650,14 @@ impl Root {
                     let mut cache = this.nameplates.borrow_mut();
                     if cache.generation == generation {
                         cache.deadline = None;
-                        cx.notify();
+                        // The next frame of each playing plate: only the views they are drawn in are built again
+                        // (the main view's own render advances the clocks either way, see `regions::wake_views`).
+                        let views = cache.playing_views();
+                        drop(cache);
+                        match views {
+                            Some(views) => super::regions::wake_views(cx, &views),
+                            None => cx.notify(),
+                        }
                     }
                 });
             })
@@ -682,9 +781,13 @@ impl Root {
                                 selected,
                                 placement,
                             };
-                            if let Some(frame) =
-                                cache.borrow_mut().frame(user_id, sku, image.bytes(), spec)
-                            {
+                            let frame = {
+                                let mut cache = cache.borrow_mut();
+                                // The view painting it now: a tick redraws this view alone.
+                                cache.drawn_in.insert(user_id, Some(window.current_view()));
+                                cache.frame(user_id, sku, image.bytes(), spec)
+                            };
+                            if let Some(frame) = frame {
                                 if let Some(retired) = frame.retired {
                                     cx.drop_image(retired, Some(window));
                                 }
@@ -731,6 +834,9 @@ impl Cache {
                 size.add(1, frame.as_raw().len());
             }
         }
+        for frame in self.scaled.values() {
+            size.add(1, frame.as_raw().len());
+        }
         size
     }
 }
@@ -750,7 +856,7 @@ mod tests {
         cache.frozen.insert(2, (20, 3, pixel.clone()));
         cache.frozen.insert(3, (30, 4, pixel));
         cache.seen.insert(1);
-        let cleanup = cache.prepare(&[(1, 10, true)], &[(1, 10), (2, 20)]);
+        let cleanup = cache.prepare(&[(1, 10, true)], &[(1, 10), (2, 20)], &HashSet::new());
         assert_eq!(cache.animations.len(), 1);
         assert!(cache.animations.contains_key(&10));
         assert!(cache.frozen.contains_key(&2));
@@ -777,7 +883,7 @@ mod tests {
         cache.animations.insert(20, Some(clip(3, 4)));
         cache.seen.insert(1);
         let members = [(1, 10), (2, 20)];
-        let work = cache.prepare(&[(1, 10, false), (2, 20, false)], &members);
+        let work = cache.prepare(&[(1, 10, false), (2, 20, false)], &members, &HashSet::new());
         assert!(cache.animations.contains_key(&10));
         assert!(
             !cache.animations.contains_key(&20),
@@ -787,7 +893,7 @@ mod tests {
         assert!(!cache.clocks.contains_key(&2));
         assert!(work.deadline.is_some());
         // Nothing painted since: the plate left the screen, so it stops and nothing wakes.
-        let work = cache.prepare(&[(1, 10, false), (2, 20, false)], &members);
+        let work = cache.prepare(&[(1, 10, false), (2, 20, false)], &members, &HashSet::new());
         assert!(cache.animations.is_empty());
         assert!(work.deadline.is_none());
         assert!(work.decode.is_empty() && work.fetch.is_empty());
@@ -817,7 +923,7 @@ mod tests {
                 .unwrap()
                 .newly_seen
         );
-        cache.prepare(&[], &[(1, 2)]);
+        cache.prepare(&[], &[(1, 2)], &HashSet::new());
         assert!(
             !cache
                 .frame(1, 2, encoded.get_ref(), spec)
@@ -838,18 +944,116 @@ mod tests {
         let members = [(1, 10), (2, 20)];
         let active = [(1, 10, false), (2, 20, false)];
         cache.seen.extend([1, 2]);
-        let work = cache.prepare(&active, &members);
+        let work = cache.prepare(&active, &members, &HashSet::new());
         assert!(cache.animations.contains_key(&10));
         assert!(!cache.animations.contains_key(&20));
         assert!(work.decode.is_empty(), "no room: not decoded again");
         cache.seen.extend([1, 2]);
-        let work = cache.prepare(&active, &members);
+        let work = cache.prepare(&active, &members, &HashSet::new());
         assert!(work.decode.is_empty());
         // The first plate left the screen: the second may play now.
         cache.seen.insert(2);
-        let work = cache.prepare(&active, &members);
+        let work = cache.prepare(&active, &members, &HashSet::new());
         assert_eq!(work.decode.len(), 1);
         assert_eq!(work.decode[0].0, 20);
+    }
+
+    #[test]
+    fn a_tick_redraws_only_the_views_the_playing_plates_are_drawn_in() {
+        let members_view = EntityId::from(7u64);
+        let mut cache = Cache::default();
+        cache.animations.insert(10, Some(clip(3, 4)));
+        cache.drawn_in.insert(1, Some(members_view));
+        cache.drawn_in.insert(2, Some(EntityId::from(8u64)));
+        cache.seen.extend([1, 2]);
+        cache.prepare(&[(1, 10, false)], &[(1, 10), (2, 20)], &HashSet::new());
+        assert_eq!(cache.playing_views(), Some(vec![members_view]));
+        // Drawn where no region view was being built: only the main view's redraw reaches it.
+        cache.drawn_in.insert(1, None);
+        assert_eq!(cache.playing_views(), None);
+    }
+
+    #[test]
+    fn a_looping_frame_is_scaled_once_and_let_go_with_its_clip() {
+        let spec = Spec {
+            width: 8,
+            height: 4,
+            mask_start: 0f32.to_bits(),
+            scale: 1f32.to_bits(),
+            tint: None,
+            hovered: false,
+            selected: false,
+            placement: Placement::MemberList,
+        };
+        let mut cache = Cache::default();
+        cache.animations.insert(10, Some(clip(3, 16)));
+        cache.seen.insert(1);
+        cache.prepare(&[(1, 10, false)], &[(1, 10)], &HashSet::new());
+        cache.frame(1, 10, &[], spec).unwrap();
+        // The same frame painted again, now hovered: the scaled picture is reused.
+        cache
+            .frame(
+                1,
+                10,
+                &[],
+                Spec {
+                    hovered: true,
+                    ..spec
+                },
+            )
+            .unwrap();
+        assert_eq!(cache.scaled.len(), 1);
+        assert_eq!(cache.scaled.values().next().unwrap().height(), 4);
+        // The plate stops playing and its clip goes: so do its scaled frames.
+        cache.prepare(&[], &[(1, 10)], &HashSet::new());
+        assert!(cache.scaled.is_empty());
+    }
+
+    #[test]
+    fn a_plate_in_a_view_that_was_not_built_again_stays_on_screen() {
+        let shown = EntityId::from(7u64);
+        let ticking = EntityId::from(8u64);
+        let mut cache = Cache::default();
+        cache.drawn_in.insert(1, Some(shown));
+        cache.drawn_in.insert(2, Some(ticking));
+        cache.seen.extend([1, 2]);
+        cache.prepare(&[], &[(1, 10), (2, 20)], &HashSet::new());
+        // Only the ticking view was built and painted its plate; the other view's last frame was reused.
+        cache.seen.insert(2);
+        cache.prepare(&[], &[(1, 10), (2, 20)], &HashSet::from([shown]));
+        assert!(cache.visible.contains(&1));
+        assert!(cache.visible.contains(&2));
+        // Built again without the plate: it left the screen.
+        cache.prepare(&[], &[(1, 10), (2, 20)], &HashSet::new());
+        assert!(!cache.visible.contains(&1));
+    }
+
+    #[test]
+    fn plates_out_of_step_share_the_ticks_of_their_shortest_frame() {
+        let epoch = Instant::now();
+        let ms = std::time::Duration::from_millis;
+        let grid = ms(40);
+        // Two plates whose frames change 5 ms apart wake on the same tick.
+        assert_eq!(
+            shared_tick(epoch + ms(85), epoch, grid, epoch + ms(50)),
+            epoch + ms(120)
+        );
+        assert_eq!(
+            shared_tick(epoch + ms(90), epoch, grid, epoch + ms(50)),
+            epoch + ms(120)
+        );
+        // A wake already due goes to the next tick after now.
+        assert_eq!(
+            shared_tick(epoch + ms(10), epoch, grid, epoch + ms(80)),
+            epoch + ms(120)
+        );
+        // Clips of 100 ms frames tick at most ten times a second.
+        let mut cache = Cache::default();
+        cache.animations.insert(10, Some(clip(3, 4)));
+        cache.seen.insert(1);
+        let work = cache.prepare(&[(1, 10, false)], &[(1, 10)], &HashSet::new());
+        let since = work.deadline.unwrap().duration_since(cache.epoch);
+        assert_eq!(since.as_nanos() % ms(100).as_nanos(), 0);
     }
 
     #[test]
@@ -858,7 +1062,7 @@ mod tests {
         cache.animations.insert(10, Some(clip(3, 4)));
         cache.seen.insert(1);
         let asked = Instant::now();
-        let work = cache.prepare(&[(1, 10, false)], &[(1, 10)]);
+        let work = cache.prepare(&[(1, 10, false)], &[(1, 10)], &HashSet::new());
         let wake = work.deadline.unwrap();
         assert!(wake.duration_since(asked) >= std::time::Duration::from_nanos(16_666_667));
     }
@@ -898,7 +1102,7 @@ mod tests {
             )
             .unwrap();
         assert!(Arc::ptr_eq(&first.image, changed.retired.as_ref().unwrap()));
-        let cleanup = cache.prepare(&[], &[]);
+        let cleanup = cache.prepare(&[], &[], &HashSet::new());
         assert_eq!(cleanup.retired.len(), 1);
         assert!(Arc::ptr_eq(&changed.image, &cleanup.retired[0]));
         assert_eq!(cache.retired_frames, 2);
