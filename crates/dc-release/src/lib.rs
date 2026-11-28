@@ -11,6 +11,7 @@
 
 use anyhow::{Result, ensure};
 
+pub mod authenticode;
 pub mod version_info;
 
 pub const MAGIC: &[u8; 8] = b"GRVCSIG1";
@@ -76,6 +77,42 @@ pub fn split(file: &[u8]) -> Option<(&[u8], &[u8], &[u8; SIGNATURE_LEN])> {
     Some((body, manifest, signature))
 }
 
+/// [`parse`] for the bytes before an Authenticode certificate table: `last` are the final bytes before it (at least
+/// [`FOOTER_LEN`] + 8 of them when the file is `signed`) and `end` is where it begins. A signer pads the file with up
+/// to 7 zero bytes so that the table starts on an 8-byte boundary; `cargo xtask package` makes setups whose length
+/// needs none, but a padded one is read too. Without a table (`signed` false) this is [`parse`].
+pub fn parse_before_signature(last: &[u8], end: u64, signed: bool) -> Option<Footer> {
+    let most = if signed {
+        authenticode::ALIGN as usize - 1
+    } else {
+        0
+    };
+    (0..=most).find_map(|pad| {
+        let cut = last.len().checked_sub(pad)?;
+        if !last[cut..].iter().all(|byte| *byte == 0) {
+            return None;
+        }
+        parse(&last[..cut], end.checked_sub(pad as u64)?)
+    })
+}
+
+/// [`split`] for a setup that may carry an Authenticode signature after its trailer ([`authenticode`]).
+pub fn split_signed(file: &[u8]) -> Option<(&[u8], &[u8], &[u8; SIGNATURE_LEN])> {
+    let head = &file[..file.len().min(authenticode::HEAD_LEN)];
+    let end = authenticode::data_len(head, file.len() as u64);
+    let footer = parse_before_signature(&file[..end as usize], end, end < file.len() as u64)?;
+    let manifest = &file[footer.manifest_offset as usize..footer.signature_offset as usize];
+    let signature = file
+        [footer.signature_offset as usize..footer.signature_offset as usize + SIGNATURE_LEN]
+        .try_into()
+        .ok()?;
+    Some((
+        &file[..footer.manifest_offset as usize],
+        manifest,
+        signature,
+    ))
+}
+
 /// `body` with `manifest` and its `signature` appended.
 pub fn append(body: &[u8], manifest: &[u8], signature: &[u8; SIGNATURE_LEN]) -> Result<Vec<u8>> {
     ensure!(
@@ -109,6 +146,26 @@ pub fn append(body: &[u8], manifest: &[u8], signature: &[u8; SIGNATURE_LEN]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trailer_is_found_before_an_authenticode_table_with_or_without_padding() {
+        for stub_len in [4096 + 100, 4096 + 101, 4096 + 107] {
+            let body = authenticode::test_image(stub_len);
+            let trailer = append(&body, b"{\"format\":1}", &[7; 64]).unwrap();
+            let mut signed = trailer.clone();
+            authenticode::attach(&mut signed, &[0x30; 999]);
+            let (b, m, s) = split_signed(&signed).unwrap();
+            assert_eq!(b.len(), body.len());
+            assert_eq!(authenticode::digest(b), authenticode::digest(&body));
+            assert_eq!(m, b"{\"format\":1}");
+            assert_eq!(s, &[7; 64]);
+            assert_eq!(split_signed(&trailer).unwrap().0, body.as_slice());
+        }
+        // Unsigned: no padding is skipped.
+        let mut padded = append(b"stub", b"{}", &[7; 64]).unwrap();
+        padded.push(0);
+        assert!(split_signed(&padded).is_none());
+    }
 
     #[test]
     fn a_signed_file_splits_back_into_its_parts_and_damage_is_refused() {

@@ -220,10 +220,38 @@ fn committed_public_key(repo: &Path) -> Result<[u8; 32]> {
         .map_err(|_| anyhow::anyhow!("the key source does not hold 32 bytes"))
 }
 
+/// Whether the security directory of `setup` names a certificate table that ends the file.
+fn authenticode_signed(setup: &[u8]) -> bool {
+    let head = &setup[..setup.len().min(dc_release::authenticode::HEAD_LEN)];
+    dc_release::authenticode::data_len(head, setup.len() as u64) < setup.len() as u64
+}
+
+/// The check `app/src/updater.rs` (`verify_signed`) makes, for a setup signed with Authenticode after packaging: the
+/// Ed25519 signature, the version, and size and digest of the bytes before the manifest.
+fn verify_through_signature(setup: &[u8], version: &str, public_key: &[u8; 32]) -> Result<()> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let (body, manifest, signature) =
+        dc_release::split_signed(setup).context("no update manifest before the signature")?;
+    VerifyingKey::from_bytes(public_key)?
+        .verify(manifest, &Signature::from_bytes(signature))
+        .context("the update manifest is not signed with the release key")?;
+    let manifest: serde_json::Value = serde_json::from_slice(manifest)?;
+    if manifest["version"].as_str() != Some(version) {
+        bail!("the update manifest names another version");
+    }
+    if manifest["package"]["size"].as_u64() != Some(body.len() as u64)
+        || manifest["package"]["sha256"].as_str()
+            != Some(hex(&dc_release::authenticode::digest(body)).as_str())
+    {
+        bail!("the setup does not match its update manifest");
+    }
+    Ok(())
+}
+
 /// The version a signed setup's update manifest names.
 fn signed_version(setup: &[u8]) -> Result<String> {
     let (_, manifest, _) =
-        dc_release::split(setup).context("the setup carries no signed update manifest")?;
+        dc_release::split_signed(setup).context("the setup carries no signed update manifest")?;
     let manifest: serde_json::Value = serde_json::from_slice(manifest)?;
     manifest["version"]
         .as_str()
@@ -234,8 +262,18 @@ fn signed_version(setup: &[u8]) -> Result<String> {
 /// `cargo xtask package --check-update <setup>`: runs the update check of installed 0.3.0 copies
 /// (`legacy_v0_3_0`) over a packaged setup, against the committed release key, as a release of the version it names.
 pub fn check_update(repo: &Path, setup: &Path) -> Result<()> {
-    let version = signed_version(&std::fs::read(setup)?)?;
-    crate::legacy_v0_3_0::check(setup, &version, &committed_public_key(repo)?)?;
+    let bytes = std::fs::read(setup)?;
+    let version = signed_version(&bytes)?;
+    let key = committed_public_key(repo)?;
+    if authenticode_signed(&bytes) {
+        verify_through_signature(&bytes, &version, &key)?;
+        println!(
+            "{}: Authenticode-signed; the manifest verifies through the signature as version {version}; 0.3.1 and later accept it, 0.3.0 copies update to an unsigned release first",
+            setup.display()
+        );
+        return Ok(());
+    }
+    crate::legacy_v0_3_0::check(setup, &version, &key)?;
     println!(
         "{}: 0.3.0's update check accepts it as version {version}",
         setup.display()
@@ -363,9 +401,10 @@ fn ensure_key_source(repo: &Path, key: &ed25519_dalek::SigningKey) -> Result<boo
     Ok(false)
 }
 
-/// The update manifest for a setup body, as the app reads it (`updater::verify_signed`).
+/// The update manifest for a setup body, as the app reads it (`updater::verify_signed`). Its SHA-256 reads the two
+/// header fields an Authenticode signature rewrites as zeros (`dc_release::authenticode::digest`); the stub has
+/// them zeroed (`run`), so it is also the plain SHA-256 that installed 0.3.0 copies check.
 fn update_manifest(version: &str, channel: &str, body: &[u8]) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
     let manifest = serde_json::json!({
         "format": 1,
         "version": version,
@@ -373,13 +412,15 @@ fn update_manifest(version: &str, channel: &str, body: &[u8]) -> Vec<u8> {
         "package": {
             "name": "gravecord-setup.exe",
             "size": body.len(),
-            "sha256": hex(&Sha256::digest(body)),
+            "sha256": hex(&dc_release::authenticode::digest(body)),
         },
     });
     serde_json::to_vec(&manifest).expect("a manifest is valid JSON")
 }
 
-/// `body` with its update manifest and the manifest's signature after it.
+/// `body` with its update manifest and the manifest's signature after it. The manifest ends in as many spaces as
+/// make the whole file a multiple of 8 bytes long: an Authenticode signature added afterwards then starts right after
+/// the trailer, with no padding between them (`dc_release::authenticode`).
 fn sign(
     body: &[u8],
     version: &str,
@@ -387,7 +428,11 @@ fn sign(
     key: &ed25519_dalek::SigningKey,
 ) -> Result<Vec<u8>> {
     use ed25519_dalek::Signer;
-    let manifest = update_manifest(version, channel, body);
+    let mut manifest = update_manifest(version, channel, body);
+    let fixed = body.len() + dc_release::SIGNATURE_LEN + dc_release::FOOTER_LEN;
+    while !((fixed + manifest.len()) as u64).is_multiple_of(dc_release::authenticode::ALIGN) {
+        manifest.push(b' ');
+    }
     let signature = key.sign(&manifest).to_bytes();
     dc_release::append(body, &manifest, &signature)
 }
@@ -531,7 +576,10 @@ pub fn run(repo: &Path, nightly: bool, allow_dirty: bool, zip: bool) -> Result<(
         version: version.clone(),
         entries: payload::collect(&app_exe, &assets)?,
     };
-    let image = payload::append(&std::fs::read(&stub_path)?, &archive)?;
+    // The stub names no signature (checksum and security directory zero), so the manifest's hash is the plain one.
+    let mut stub = std::fs::read(&stub_path)?;
+    dc_release::authenticode::clear(&mut stub);
+    let image = payload::append(&stub, &archive)?;
     let image = sign(
         &image,
         &version,
@@ -705,7 +753,8 @@ mod tests {
             version: "0.3.1".into(),
             entries: payload::collect(&exe, &assets).unwrap(),
         };
-        let image = payload::append(b"MZ stub with a version resource", &archive).unwrap();
+        let stub = dc_release::authenticode::test_image(4096 + 3);
+        let image = payload::append(&stub, &archive).unwrap();
         let signed = sign(&image, "0.3.1", "stable", &key).unwrap();
         let setup = base.join("gravecord-setup.exe");
         std::fs::write(&setup, &signed).unwrap();
@@ -714,7 +763,19 @@ mod tests {
         assert_eq!(signed_version(&signed).unwrap(), "0.3.1");
         let loaded = payload::load(&setup).unwrap();
         assert_eq!(loaded.archive.unwrap(), archive);
-        assert_eq!(loaded.stub, b"MZ stub with a version resource");
+        assert_eq!(loaded.stub, stub);
+        assert!(signed.len().is_multiple_of(8));
+
+        // Signed with Authenticode afterwards: no padding goes in front of the table, the manifest still verifies,
+        // the installer still finds its payload. 0.3.0 copies refuse it (they update to an unsigned release first).
+        let mut authenticode = signed.clone();
+        dc_release::authenticode::attach(&mut authenticode, &[0x30; 1500]);
+        assert_eq!(authenticode.len(), signed.len() + 1500);
+        assert!(authenticode_signed(&authenticode) && !authenticode_signed(&signed));
+        verify_through_signature(&authenticode, "0.3.1", &public).unwrap();
+        std::fs::write(&setup, &authenticode).unwrap();
+        assert_eq!(payload::load(&setup).unwrap().archive.unwrap(), archive);
+        assert!(crate::legacy_v0_3_0::check(&setup, "0.3.1", &public).is_err());
 
         let mut damaged = signed.clone();
         damaged[40] ^= 1;

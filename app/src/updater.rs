@@ -1046,13 +1046,15 @@ pub async fn fetch_verified(
 
 /// Checks the update manifest a setup carries after its payload (`dc_release`), written and signed by
 /// `cargo xtask package` with the release key: the Ed25519 signature against `public_key`, then that the manifest
-/// names `version` and the SHA-256 and size of the bytes before it. As P.T.'s updater does, the release itself carries
+/// names `version` and the SHA-256 and size of the bytes before it. An Authenticode signature after the manifest is
+/// left out, and the two header fields it rewrites are read as zeros (`dc_release::authenticode`), so the same
+/// manifest verifies before and after the setup is signed. As P.T.'s updater does, the release itself carries
 /// no file of ours; a release swapped for another build, or one an outsider uploads, fails here.
 pub fn verify_signed(path: &Path, version: &Version, public_key: &[u8; 32]) -> Result<()> {
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
     let file = std::fs::read(path).context("could not read the downloaded file")?;
     let (body, manifest, signature) =
-        dc_release::split(&file).context("the setup carries no signed update manifest")?;
+        dc_release::split_signed(&file).context("the setup carries no signed update manifest")?;
     let key = VerifyingKey::from_bytes(public_key).context("the release key is not valid")?;
     key.verify(manifest, &Signature::from_bytes(signature))
         .map_err(|_| {
@@ -1075,7 +1077,7 @@ pub fn verify_signed(path: &Path, version: &Version, public_key: &[u8; 32]) -> R
         bail!("the setup is not the size its signed manifest names");
     }
     let sha256 = decode_hash(package["sha256"].as_str().unwrap_or_default())?;
-    if Sha256::digest(body).as_slice() != sha256 {
+    if dc_release::authenticode::digest(body) != sha256 {
         bail!("the setup does not match its signed manifest");
     }
     Ok(())

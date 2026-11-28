@@ -11,6 +11,40 @@
 - Before the setup is written, `xtask package` runs the update check of installed 0.3.0 copies over it (`xtask/src/legacy_v0_3_0.rs`: that release's code, frozen and compared with the `v0.3.0` tag by a test) and refuses to write a setup 0.3.0 would not accept. `cargo xtask package --check-update <setup>` runs the same check over any packaged setup against the committed release key.
 - `cargo xtask package --portable-zip` also writes `gravecord-portable.zip` next to the setup: a `gravecord` folder with `gravecord.exe`, `app/assets` and a `README.txt` saying how it updates (it does not; a new zip replaces the folder).
 
+## Code signing
+
+A setup can be signed with Authenticode after `cargo xtask package`, as the very last step, without repackaging:
+
+```
+signtool sign /fd sha256 /tr <RFC 3161 timestamp URL> /td sha256 <certificate options> gravecord-setup.exe
+signtool verify /pa gravecord-setup.exe
+cargo xtask package --check-update gravecord-setup.exe
+```
+
+The layout after signing is `[stub][payload][update manifest][Ed25519 signature][footer][certificate table]`.
+signtool appends the table at the end, points the PE security directory at it and rewrites the header checksum;
+nothing else changes (`crates/dc-release/src/authenticode.rs`).
+
+- **Package:** the package writes the stub's checksum and security directory as zeros. It pads the manifest with
+  trailing spaces so the setup is a multiple of 8 bytes long, so signtool inserts no padding before the table. The
+  manifest's SHA-256 reads those two header fields as zeros. For the unsigned file that is its plain SHA-256; after
+  signing it is still the same value.
+- **Installer and updater:** the installer (`payload::load`, `payload::read`) and the updater (`verify_signed`) read
+  the security directory first. When it names a table that ends the file, they treat the file as ending where the
+  table begins, skipping up to 7 bytes of zero padding a signer may add. An unsigned setup reads exactly as before.
+- **Uninstaller:** it is the stub copied out of the setup, with both fields cleared again, so it carries no pointer
+  to a signature it does not have.
+- **0.3.0 copies:** they read the footer from the last 48 bytes of the file and check the plain SHA-256, so they
+  refuse a signed setup. Releases from 0.3.1 on read through a signature. The path is 0.3.0 → 0.3.1 (unsigned) →
+  signed releases.
+- **Checks:**
+  - `cargo xtask package` runs 0.3.0's frozen check on every setup it writes.
+  - `cargo xtask package --check-update` checks a signed setup the way the updater does, and an unsigned one with
+    0.3.0's check.
+  - Do not sign the stub or `gravecord.exe` inside the payload after packaging: that changes the bytes the manifest
+    covers. A signed `gravecord.exe` needs a signing step between the release build and the collection of the
+    payload, which `cargo xtask package` does not have yet.
+
 ## Behaviour
 
 - Per user, no administrator rights. Default folder `%LOCALAPPDATA%\Programs\gravecord`; Change opens the folder picker. A chosen folder that already holds other files (and is not already one of our installs) gets a `gravecord` subfolder. `--silent --dir <folder>` applies the same rule and the same refusals as the picker (`paths::resolve_from_disk`).
