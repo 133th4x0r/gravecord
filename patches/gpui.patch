@@ -1341,7 +1341,7 @@ index 3741851..b68f3d9 100644
                      element
                  });
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..f832f76 100644
+index 4e2e1a7..17819ab 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -1557,6 +1557,15 @@ index 4e2e1a7..f832f76 100644
                              })
                              .with_context(|| {
                                  format!(
+@@ -2133,7 +2244,7 @@ impl Window {
+             let mut cx = cx.to_async();
+             move || {
+                 handle
+-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
++                    .update(&mut cx, |_, window, cx| window.moved(cx))
+                     .with_context(|| format!("handling move for window {:?}", handle.window_id()))
+                     .log_err();
+             }
 @@ -2353,11 +2464,16 @@ impl Window {
              invalidator,
              removed: false,
@@ -1865,7 +1874,32 @@ index 4e2e1a7..f832f76 100644
      /// Obtain the currently focused [`FocusHandle`]. If no elements are focused, returns `None`.
      pub fn focused(&self, cx: &App) -> Option<FocusHandle> {
          self.focus
-@@ -3001,9 +3368,12 @@ impl Window {
+@@ -2995,15 +3362,37 @@ impl Window {
+         })
+     }
+ 
++    /// The window moved. One that only moved draws the same frame (nothing in it is laid out against its place on
++    /// the screen), so it is not redrawn: redrawing every view on each step of a drag kept the UI thread too busy to
++    /// follow the pointer. A move that changes the scale or the size (onto another monitor) is a bounds change.
++    fn moved(&mut self, cx: &mut App) {
++        let zoom = self.ui_zoom;
++        let content = self.platform_window.content_size();
++        if self.platform_window.scale_factor() * zoom != self.scale_factor
++            || size(content.width / zoom, content.height / zoom) != self.viewport_size
++        {
++            self.bounds_changed(cx);
++            return;
++        }
++        let mouse = self.platform_window.mouse_position();
++        self.mouse_position = point(mouse.x / zoom, mouse.y / zoom);
++        self.bounds_observers
++            .clone()
++            .retain(|callback| callback(self, cx));
++    }
++
+     /// Notify the window that its bounds have changed.
+     ///
+     /// This updates internal state like `viewport_size` and `scale_factor` from
      /// the platform window, then notifies observers. Normally called automatically
      /// by the platform's resize callback, but exposed publicly for test infrastructure.
      pub fn bounds_changed(&mut self, cx: &mut App) {
@@ -1881,7 +1915,7 @@ index 4e2e1a7..f832f76 100644
  
          self.refresh();
  
-@@ -3222,6 +3592,9 @@ impl Window {
+@@ -3222,6 +3611,9 @@ impl Window {
  
      /// Toggle zoom on the window.
      pub fn zoom_window(&self) {
@@ -1891,7 +1925,7 @@ index 4e2e1a7..f832f76 100644
          self.platform_window.zoom();
      }
  
-@@ -3321,6 +3694,70 @@ impl Window {
+@@ -3321,6 +3713,70 @@ impl Window {
          self.platform_window.show_character_palette();
      }
  
@@ -1962,7 +1996,7 @@ index 4e2e1a7..f832f76 100644
      /// The scale factor of the display associated with the window. For example, it could
      /// return 2.0 for a "retina" display, indicating that each logical pixel should actually
      /// be rendered as two pixels on screen.
-@@ -3507,6 +3944,12 @@ impl Window {
+@@ -3507,6 +3963,12 @@ impl Window {
      }
  
      fn underline(&self, origin: Point<Pixels>, width: Pixels, style: &UnderlineStyle) -> Underline {
@@ -1975,7 +2009,7 @@ index 4e2e1a7..f832f76 100644
          Underline {
              order: 0,
              pad: 0,
-@@ -3934,8 +4377,10 @@ impl Window {
+@@ -3934,8 +4396,10 @@ impl Window {
          let scale_factor = self.scale_factor();
          #[cfg(feature = "profiler")]
          let request_layout_start = Instant::now();
@@ -1986,7 +2020,7 @@ index 4e2e1a7..f832f76 100644
          #[cfg(feature = "profiler")]
          let prepaint_start = Instant::now();
          self.layout_engine
-@@ -3974,6 +4419,7 @@ impl Window {
+@@ -3974,6 +4438,7 @@ impl Window {
  
          self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
  
@@ -1994,7 +2028,7 @@ index 4e2e1a7..f832f76 100644
          // Now actually paint the elements.
          #[cfg(feature = "profiler")]
          let paint_start = Instant::now();
-@@ -3996,6 +4442,13 @@ impl Window {
+@@ -3996,6 +4461,13 @@ impl Window {
          #[cfg(any(feature = "inspector", debug_assertions))]
          self.paint_inspector_hitbox(cx);
  
@@ -2008,7 +2042,7 @@ index 4e2e1a7..f832f76 100644
          #[cfg(feature = "profiler")]
          self.window_profiler
              .record_draw_phases(profiler::DrawPhases {
-@@ -4202,6 +4655,10 @@ impl Window {
+@@ -4202,6 +4674,10 @@ impl Window {
  
              let paint_start = self.paint_index();
              let content_mask = deferred_draw.content_mask;
@@ -2019,7 +2053,7 @@ index 4e2e1a7..f832f76 100644
              if let Some(element) = deferred_draw.element.as_mut() {
                  let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                      self.with_rendered_view(deferred_draw.current_view, |window| {
-@@ -4217,6 +4674,19 @@ impl Window {
+@@ -4217,6 +4693,19 @@ impl Window {
                  self.reuse_paint(deferred_draw.paint_range.clone());
              }
              let paint_end = self.paint_index();
@@ -2039,7 +2073,7 @@ index 4e2e1a7..f832f76 100644
              deferred_draw.paint_range = paint_start..paint_end;
          }
          self.next_frame.deferred_draws = deferred_draws;
-@@ -4289,6 +4759,7 @@ impl Window {
+@@ -4289,6 +4778,7 @@ impl Window {
                      prepaint_range: deferred_draw.prepaint_range.clone(),
                      paint_range: deferred_draw.paint_range.clone(),
                      accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -2047,7 +2081,7 @@ index 4e2e1a7..f832f76 100644
                  }),
          );
      }
-@@ -4416,6 +4887,9 @@ impl Window {
+@@ -4416,6 +4906,9 @@ impl Window {
      ) -> R {
          self.invalidator.debug_assert_paint_or_prepaint();
          if let Some(mask) = mask {
@@ -2057,7 +2091,7 @@ index 4e2e1a7..f832f76 100644
              let mask = mask.intersect(&self.content_mask());
              self.content_mask_stack.push(mask);
              let result = f(self);
-@@ -4458,7 +4932,9 @@ impl Window {
+@@ -4458,7 +4951,9 @@ impl Window {
          result
      }
  
@@ -2068,7 +2102,7 @@ index 4e2e1a7..f832f76 100644
          &mut self,
          opacity: Option<f32>,
          f: impl FnOnce(&mut Self) -> R,
-@@ -4772,6 +5248,7 @@ impl Window {
+@@ -4772,6 +5267,7 @@ impl Window {
              prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
              paint_range: PaintIndex::default()..PaintIndex::default(),
              accessed_entities: FxHashSet::default(),
@@ -2076,7 +2110,7 @@ index 4e2e1a7..f832f76 100644
          });
      }
  
-@@ -4780,10 +5257,201 @@ impl Window {
+@@ -4780,10 +5276,201 @@ impl Window {
      /// for performance reasons.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
@@ -2278,7 +2312,7 @@ index 4e2e1a7..f832f76 100644
          let clipped_bounds = bounds.intersect(&content_mask.bounds);
          if !clipped_bounds.is_empty() {
              self.next_frame
-@@ -4816,9 +5484,12 @@ impl Window {
+@@ -4816,9 +5503,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -2291,7 +2325,7 @@ index 4e2e1a7..f832f76 100644
              if shadow.inset {
                  continue;
              }
-@@ -4838,6 +5509,55 @@ impl Window {
+@@ -4838,6 +5528,55 @@ impl Window {
          }
      }
  
@@ -2347,7 +2381,7 @@ index 4e2e1a7..f832f76 100644
      /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
      /// be called after the element's background so the shadow layers on top of the fill.
      /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.
-@@ -4852,9 +5572,12 @@ impl Window {
+@@ -4852,9 +5591,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -2360,7 +2394,7 @@ index 4e2e1a7..f832f76 100644
              if !shadow.inset {
                  continue;
              }
-@@ -4935,6 +5658,12 @@ impl Window {
+@@ -4935,6 +5677,12 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let opacity = self.element_opacity();
@@ -2373,7 +2407,7 @@ index 4e2e1a7..f832f76 100644
          let snapped_bounds = self.snap_bounds(quad.bounds);
          let snapped_border_widths = self.snap_border_widths(quad.border_widths);
          let quad = Quad {
-@@ -5009,6 +5738,11 @@ impl Window {
+@@ -5009,6 +5757,11 @@ impl Window {
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          path.content_mask = content_mask;
@@ -2385,7 +2419,7 @@ index 4e2e1a7..f832f76 100644
          let color: Background = color.into();
          path.color = color.opacity(opacity);
          self.next_frame
-@@ -5042,7 +5776,10 @@ impl Window {
+@@ -5042,7 +5795,10 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -2397,7 +2431,7 @@ index 4e2e1a7..f832f76 100644
          let bounds = Bounds {
              origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
              size: size(self.snap_stroke(width), self.snap_stroke(height)),
-@@ -5054,7 +5791,7 @@ impl Window {
+@@ -5054,7 +5810,7 @@ impl Window {
              pad: 0,
              bounds,
              content_mask: self.snapped_content_mask(),
@@ -2406,7 +2440,7 @@ index 4e2e1a7..f832f76 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +5817,9 @@ impl Window {
+@@ -5080,6 +5836,9 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
@@ -2416,7 +2450,7 @@ index 4e2e1a7..f832f76 100644
          let glyph_origin = origin.scale(scale_factor);
  
          let quantized_origin = Point::new(
-@@ -5100,7 +5840,7 @@ impl Window {
+@@ -5100,7 +5859,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant,
@@ -2425,7 +2459,7 @@ index 4e2e1a7..f832f76 100644
              is_emoji: false,
              subpixel_rendering,
              dilation,
-@@ -5183,6 +5923,8 @@ impl Window {
+@@ -5183,6 +5942,8 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -2434,7 +2468,7 @@ index 4e2e1a7..f832f76 100644
          let glyph_origin = origin.scale(scale_factor);
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5190,7 +5932,7 @@ impl Window {
+@@ -5190,7 +5951,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -2443,7 +2477,7 @@ index 4e2e1a7..f832f76 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5242,7 +5984,7 @@ impl Window {
+@@ -5242,7 +6003,7 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -2452,7 +2486,7 @@ index 4e2e1a7..f832f76 100644
  
          let params = RenderSvgParams {
              path,
-@@ -5311,6 +6053,9 @@ impl Window {
+@@ -5311,6 +6072,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -2462,7 +2496,7 @@ index 4e2e1a7..f832f76 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6064,48 @@ impl Window {
+@@ -5319,23 +6083,48 @@ impl Window {
              return Ok(());
          }
  
@@ -2518,7 +2552,7 @@ index 4e2e1a7..f832f76 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6181,7 @@ impl Window {
+@@ -5411,7 +6200,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -2527,7 +2561,7 @@ index 4e2e1a7..f832f76 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6191,61 @@ impl Window {
+@@ -5421,15 +6210,61 @@ impl Window {
          });
      }
  
@@ -2589,7 +2623,7 @@ index 4e2e1a7..f832f76 100644
          }
  
          Ok(())
-@@ -5444,6 +6260,7 @@ impl Window {
+@@ -5444,6 +6279,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -2597,7 +2631,7 @@ index 4e2e1a7..f832f76 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6342,7 @@ impl Window {
+@@ -5525,6 +6361,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -2605,7 +2639,7 @@ index 4e2e1a7..f832f76 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5864,6 +6682,7 @@ impl Window {
+@@ -5864,6 +6701,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -2613,7 +2647,7 @@ index 4e2e1a7..f832f76 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6925,14 +7744,31 @@ impl Window {
+@@ -6925,14 +7763,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -2645,7 +2679,7 @@ index 4e2e1a7..f832f76 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -10677,4 +11513,121 @@ mod inspector_tests {
+@@ -10677,4 +11532,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -3960,10 +3994,21 @@ index 55f18b5..9fe3928 100644
          gpui::profiler::save_task_timing();
      }
 diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index 4dd0c38..2171816 100644
+index 4dd0c38..b3e57bc 100644
 --- a/crates/gpui_windows/src/events.rs
 +++ b/crates/gpui_windows/src/events.rs
-@@ -1167,7 +1167,7 @@ impl WindowsWindowInner {
+@@ -956,6 +956,10 @@ impl WindowsWindowInner {
+     }
+ 
+     fn set_display(&self, display: WindowsDisplay) {
++        // The vsync thread paces the window to the monitor it is now on.
++        self.state
++            .frame_demand
++            .set_refresh_interval(display.refresh_interval());
+         self.state.display.set(display);
+         if let Some(mut callback) = self.state.callbacks.display_changed.take() {
+             callback();
+@@ -1167,7 +1171,7 @@ impl WindowsWindowInner {
          None
      }
  
@@ -3972,7 +4017,7 @@ index 4dd0c38..2171816 100644
          let had_cursor = self.state.current_cursor.get().is_some();
  
          self.state.current_cursor.set(if lparam.0 == 0 {
-@@ -1176,7 +1176,13 @@ impl WindowsWindowInner {
+@@ -1176,7 +1180,13 @@ impl WindowsWindowInner {
              Some(HCURSOR(lparam.0 as _))
          });
  
@@ -3987,7 +4032,7 @@ index 4dd0c38..2171816 100644
              unsafe { SetCursor(self.state.current_cursor.get()) };
          }
  
-@@ -1315,7 +1321,7 @@ impl WindowsWindowInner {
+@@ -1315,7 +1325,7 @@ impl WindowsWindowInner {
              return None;
          }
          match message {
@@ -3996,7 +4041,7 @@ index 4dd0c38..2171816 100644
              WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
              WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
              _ => unreachable!(),
-@@ -1346,6 +1352,8 @@ impl WindowsWindowInner {
+@@ -1346,6 +1356,8 @@ impl WindowsWindowInner {
  
      fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
          self.state.direct_manipulation.on_pointer_hit_test(wparam);
@@ -4005,7 +4050,7 @@ index 4dd0c38..2171816 100644
          None
      }
  
-@@ -1358,16 +1366,21 @@ impl WindowsWindowInner {
+@@ -1358,16 +1370,21 @@ impl WindowsWindowInner {
              }
              // Validate the region so a nested message pump doesn't keep
              // re-dispatching WM_PAINT for the still-invalid region in a busy
@@ -4031,7 +4076,7 @@ index 4dd0c38..2171816 100644
  
          let events = self.state.direct_manipulation.drain_events();
          if !events.is_empty() {
-@@ -1397,6 +1410,7 @@ impl WindowsWindowInner {
+@@ -1397,6 +1414,7 @@ impl WindowsWindowInner {
          });
  
          self.state.callbacks.request_frame.set(Some(request_frame));
@@ -4041,10 +4086,10 @@ index 4dd0c38..2171816 100644
  
 diff --git a/crates/gpui_windows/src/frame_demand.rs b/crates/gpui_windows/src/frame_demand.rs
 new file mode 100644
-index 0000000..d2ce00c
+index 0000000..3495ea5
 --- /dev/null
 +++ b/crates/gpui_windows/src/frame_demand.rs
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,362 @@
 +//! Which windows the vsync thread invalidates.
 +//!
 +//! The vsync thread used to invalidate every window on every vsync, so an idle window still took a `WM_PAINT` and a
@@ -4053,11 +4098,15 @@ index 0000000..d2ce00c
 +//! frames from a wake (it became dirty, it asked for a next-frame callback, it needs a present) until a frame passes
 +//! that neither drew nor was woken again. While no shown window wants frames, the vsync thread sleeps on the
 +//! [`VsyncGate`] instead of waiting for vblanks.
++//!
++//! The clock the vsync thread waits on can tick faster than the monitor a window is on (the compositor clock follows
++//! the fastest display, and with mixed refresh rates that is not every window's). [`pace`] lets each window through
++//! at its own monitor's rate.
 +
 +use std::{
 +    sync::{
 +        Condvar, Mutex,
-+        atomic::{AtomicBool, Ordering},
++        atomic::{AtomicBool, AtomicU64, Ordering},
 +    },
 +    time::Duration,
 +};
@@ -4112,6 +4161,10 @@ index 0000000..d2ce00c
 +    woken: AtomicBool,
 +    drew: AtomicBool,
 +    gate: &'static VsyncGate,
++    /// The refresh period of the window's monitor in nanoseconds; 0 while unknown (every tick lets it through).
++    interval: AtomicU64,
++    /// When the next tick for the window is due, in nanoseconds of the vsync thread's clock (only that thread uses it).
++    due: AtomicU64,
 +}
 +
 +impl FrameDemand {
@@ -4126,6 +4179,8 @@ index 0000000..d2ce00c
 +            woken: AtomicBool::new(false),
 +            drew: AtomicBool::new(false),
 +            gate,
++            interval: AtomicU64::new(0),
++            due: AtomicU64::new(0),
 +        }
 +    }
 +
@@ -4140,6 +4195,21 @@ index 0000000..d2ce00c
 +    /// Whether the vsync thread invalidates the window at the next vsync.
 +    pub(crate) fn wanted(&self) -> bool {
 +        self.wanted.load(Ordering::Acquire)
++    }
++
++    /// The window is now on a monitor refreshing every `interval` (`None`: not known).
++    pub(crate) fn set_refresh_interval(&self, interval: Option<Duration>) {
++        let nanos = interval.map_or(0, |interval| interval.as_nanos() as u64);
++        self.interval.store(nanos, Ordering::Release);
++    }
++
++    /// Called by the vsync thread on each tick at `now_ns`, with the clock's measured period: whether this tick is
++    /// one of the window's own monitor's.
++    pub(crate) fn tick_due(&self, now_ns: u64, clock_ns: u64) -> bool {
++        let interval = self.interval.load(Ordering::Acquire);
++        let (due, next) = pace(now_ns, interval, self.due.load(Ordering::Relaxed), clock_ns);
++        self.due.store(next, Ordering::Relaxed);
++        due
 +    }
 +
 +    /// A frame request begins: wakes from here on are for the next frame.
@@ -4170,6 +4240,61 @@ index 0000000..d2ce00c
 +            }
 +        }
 +        keep
++    }
++}
++
++/// Decimates a clock of period `clock` to a window's refresh `interval`. A clock that is not clearly faster than the
++/// window (the same monitor, whose mode reports a whole number of hertz: 59 for 59.94) lets every tick through.
++/// Otherwise a tick at `now` is let through when it comes no earlier than half a clock period before the window's
++/// `due` time; the next due time then follows one `interval` later, keeping the cadence through small jitter, or
++/// starts again from `now` after the window was left behind (an idle stretch or a long frame). An `interval` of 0
++/// (unknown) lets every tick through. All times in nanoseconds. Returns whether the tick is let through and the due
++/// time that follows.
++pub(crate) fn pace(now: u64, interval: u64, due: u64, clock: u64) -> (bool, u64) {
++    // Within 15 %: one monitor's clock, rounded rates and measurement noise.
++    if interval == 0 || clock.saturating_mul(100) >= interval.saturating_mul(85) {
++        return (true, now);
++    }
++    // More than half the window's own period would let two ticks through in one period.
++    let tolerance = (clock / 2).min(interval / 2);
++    if now.saturating_add(tolerance) < due {
++        return (false, due);
++    }
++    let next = due.saturating_add(interval);
++    let next = if next.saturating_add(tolerance) <= now {
++        now.saturating_add(interval)
++    } else {
++        next
++    };
++    (true, next)
++}
++
++/// Follows the period of the clock the vsync thread waits on, from the gaps between ticks that came back to back
++/// (a gap after an idle sleep says nothing about the clock).
++pub(crate) struct ClockPeriod {
++    nanos: u64,
++}
++
++impl ClockPeriod {
++    /// Longer gaps are not one period of a display clock (15 Hz and slower).
++    const LONGEST: u64 = 66_666_667;
++
++    pub(crate) fn new(initial: Duration) -> Self {
++        Self {
++            nanos: (initial.as_nanos() as u64).clamp(1, Self::LONGEST),
++        }
++    }
++
++    pub(crate) fn observe(&mut self, gap_ns: u64) {
++        if gap_ns == 0 || gap_ns > Self::LONGEST {
++            return;
++        }
++        // An average over about eight ticks: steady through jitter, quick after a mode change.
++        self.nanos = (self.nanos * 7 + gap_ns) / 8;
++    }
++
++    pub(crate) fn nanos(&self) -> u64 {
++        self.nanos
 +    }
 +}
 +
@@ -4230,6 +4355,102 @@ index 0000000..d2ce00c
 +        demand.wake();
 +        assert!(waiter.join().unwrap());
 +    }
++
++    const SECOND: u64 = 1_000_000_000;
++
++    /// How many of one second of ticks at `clock_hz` a window at `window_hz` lets through. `jitter` moves every
++    /// other tick early and the ones between late by that share of the clock's period, as `DwmFlush` does.
++    fn frames_in_one_second(clock_hz: f64, window_hz: f64, jitter: f64) -> u64 {
++        let period = (SECOND as f64 / clock_hz) as u64;
++        let interval = (SECOND as f64 / window_hz) as u64;
++        let ticks = clock_hz.round() as u64;
++        let mut clock = ClockPeriod::new(Duration::from_nanos(period));
++        let mut due = 0;
++        let mut frames = 0;
++        let mut last = None;
++        for tick in 0..ticks {
++            let shift = (period as f64 * jitter) as u64;
++            let ideal = SECOND + tick * period;
++            let now = if tick % 2 == 0 {
++                ideal - shift
++            } else {
++                ideal + shift
++            };
++            if let Some(last) = last {
++                clock.observe(now - last);
++            }
++            last = Some(now);
++            let (through, next) = pace(now, interval, due, clock.nanos());
++            due = next;
++            frames += u64::from(through);
++        }
++        frames
++    }
++
++    #[test]
++    fn a_window_draws_at_its_own_monitors_rate_on_a_faster_clock() {
++        let rates = [60, 120, 144, 165, 240];
++        for clock in rates.iter().copied().chain([260]) {
++            for window in rates {
++                let frames = frames_in_one_second(clock as f64, window as f64, 0.);
++                // A clock within 15 % of the window's rate is taken to be its own monitor's.
++                let expected = if clock * 85 > window * 100 {
++                    window
++                } else {
++                    clock
++                };
++                assert!(
++                    frames.abs_diff(expected) <= 1,
++                    "clock {clock} Hz, window {window} Hz: {frames} frames, expected {expected}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn a_jittery_clock_at_the_windows_own_rate_loses_no_frame() {
++        for hz in [60, 120, 144, 165, 240] {
++            // DwmFlush on a 260 Hz desktop returned between 2.3 and 5.5 ms for a 3.85 ms period (about 40 %).
++            let frames = frames_in_one_second(hz as f64, hz as f64, 0.4);
++            assert_eq!(frames, hz, "{hz} Hz");
++        }
++    }
++
++    #[test]
++    fn a_fractional_mode_reported_as_whole_hertz_loses_no_frame() {
++        // The clock runs at the mode's real rate; the window's interval comes from the rounded-down `dmDisplayFrequency`.
++        for (real, reported) in [(59.94, 59.), (119.88, 119.), (143.86, 143.), (164.83, 164.)] {
++            let frames = frames_in_one_second(real, reported, 0.2);
++            assert_eq!(
++                frames,
++                (real as f64).round() as u64,
++                "{real} Hz reported as {reported}"
++            );
++        }
++    }
++
++    #[test]
++    fn an_unknown_rate_takes_every_tick_and_a_late_window_restarts_its_cadence() {
++        assert_eq!(pace(5, 0, 1_000, 0), (true, 5));
++        let interval = SECOND / 144;
++        // Woken after a second of idle: drawn at once, the next one period later.
++        let clock = SECOND / 240;
++        let (through, due) = pace(10 * SECOND, interval, SECOND, clock);
++        assert!(through);
++        assert_eq!(due, 10 * SECOND + interval);
++        // A tick far too early for the window waits.
++        assert_eq!(pace(due - interval / 2, interval, due, clock), (false, due));
++    }
++
++    #[test]
++    fn the_clock_period_ignores_idle_gaps() {
++        let mut clock = ClockPeriod::new(Duration::from_nanos(SECOND / 60));
++        for _ in 0..160 {
++            clock.observe(SECOND / 240);
++        }
++        clock.observe(SECOND);
++        assert!(clock.nanos().abs_diff(SECOND / 240) < 1_000);
++    }
 +}
 diff --git a/crates/gpui_windows/src/gpui_windows.rs b/crates/gpui_windows/src/gpui_windows.rs
 index e7a45a0..9106f52 100644
@@ -4252,7 +4473,7 @@ index e7a45a0..9106f52 100644
  pub(crate) use platform::*;
  pub(crate) use system_notifications::*;
 diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index 4cf4b6b..9cc3ae3 100644
+index 4cf4b6b..8aab656 100644
 --- a/crates/gpui_windows/src/platform.rs
 +++ b/crates/gpui_windows/src/platform.rs
 @@ -42,9 +42,15 @@ use gpui::*;
@@ -4271,12 +4492,18 @@ index 4cf4b6b..9cc3ae3 100644
      fn as_raw(&self) -> HWND {
          self.handle.as_raw()
      }
-@@ -443,6 +449,27 @@ impl WindowsPlatform {
+@@ -442,8 +448,40 @@ impl WindowsPlatform {
+             .name("VSyncProvider".to_owned())
              .spawn(move || {
                  let vsync_provider = VSyncProvider::new();
++                let mut clock = ClockPeriod::new(vsync_provider.interval());
++                let epoch = std::time::Instant::now();
++                let mut last_tick: Option<u64> = None;
                  loop {
+-                    let signal_source = vsync_provider.wait_for_vsync();
 +                    // While no shown window wants frames, sleep instead of waiting for vblanks. Every
 +                    // `IDLE_SWEEP` without a wake, every shown window is invalidated once all the same.
++                    let mut after_idle = false;
 +                    let sweep = loop {
 +                        if stop.load(Ordering::Acquire) {
 +                            break false;
@@ -4292,14 +4519,22 @@ index 4cf4b6b..9cc3ae3 100644
 +                        if wanted {
 +                            break false;
 +                        }
++                        after_idle = true;
 +                        if !VSYNC_GATE.wait(IDLE_SWEEP) {
 +                            break true;
 +                        }
 +                    };
-                     let signal_source = vsync_provider.wait_for_vsync();
++                    let signal_source = vsync_provider.wait_for_vsync(after_idle);
++                    let now_ns = epoch.elapsed().as_nanos() as u64;
++                    if let Some(last) = last_tick.replace(now_ns)
++                        && !after_idle
++                    {
++                        clock.observe(now_ns.saturating_sub(last));
++                    }
                      let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                      if stop.load(Ordering::Acquire) {
-@@ -464,17 +491,20 @@ impl WindowsPlatform {
+                         break;
+@@ -464,17 +502,24 @@ impl WindowsPlatform {
                          break;
                      };
                      for hwnd in all_windows.read().iter() {
@@ -4311,6 +4546,10 @@ index 4cf4b6b..9cc3ae3 100644
 +                            continue;
 +                        }
 +                        if !sweep && !hwnd.frame_demand.wanted() {
++                            continue;
++                        }
++                        // The clock may tick faster than this window's monitor refreshes.
++                        if !sweep && !hwnd.frame_demand.tick_due(now_ns, clock.nanos()) {
 +                            continue;
 +                        }
 +                        if let Some(signal_at) = signal_at {
@@ -4330,7 +4569,7 @@ index 4cf4b6b..9cc3ae3 100644
                              RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
                                  .ok()
                                  .log_err();
-@@ -752,6 +782,7 @@ impl Platform for WindowsPlatform {
+@@ -752,6 +797,7 @@ impl Platform for WindowsPlatform {
          self.raw_window_handles.write().push(TrackedWindow {
              handle: handle.into(),
              frame_signal: window.state.frame_signal.clone(),
@@ -4976,8 +5215,180 @@ index b3badd8..f3f9621 100644
 +        "................................",
 +    ],
 +};
+diff --git a/crates/gpui_windows/src/vsync.rs b/crates/gpui_windows/src/vsync.rs
+index 5121c41..8eb2964 100644
+--- a/crates/gpui_windows/src/vsync.rs
++++ b/crates/gpui_windows/src/vsync.rs
+@@ -6,10 +6,16 @@ use std::{
+ use anyhow::{Context, Result};
+ use gpui::FrameRequestSource;
+ use gpui_util::ResultExt;
+-use windows::Win32::{
+-    Foundation::HWND,
+-    Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
+-    System::Performance::QueryPerformanceFrequency,
++use windows::{
++    Win32::{
++        Foundation::{HANDLE, HWND},
++        Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
++        System::{
++            LibraryLoader::{GetProcAddress, LoadLibraryW},
++            Performance::QueryPerformanceFrequency,
++        },
++    },
++    core::{s, w},
+ };
+ 
+ static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
+@@ -28,17 +34,85 @@ pub(crate) struct VSyncProvider {
+     f: Box<dyn Fn() -> bool>,
+ }
+ 
++/// `DCompositionWaitForCompositorClock` (Windows 11; dcomp.dll of Windows 10 lacks it, so it is looked up).
++type WaitForCompositorClock = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
++
++/// The compositor clock, when the system has it.
++///
++/// `DwmFlush` waits for the next composition, and `IDXGIOutput::WaitForVBlank` "always uses the cadence of the
++/// primary monitor, regardless of what window the application is displayed on" (Microsoft's compositor clock
++/// documentation): with a 60 Hz primary and a 144 Hz monitor beside it, a window on the fast one drew at 60 Hz. The
++/// compositor clock is "not necessarily sourced from the primary display"; each window is then paced to its own
++/// monitor (`frame_demand::pace`). On a single 260 Hz monitor it also ticked steadier: 3.82 to 3.87 ms (10th to 90th
++/// percentile) against 2.3 to 5.5 ms for `DwmFlush`.
++fn compositor_clock() -> Option<WaitForCompositorClock> {
++    if std::env::var("GPUI_WINDOWS_VSYNC").as_deref() == Ok("dwm_flush") {
++        return None;
++    }
++    // SAFETY: dcomp.dll is a system library, loaded by DirectComposition anyway; the export, when present, has the
++    // documented signature.
++    unsafe {
++        let module = LoadLibraryW(w!("dcomp.dll")).ok()?;
++        let address = GetProcAddress(module, s!("DCompositionWaitForCompositorClock"))?;
++        Some(std::mem::transmute::<
++            unsafe extern "system" fn() -> isize,
++            WaitForCompositorClock,
++        >(address))
++    }
++}
++
++/// How long a wait for the compositor clock may take before it counts as stopped (a desktop that is not shown).
++const COMPOSITOR_CLOCK_TIMEOUT_MS: u32 = 50;
++/// After the compositor clock timed out, `DwmFlush` paces the thread for this long before the clock is tried again.
++const COMPOSITOR_CLOCK_RETRY: Duration = Duration::from_secs(1);
++const WAIT_OBJECT_0: u32 = 0;
++
++/// Waits on the compositor clock, or on `DwmFlush` for a while after the clock timed out, so a desktop where it
++/// does not tick is paced as it was before.
++fn compositor_clock_or_flush(wait: WaitForCompositorClock) -> Box<dyn Fn() -> bool> {
++    let retry_at = std::cell::Cell::new(None::<Instant>);
++    Box::new(move || {
++        if retry_at.get().is_none_or(|at| Instant::now() >= at) {
++            // SAFETY: no handles are passed (count 0), as the documentation allows.
++            if unsafe { wait(0, std::ptr::null(), COMPOSITOR_CLOCK_TIMEOUT_MS) } == WAIT_OBJECT_0 {
++                retry_at.set(None);
++                return true;
++            }
++            log::debug!("vsync: the compositor clock did not tick, DwmFlush for now");
++            retry_at.set(Some(Instant::now() + COMPOSITOR_CLOCK_RETRY));
++        }
++        unsafe { DwmFlush().is_ok() }
++    })
++}
++
+ impl VSyncProvider {
+     pub(crate) fn new() -> Self {
+         let interval = get_dwm_interval()
+             .context("Failed to get DWM interval")
+             .log_err()
+             .unwrap_or(DEFAULT_VSYNC_INTERVAL);
+-        let f = Box::new(|| unsafe { DwmFlush().is_ok() });
++        let f: Box<dyn Fn() -> bool> = match compositor_clock() {
++            Some(wait) => {
++                log::info!("vsync: compositor clock");
++                compositor_clock_or_flush(wait)
++            }
++            None => {
++                log::info!("vsync: DwmFlush");
++                Box::new(|| unsafe { DwmFlush().is_ok() })
++            }
++        };
+         Self { interval, f }
+     }
+ 
+-    pub(crate) fn wait_for_vsync(&self) -> FrameRequestSource {
++    /// The refresh period DWM reported when the thread started (the primary monitor's).
++    pub(crate) fn interval(&self) -> Duration {
++        self.interval
++    }
++
++    /// Waits for the next tick. `after_idle`: the thread just woke from its idle sleep, where an early return is
++    /// expected (the clock was not being waited on) and is taken as the tick, so a frame after idle is not held back
++    /// a whole period.
++    pub(crate) fn wait_for_vsync(&self, after_idle: bool) -> FrameRequestSource {
+         let vsync_start = Instant::now();
+         let wait_succeeded = (self.f)();
+         let elapsed = vsync_start.elapsed();
+@@ -46,10 +120,8 @@ impl VSyncProvider {
+         // instead of waiting until vblank when the monitor goes to sleep or is
+         // unplugged (nothing to present due to desktop occlusion). We use 1ms as
+         // a threshold for the duration of the wait functions and fallback to
+-        // Sleep() if it returns before that. This could happen during normal
+-        // operation for the first call after the vsync thread becomes non-idle,
+-        // but it shouldn't happen often.
+-        if !wait_succeeded || elapsed < VSYNC_INTERVAL_THRESHOLD {
++        // Sleep() if it returns before that.
++        if !wait_succeeded || (elapsed < VSYNC_INTERVAL_THRESHOLD && !after_idle) {
+             log::trace!("VSyncProvider::wait_for_vsync() took less time than expected");
+             std::thread::sleep(self.interval);
+             FrameRequestSource::LocalSchedule
+@@ -99,7 +171,7 @@ mod tests {
+         };
+ 
+         assert_eq!(
+-            provider.wait_for_vsync(),
++            provider.wait_for_vsync(false),
+             FrameRequestSource::NativeCallback
+         );
+     }
+@@ -114,6 +186,35 @@ mod tests {
+             }),
+         };
+ 
+-        assert_eq!(provider.wait_for_vsync(), FrameRequestSource::LocalSchedule);
++        assert_eq!(
++            provider.wait_for_vsync(false),
++            FrameRequestSource::LocalSchedule
++        );
++    }
++
++    #[test]
++    fn an_early_return_right_after_idle_is_the_tick() {
++        let provider = VSyncProvider {
++            interval: Duration::from_secs(5),
++            f: Box::new(|| true),
++        };
++        let started = Instant::now();
++        assert_eq!(
++            provider.wait_for_vsync(true),
++            FrameRequestSource::NativeCallback
++        );
++        assert!(started.elapsed() < Duration::from_secs(1));
++    }
++
++    #[test]
++    fn the_compositor_clock_ticks_when_the_system_has_one() {
++        // Only Windows 11 has the export; elsewhere there is nothing to wait on and DwmFlush is used.
++        let Some(wait) = compositor_clock() else {
++            return;
++        };
++        // SAFETY: no handles, as above.
++        let result = unsafe { wait(0, std::ptr::null(), 1_000) };
++        // A session without a display (a service) times out instead of ticking.
++        assert!(result == WAIT_OBJECT_0 || result == 0x102, "{result:#x}");
+     }
+ }
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 5d8415a..ca3b28b 100644
+index 5d8415a..32ed292 100644
 --- a/crates/gpui_windows/src/window.rs
 +++ b/crates/gpui_windows/src/window.rs
 @@ -55,6 +55,8 @@ pub struct WindowsWindowState {
@@ -4989,15 +5400,19 @@ index 5d8415a..ca3b28b 100644
      pub input_handler: Cell<Option<PlatformInputHandler>>,
      pub ime_enabled: Cell<bool>,
      pub pending_surrogate: Cell<Option<u16>>,
-@@ -171,6 +173,7 @@ impl WindowsWindowState {
+@@ -171,6 +173,11 @@ impl WindowsWindowState {
              min_size,
              callbacks,
              frame_signal: Arc::new(PlatformFrameSignal::new()),
-+            frame_demand: Arc::new(FrameDemand::new()),
++            frame_demand: {
++                let demand = Arc::new(FrameDemand::new());
++                demand.set_refresh_interval(display.refresh_interval());
++                demand
++            },
              input_handler: Cell::new(input_handler),
              ime_enabled: Cell::new(true),
              pending_surrogate: Cell::new(pending_surrogate),
-@@ -974,6 +977,16 @@ impl PlatformWindow for WindowsWindow {
+@@ -974,6 +981,16 @@ impl PlatformWindow for WindowsWindow {
          self.state.callbacks.request_frame.set(Some(callback));
      }
  
@@ -5014,7 +5429,7 @@ index 5d8415a..ca3b28b 100644
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
          self.state.callbacks.input.set(Some(callback));
      }
-@@ -1036,6 +1049,7 @@ impl PlatformWindow for WindowsWindow {
+@@ -1036,6 +1053,7 @@ impl PlatformWindow for WindowsWindow {
      }
  
      fn draw(&self, scene: &Scene) {
