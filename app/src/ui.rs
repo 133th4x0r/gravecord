@@ -232,7 +232,7 @@ mod guild_events;
 mod guild_guide;
 mod guild_navigation;
 mod guild_stack;
-mod hover_bar;
+pub(crate) mod hover_bar;
 pub(crate) mod image_cache;
 mod image_crop;
 pub(crate) mod image_fit;
@@ -11328,7 +11328,9 @@ impl Root {
         let lift = motion::hover_value(popover, motion::css(100., motion::Ease::EaseOut));
         let mut bar = div()
             .id(SharedString::from(format!("toolbar-{id}")))
-            .occlude()
+            // The bar keeps clicks and hovers from the message under it, but a wheel over it scrolls the chat, as
+            // `pointer-events` lets it in the page (the wheel goes to the scroller under the bar).
+            .block_mouse_except_scroll()
             .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
                 // The bar reaches above its row, so it keeps the row's hover alive; leaving it for somewhere outside
                 // its message ends it.
@@ -12900,6 +12902,7 @@ impl Render for Root {
             motion::cached_system_preference(),
         ));
         self.selection.borrow_mut().begin_frame();
+        hover_bar::begin_frame();
         motion::set_window_active(window.is_window_active());
         dc_http::set_focused(window.is_window_active());
         self.video_note_window(window, cx);
