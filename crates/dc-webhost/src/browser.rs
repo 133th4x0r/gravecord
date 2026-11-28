@@ -51,17 +51,22 @@ let done=false;
 const report=m=>fetch(location.pathname,{method:'POST',headers:{'content-type':'text/plain'},body:JSON.stringify(m)});
 window.captchaReady=function(){
 try{
-const id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',
+const rq=__RQDATA__;
+const invisible=__INVISIBLE__;
+let id=null;
+const apply=()=>{if(id==null)return;if(rq)hcaptcha.setData(id,{rqdata:rq});if(invisible)hcaptcha.execute(id)};
+id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',size:invisible?'invisible':'normal',
+'close-callback':apply,
+'chalexpired-callback':apply,
 callback:async t=>{
 if(done)return;
 note.textContent='Sending it back…';
-try{const a=await report({token:t});done=a.ok;note.textContent=a.ok?'Done. You can close this tab and go back to the app.':'The app is no longer waiting for this captcha. Start again in the app.';}
+try{const a=await report({token:t,length:t.length});done=a.ok;note.textContent=a.ok?'Done. You can close this tab and go back to the app.':'The app is no longer waiting for this captcha. Start again in the app.';}
 catch(e){note.textContent='The app is no longer waiting for this captcha. Start again in the app.';}
 },
-'expired-callback':()=>{report({expired:true}).catch(()=>{})},
-'error-callback':e=>{report({error:String(e)}).catch(()=>{})}});
-const rq=__RQDATA__;
-if(rq)hcaptcha.setData(id,{rqdata:rq});
+'expired-callback':()=>{apply();report({expired:true}).catch(()=>{})},
+'error-callback':e=>{apply();report({error:String(e)}).catch(()=>{})}});
+apply();
 }catch(e){note.textContent='The captcha could not load. Reload this page to try again.';report({error:String(e)}).catch(()=>{})}
 };
 </script>
@@ -81,8 +86,9 @@ fn policy(nonce: &str) -> String {
 }
 
 /// The page for one challenge, with `nonce` on its own scripts.
-pub fn browser_page(sitekey: &str, rqdata: Option<&str>, nonce: &str) -> String {
+pub fn browser_page(sitekey: &str, rqdata: Option<&str>, invisible: bool, nonce: &str) -> String {
     PAGE.replace("__NONCE__", nonce)
+        .replace("__INVISIBLE__", if invisible { "true" } else { "false" })
         .replace("__HOST__", CAPTCHA_HOST)
         .replace("__SITEKEY__", &js_string(sitekey))
         .replace("__RQDATA__", &rqdata.map_or("null".to_owned(), js_string))
@@ -96,9 +102,17 @@ fn secret() -> String {
 /// What the page posted, read as the web view's page reports: a token, an expiry or an error.
 fn reported(body: &str) -> Option<CaptchaEvent> {
     let data: Value = serde_json::from_str(body).ok()?;
+    if let Some(token) = data["token"].as_str() {
+        tracing::debug!(
+            "captcha page: token over the loopback: {} (the page counted {}, the body was {} bytes)",
+            crate::token_print(token),
+            data["length"],
+            body.len()
+        );
+    }
     if let Some(token) = data["token"]
         .as_str()
-        .filter(|token| !token.is_empty() && token.len() <= 8192)
+        .filter(|token| !token.is_empty() && token.len() <= MOST)
     {
         return Some(CaptchaEvent::Solved(token.to_owned()));
     }
@@ -253,13 +267,13 @@ pub struct BrowserCaptcha {
 
 impl BrowserCaptcha {
     /// Binds a listener on 127.0.0.1 at a port the system picks and starts serving the challenge's page.
-    pub fn serve(sitekey: &str, rqdata: Option<&str>) -> std::io::Result<Self> {
+    pub fn serve(sitekey: &str, rqdata: Option<&str>, invisible: bool) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let path = format!("/captcha/{}", secret());
         let nonce = secret();
-        let page = browser_page(sitekey, rqdata, &nonce);
+        let page = browser_page(sitekey, rqdata, invisible, &nonce);
         let (sender, events) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let url = format!("http://{address}{path}");
@@ -375,20 +389,21 @@ mod tests {
 
     #[test]
     fn the_page_carries_the_challenge_as_strings_under_a_policy() {
-        let page = browser_page("test-key", Some("rq</script>"), "abc");
+        let page = browser_page("test-key", Some("rq</script>"), false, "abc");
         assert!(page.contains("sitekey:\"test-key\""));
         assert!(page.contains(r#"const rq="rq<\/script>";"#));
         assert!(page.contains("host=discord.com"));
         assert!(page.contains("nonce=\"abc\""));
         assert!(!page.contains("__"));
-        assert!(browser_page("k", None, "n").contains("const rq=null;"));
+        assert!(browser_page("k", None, false, "n").contains("const rq=null;"));
         assert!(policy("abc").contains("script-src 'nonce-abc' https://hcaptcha.com"));
     }
 
     #[test]
     fn serves_the_page_on_loopback_and_takes_one_token() {
-        let captcha = BrowserCaptcha::serve("10000000-ffff-ffff-ffff-000000000001", Some("rq"))
-            .expect("serve");
+        let captcha =
+            BrowserCaptcha::serve("10000000-ffff-ffff-ffff-000000000001", Some("rq"), false)
+                .expect("serve");
         let url = captcha.url().to_owned();
         assert!(url.starts_with("http://127.0.0.1:"), "{url}");
         let secret = url.rsplit('/').next().expect("secret");
@@ -474,7 +489,7 @@ mod tests {
 
     #[test]
     fn dropping_it_closes_the_listener() {
-        let captcha = BrowserCaptcha::serve("k", None).expect("serve");
+        let captcha = BrowserCaptcha::serve("k", None, false).expect("serve");
         let authority = captcha
             .url()
             .strip_prefix("http://")

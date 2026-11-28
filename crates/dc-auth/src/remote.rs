@@ -172,6 +172,8 @@ pub enum RemoteEvent {
     /// The ticket exchange asked for a captcha (the HTTP layer's captcha interceptor of the pinned page, which
     /// covers every request): solved, the exchange is sent again with the answer ([`RemoteAuth::answer_captcha`]).
     Captcha(CaptchaChallenge),
+    /// The solved captcha was refused, which ends the ticket: a new session follows.
+    CaptchaRefused,
     /// Done. The session ends here.
     Token(Token),
 }
@@ -461,6 +463,16 @@ where
     loop {
         let encrypted = match api.remote_auth_login(ticket, answer.as_ref()).await {
             Ok(encrypted) => encrypted,
+            // A demand again after an answer: the token was refused (`invalid-response`), and the ticket goes with it
+            // (the next try answers "Invalid remote authentication ticket"). A new session starts, with a new code.
+            Err(Failure::Captcha(_)) if answer.is_some() => {
+                warn!(
+                    "remote auth: [{}ms] the captcha answer was refused; starting over",
+                    at()
+                );
+                let _ = events.send(RemoteEvent::CaptchaRefused);
+                return None;
+            }
             Err(Failure::Captcha(challenge)) => {
                 debug!(
                     "remote auth: [{}ms] the ticket exchange asks for a captcha",

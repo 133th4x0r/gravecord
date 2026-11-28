@@ -310,6 +310,13 @@ impl Shell {
     /// A login screen with its own auth controller and avatar fetcher. `offline` starts no controller.
     fn new_login(&mut self, offline: bool, cx: &mut Context<Self>) -> Entity<LoginView> {
         // The controller spawns its tasks on the current runtime.
+        if !offline {
+            // What the login page's profile carries from earlier launches: its installation id and Discord's cookies.
+            crate::net::load_installation_id();
+            if let Some(dir) = crate::storage::data_dir() {
+                dc_http::chromium::keep_cookies_in(dir.join("cookies.json"));
+            }
+        }
         let guard = self.handle.enter();
         let started = (!offline).then(|| dc_auth::spawn(dc_auth::Config::pinned()));
         drop(guard);

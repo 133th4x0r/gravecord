@@ -20,7 +20,7 @@ use dc_auth::{
 };
 use dc_proto::secrets::Token;
 use dc_webhost::{
-    Area, BrowserCaptcha, CaptchaEvent, HostEvent, Placement, Rgb, Runtime, WebHost, captcha_event,
+    Area, BrowserCaptcha, CaptchaEvent, HostEvent, Placement, Runtime, WebHost, captcha_event,
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Bounds, Context, Entity, EventEmitter, FocusHandle,
@@ -151,6 +151,17 @@ pub struct LoginView {
     /// When the open captcha came up, and whether its widget said it is on screen.
     captcha_opened: Option<std::time::Instant>,
     captcha_rendered: bool,
+    /// hCaptcha's script arrived on the page, and whether the page was loaded again for want of it.
+    captcha_script: bool,
+    captcha_reloaded: bool,
+    /// Where captchas are solved ([`CaptchaMode`]).
+    captcha_mode: CaptchaMode,
+    /// The browser page served for the web view (`loopback-webview`): its answers come over the loopback.
+    captcha_loopback: Option<BrowserCaptcha>,
+    /// What the QR panel says in place of its description (`errorMessage`), after a refused captcha.
+    qr_notice: Option<&'static str>,
+    /// hCaptcha's image challenge is open: the surface grows to hold it.
+    captcha_challenge: bool,
     /// The way to the browser under the slot is up (an unsolved captcha after [`CAPTCHA_BROWSER_OFFER`]).
     captcha_offered: bool,
     /// A passkey sign in is under way: the button does nothing until it ends (`getIsPasswordlessActive`).
@@ -238,11 +249,43 @@ const REQUIRED: &str = "This field is required";
 /// `xSCvBf`: what the security key slide shows when the key step fails (module 397404 `Z`).
 const WEBAUTHN_FAILED: &str = "An error occurred. Please try again.";
 
+/// The QR panel's line after Discord refused a solved captcha, which also ends the code's ticket.
+const QR_CAPTCHA_REFUSED: &str =
+    "Discord didn’t accept the captcha. Scan the new code to try again.";
+
+/// How long hCaptcha's script may take to arrive before the captcha page is loaded once more.
+const CAPTCHA_SCRIPT_WAIT: Duration = Duration::from_secs(10);
 /// How long the captcha's web view may take to show the widget before the slot treats it as failed.
 const CAPTCHA_RENDER_WAIT: Duration = Duration::from_secs(30);
 /// How long an unsolved captcha waits before the dialog also offers the browser, for a widget that shows nothing
 /// although its page says it is there.
 const CAPTCHA_BROWSER_OFFER: Duration = Duration::from_secs(10);
+
+/// Where the captcha is solved. The system browser by default: Discord accepts the tokens solved there, and refuses
+/// the ones solved in a WebView2 view of the same page with the same cookies and headers. `GRAVECORD_CAPTCHA_MODE`
+/// picks one of the web view variants instead, for comparing them:
+/// - `webview`: the app's page at discord.com in the web view, with the client's user agent;
+/// - `no-ua`: the same page with WebView2's own user agent;
+/// - `loopback-webview`: the browser page (127.0.0.1) shown in the web view, over the window;
+/// - `browser` (the default): the browser page opened in the system browser at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptchaMode {
+    WebView,
+    NoUserAgent,
+    LoopbackWebView,
+    Browser,
+}
+
+impl CaptchaMode {
+    fn from_env() -> Self {
+        match std::env::var("GRAVECORD_CAPTCHA_MODE").as_deref() {
+            Ok("webview") => Self::WebView,
+            Ok("no-ua") => Self::NoUserAgent,
+            Ok("loopback-webview") => Self::LoopbackWebView,
+            _ => Self::Browser,
+        }
+    }
+}
 
 /// What the captcha slot offers in place of the widget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,7 +305,7 @@ fn captcha_notice(
 ) -> Option<(&'static str, &'static [(CaptchaAction, &'static str)])> {
     if in_browser {
         return Some((
-            "Finish the captcha in your browser, then come back here.",
+            "Finish the captcha in your browser, then come back.",
             &[(CaptchaAction::Browser, "Open it again")],
         ));
     }
@@ -360,6 +403,12 @@ impl LoginView {
             captcha_no_runtime: false,
             captcha_opened: None,
             captcha_rendered: false,
+            captcha_script: false,
+            captcha_reloaded: false,
+            captcha_challenge: false,
+            qr_notice: None,
+            captcha_mode: CaptchaMode::from_env(),
+            captcha_loopback: None,
             captcha_offered: false,
             passkey_active: false,
             passkey_window: 0,
@@ -446,6 +495,10 @@ impl LoginView {
     /// typed test values.
     pub fn preview(&mut self, state: &str, cx: &mut Context<Self>) {
         self.frozen = true;
+        // A capture draws the dialog as the official one looks, with the widget in its slot.
+        if std::env::var_os("GRAVECORD_CAPTCHA_MODE").is_none() {
+            self.captcha_mode = CaptchaMode::WebView;
+        }
         let fill = |this: &mut Self, cx: &mut Context<Self>| {
             this.email
                 .update(cx, |editor, _| editor.set_text("tester@example.invalid"));
@@ -607,12 +660,18 @@ impl LoginView {
                 );
             }
             "one-time-login" => self.apply(Event::ForgotOneTimeLogin, cx),
-            "captcha" => {
+            // `captcha-live`: the same dialog with the sitekey of Discord's login challenges, so the real widget loads.
+            "captcha" | "captcha-live" => {
                 fill(self, cx);
                 self.apply(
                     Event::Captcha(CaptchaChallenge {
                         service: "hcaptcha".to_owned(),
-                        sitekey: "test".to_owned(),
+                        sitekey: if state == "captcha" {
+                            "test"
+                        } else {
+                            "a9b5fb07-92ff-493f-86fe-352a2803b3df"
+                        }
+                        .to_owned(),
                         session_id: None,
                         rqdata: None,
                         rqtoken: None,
@@ -824,6 +883,7 @@ impl LoginView {
                 RemoteEvent::Scanned(_) => "scanned",
                 RemoteEvent::Finishing => "finishing",
                 RemoteEvent::Captcha(_) => "captcha",
+                RemoteEvent::CaptchaRefused => "captcha refused",
                 RemoteEvent::Token(_) => "token",
             }
         );
@@ -833,6 +893,7 @@ impl LoginView {
                 .map(QrState::Code)
                 .unwrap_or(QrState::Initializing),
             RemoteEvent::Scanned(user) => {
+                self.qr_notice = None;
                 self.avatar = None;
                 if let (Some(hash), Some(requests)) = (&user.avatar, &self.avatar_requests) {
                     let _ = requests.send((user.id.clone(), hash.clone()));
@@ -858,6 +919,11 @@ impl LoginView {
             }
             // `LoginEvent::Success` follows from the controller's own `Event::Success`.
             RemoteEvent::Token(_) => self.qr.clone(),
+            // The session starts over; the panel says why under its title until a phone scans the new code.
+            RemoteEvent::CaptchaRefused => {
+                self.qr_notice = Some(QR_CAPTCHA_REFUSED);
+                self.qr.clone()
+            }
         };
     }
 
@@ -1044,6 +1110,10 @@ impl LoginView {
         for event in self.captcha_events(cx) {
             match event {
                 CaptchaEvent::Solved(token) => {
+                    tracing::debug!(
+                        "captcha: token handed to the request: {}",
+                        dc_webhost::token_print(&token)
+                    );
                     let Dialog::Captcha(challenge) = &self.dialog else {
                         return;
                     };
@@ -1090,6 +1160,11 @@ impl LoginView {
                 }
                 match captcha_event(&event) {
                     Some(CaptchaEvent::Rendered) => self.captcha_rendered = true,
+                    Some(CaptchaEvent::ScriptLoaded) => self.captcha_script = true,
+                    Some(CaptchaEvent::Challenge(open)) => {
+                        self.captcha_challenge = open;
+                        cx.notify();
+                    }
                     Some(CaptchaEvent::Failed) => {
                         failure = Some("the widget reported an error".to_owned())
                     }
@@ -1097,10 +1172,27 @@ impl LoginView {
                     None => {}
                 }
             }
+            // A script request that hangs (no answer, no error) leaves the page waiting for good: one reload asks again.
+            // The loopback page reports over the loopback, not to the view: no deadline for it here.
+            let watched = self.captcha_loopback.is_none();
+            if watched
+                && !self.captcha_script
+                && !self.captcha_reloaded
+                && self
+                    .captcha_opened
+                    .is_some_and(|opened| opened.elapsed() >= CAPTCHA_SCRIPT_WAIT)
+            {
+                tracing::warn!(
+                    "captcha: hCaptcha's script has not arrived in {}s, loading the page again",
+                    CAPTCHA_SCRIPT_WAIT.as_secs()
+                );
+                self.captcha_reloaded = true;
+                host.reload();
+            }
             let waited = self
                 .captcha_opened
                 .is_some_and(|opened| opened.elapsed() >= CAPTCHA_RENDER_WAIT);
-            if failure.is_none() && !self.captcha_rendered && waited {
+            if watched && failure.is_none() && !self.captcha_rendered && waited {
                 failure = Some(format!(
                     "the widget did not show within {}s",
                     CAPTCHA_RENDER_WAIT.as_secs()
@@ -1124,11 +1216,20 @@ impl LoginView {
         if let Some(browser) = &self.captcha_browser {
             events.extend(browser.poll());
         }
+        if let Some(loopback) = &self.captcha_loopback {
+            events.extend(
+                loopback
+                    .poll()
+                    .into_iter()
+                    .filter(|event| !matches!(event, CaptchaEvent::Failed)),
+            );
+        }
         if events
             .iter()
             .any(|event| matches!(event, CaptchaEvent::Solved(_)))
         {
             self.captcha_browser = None;
+            self.captcha_loopback = None;
         }
         // The browser page's own errors are shown there; the slot keeps saying where to look.
         if self.captcha_browser.is_some() {
@@ -1144,6 +1245,10 @@ impl LoginView {
         self.captcha_no_runtime = false;
         self.captcha_opened = None;
         self.captcha_rendered = false;
+        self.captcha_script = false;
+        self.captcha_reloaded = false;
+        self.captcha_challenge = false;
+        self.captcha_loopback = None;
         self.captcha_offered = false;
         self.captcha_poll = None;
     }
@@ -1168,7 +1273,11 @@ impl LoginView {
         let Dialog::Captcha(challenge) = &self.dialog else {
             return;
         };
-        match BrowserCaptcha::serve(&challenge.sitekey, challenge.rqdata.as_deref()) {
+        match BrowserCaptcha::serve(
+            &challenge.sitekey,
+            challenge.rqdata.as_deref(),
+            challenge.serve_invisible,
+        ) {
             Ok(browser) => {
                 open_external(browser.url(), cx);
                 self.captcha_host = None;
@@ -1229,6 +1338,10 @@ impl LoginView {
         if self.captcha_opened.is_none() {
             self.captcha_opened = Some(std::time::Instant::now());
             self.start_captcha_poll(cx);
+            tracing::debug!("captcha: solved in mode {:?}", self.captcha_mode);
+            if self.captcha_mode == CaptchaMode::Browser {
+                self.captcha_in_browser(cx);
+            }
             if let Runtime::Missing = dc_webhost::runtime() {
                 tracing::warn!("captcha: no WebView2 Runtime is installed");
                 self.captcha_no_runtime = true;
@@ -1238,17 +1351,25 @@ impl LoginView {
         let Dialog::Captcha(challenge) = &self.dialog else {
             return;
         };
-        // The dialog is 400 x 380 in the middle; the widget's 302 x 76 frame sits 49px in and 268.5px down.
-        let bounds = (
-            (width - 400.) / 2. + 49.,
-            (height - 380.) / 2. + 268.5,
-            302.,
-            78.,
-        );
+        // The dialog is 400 x 380 in the middle; the widget's 302 x 76 frame sits 49px in and 268.5px down. While the
+        // image challenge is open the surface covers the window, dimmed as under hCaptcha's overlay, with the checkbox
+        // kept in its slot (`slotAt`) and the challenge centred.
+        let slot = ((width - 400.) / 2. + 49., (height - 380.) / 2. + 268.5);
+        let bounds = if self.captcha_challenge || self.captcha_mode == CaptchaMode::LoopbackWebView
+        {
+            (0., 0., width, height)
+        } else {
+            (slot.0, slot.1, 302., 78.)
+        };
         let bounds = Placement::whole(Area::logical(bounds, window.scale_factor()));
         if let Some(host) = &self.captcha_host {
             if self.captcha_bounds != bounds {
                 host.set_placement(bounds);
+                host.evaluate(&if self.captcha_challenge {
+                    format!("slotAt({},{})", slot.0, slot.1)
+                } else {
+                    "slotAt()".to_owned()
+                });
                 self.captcha_bounds = bounds;
             }
             return;
@@ -1260,16 +1381,36 @@ impl LoginView {
             self.captcha_failed = true;
             return;
         };
-        let background = color("--background-surface-high");
-        let byte = |channel: f32| (channel.clamp(0., 1.) * 255.).round() as u8;
-        match WebHost::captcha(
-            window,
-            dir,
-            bounds,
-            &challenge.sitekey,
-            challenge.rqdata.as_deref(),
-            Rgb(byte(background.r), byte(background.g), byte(background.b)),
-        ) {
+        let made = match self.captcha_mode {
+            CaptchaMode::LoopbackWebView => {
+                match BrowserCaptcha::serve(
+                    &challenge.sitekey,
+                    challenge.rqdata.as_deref(),
+                    challenge.serve_invisible,
+                ) {
+                    Ok(loopback) => {
+                        let made = WebHost::site(window, dir, bounds, loopback.url());
+                        self.captcha_loopback = Some(loopback);
+                        made
+                    }
+                    Err(error) => {
+                        tracing::warn!("captcha: the loopback page could not start: {error}");
+                        self.captcha_failed = true;
+                        return;
+                    }
+                }
+            }
+            mode => WebHost::captcha(
+                window,
+                dir,
+                bounds,
+                &challenge.sitekey,
+                challenge.rqdata.as_deref(),
+                challenge.serve_invisible,
+                (mode == CaptchaMode::WebView).then_some(dc_proto::pin::USER_AGENT),
+            ),
+        };
+        match made {
             Ok(host) => {
                 self.captcha_host = Some(host);
                 self.captcha_bounds = bounds;
@@ -2003,11 +2144,20 @@ impl LoginView {
                             .text_center()
                             .text_size(px(16.))
                             .line_height(px(20.))
-                            .text_color(color("--text-default"))
-                            .child(rich(
-                                "Scan this with the Discord mobile app to log in instantly.",
-                                19..37,
-                            )),
+                            .text_color(color(if self.qr_notice.is_some() {
+                                "--text-feedback-critical"
+                            } else {
+                                "--text-default"
+                            }))
+                            // The panel's `errorMessage` takes the description's place (module 785161).
+                            .child(match self.qr_notice {
+                                Some(notice) => notice.into_any_element(),
+                                None => rich(
+                                    "Scan this with the Discord mobile app to log in instantly.",
+                                    19..37,
+                                )
+                                .into_any_element(),
+                            }),
                     )
                     .child(div().w(px(256.)).p(px(8.)).flex().justify_center().child(
                         text_button("login-passkey", "Or sign in with a passkey").on_click(

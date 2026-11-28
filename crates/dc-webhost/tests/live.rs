@@ -19,11 +19,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+/// A desktop Chromium user agent for the captcha page.
+const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
+
 /// The owner window the surfaces need, shown on the hidden desktop the test runs on.
 struct Owner(windows::Win32::Foundation::HWND);
 
 impl Owner {
     fn new() -> Self {
+        Self::sized(400, 300)
+    }
+
+    fn sized(width: i32, height: i32) -> Self {
         // SAFETY: a plain STATIC window on this thread.
         let hwnd = unsafe {
             CreateWindowExW(
@@ -34,8 +41,8 @@ impl Owner {
                 WS_OVERLAPPED | WS_VISIBLE,
                 0,
                 0,
-                400,
-                300,
+                width,
+                height,
                 None,
                 None,
                 None,
@@ -147,13 +154,25 @@ fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
     let dir = std::env::temp_dir().join(format!("gravecord-webhost-test-{}", std::process::id()));
 
     // hCaptcha's public test sitekey. The widget renders; nobody clicks it.
+    // `GRAVECORD_TEST_SITEKEY` and `GRAVECORD_TEST_DATA_DIR` reproduce a given challenge and profile; the default is
+    // hCaptcha's test sitekey in a new folder.
+    let sitekey = std::env::var("GRAVECORD_TEST_SITEKEY")
+        .unwrap_or_else(|_| "10000000-ffff-ffff-ffff-000000000001".to_owned());
+    let captcha_dir = std::env::var_os("GRAVECORD_TEST_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| dir.join("captcha"));
+    note(&format!(
+        "sitekey {sitekey}, data in {}",
+        captcha_dir.display()
+    ));
     let host = WebHost::captcha(
         &owner,
-        dir.join("captcha"),
+        captcha_dir,
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
-        "10000000-ffff-ffff-ffff-000000000001",
+        &sitekey,
         Some("test-rqdata"),
-        dc_webhost::Rgb(0x24, 0x24, 0x29),
+        false,
+        Some(AGENT),
     )
     .expect("captcha surface");
     note("captcha surface made");
@@ -252,7 +271,8 @@ fn a_runtime_that_cannot_start_reports_a_failure() {
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
         "10000000-ffff-ffff-ffff-000000000001",
         None,
-        dc_webhost::Rgb(0x24, 0x24, 0x29),
+        false,
+        Some(AGENT),
     )
     .expect("the surface thread starts");
     let start = Instant::now();
@@ -274,4 +294,161 @@ fn a_runtime_that_cannot_start_reports_a_failure() {
     note("nothing reported in 60 s");
     std::mem::forget(host);
     std::process::exit(3);
+}
+
+/// A page whose hCaptcha script never arrives (run with
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--host-resolver-rules=MAP js.hcaptcha.com 10.255.255.1`): the widget never
+/// reports, and once the host is dropped its window leaves the screen at once. Exits 0 when the window went within
+/// 2 s, 4 when it stayed.
+#[test]
+#[ignore = "needs a blocked hCaptcha host; run on the hidden desktop"]
+fn a_stuck_page_leaves_the_screen_when_dropped() {
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+    log_steps();
+    let owner = Owner::new();
+    let dir = std::env::temp_dir().join(format!("gravecord-webhost-stuck-{}", std::process::id()));
+    let host = WebHost::captcha(
+        &owner,
+        dir,
+        dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
+        "a9b5fb07-92ff-493f-86fe-352a2803b3df",
+        None,
+        false,
+        Some(AGENT),
+    )
+    .expect("captcha surface");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
+        pump_owner();
+        for event in host.poll() {
+            note(&format!("event: {event:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shown = host.shown();
+    note(&format!("before drop: {shown:?}"));
+    let window = windows::Win32::Foundation::HWND(shown.window as *mut std::ffi::c_void);
+    drop(host);
+    let dropped = Instant::now();
+    while dropped.elapsed() < Duration::from_secs(10) {
+        pump_owner();
+        // SAFETY: reads of a window handle; a destroyed one reads as not a window.
+        let (alive, visible) = unsafe {
+            (
+                IsWindow(Some(window)).as_bool(),
+                IsWindowVisible(window).as_bool(),
+            )
+        };
+        if !alive || !visible {
+            note(&format!(
+                "gone after {:?} (alive {alive})",
+                dropped.elapsed()
+            ));
+            std::process::exit(if dropped.elapsed() < Duration::from_secs(2) {
+                0
+            } else {
+                4
+            });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    note("the window stayed on screen for 10 s after the drop");
+    std::process::exit(4);
+}
+
+/// The image challenge opens in a surface grown to hold it: the widget renders in the 302 x 78 slot, the test opens the
+/// challenge (`hcaptcha.execute`, as a click on the checkbox does), the app's answer to `Challenge(true)` is to spread
+/// the surface over the window with the checkbox kept in its slot, and the page centres the challenge and dims the rest. `GRAVECORD_TEST_PNG` names the picture
+/// before; the one after has `-open` added. Nothing is solved.
+#[test]
+#[ignore = "needs WebView2 and network; run on the hidden desktop"]
+fn the_challenge_opens_in_a_surface_grown_to_hold_it() {
+    log_steps();
+    let owner = Owner::sized(1000, 900);
+    let sitekey = std::env::var("GRAVECORD_TEST_SITEKEY")
+        .unwrap_or_else(|_| "10000000-ffff-ffff-ffff-000000000001".to_owned());
+    let dir = std::env::temp_dir().join(format!(
+        "gravecord-webhost-challenge-{}",
+        std::process::id()
+    ));
+    let slot =
+        dc_webhost::Placement::whole(dc_webhost::Area::logical((349., 528.5, 302., 78.), 1.));
+    let host = WebHost::captcha(&owner, dir, slot, &sitekey, None, false, Some(AGENT))
+        .expect("captcha surface");
+    let picture = |host: &WebHost, suffix: &str| {
+        let Some(path) = std::env::var_os("GRAVECORD_TEST_PNG") else {
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        let path = path.with_file_name(format!(
+            "{}{suffix}.png",
+            path.file_stem().unwrap_or_default().to_string_lossy()
+        ));
+        host.capture();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            pump_owner();
+            if let Some(png) = host.take_still() {
+                std::fs::write(&path, png).expect("picture written");
+                note(&format!("picture saved: {}", path.display()));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let rendered = wait_for(&host, Duration::from_secs(40), |event| {
+        captcha_event(event) == Some(CaptchaEvent::Rendered)
+    });
+    if rendered.is_none() {
+        note("the widget did not report in time");
+        std::mem::forget(host);
+        std::process::exit(2);
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    picture(&host, "");
+    host.evaluate("hcaptcha.execute(window.captchaId)");
+    let mut opened = wait_for(&host, Duration::from_secs(15), |event| {
+        matches!(
+            captcha_event(event),
+            Some(CaptchaEvent::Challenge(true) | CaptchaEvent::Solved(_))
+        )
+    });
+    if opened
+        .as_ref()
+        .is_some_and(|event| matches!(captcha_event(event), Some(CaptchaEvent::Solved(_))))
+    {
+        // hCaptcha let this run pass without a challenge (test keys always do): a stand-in frame of the challenge's
+        // shape, addressed as hCaptcha addresses it, shows how the page places it.
+        note("passed without a challenge: a stand-in challenge frame is placed instead");
+        host.evaluate(
+            "const d=document.createElement('div');d.style.cssText='position:absolute;top:0;left:0';             const f=document.createElement('iframe');f.src='about:blank#frame=challenge';             f.style.cssText='width:400px;height:600px;border:0;background:#fff';             d.appendChild(f);document.body.appendChild(d);tell({challenge:true})",
+        );
+        opened = wait_for(&host, Duration::from_secs(15), |event| {
+            captcha_event(event) == Some(CaptchaEvent::Challenge(true))
+        });
+    }
+    if opened.is_none() {
+        note("no challenge opened");
+        std::mem::forget(host);
+        std::process::exit(5);
+    }
+    // As the login dialog does: the surface spreads over the window and the checkbox keeps its slot.
+    host.set_placement(dc_webhost::Placement::whole(dc_webhost::Area::logical(
+        (0., 0., 1000., 900.),
+        1.,
+    )));
+    host.evaluate("slotAt(349,528.5)");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        pump_owner();
+        for event in host.poll() {
+            note(&format!("event: {event:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    note(&format!("grown: {:?}", host.shown()));
+    picture(&host, "-open");
+    note("challenge shown");
+    std::mem::forget(host);
+    std::process::exit(0);
 }

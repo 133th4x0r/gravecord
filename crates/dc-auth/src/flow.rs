@@ -149,6 +149,7 @@ pub fn spawn(
     dc_http::Error,
 > {
     let api = Arc::new(AuthApi::new(config.api_base, config.identity)?);
+    let warm = api.clone();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let controller = Controller {
@@ -162,6 +163,12 @@ pub fn spawn(
         passkey_ticket: None,
         interrupted_passkey: None,
     };
+    // The logged-out page asks for `/experiments` (fingerprint, cookies and installation id, with `/apex/experiments`
+    // when no installation id is known yet) as it opens, before any login request (`AuthenticationStore.initialize`,
+    // module 46653).
+    tokio::spawn(async move {
+        warm.warm().await;
+    });
     tokio::spawn(controller.run(command_rx));
     Ok((command_tx, event_rx))
 }
