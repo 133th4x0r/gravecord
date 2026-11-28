@@ -229,6 +229,8 @@ pub(super) struct Painted {
     last_hits: HashMap<String, (Hitbox, Bounds<Pixels>)>,
     /// The boxes another layer of the app lay over in the last frame tested ([`Painted::test_layers`]).
     pub(super) layered: HashSet<String>,
+    /// The region view that last built each box (keeps boxes in reused regions from hiding during paint).
+    views: HashMap<String, Option<EntityId>>,
 }
 
 impl Painted {
@@ -249,8 +251,31 @@ impl Painted {
     }
 
     /// The frame's paint is over: the views whose boxes were not painted hide now, not at the next frame (which may
-    /// not come soon), and the frame's record becomes the last one.
-    fn finish(&mut self) {
+    /// not come soon), and the frame's record becomes the last one. Boxes drawn inside cached regions that reused
+    /// their previous frame (`reused`) keep their previous placement and hitboxes.
+    fn finish(&mut self, reused: &HashSet<EntityId>) {
+        if !reused.is_empty() {
+            for (anchor, page) in &self.last_built {
+                if !self.built.contains_key(anchor)
+                    && self
+                        .views
+                        .get(anchor)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|view| reused.contains(&view))
+                {
+                    self.built.insert(anchor.clone(), page.clone());
+                    if let Some(&placement) = self.last_placed.get(anchor) {
+                        self.placed.entry(anchor.clone()).or_insert(placement);
+                    }
+                    if let Some(hit) = self.last_hits.get(anchor) {
+                        self.hits
+                            .entry(anchor.clone())
+                            .or_insert_with(|| hit.clone());
+                    }
+                }
+            }
+        }
         for (anchor, (placer, last)) in &mut self.links {
             if self.placed.contains_key(anchor) {
                 continue;
@@ -267,6 +292,8 @@ impl Painted {
         self.built.clear();
         self.placed.clear();
         self.hits.clear();
+        self.views
+            .retain(|anchor, _| self.last_built.contains_key(anchor));
     }
 
     /// After a frame is drawn (its hitboxes are the window's last rendered frame): which of its boxes another layer
@@ -399,7 +426,13 @@ impl WebFrames {
     /// Records the box `anchor` as built this frame and returns the element that reports where it is painted. Laid
     /// over the box (absolute, its full size).
     pub(super) fn probe(&self, anchor: String, page: Option<String>) -> impl IntoElement {
-        self.painted.borrow_mut().built.insert(anchor.clone(), page);
+        {
+            let mut painted = self.painted.borrow_mut();
+            painted.built.insert(anchor.clone(), page);
+            painted
+                .views
+                .insert(anchor.clone(), super::motion::current_view());
+        }
         let painted = self.painted.clone();
         let hit_painted = self.painted.clone();
         let hit_anchor = anchor.clone();
@@ -438,7 +471,8 @@ impl WebFrames {
             |_, _, _| TIP_COVERS.with(|covers| covers.borrow_mut().clear()),
             move |_, _, window, _| {
                 let mut record = painted.borrow_mut();
-                record.finish();
+                let reused = super::regions::reused_views_this_frame();
+                record.finish(&reused);
                 if record.last_hits.is_empty() && record.layered.is_empty() {
                     return;
                 }
@@ -795,7 +829,7 @@ mod tests {
                 painted.built.insert("webframe:a".into(), Some("u".into()));
                 painted.place("webframe:a", at(y));
             }
-            painted.finish();
+            painted.finish(&HashSet::new());
         };
         // Built and painted, no view yet: only recorded for the next render, which opens one there.
         frame(&mut painted, Some(100.));
@@ -808,6 +842,13 @@ mod tests {
         // Scrolled: sent once, in the paint that moved it (not at the next render).
         frame(&mut painted, Some(60.));
         assert_eq!(sent.take(), vec![at(60.)]);
+        // Reused region: box was not rebuilt/repainted, yet stays shown and placed.
+        let view = EntityId::from(5u64);
+        painted.views.insert("webframe:a".into(), Some(view));
+        let reused: HashSet<EntityId> = [view].into_iter().collect();
+        painted.finish(&reused);
+        assert!(sent.take().is_empty());
+        assert_eq!(painted.last_place("webframe:a"), Some(at(60.)));
         // Not built (scrolled out of the list or another channel): hidden at the end of that paint, once.
         frame(&mut painted, None);
         assert_eq!(sent.take(), vec![Placement::hidden(at(60.).frame)]);

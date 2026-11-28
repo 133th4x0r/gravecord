@@ -63,6 +63,47 @@ pub(super) fn rail_number(count: u64, low_importance: bool, probe: Option<&'stat
         )
 }
 
+fn apply_badge_pose(badge: Div, frame: super::motion::badges::BadgeFrame) -> Div {
+    let badge = if frame.opacity < 0.999 {
+        badge.opacity(frame.opacity)
+    } else {
+        badge
+    };
+    if (frame.scale - 1.).abs() > 1e-4 {
+        badge.paint_scale(frame.scale, gpui::point(0.5, 0.5))
+    } else {
+        badge
+    }
+}
+
+/// Animated number badge driven by Phoenix's presence/bump springs (`motion/badges.rs`).
+pub(super) fn animated_number(
+    badge_key: u64,
+    count: u64,
+    background: &'static str,
+    probe: Option<&'static str>,
+) -> Option<Div> {
+    let frame = super::motion::badges::frame(badge_key, count)?;
+    Some(apply_badge_pose(
+        number(frame.count, background, probe),
+        frame,
+    ))
+}
+
+/// Animated rail number badge with its background cutout (`motion/badges.rs`).
+pub(super) fn animated_rail_number(
+    badge_key: u64,
+    count: u64,
+    low_importance: bool,
+    probe: Option<&'static str>,
+) -> Option<Div> {
+    let frame = super::motion::badges::frame_with_tone(badge_key, count, low_importance)?;
+    Some(apply_badge_pose(
+        rail_number(frame.count, frame.low_importance, probe),
+        frame,
+    ))
+}
+
 /// The Home button's badge (module 396655 `nO`): `E = n + o + u`, the pending friend and game requests (module 912309
 /// `kX`), the unacknowledged Nitro offers (`432458` / `105390`) and the message requests (module 411976).
 pub(super) fn home_badge(requests: u64, offers: u64, message_requests: u64) -> u64 {

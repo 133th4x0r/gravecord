@@ -181,11 +181,14 @@ impl Root {
                 .iter()
                 .take(2)
                 .map(|id| {
-                    self.stores
-                        .users
-                        .get(id)
-                        .and_then(|user| self.images.get(&avatar(user, 32).0))
-                        .cloned()
+                    self.stores.users.get(id).and_then(|user| {
+                        let (key, url) = avatar(user, 32);
+                        let found = self.images.get(&key).cloned();
+                        if found.is_none() {
+                            self.images.want(key, url);
+                        }
+                        found
+                    })
                 })
                 .collect();
             return div()
@@ -219,7 +222,11 @@ impl Root {
                 }))
                 .into_any_element();
         }
-        let image = self.images.get(&group_icon(channel).0).cloned();
+        let (key, url) = group_icon(channel);
+        let image = self.images.get(&key).cloned();
+        if image.is_none() {
+            self.images.want(key, url);
+        }
         div()
             .flex_none()
             .size(px(size))
@@ -273,6 +280,13 @@ impl Root {
             .iter()
             .any(|user| self.stores.status(*user) == "online");
         let group = SharedString::from(format!("dm-row-{id}"));
+        // Not in the pinned client: MessagePeek's age of the last message (`plugin_hooks/message_peek.rs`).
+        let (peek_time, peek_inline) =
+            match self.message_peek_time(id, hovered, row_selected, timer.is_some()) {
+                Some((time, true)) => (None, Some(time)),
+                Some((time, false)) => (Some(time), None),
+                None => (None, None),
+            };
         div()
             .id(SharedString::from(format!("dm-{id}")))
             .on_mouse_up(
@@ -305,6 +319,9 @@ impl Root {
             .child(
                 div()
                     .id(SharedString::from(format!("dm-inner-{id}")))
+                    .relative()
+                    .overflow_hidden()
+                    .children(peek_time)
                     .h(px(42.))
                     .w(px(self.sidebar_row_width()))
                     .pl(px(8.))
@@ -348,32 +365,44 @@ impl Root {
                             .text_color(color(look.text))
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .max_w_full()
                                     .min_w(px(0.))
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_size(px(16.))
-                                    .line_height(px(20.))
-                                    .font_weight(look.weight())
-                                    .child(self.private_channel_name(channel)),
+                                    .child(
+                                        div()
+                                            .min_w(px(0.))
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_size(px(16.))
+                                            .line_height(px(20.))
+                                            .font_weight(look.weight())
+                                            .child(self.private_channel_name(channel)),
+                                    )
+                                    .children(peek_inline),
                             )
                             // Not in the pinned client: MessagePeek's last message in place of the member count
                             // (`plugin_hooks/message_peek.rs`).
-                            .children(match self.message_peek(channel, false, look.text, cx) {
-                                super::plugin_hooks::Peek::Keep => Some(
-                                    div()
-                                        .mt(px(-2.))
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .font_weight(FontWeight(500.))
-                                        .child(member_count_text(channel))
-                                        .into_any_element(),
-                                ),
-                                super::plugin_hooks::Peek::Empty => None,
-                                super::plugin_hooks::Peek::Line(line) => {
-                                    Some(div().mt(px(-2.)).child(line).into_any_element())
-                                }
-                            }),
+                            .children(
+                                match self
+                                    .message_peek(channel, None, false, hovered, look.text, cx)
+                                {
+                                    super::plugin_hooks::Peek::Keep => Some(
+                                        div()
+                                            .mt(px(-2.))
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .font_weight(FontWeight(500.))
+                                            .child(member_count_text(channel))
+                                            .into_any_element(),
+                                    ),
+                                    super::plugin_hooks::Peek::Empty => None,
+                                    super::plugin_hooks::Peek::Line(line) => {
+                                        Some(div().mt(px(-2.)).child(line).into_any_element())
+                                    }
+                                },
+                            ),
                     )
                     .children(timer.filter(|_| !hovered).map(|start| {
                         div()

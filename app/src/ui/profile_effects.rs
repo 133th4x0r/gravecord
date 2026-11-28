@@ -25,7 +25,8 @@ use dc_state::{
     profile_effects::{AnimationType, EffectLayer, Equipped, ProfileEffect, ProfileEffectStore},
 };
 use gpui::{
-    AnyElement, Context, IntoElement, ObjectFit, RenderImage, Window, div, img, prelude::*, px,
+    AnyElement, Context, EntityId, IntoElement, ObjectFit, RenderImage, Window, div, img,
+    prelude::*, px,
 };
 use image::{AnimationDecoder, Rgba, RgbaImage, imageops};
 use std::{
@@ -442,6 +443,10 @@ struct Instance {
     fade: Option<Fade>,
     shown: HashMap<usize, (usize, Arc<RenderImage>)>,
     wake: Option<Duration>,
+    /// The region view that last drew this instance (keeps effects in reused regions alive).
+    view: Option<EntityId>,
+    /// Clip keys held by this instance during its last render.
+    clips: Vec<ClipKey>,
 }
 
 struct Override {
@@ -629,6 +634,7 @@ impl Root {
             };
             instance.pass = pass;
             instance.frozen_ms = frozen;
+            instance.view = super::motion::current_view();
             let wanted_mode = mode(&effect, &surface, focused, reduced);
             if instance.mode != Some(wanted_mode) {
                 // The component remounts when it switches between the still and the layers: its clock starts over.
@@ -692,6 +698,10 @@ impl Root {
                     })
                     .collect(),
             };
+            instance.clips = sources
+                .iter()
+                .map(|(_, url, width)| (url.clone(), *width))
+                .collect();
             let per_clip_budget = (DECODED_BUDGET / sources.len().max(1)).min(CLIP_BUDGET);
             let mut all_ready = wanted_mode != Mode::Hidden;
             let mut any_ready = false;
@@ -871,8 +881,27 @@ impl Root {
                             let mut cache = this.profile_effects.borrow_mut();
                             if cache.generation == generation {
                                 cache.deadline = None;
+                                let mut views = Vec::new();
+                                let mut region_only = !cache.instances.is_empty();
+                                for instance in cache.instances.values() {
+                                    match instance.view {
+                                        Some(view) if super::regions::is_region_view(view) => {
+                                            if !views.contains(&view) {
+                                                views.push(view);
+                                            }
+                                        }
+                                        _ => {
+                                            region_only = false;
+                                            break;
+                                        }
+                                    }
+                                }
                                 drop(cache);
-                                cx.notify();
+                                if region_only {
+                                    super::regions::wake_views(cx, &views);
+                                } else {
+                                    cx.notify();
+                                }
                             }
                         });
                     })
@@ -965,35 +994,6 @@ impl Root {
         }
     }
 
-    /// Prefetches the `/collectibles-products/{sku}` metadata and/or its static thumbnail without waiting for a render.
-    pub(super) fn profile_effect_prefetch_sku(&self, sku: Id) {
-        let mut cache = self.profile_effects.borrow_mut();
-        if let Some(effect) = cache.store.get(sku) {
-            let url = if !effect.thumbnail_preview_src.is_empty() {
-                effect.thumbnail_preview_src.clone()
-            } else {
-                effect.reduced_motion_src.clone()
-            };
-            if !url.is_empty()
-                && !cache.encoded.contains_key(&url)
-                && !cache.failed.contains(&url)
-                && cache.requested.insert(url.clone())
-            {
-                let _ = self.requests.send(Request::Image {
-                    key: art_key(&url),
-                    url,
-                });
-            }
-            return;
-        }
-        if cache.store.begin_fetch(sku, now_ms()) {
-            let _ = self.requests.send(Request::Fetch {
-                key: format!("{PRODUCT_PREFIX}{sku}"),
-                route: dc_state::profile_effects::product_route(sku),
-            });
-        }
-    }
-
     /// The body of a product read for an effect (`PRODUCT_PREFIX`). True when the key was an effect's.
     pub(super) fn profile_effect_fetched(
         &mut self,
@@ -1007,14 +1007,11 @@ impl Root {
         else {
             return false;
         };
-        let loaded = self
+        let _ = self
             .profile_effects
             .borrow_mut()
             .store
             .fetched(sku, body, now_ms());
-        if loaded && super::start_cache::enabled() {
-            self.profile_effect_prefetch_sku(sku);
-        }
         cx.notify();
         true
     }
@@ -1115,6 +1112,21 @@ impl Root {
             return;
         }
         let current = cache.pass;
+        let reused = super::regions::reused();
+        if !reused.is_empty() {
+            let mut kept_clips = Vec::new();
+            for instance in cache.instances.values_mut() {
+                if instance.view.is_some_and(|view| reused.contains(&view)) {
+                    instance.pass = current;
+                    kept_clips.extend(instance.clips.iter().cloned());
+                }
+            }
+            for clip_key in kept_clips {
+                if let Some(slot) = cache.clips.get_mut(&clip_key) {
+                    slot.pass = current;
+                }
+            }
+        }
         let gone: Vec<String> = cache
             .instances
             .iter()

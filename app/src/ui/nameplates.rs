@@ -536,7 +536,6 @@ impl Root {
             });
         let mut dm_hovered_user = None;
         let mut dm_selected_user = None;
-        let mut dm_static_requests: Vec<(String, String)> = Vec::new();
         if self.guild.is_none() {
             for channel in &self.stores.private_channels {
                 if channel.kind == 3 {
@@ -547,10 +546,6 @@ impl Root {
                                 && let Some(plate) = &user.nameplate
                             {
                                 members.push((user.id, plate.sku_id));
-                                dm_static_requests.push((
-                                    format!("nameplate:{}", plate.sku_id),
-                                    plate.static_url(),
-                                ));
                             }
                         }
                     }
@@ -560,8 +555,6 @@ impl Root {
                     && let Some(plate) = &recipient.nameplate
                 {
                     members.push((recipient.id, plate.sku_id));
-                    dm_static_requests
-                        .push((format!("nameplate:{}", plate.sku_id), plate.static_url()));
                     if self.hovered_dm == Some(channel.id) {
                         dm_hovered_user = Some(recipient.id);
                     }
@@ -572,9 +565,6 @@ impl Root {
                     }
                 }
             }
-        }
-        for (key, url) in dm_static_requests {
-            self.request_image(key, url);
         }
         let can_animate = window.is_window_active() && !crate::ui::motion::reduced();
         // Not in the pinned client: AlwaysAnimate's `nameplates` (`animate:true,loop:true`, `plugin_hooks/always_animate.rs`).
@@ -593,7 +583,7 @@ impl Root {
                 ))
             })
             .collect();
-        let reused = super::regions::take_reused();
+        let reused = super::regions::reused();
         let preparation = self
             .nameplates
             .borrow_mut()
@@ -738,10 +728,14 @@ impl Root {
             return None;
         }
         let plate = user.nameplate.as_ref()?;
-        let image = self
-            .images
-            .get(&format!("nameplate:{}", plate.sku_id))?
-            .clone();
+        let key = format!("nameplate:{}", plate.sku_id);
+        let image = match self.images.get(&key) {
+            Some(image) => image.clone(),
+            None => {
+                self.images.want(key, plate.static_url());
+                return None;
+            }
+        };
         let sku = plate.sku_id;
         let user_id = user.id;
         let tint = plate.background(theme() == dc_tokens::Theme::Light);

@@ -807,15 +807,16 @@ impl Root {
                     cx.listener(move |this, _, window, cx| this.set_friends_tab(which, window, cx)),
                 )
                 .child(label)
-                .when(which == FriendsTab::Pending && requests > 0, |tab| {
-                    tab.child(
-                        super::unread_badges::number(
-                            requests,
-                            "--badge-notification-background",
-                            Some("pending-request-badge"),
-                        )
-                        .ml(px(8.)),
+                .children(if which == FriendsTab::Pending {
+                    super::unread_badges::animated_number(
+                        super::motion::key("friends-pending-badge"),
+                        requests,
+                        "--badge-notification-background",
+                        Some("pending-request-badge"),
                     )
+                    .map(|badge| badge.ml(px(8.)))
+                } else {
+                    None
                 })
         };
         let adding = current == FriendsTab::Add;

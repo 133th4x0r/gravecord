@@ -1753,6 +1753,38 @@ impl Root {
         }
     }
 
+    /// Exact width of the DM profile panel when `dm_profile()` will render `Some(_)`, or `None` when it is hidden.
+    /// Mirrors `dm_profile()`'s conditions so the cached `Kind::DmProfile` region matches its root element's width.
+    pub(super) fn dm_profile_region_width(
+        &self,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Option<f32> {
+        if viewport_width < 1132. || !self.show_dm_profile || self.dm_call_shown() {
+            return None;
+        }
+        let channel = self.current_dm()?;
+        let user = self.stores.dm_recipient(channel)?;
+        let ignored = !self.is_blocked(user.id) && self.stores.is_ignored(user.id);
+        let gated = (self.is_blocked(user.id)
+            || (ignored && !self.stores.ignore_speedbump_disabled))
+            && !self.shown_blocked_profiles.contains(&user.id);
+        if gated {
+            return Some(320.);
+        }
+        let redesign = self.sidebar_redesign();
+        let loaded = self.fetched.contains_key(&format!("profile:{}", user.id));
+        let shown = SHOWN_SIDEBAR.get() == Some(user.id);
+        if redesign && !loaded && !shown {
+            return None;
+        }
+        if redesign {
+            Some(320. + 2. * self.sidebar_frame_margins(user.id, viewport_height).side)
+        } else {
+            Some(340.)
+        }
+    }
+
     pub(super) fn dm_profile(
         &mut self,
         window: &mut Window,

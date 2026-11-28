@@ -562,6 +562,8 @@ impl Root {
                 key,
                 route: format!("/games?game_ids={game}"),
             });
+        } else if let Some(record) = self.game_record(&game) {
+            self.request_game_profile_images(&game, &record);
         }
         self.profile = None;
         self.game_announcements_fetch(&game);
@@ -580,7 +582,46 @@ impl Root {
         cx.notify();
     }
 
-    /// The reply of `GET /games`: the pictures the profile draws.
+    /// Requests the artwork a game profile modal draws for `game` (only called while a game profile is open).
+    fn request_game_profile_images(&mut self, id: &str, game: &Value) {
+        let media = &game["media"];
+        let mut wanted = Vec::new();
+        if let Some(url) = asset(id, &media["banner"], 1536) {
+            wanted.push(url);
+        }
+        if let Some(url) = media["cover_url"].as_str() {
+            wanted.push(url.to_owned());
+        }
+        if let Some(url) = asset(id, &media["icon"], 64) {
+            wanted.push(url);
+        }
+        wanted.extend(thumbnails(id, game));
+        // The first item's picture: a trailer's poster or the first screenshot at the frame's size.
+        match media_items(id, game).first() {
+            Some(Media::Video { poster, .. }) => wanted.push(poster.clone()),
+            Some(Media::Image(url)) => wanted.push(frame_picture(url)),
+            None => {}
+        }
+        if let Some((badge, _)) = game["reviews"]["opencritic"]["tier"]
+            .as_u64()
+            .and_then(open_critic_tier)
+        {
+            wanted.push(badge.to_owned());
+        }
+        // A similar game's cover (`ik`) at 256.
+        if let Some(url) = asset(id, &media["cover"], 256) {
+            wanted.push(url);
+        }
+        // ... and its icon at 256, the cover's stand-in (459746 `x`).
+        if let Some(url) = asset(id, &media["icon"], 256) {
+            wanted.push(url);
+        }
+        for url in wanted {
+            self.request_image(url.clone(), url);
+        }
+    }
+
+    /// The reply of `GET /games`: stores the record and requests modal artwork only while a game profile is open.
     pub(super) fn game_profile_fetched(
         &mut self,
         key: &str,
@@ -590,42 +631,10 @@ impl Root {
         let Some(id) = key.strip_prefix(KEY_PREFIX) else {
             return false;
         };
-        if let Some(game) = body.as_array().and_then(|games| games.first()) {
-            let media = &game["media"];
-            let mut wanted = Vec::new();
-            if let Some(url) = asset(id, &media["banner"], 1536) {
-                wanted.push(url);
-            }
-            if let Some(url) = media["cover_url"].as_str() {
-                wanted.push(url.to_owned());
-            }
-            if let Some(url) = asset(id, &media["icon"], 64) {
-                wanted.push(url);
-            }
-            wanted.extend(thumbnails(id, game));
-            // The first item's picture: a trailer's poster or the first screenshot at the frame's size.
-            match media_items(id, game).first() {
-                Some(Media::Video { poster, .. }) => wanted.push(poster.clone()),
-                Some(Media::Image(url)) => wanted.push(frame_picture(url)),
-                None => {}
-            }
-            if let Some((badge, _)) = game["reviews"]["opencritic"]["tier"]
-                .as_u64()
-                .and_then(open_critic_tier)
-            {
-                wanted.push(badge.to_owned());
-            }
-            // A similar game's cover (`ik`) at 256.
-            if let Some(url) = asset(id, &media["cover"], 256) {
-                wanted.push(url);
-            }
-            // ... and its icon at 256, the cover's stand-in (459746 `x`).
-            if let Some(url) = asset(id, &media["icon"], 256) {
-                wanted.push(url);
-            }
-            for url in wanted {
-                self.request_image(url.clone(), url);
-            }
+        if self.game_profile.is_some()
+            && let Some(game) = body.as_array().and_then(|games| games.first())
+        {
+            self.request_game_profile_images(id, game);
         }
         self.fetched.insert(key.to_owned(), body);
         cx.notify();

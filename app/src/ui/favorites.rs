@@ -1999,13 +1999,12 @@ impl Root {
                                     .bold_opacity(0.9),
                                 ),
                         )
-                        .when(mentions > 0, |row| {
-                            row.child(super::unread_badges::number(
-                                mentions,
-                                "--badge-notification-background",
-                                None,
-                            ))
-                        }),
+                        .children(super::unread_badges::animated_number(
+                            super::motion::key(&("favorite-dm-badge", id)),
+                            mentions,
+                            "--badge-notification-background",
+                            None,
+                        )),
                 )
                 .into_any_element(),
         )

@@ -14,7 +14,7 @@ use crate::lottie;
 use crate::net::Request;
 use dc_state::Id;
 use dc_state::stickers::Format;
-use gpui::{Context, Img, RenderImage, Window, img};
+use gpui::{Context, EntityId, Img, RenderImage, Window, img};
 use image::RgbaImage;
 use std::cell::RefCell;
 use std::cmp::Reverse;
@@ -177,6 +177,8 @@ struct Clip {
     pass: u64,
     play: Option<Play>,
     playhead: usize,
+    /// The region view that last drew this clip (keeps clips in reused regions alive).
+    view: Option<EntityId>,
 }
 
 impl Clip {
@@ -340,6 +342,7 @@ impl Cache {
         let clip = self.clips.entry((id, px)).or_default();
         clip.pass = pass;
         clip.play = Some(play);
+        clip.view = super::motion::current_view();
         if play == Play::Reset {
             clip.set_play(play, now);
             clip.playhead = 0;
@@ -548,8 +551,25 @@ impl Cache {
     }
 
     /// Called when a render starts: everything a clip held that the last render did not draw is released.
+    #[cfg(test)]
     fn sweep(&mut self) -> Vec<Arc<RenderImage>> {
+        self.sweep_with_reused(&HashSet::new())
+    }
+
+    fn sweep_with_reused(&mut self, reused: &HashSet<EntityId>) -> Vec<Arc<RenderImage>> {
         let current = self.pass;
+        if !reused.is_empty() {
+            let now = Instant::now();
+            for (&(id, _), clip) in &mut self.clips {
+                if clip.view.is_some_and(|view| reused.contains(&view)) {
+                    clip.pass = current;
+                    if let Some(art) = self.arts.get_mut(&id) {
+                        art.pass = current;
+                        art.seen = now;
+                    }
+                }
+            }
+        }
         let gone: Vec<ClipKey> = self
             .clips
             .iter()
@@ -968,7 +988,8 @@ impl Root {
             cache.pass += 1;
             return;
         }
-        let retired = cache.sweep();
+        let reused = super::regions::reused();
+        let retired = cache.sweep_with_reused(&reused);
         drop(cache);
         for image in retired {
             cx.drop_image(image, Some(window));

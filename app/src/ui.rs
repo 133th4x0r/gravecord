@@ -1525,8 +1525,6 @@ pub struct Root {
     last_ready_cache_save: Option<Instant>,
     /// Cached first wishlist IDs keyed by user id, persisted across launches.
     wishlist_ids_cache: HashMap<u64, String>,
-    /// Wishlist SKU ids whose Shop preview art should prefetch as soon as products load.
-    wishlist_prefetch_skus: HashSet<String>,
 }
 
 impl Root {
@@ -2115,7 +2113,6 @@ impl Root {
             cached_ready: None,
             last_ready_cache_save: None,
             wishlist_ids_cache: HashMap::new(),
-            wishlist_prefetch_skus: HashSet::new(),
         }
     }
 
@@ -2356,19 +2353,28 @@ impl Root {
                 let ready_prev_place = (name == "READY"
                     && (self.hydrated_from_cache || self.stores.current_user.is_some()))
                 .then_some((self.guild, self.channel));
-                let rebuild_messages = matches!(
-                    name.as_str(),
-                    "MESSAGE_CREATE"
-                        | "MESSAGE_DELETE"
+                let open_channel = self.channel.map(|id| id.to_string());
+                let event_channel = data["channel_id"].as_str();
+                let affects_open_channel = event_channel.is_none()
+                    || event_channel == open_channel.as_deref();
+                let rebuild_messages = affects_open_channel
+                    && match name.as_str() {
+                        // A detached window ignores arriving messages (`receive_message`), so rows do not change.
+                        "MESSAGE_CREATE" => !self.window_detached(),
+                        "MESSAGE_DELETE"
                         | "MESSAGE_UPDATE"
                         | "MESSAGE_ACK"
-                        | "AUTO_MODERATION_CONTENT_DELETED"
-                );
+                        | "AUTO_MODERATION_CONTENT_DELETED" => true,
+                        _ => false,
+                    };
                 // Capture before dispatch changes the message indices that the current rows refer to.
                 let message_anchor = rebuild_messages.then(|| self.scroll_anchor()).flatten();
                 if name == "MESSAGE_CREATE" {
                     self.send_echo(&data);
                 }
+                let incoming_arrival = (name == "MESSAGE_CREATE")
+                    .then(|| self.incoming_arrival_before(&data))
+                    .flatten();
                 if name == "GUILD_MEMBER_LIST_UPDATE" {
                     self.member_list_arriving(&data);
                 }
@@ -2376,6 +2382,7 @@ impl Root {
                 // Not in the pinned client: MessageLogger keeps deletes and edits (`plugin_hooks/message_logger.rs`).
                 self.message_logger_before(&name, &data);
                 self.stores.dispatch(&name, &data);
+                self.incoming_arrival_after(incoming_arrival);
                 self.persist_drafts();
                 self.message_logger_after(&name, &data);
                 // Not in the pinned client: Streaks reports a DM message's day (`plugin_hooks/streaks.rs`).
@@ -2482,7 +2489,9 @@ impl Root {
                     if self.guild == Some(guild) {
                         self.select_home(None);
                     } else {
+                        let anchor = self.scroll_anchor();
                         self.rebuild_rows();
+                        self.restore_scroll_anchor(anchor);
                     }
                 }
                 if matches!(
@@ -2583,7 +2592,9 @@ impl Root {
                     self.dm_auto_watch(cx);
                 }
                 if name.starts_with("RELATIONSHIP_") {
+                    let anchor = self.scroll_anchor();
                     self.rebuild_rows();
+                    self.restore_scroll_anchor(anchor);
                     self.request_images();
                 }
                 if matches!(
@@ -2594,7 +2605,9 @@ impl Root {
                         | "CHANNEL_RECIPIENT_ADD"
                 ) {
                     self.request_images();
-                    self.request_group_images();
+                    if self.guild.is_none() {
+                        self.request_group_images();
+                    }
                 }
                 if matches!(name.as_str(), "USER_UPDATE" | "READY_SUPPLEMENTAL")
                     || (name == "PRESENCE_UPDATE" && data["user"].get("avatar").is_some())
@@ -2634,17 +2647,21 @@ impl Root {
                     }
                 }
                 if name == "READY_SUPPLEMENTAL" {
-                    self.request_group_images();
-                    self.sync_ready_dm_cache(true);
-                    self.warm_top_dm_profiles();
-                    self.warm_gifs();
-                    self.warm_nitro_art();
-                    // As the Nitro art: the settings pictures are on disk before settings first open.
-                    if start_cache::enabled() {
-                        self.request_settings_art();
+                    if self.guild.is_none() {
+                        self.request_group_images();
                     }
-                    if let Some(ch) = self.channel {
-                        self.warm_channel_pins(ch);
+                    self.sync_ready_dm_cache(true);
+                    // Own profile JSON carries pronouns (UserMessagesPronouns) without pulling profile artwork.
+                    if let Some(me) = self.stores.current_user.as_ref().map(|user| user.id) {
+                        let key = format!("profile:{me}");
+                        if !self.fetched.contains_key(&key) && self.requested.insert(key.clone()) {
+                            let _ = self.requests.send(Request::Fetch {
+                                key,
+                                route: format!(
+                                    "/users/{me}/profile?with_mutual_guilds=false&with_mutual_friends=false"
+                                ),
+                            });
+                        }
                     }
                 }
                 if matches!(
@@ -2708,20 +2725,28 @@ impl Root {
                 page,
                 started_ms,
             } => {
+                // An initial latest-page request that raced behind a jump must not overwrite the jumped window.
+                if jump::should_ignore_initial_load(
+                    &self.stores.window(channel),
+                    self.jump_pending_for(channel),
+                ) {
+                    return;
+                }
                 // Not in the pinned client: the plugins' look at a loaded page (`plugin_hooks.rs`).
                 let hooked = self.plugins_loaded_page(channel, true, false, &page);
-                let anchor = self.scroll_anchor();
+                let for_open = Some(channel) == self.channel;
+                let anchor = for_open.then(|| self.scroll_anchor()).flatten();
                 self.stores.load_messages_since(
                     channel,
                     hooked.as_ref().unwrap_or(&page),
                     started_ms,
                 );
                 self.reinsert_local_sends(channel);
-                if Some(channel) == self.channel {
+                if for_open {
                     self.read_current_channel();
+                    self.rebuild_rows();
+                    self.restore_scroll_anchor(anchor);
                 }
-                self.rebuild_rows();
-                self.restore_scroll_anchor(anchor);
                 self.request_images();
                 if Some(channel) == self.channel {
                     let pictures = self.start_pictures();
@@ -3653,7 +3678,10 @@ impl Root {
                 if let Some(user) = profile {
                     let payload = self.fetched[&key]["user"].clone();
                     self.stores.merge_user(&payload);
-                    self.request_profile_images(user);
+                    let open = self.profile_surface_open_for(user);
+                    if open {
+                        self.request_profile_images(user);
+                    }
                     let wid_opt = shop::data::wishlist_ids(&self.fetched[&key])
                         .into_iter()
                         .next();
@@ -3663,12 +3691,14 @@ impl Root {
                         if changed {
                             self.persist_wishlist_cache();
                         }
-                        let wl_key = format!("profile-wishlist:{user}");
-                        if self.requested.insert(wl_key.clone()) {
-                            let _ = self.requests.send(Request::Fetch {
-                                key: wl_key,
-                                route: shop::data::wishlist_route(&wid),
-                            });
+                        if open {
+                            let wl_key = format!("profile-wishlist:{user}");
+                            if self.requested.insert(wl_key.clone()) {
+                                let _ = self.requests.send(Request::Fetch {
+                                    key: wl_key,
+                                    route: shop::data::wishlist_route(&wid),
+                                });
+                            }
                         }
                     }
                 }
@@ -3681,19 +3711,12 @@ impl Root {
                     for product in shop::data::parse_wishlist_products(&list) {
                         self.shop
                             .products
-                            .insert(product.sku_id.clone(), product.clone());
-                        self.shop_prefetch_product_art(&product, 78.);
+                            .insert(product.sku_id.clone(), product);
                     }
                     let all_skus: Vec<String> = dm_profile::wishlist_entries(&list)
                         .into_iter()
                         .map(|(sku, _)| sku)
                         .collect();
-                    for sku in &all_skus {
-                        self.wishlist_prefetch_skus.insert(sku.clone());
-                        if let Some(product) = self.shop.products.get(sku).cloned() {
-                            self.shop_prefetch_product_art(&product, 78.);
-                        }
-                    }
                     self.shop_need_products(&all_skus);
                     self.editor_wishlist_need(&all_skus);
                     if let Some(wid) = list["id"].as_str() {
@@ -3712,7 +3735,6 @@ impl Root {
                     for surrogates in wanted {
                         self.request_emoji_image(surrogates);
                     }
-                    self.warm_gifs();
                 }
                 cx.notify();
             }
@@ -3959,6 +3981,22 @@ impl Root {
         });
     }
 
+    /// Whether a surface displaying `user`'s profile artwork (banner, badges, wishlist) is open.
+    fn profile_surface_open_for(&self, user: Id) -> bool {
+        self.profile.as_ref().is_some_and(|p| p.user == user)
+            || self.full_profile.as_ref().is_some_and(|p| p.user == user)
+            || self
+                .current_dm()
+                .and_then(|dm| self.stores.dm_recipient(dm))
+                .is_some_and(|recipient| recipient.id == user)
+            || (self
+                .stores
+                .current_user
+                .as_ref()
+                .is_some_and(|me| me.id == user)
+                && (self.nitro_open || self.settings.is_some() || self.profile_editor.is_some()))
+    }
+
     pub(super) fn prefetch_known_wishlist(&mut self, user: Id) {
         if let Some(wid) = self.wishlist_ids_cache.get(&user).cloned() {
             let key = format!("profile-wishlist:{user}");
@@ -3979,61 +4017,8 @@ impl Root {
                 .into_iter()
                 .map(|(sku, _)| sku)
                 .collect();
-            self.wishlist_prefetch_skus.extend(all_skus.iter().cloned());
-            for sku in &all_skus {
-                if let Some(product) = self.shop.products.get(sku).cloned() {
-                    self.shop_prefetch_product_art(&product, 78.);
-                }
-            }
             self.shop_need_products(&all_skus);
             self.editor_wishlist_need(&all_skus);
-        }
-    }
-
-    fn warm_top_dm_profiles(&mut self) {
-        if !start_cache::enabled() {
-            return;
-        }
-        let mut targets: Vec<Id> = Vec::new();
-        if let Some(dm) = self.current_dm()
-            && let Some(recipient) = self.stores.dm_recipient(dm)
-        {
-            targets.push(recipient.id);
-        }
-        let mut dms: Vec<(u64, Id)> = self
-            .stores
-            .private_channels
-            .iter()
-            .filter_map(|dm| {
-                let uid = self.stores.dm_recipient(dm)?.id;
-                Some((dm.last_message_id.max(dm.id), uid))
-            })
-            .collect();
-        dms.sort_by_key(|b| std::cmp::Reverse(b.0));
-        for (_, uid) in dms {
-            if !targets.contains(&uid) {
-                targets.push(uid);
-            }
-            if targets.len() >= 8 {
-                break;
-            }
-        }
-        if let Some(me) = self.stores.current_user.as_ref().map(|u| u.id)
-            && !targets.contains(&me)
-        {
-            targets.push(me);
-        }
-        for (idx, uid) in targets.into_iter().enumerate() {
-            self.prefetch_known_wishlist(uid);
-            if idx < 4 && !self.fetched.contains_key(&format!("profile:{uid}")) {
-                let key = format!("profile:{uid}");
-                if self.requested.insert(key.clone()) {
-                    let _ = self.requests.send(Request::Fetch {
-                        key,
-                        route: self.dm_profile_route(uid),
-                    });
-                }
-            }
         }
     }
 
@@ -4041,6 +4026,8 @@ impl Root {
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         if channel != self.channel {
             self.thread_side = None;
+            motion::arrival::clear();
+            motion::reactions::clear();
         }
         let from = self.route();
         self.history.visit(
@@ -4104,6 +4091,7 @@ impl Root {
     }
 
     fn request_image(&mut self, key: String, url: String) {
+        self.images.remember_url(&key, &url);
         if self.requested.insert(key.clone()) {
             self.images.retries.sent(&key, &url);
             let _ = self.requests.send(Request::Image { key, url });
@@ -4179,12 +4167,27 @@ impl Root {
         }
     }
 
-    /// Once a frame: the resting pictures the last frame drew without having them are asked for again when their rest
-    /// is over, and a wake is set for the earliest one that is not, so a view that stays still still recovers.
+    /// Drains any on-demand image wants or resting/evicted misses recorded while building views.
+    pub(super) fn flush_image_demands(&mut self, cx: &mut Context<Self>) {
+        if self.images.has_pending_demands() || !self.avatar_wants.borrow().is_empty() {
+            self.prepare_live_avatars();
+            self.image_demands(cx);
+        }
+    }
+
+    /// Once a frame: the resting or evicted pictures the last frame drew without having them are asked for again,
+    /// and a wake is set for the earliest resting one that is not due yet, so a still view still recovers.
     fn image_demands(&mut self, cx: &mut Context<Self>) {
+        for (key, url) in self.images.take_wants() {
+            self.request_image(key, url);
+        }
         let now = image_retry::now_ms();
         for key in self.images.take_misses() {
             if self.images.contains_key(&key) {
+                continue;
+            }
+            if let Some(url) = self.images.take_evicted_url(&key) {
+                self.request_image(key, url);
                 continue;
             }
             match self.images.retries.demand(&key, None, now) {
@@ -4250,8 +4253,6 @@ impl Root {
     fn request_images(&mut self) {
         self.request_stored_app_icon();
         self.request_role_icon_images();
-        self.request_stage_art();
-        self.request_onboarding_splash();
         let guilds: Vec<(Id, String)> = self
             .stores
             .guilds
@@ -4264,14 +4265,25 @@ impl Root {
                 format!("https://cdn.discordapp.com/icons/{id}/{icon}.webp?size=96"),
             );
         }
+        if let Some(me) = self.stores.current_user.clone() {
+            let (key, url) = avatar_source(&me);
+            self.request_image(key, url);
+        }
         let mut users: Vec<User> = self.stores.current_user.iter().cloned().collect();
-        users.extend(
-            self.stores
-                .relationship_and_channel_users()
-                .into_iter()
-                .cloned(),
-        );
-        users.extend(self.stage_people());
+        if let Some(dm) = self.current_dm() {
+            if let Some(recipient) = self.stores.dm_recipient(dm) {
+                users.push(recipient.clone());
+            } else {
+                for id in &dm.recipients {
+                    if let Some(user) = self.stores.users.get(id) {
+                        users.push(user.clone());
+                    }
+                }
+            }
+        }
+        if self.stage_view_open() {
+            users.extend(self.stage_people());
+        }
         let mut media = Vec::new();
         let mut premium_skus = Vec::new();
         // The messages thread starters stand for are drawn in their place, so their people and media are needed too.
@@ -4348,8 +4360,6 @@ impl Root {
             self.request_premium_button(sku);
         }
         for user in users {
-            let (key, url) = avatar_source(&user);
-            self.request_image(key, url);
             let (key, url) = self.guild_avatar_source(&user);
             self.request_image(key, url);
             if let Some(url) = user.tag.as_ref().and_then(dc_state::ServerTag::badge_url) {
@@ -4365,9 +4375,11 @@ impl Root {
         else {
             return;
         };
+        // Pre-request only the initial viewport of rows; rows scrolled into view load on draw.
         let users: Vec<User> = list
             .rows
             .iter()
+            .take(30)
             .filter_map(|row| match row {
                 MemberRow::Member { user, .. } => Some(User::clone(user)),
                 _ => None,
@@ -5009,6 +5021,7 @@ impl Root {
     fn rebuild_rows(&mut self) {
         self.rebuild_rows_only();
         self.list.reset(self.rows.len());
+        self.on_rows_rebuilt();
     }
 
     /// Builds `rows` for `channel` without touching the chat's list (the thread panel builds its own rows with it).
@@ -5513,32 +5526,50 @@ impl Root {
         }
     }
 
-    /// A reaction's count, which rolls when it changes (`NumberTicker`, module 114166): the old number slides out
-    /// and the new one in over a clipped, fixed-height box, as wide as the wider of the two.
-    fn rolling_count(&self, message: Id, index: usize, count: u64) -> AnyElement {
-        let roll = motion::number_roll(motion::key(&("reaction-count", message, index)), count);
-        let Some((previous, previous_y)) = roll.previous else {
+    /// A reaction's count, driven by Phoenix's per-digit spring odometer (`motion/reactions.rs`).
+    fn rolling_count(&self, pill_key: u64, count: u64) -> AnyElement {
+        let Some(slots) = motion::reactions::odometer_digits(pill_key, count) else {
             return div().child(count.to_string()).into_any_element();
         };
-        let widest = previous.max(roll.current).to_string();
-        let line = |text: String, y: f32| {
-            div()
-                .absolute()
-                .left(px(0.))
-                .right(px(0.))
-                .top(px(16. * y))
-                .h(px(16.))
-                .flex()
-                .justify_center()
-                .child(text)
-        };
-        div()
-            .relative()
-            .overflow_hidden()
-            .child(div().opacity(0.).child(widest))
-            .child(line(previous.to_string(), previous_y))
-            .child(line(roll.current.to_string(), roll.current_y))
-            .into_any_element()
+        let mut row = div().flex().items_center().justify_center();
+        for slot in slots {
+            let mut col = div().relative().h(px(16.)).overflow_hidden();
+            let measure = slot
+                .current
+                .or_else(|| slot.previous.map(|(ch, _, _)| ch))
+                .unwrap_or('0');
+            col = col.child(div().opacity(0.).child(measure.to_string()));
+            if let Some((prev, y, opacity)) = slot.previous {
+                col = col.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .right(px(0.))
+                        .top(px(16. * y))
+                        .h(px(16.))
+                        .opacity(opacity)
+                        .flex()
+                        .justify_center()
+                        .child(prev.to_string()),
+                );
+            }
+            if let Some(curr) = slot.current {
+                col = col.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .right(px(0.))
+                        .top(px(16. * slot.current_y))
+                        .h(px(16.))
+                        .opacity(slot.current_opacity)
+                        .flex()
+                        .justify_center()
+                        .child(curr.to_string()),
+                );
+            }
+            row = row.child(col);
+        }
+        row.into_any_element()
     }
 
     fn typing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -6013,7 +6044,6 @@ impl Root {
             .map(|span| {
                 let mut piece = self.piece(span, base, size, weight, emoji);
                 piece.hover = None;
-                piece.hover_underline = false;
                 piece
             })
             .collect();
@@ -6561,13 +6591,12 @@ impl Root {
             .child(motion::rail::pill(&row_key, selected, counts.unread))
             .child(motion::hover_probe(motion::rail::hover_key(&row_key)))
             .child(self.with_tip(format!("guild-{id}"), Tip::rail(Body::Guild(id)), tile, cx))
-            .when(counts.mentions > 0, |row| {
-                row.child(unread_badges::rail_number(
-                    counts.mentions,
-                    counts.high_mentions == 0,
-                    selected.then_some("rail-mention-badge"),
-                ))
-            })
+            .children(unread_badges::animated_rail_number(
+                motion::key(&("rail-badge", id)),
+                counts.mentions,
+                counts.high_mentions == 0,
+                selected.then_some("rail-mention-badge"),
+            ))
             // The server this client is in a call in carries a green speaker at the icon's top right.
             .when(
                 self.call.as_ref().is_some_and(|call| call.guild == id),
@@ -7112,24 +7141,26 @@ impl Root {
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
                         // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
-                        .when(mentions > 0, |row| {
-                            row.child(
+                        .children(
+                            unread_badges::animated_number(
+                                motion::key(&("channel-badge", channel.id)),
+                                mentions,
+                                "--background-feedback-notification",
+                                None,
+                            )
+                            .map(|badge| {
                                 div()
                                     .absolute()
                                     .right(px(0.))
-                                    .when(!selected, |badge| {
-                                        badge.group_hover(pill_group.clone(), |style| {
+                                    .when(!selected, |wrap| {
+                                        wrap.group_hover(pill_group.clone(), |style| {
                                             style.opacity(0.)
                                         })
                                     })
-                                    .when(selected, |badge| badge.right(px(40.)))
-                                    .child(unread_badges::number(
-                                        mentions,
-                                        "--background-feedback-notification",
-                                        None,
-                                    )),
-                            )
-                        })
+                                    .when(selected, |wrap| wrap.right(px(40.)))
+                                    .child(badge)
+                            }),
+                        )
                         .when(mentions == 0 && self.is_new_channel(channel), |row| {
                             row.child(
                                 div()
@@ -7602,6 +7633,7 @@ impl Root {
                     .flex_1()
                     .min_h(px(0.))
                     .relative()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(
@@ -7636,18 +7668,26 @@ impl Root {
                             .children(rows)
                             .child(div().flex_none().h(px(16.))),
                     )
-                    .children(top_bar.map(|(mentions, target)| {
-                        self.sidebar_unread_pill("sidebar-unread-top", mentions, target, true, cx)
-                    }))
-                    .children(bottom_bar.map(|(mentions, target)| {
-                        self.sidebar_unread_pill(
-                            "sidebar-unread-bottom",
+                    .children(self.sidebar_unread_pill(
+                        "sidebar-unread-top",
+                        self.guild.unwrap_or(0),
+                        top_bar.map(|(mentions, target)| motion::unread_bar::PillData {
                             mentions,
                             target,
-                            false,
-                            cx,
-                        )
-                    })),
+                        }),
+                        true,
+                        cx,
+                    ))
+                    .children(self.sidebar_unread_pill(
+                        "sidebar-unread-bottom",
+                        self.guild.unwrap_or(0),
+                        bottom_bar.map(|(mentions, target)| motion::unread_bar::PillData {
+                            mentions,
+                            target,
+                        }),
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -7670,53 +7710,58 @@ impl Root {
     fn sidebar_unread_pill(
         &self,
         id: &'static str,
-        mentions: bool,
-        target: f32,
+        scope: Id,
+        current: Option<motion::unread_bar::PillData>,
         top: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .absolute()
-            .when(top, |d| d.top(px(8.)))
-            .when(!top, |d| d.bottom(px(8.)))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id(id)
-                    .h(px(24.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(color(if mentions {
-                        "--background-feedback-notification"
-                    } else {
-                        "--background-surface-highest"
-                    }))
-                    .when(!mentions, |pill| {
-                        pill.border_1().border_color(color("--border-subtle"))
-                    })
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(color(if mentions { "--white" } else { "--text-strong" }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar_scroll
-                            .set_offset(gpui::point(px(0.), px(-target)));
-                        cx.notify();
-                    }))
-                    .child(if mentions {
-                        dc_intl::tr("New Mentions")
-                    } else {
-                        dc_intl::tr("New Unreads")
-                    }),
-            )
-            .into_any_element()
+    ) -> Option<AnyElement> {
+        let frame = motion::unread_bar::frame(id, scope, top, current)?;
+        let mentions = frame.data.mentions;
+        let target = frame.data.target;
+        Some(
+            div()
+                .absolute()
+                .when(top, |d| d.top(px(8. + frame.offset_y)))
+                .when(!top, |d| d.bottom(px(8. - frame.offset_y)))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id(id)
+                        .h(px(24.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .bg(color(if mentions {
+                            "--background-feedback-notification"
+                        } else {
+                            "--background-surface-highest"
+                        }))
+                        .when(!mentions, |pill| {
+                            pill.border_1().border_color(color("--border-subtle"))
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color(if mentions { "--white" } else { "--text-strong" }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sidebar_scroll
+                                .set_offset(gpui::point(px(0.), px(-target)));
+                            cx.notify();
+                        }))
+                        .child(if mentions {
+                            dc_intl::tr("New Mentions")
+                        } else {
+                            dc_intl::tr("New Unreads")
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn user_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -9998,15 +10043,21 @@ impl Root {
             })
             .flatten()
             .collect();
+        let bar = motion::reactions::step_bar(message.id, &combined)?;
         let premium = self
             .stores
             .account
             .premium_type
             .is_some_and(|tier| tier > 0);
-        let pills: Vec<AnyElement> = combined
+        let pills: Vec<AnyElement> = bar
+            .pills
             .into_iter()
             .enumerate()
-            .map(|(index, (reaction, burst))| {
+            .map(|(index, frame)| {
+                let reaction = &frame.reaction;
+                let burst = frame.burst;
+                let leaving = frame.leaving;
+                let pill_key = frame.pill_key;
                 // Module 815807 `IN`: the pill is the account's when it reacted in the pill's own kind.
                 let mine = if burst {
                     reaction.me_burst
@@ -10037,7 +10088,7 @@ impl Root {
                     reaction_route_name(reaction),
                     !mine,
                 );
-                let group = SharedString::from(format!("reaction-{}-{index}", message.id));
+                let group = SharedString::from(format!("reaction-{}-{pill_key}", message.id));
                 // Who reacted: the first three of the pill's kind, fetched once when the pointer first reaches it.
                 let kind = u8::from(burst);
                 let fetch_key = format!(
@@ -10073,6 +10124,32 @@ impl Root {
                     reaction_tip::DELAY_MS
                 })
                 .spaced(8.);
+                let emoji_el = {
+                    let base = self.reaction_emoji(reaction, image);
+                    if (frame.emoji_scale - 1.).abs() > 1e-4 || frame.emoji_opacity < 0.999 {
+                        div()
+                            .flex_none()
+                            .opacity(frame.emoji_opacity)
+                            .paint_scale(frame.emoji_scale, gpui::point(0.5, 0.5))
+                            .child(base)
+                            .into_any_element()
+                    } else {
+                        base
+                    }
+                };
+                let count_el = {
+                    let base = self.rolling_count(pill_key, count);
+                    if frame.count_rise_y.abs() > 1e-4 || frame.count_rise_opacity < 0.999 {
+                        div()
+                            .relative()
+                            .top(px(16. * frame.count_rise_y))
+                            .opacity(frame.count_rise_opacity)
+                            .child(base)
+                            .into_any_element()
+                    } else {
+                        base
+                    }
+                };
                 let pill = div()
                     .id(group.clone())
                     .group(group.clone())
@@ -10083,14 +10160,14 @@ impl Root {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .cursor_pointer()
+                    .when(!leaving, |this| this.cursor_pointer())
                     .border_1()
                     // The burst pill's inline style: the fill at its opacity, the border in the fill's colour while
                     // it is the account's, and the glow (`burstGlow`: `0 0 16px` of the accent at .35).
                     .when_some(look, |this, look| {
                         this.bg(rgba_of(look.background, look.opacity))
                             .border_color(rgba_of(look.background, if mine { 1. } else { 0. }))
-                            .when(!mine, |this| {
+                            .when(!mine && !leaving, |this| {
                                 this.hover(|this| {
                                     this.border_color(color("--reaction-border-hover"))
                                 })
@@ -10111,53 +10188,57 @@ impl Root {
                     .when(look.is_none() && !mine, |this| {
                         this.bg(color("--reaction-background-default"))
                             .border_color(gpui::transparent_black())
-                            .hover(|this| {
-                                this.bg(color("--reaction-background-hover"))
-                                    .border_color(color("--reaction-border-hover"))
-                            })
-                            // `.reaction_MmKct8:active` (17256); a reacted pill keeps its own look.
-                            .active(|this| {
-                                this.bg(color("--reaction-background-active"))
-                                    .border_color(color("--reaction-border-active"))
+                            .when(!leaving, |this| {
+                                this.hover(|this| {
+                                    this.bg(color("--reaction-background-hover"))
+                                        .border_color(color("--reaction-border-hover"))
+                                })
+                                // `.reaction_MmKct8:active` (17256); a reacted pill keeps its own look.
+                                .active(|this| {
+                                    this.bg(color("--reaction-background-active"))
+                                        .border_color(color("--reaction-border-active"))
+                                })
                             })
                     })
                     .rule(motion::Rule::Reaction)
-                    .on_hover(cx.listener(move |this, inside: &bool, _, _| {
-                        if *inside && this.requested.insert(fetch_key.clone()) {
-                            let _ = this.requests.send(Request::Fetch {
-                                key: fetch_key.clone(),
-                                route: fetch_route.clone(),
-                            });
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        // Module 30492 `eS`: a lurker's press reacts with nothing (it only focuses the call to
-                        // action of module 698405's popout, which no click opens: the reaction's `onClick` replaces
-                        // the popout's own).
-                        if this.lurked_guild_of(channel).is_some() {
-                            return;
-                        }
-                        // `B&&!ei`: a super reaction pill opens the Nitro upsell for an account without Nitro (not
-                        // drawn here), and does nothing more.
-                        if burst && !premium {
-                            return;
-                        }
-                        if add {
-                            this.track_reaction(&emoji);
-                        }
-                        this.send_and_apply_reaction(
-                            channel,
-                            id,
-                            menu::ReactionOp {
-                                emoji: emoji.clone(),
-                                add,
-                                location: "Message",
-                                burst,
-                            },
-                            cx,
-                        );
-                    }))
-                    .child(self.reaction_emoji(reaction, image))
+                    .when(!leaving, |this| {
+                        this.on_hover(cx.listener(move |this, inside: &bool, _, _| {
+                            if *inside && this.requested.insert(fetch_key.clone()) {
+                                let _ = this.requests.send(Request::Fetch {
+                                    key: fetch_key.clone(),
+                                    route: fetch_route.clone(),
+                                });
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // Module 30492 `eS`: a lurker's press reacts with nothing (it only focuses the call to
+                            // action of module 698405's popout, which no click opens: the reaction's `onClick` replaces
+                            // the popout's own).
+                            if this.lurked_guild_of(channel).is_some() {
+                                return;
+                            }
+                            // `B&&!ei`: a super reaction pill opens the Nitro upsell for an account without Nitro (not
+                            // drawn here), and does nothing more.
+                            if burst && !premium {
+                                return;
+                            }
+                            if add {
+                                this.track_reaction(&emoji);
+                            }
+                            this.send_and_apply_reaction(
+                                channel,
+                                id,
+                                menu::ReactionOp {
+                                    emoji: emoji.clone(),
+                                    add,
+                                    location: "Message",
+                                    burst,
+                                },
+                                cx,
+                            );
+                        }))
+                    })
+                    .child(emoji_el)
                     .child(
                         div()
                             .id(SharedString::from(format!("{group}-count")))
@@ -10173,26 +10254,64 @@ impl Root {
                             } else {
                                 color("--text-subtle")
                             })
-                            .when(!mine && look.is_none(), |this| {
+                            .when(!mine && look.is_none() && !leaving, |this| {
                                 this.group_hover(group.clone(), |this| {
                                     this.text_color(color("--reaction-text-hover"))
                                 })
                             })
                             // The burst count is drawn in the accent (`color: t`).
                             .when_some(look, |this, look| this.text_color(rgba_of(look.accent, 1.)))
-                            .child(self.rolling_count(message.id, index, count)),
+                            .child(count_el),
                     )
                     // Not in the pinned client: WhoReacted (`plugin_hooks/who_reacted.rs`).
-                    .children(self.who_reacted(message, &reaction_route_name(reaction), cx));
-                self.with_tip(
-                    format!("reaction-tip-{}-{index}", message.id),
-                    tip,
-                    pill,
-                    cx,
-                )
-                .mr(px(4.))
-                .mb(px(4.))
-                .into_any_element()
+                    .children(self.who_reacted(message, &reaction_route_name(reaction), cx))
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| {
+                                motion::reactions::record_pill_width(
+                                    pill_key,
+                                    f32::from(bounds.size.width),
+                                );
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                let pill_el = if leaving {
+                    pill.into_any_element()
+                } else {
+                    self.with_tip(
+                        format!("reaction-tip-{}-{index}", message.id),
+                        tip,
+                        pill,
+                        cx,
+                    )
+                    .into_any_element()
+                };
+                let styled = if (frame.pill_scale - 1.).abs() > 1e-4 || frame.pill_opacity < 0.999
+                {
+                    div()
+                        .flex_none()
+                        .opacity(frame.pill_opacity)
+                        .paint_scale(frame.pill_scale, gpui::point(0.5, 0.5))
+                        .child(pill_el)
+                } else {
+                    div().flex_none().child(pill_el)
+                };
+                if frame.width < 0.999 {
+                    let w = frame.measured_width.unwrap_or(48.) * frame.width;
+                    div()
+                        .flex_none()
+                        .overflow_hidden()
+                        .w(px(w))
+                        .mr(px(4. * frame.width))
+                        .mb(px(4.))
+                        .child(styled)
+                        .into_any_element()
+                } else {
+                    styled.mr(px(4.)).mb(px(4.)).into_any_element()
+                }
             })
             .collect();
         (!pills.is_empty()).then(|| {
@@ -10255,15 +10374,24 @@ impl Root {
                             this.text_color(color("--reaction-text-hover"))
                         }),
                 );
-            div()
+            let row = div()
                 .pt(px(2.))
                 .pb(px(2.))
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .children(pills)
-                .child(add)
-                .into_any_element()
+                .child(add);
+            if bar.open < 0.999 {
+                div()
+                    .overflow_hidden()
+                    .h(px(38. * bar.open))
+                    .opacity(bar.open)
+                    .child(row)
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            }
         })
     }
 
@@ -11187,6 +11315,7 @@ impl Root {
                         let preview = self
                             .reply_preview(&target, mention, compact, stamp)
                             .into_any_element();
+                        let reply_id = message.id;
                         Some(
                             div()
                                 .id(SharedString::from(format!("reply-jump-{}", message.id)))
@@ -11195,31 +11324,34 @@ impl Root {
                                 // The preview jumps to the message replied to, through the check of module 81437
                                 // (module 21299 `z`).
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.jump_to_message_checked(&target, cx);
+                                    this.jump_to_reply_checked(&target, reply_id, cx);
                                 }))
                                 .child(preview)
                                 .into_any_element(),
                         )
                     }
-                    Reference::NotLoaded { channel, id } => Some(
-                        div()
-                            .id(SharedString::from(format!("reply-jump-{}", message.id)))
-                            .mb(px(4.))
-                            .cursor_pointer()
-                            // `onClickReply` without a loaded message: `jumpToMessage` with no check.
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.jump_to_message_id(channel, id, true, None);
-                                cx.notify();
-                            }))
-                            // Not in the pinned client: ValidReply's fetch (`plugin_hooks/valid_reply.rs`).
-                            .on_hover(cx.listener(move |this, over: &bool, _, _| {
-                                if *over {
-                                    this.valid_reply_hovered(channel, id);
-                                }
-                            }))
-                            .child(self.reply_missing(message.id, false, compact))
-                            .into_any_element(),
-                    ),
+                    Reference::NotLoaded { channel, id } => {
+                        let reply_id = message.id;
+                        Some(
+                            div()
+                                .id(SharedString::from(format!("reply-jump-{}", message.id)))
+                                .mb(px(4.))
+                                .cursor_pointer()
+                                // `onClickReply` without a loaded message: `jumpToMessage` with no check.
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.jump_to_message_id(channel, id, true, Some(reply_id));
+                                    cx.notify();
+                                }))
+                                // Not in the pinned client: ValidReply's fetch (`plugin_hooks/valid_reply.rs`).
+                                .on_hover(cx.listener(move |this, over: &bool, _, _| {
+                                    if *over {
+                                        this.valid_reply_hovered(channel, id);
+                                    }
+                                }))
+                                .child(self.reply_missing(message.id, false, compact))
+                                .into_any_element(),
+                        )
+                    }
                     Reference::Deleted => Some(
                         div()
                             .mb(px(4.))
@@ -13272,8 +13404,6 @@ impl Render for Root {
             self.pref_on("reduced_motion", false),
             motion::cached_system_preference(),
         ));
-        self.selection.borrow_mut().begin_frame();
-        hover_bar::begin_frame();
         motion::set_window_active(window.is_window_active());
         dc_http::set_focused(window.is_window_active());
         self.video_note_window(window, cx);
@@ -13285,6 +13415,13 @@ impl Render for Root {
         self.streamer_apply(window);
         motion::begin_view(cx.entity_id());
         self.regions.ensure(&cx.entity(), cx);
+        regions::begin_frame(window.window_handle().window_id().as_u64());
+        if !regions::is_reused(regions::Kind::Messages) {
+            self.selection.borrow_mut().begin_frame();
+        }
+        if !regions::is_cached(regions::Kind::Messages) || self.hovered.is_none() {
+            hover_bar::begin_frame();
+        }
         window.set_ui_zoom(self.zoom_factor(), cx);
         self.sync_client_theme();
         self.ui_scale.set(window.scale_factor());
@@ -13304,7 +13441,6 @@ impl Render for Root {
         self.pump_window(window);
         self.trace_start_frame(window, cx);
         self.request_rail_dm_images();
-        self.request_group_images();
         self.rail_folders_frame(cx);
         // Not in the pinned client: BetterFolders' folder rules (`plugin_hooks/better_folders.rs`).
         self.better_folders_frame(cx);
@@ -13398,7 +13534,12 @@ impl Render for Root {
             let generation = dc_intl::generation();
             if ROWS_GENERATION.swap(generation, std::sync::atomic::Ordering::Relaxed) != generation
             {
+                let anchor = self.scroll_anchor();
                 self.rebuild_rows();
+                self.restore_scroll_anchor(anchor);
+                if self.jump_pending() {
+                    window.request_animation_frame();
+                }
             }
             // Not in the pinned client: a plugin setting can change which rows there are (NoBlockedMessages,
             // BlockKeywords, BetterBlockedUsers' merge), so a change of the plugins' state rebuilds them too.
@@ -13410,10 +13551,17 @@ impl Render for Root {
                 let anchor = self.scroll_anchor();
                 self.rebuild_rows();
                 self.restore_scroll_anchor(anchor);
+                if self.jump_pending() {
+                    window.request_animation_frame();
+                }
             }
         }
         // The regions reuse their frame until notified: a global they read that changed without a notify of this
         // view redraws them on the next frame.
+        let look_viewport = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
         regions::sync_look(
             motion::key(&(
                 (
@@ -13432,6 +13580,14 @@ impl Render for Root {
                     self.pref_index(settings::prefs::TIME_FORMAT, 0),
                     dc_intl::generation(),
                     self.combined_sidebar_width().to_bits(),
+                ),
+                (
+                    crate::plugins::revision(),
+                    self.pref_index("appearance_ui_density", 1),
+                    self.member_list_width().to_bits(),
+                    self.user_panel_height.map(|h| f32::from(h).to_bits()),
+                    self.dm_profile_region_width(look_viewport.0, look_viewport.1)
+                        .map(f32::to_bits),
                 ),
             )),
             window,
@@ -15003,7 +15159,10 @@ impl Render for Root {
                         } else if self.in_favorites() && self.channel.is_none() {
                             self.favorites_empty_state(cx)
                         } else if self.guild.is_none() && self.channel.is_none() {
-                            self.friends_panel(window, cx).into_any_element()
+                            self.regions.place(
+                                regions::Kind::Friends,
+                                regions::style_of(regions::Kind::Friends),
+                            )
                         } else if self
                             .member_view
                             .as_ref()
@@ -15171,11 +15330,24 @@ impl Render for Root {
                                                         )
                                                         .child(self.regions.place(
                                                             regions::Kind::Members,
-                                                            regions::style_of(regions::Kind::Members),
+                                                            regions::style_of_members(
+                                                                self.member_list_width(),
+                                                            ),
                                                         ))
                                                     },
                                                 )
-                                                .children(self.dm_profile(window, cx))
+                                                .when_some(
+                                                    self.dm_profile_region_width(
+                                                        self.viewport.0,
+                                                        self.viewport.1,
+                                                    ),
+                                                    |this, width| {
+                                                        this.child(self.regions.place(
+                                                            regions::Kind::DmProfile,
+                                                            regions::style_of_dm_profile(width),
+                                                        ))
+                                                    },
+                                                )
                                                 .children(self.group_members_panel(cx)),
                                         ),
                                 )
@@ -15535,6 +15707,7 @@ impl Render for Root {
             .children(self.capture_upload_card_layer(cx));
         self.focus_new_menu(window, cx);
         self.end_call_background_frame(cx);
+        self.flush_image_demands(cx);
         motion::leave_view();
         element
     }

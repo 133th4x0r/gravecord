@@ -472,6 +472,16 @@ pub fn inline(source: &str) -> Vec<Span> {
 /// first line break shows. `masked_links` is `allowLinks`: off for a reply (module 234957), on for a thread's last
 /// message (module 679636).
 pub fn inline_reply(source: &str, masked_links: bool) -> Vec<Span> {
+    first_line(inline_reply_spans(source, masked_links))
+}
+
+/// `parseInlineReply` under `white-space: nowrap` (such as MessagePeek's `.truncated` span): line breaks collapse to a
+/// single space rather than cutting off the rest of the message.
+pub fn inline_reply_nowrap(source: &str, masked_links: bool) -> Vec<Span> {
+    collapse_newlines(inline_reply_spans(source, masked_links))
+}
+
+fn inline_reply_spans(source: &str, masked_links: bool) -> Vec<Span> {
     let source = source.replace("\r\n", "\n");
     let rules = Rules {
         mentions: true,
@@ -505,7 +515,46 @@ pub fn inline_reply(source: &str, masked_links: bool) -> Vec<Span> {
             }
         }
     }
-    first_line(spans)
+    spans
+}
+
+/// Collapses runs of ASCII whitespace containing a newline into a single space, matching CSS `white-space: nowrap`.
+fn collapse_newlines(spans: Vec<Span>) -> Vec<Span> {
+    let mut out = Vec::with_capacity(spans.len());
+    for mut span in spans {
+        if span.text.contains('\n') {
+            let mut collapsed = String::with_capacity(span.text.len());
+            let mut chars = span.text.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if matches!(ch, ' ' | '\t' | '\n') {
+                    let mut run = String::new();
+                    run.push(ch);
+                    let mut has_newline = ch == '\n';
+                    while let Some(&next) = chars.peek() {
+                        if matches!(next, ' ' | '\t' | '\n') {
+                            run.push(next);
+                            if next == '\n' {
+                                has_newline = true;
+                            }
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if has_newline {
+                        collapsed.push(' ');
+                    } else {
+                        collapsed.push_str(&run);
+                    }
+                } else {
+                    collapsed.push(ch);
+                }
+            }
+            span.text = collapsed;
+        }
+        out.push(span);
+    }
+    out
 }
 
 /// The spans up to the first line break.
@@ -630,6 +679,20 @@ fn angle_token(rest: &str, mentions: bool) -> Option<(usize, Kind, String)> {
         let name = name.to_owned();
         (consumed, Kind::Emoji { name, id, animated }, raw)
     })
+}
+
+/// `<https://...>`, `<http://...>`, `<steam://...>` (`autolink` rule of module 605275).
+fn autolink(rest: &str) -> Option<(usize, &str)> {
+    let body = rest.strip_prefix('<')?;
+    let end = body.find('>')?;
+    let inner = &body[..end];
+    if inner.chars().any(char::is_whitespace) || inner.contains('<') {
+        return None;
+    }
+    let scheme = ["https://", "http://", "steam://"]
+        .iter()
+        .find(|scheme| inner.starts_with(**scheme))?;
+    (!inner[scheme.len()..].is_empty()).then_some((end + 2, inner))
 }
 
 /// `^((?:https?|steam):\/\/[^\s<]+[^<.,:;"'\]\s])`
@@ -893,6 +956,17 @@ fn walk(source: &str, style: Style, rules: Rules, spans: &mut Vec<Span>) {
                     },
                 });
             }
+            at += consumed;
+            continue;
+        }
+        if rules.links
+            && let Some((consumed, target)) = autolink(rest)
+        {
+            spans.push(Span {
+                text: target.to_owned(),
+                style,
+                kind: Kind::Link(target.to_owned()),
+            });
             at += consumed;
             continue;
         }
@@ -1443,6 +1517,22 @@ mod tests {
         assert_eq!(code.len(), 1);
         assert!(code[0].style.code);
         assert_eq!(code[0].text, "fn x() {}");
+        // Under `white-space: nowrap`, line breaks collapse to a single space instead of dropping later lines.
+        let nowrap = |source: &str| -> String {
+            inline_reply_nowrap(source, false)
+                .into_iter()
+                .map(|span| span.text)
+                .collect()
+        };
+        assert_eq!(nowrap("first\nsecond\n\nthird"), "first second third");
+        let code_nowrap = inline_reply_nowrap("```rust\nfn x() {}\nmore```", false);
+        assert_eq!(code_nowrap.len(), 1);
+        assert!(code_nowrap[0].style.code);
+        assert_eq!(code_nowrap[0].text, "fn x() {} more");
+        // Autolinks strip their angle brackets.
+        let auto = inline_reply_nowrap("see <https://example.com/a> now", false);
+        assert_eq!(auto[1].text, "https://example.com/a");
+        assert_eq!(auto[1].kind, Kind::Link("https://example.com/a".to_owned()));
     }
 
     #[test]
