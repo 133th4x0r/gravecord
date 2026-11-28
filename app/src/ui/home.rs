@@ -367,7 +367,7 @@ impl Root {
         // Not in the pinned client: MessagePeek's age of the last message (`plugin_hooks/message_peek.rs`). The row's
         // right end holds the call's time or the blocked mark while those show.
         let (peek_time, peek_inline) =
-            match self.message_peek_time(id, hovered, timer.is_some() || marked) {
+            match self.message_peek_time(id, hovered, row_selected, timer.is_some() || marked) {
                 Some((time, true)) => (None, Some(time)),
                 Some((time, false)) => (Some(time), None),
                 None => (None, None),
@@ -582,7 +582,9 @@ impl Root {
                                             );
                                             match self.message_peek(
                                                 channel,
+                                                Some(&recipient),
                                                 presence.is_some(),
+                                                hovered,
                                                 look.text,
                                                 cx,
                                             ) {

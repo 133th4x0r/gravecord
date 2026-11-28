@@ -652,7 +652,7 @@ fn lay_out_segment(
             piece,
             seg_text,
             &whole,
-            limit - *x - (cfg.padding.0 + cfg.padding.1),
+            limit - *x - (cfg.padding.0 + cfg.padding.1) - cfg.icon,
             window,
         );
         place(
@@ -743,11 +743,26 @@ fn lay_out(
     let mut offset = 0;
     for (index, piece) in pieces.iter().enumerate() {
         if let Some((_, size)) = &piece.image {
+            if truncate && max_width.is_some_and(|limit| x + *size > limit) {
+                let ellipsis = shape(piece, "\u{2026}", window);
+                if max_width.is_none_or(|limit| x + ellipsis.width <= limit) {
+                    place(
+                        &mut laid,
+                        &mut x,
+                        None,
+                        (ellipsis, index, offset),
+                        (px(0.), px(0.)),
+                        px(0.),
+                        false,
+                    );
+                }
+                break;
+            }
             let empty = shape(piece, "", window);
             place(
                 &mut laid,
                 &mut x,
-                max_width,
+                if truncate { None } else { max_width },
                 (empty, index, offset),
                 (px(0.), px(0.)),
                 *size,

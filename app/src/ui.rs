@@ -5928,7 +5928,6 @@ impl Root {
             .map(|span| {
                 let mut piece = self.piece(span, base, size, weight, emoji);
                 piece.hover = None;
-                piece.hover_underline = false;
                 piece
             })
             .collect();
