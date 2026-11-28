@@ -927,6 +927,42 @@ impl Root {
                             ),
                         cx,
                     ),
+                )
+                .when(
+                    super::plugin_hooks::export_messages::export_contacts_on(),
+                    |bar| {
+                        bar.child(
+                            div().pl(px(8.)).child(
+                                self.with_tip(
+                                    "export-contacts",
+                                    Tip::text("Export Contacts", Side::Bottom),
+                                    div()
+                                        .id("export-contacts")
+                                        .group("export-contacts")
+                                        .size(px(32.))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tip = None;
+                                            this.export_contacts(cx);
+                                        }))
+                                        .child(
+                                            icon("clips_download", 20., "--text-muted").group_hover(
+                                                "export-contacts",
+                                                |style| {
+                                                    style.text_color(color(
+                                                        "--interactive-text-default",
+                                                    ))
+                                                },
+                                            ),
+                                        ),
+                                    cx,
+                                ),
+                            ),
+                        )
+                    },
                 ),
             )
     }

@@ -49,15 +49,23 @@ pub(crate) mod auto_zipper;
 pub(crate) mod clean_channel_name;
 pub(crate) mod command_palette;
 pub(crate) mod content_warning;
+pub(crate) mod custom_status_timeouts;
 pub(crate) mod custom_timestamps;
+pub(crate) mod decode_base64;
+pub(crate) mod export_messages;
 pub(crate) mod fix_file_extensions;
 pub(crate) mod follow_voice_user;
+pub(crate) mod google_that;
+pub(crate) mod hide_messages;
 pub(crate) mod hide_servers;
 pub(crate) mod irc_colors;
+pub(crate) mod polish_wording;
 pub(crate) mod recent_dm_switcher;
 pub(crate) mod scheduled_messages;
 pub(crate) mod show_me_your_name;
+pub(crate) mod signature;
 pub(crate) mod status_presets;
+pub(crate) mod view_raw;
 
 pub(crate) use backup::{Report, export, import};
 pub(crate) use registry::{
@@ -254,17 +262,18 @@ pub(crate) fn outgoing(content: &str) -> String {
 }
 
 /// The text sent for a new message: [`outgoing`], then the plugins that only listen before a send
-/// (`onBeforeMessageSend` alone), in their order: TextReplace, SendTimestamps, WriteUpperCase.
+/// (`onBeforeMessageSend` alone), in their order: TextReplace, SendTimestamps, WriteUpperCase, PolishWording, Signature.
 pub(crate) fn outgoing_send(content: &str, channel: Option<dc_state::Id>) -> String {
     let mut content = outgoing(content);
     content = crate::ui::text_replace_send(&content, channel);
     if crate::ui::send_timestamps_on() {
         content = outgoing_text::send_timestamps(&content, chrono::Local::now());
     }
-    match crate::ui::write_upper_case_words() {
-        Some(blocked) => outgoing_text::write_upper_case(&content, &blocked),
-        None => content,
+    if let Some(blocked) = crate::ui::write_upper_case_words() {
+        content = outgoing_text::write_upper_case(&content, &blocked);
     }
+    content = crate::ui::polish_wording_send(&content);
+    crate::ui::signature_send(&content)
 }
 
 #[cfg(test)]

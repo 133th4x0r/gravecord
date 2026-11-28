@@ -479,6 +479,12 @@ pub(super) enum Act {
     PluginCopyServerProfileColors,
     /// Not in the pinned client: FollowVoiceUser's "Follow User" (`plugin_hooks/follow_voice_user.rs`).
     PluginFollowVoiceUser,
+    /// Not in the pinned client: HideMessages' "Hide DM" (`plugin_hooks/hide_messages.rs`).
+    PluginHideDm,
+    /// Not in the pinned client: ViewRaw's "View Raw" (`plugin_hooks/view_raw.rs`).
+    PluginViewRaw,
+    /// Not in the pinned client: Signature's composer toggle (`plugin_hooks/signature.rs`).
+    PluginToggleSignature,
     /// "Edit Tags" of a forum post (module 565846): a submenu of the forum's tags, five at most.
     EditTags,
     /// "Copy Link" of a GIF picker result (`gif-picker`, module 400017).
@@ -541,7 +547,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 213] = [
+    pub(super) const ALL: [Act; 216] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -722,6 +728,9 @@ impl Act {
         Act::PluginCopyProfileColors,
         Act::PluginCopyServerProfileColors,
         Act::PluginFollowVoiceUser,
+        Act::PluginHideDm,
+        Act::PluginViewRaw,
+        Act::PluginToggleSignature,
         Act::PluginMakeGif,
         Act::ViewAsRole,
         Act::ConnectSpotify,
@@ -973,6 +982,9 @@ impl Act {
             Act::PluginCopyProfileColors => 210,
             Act::PluginCopyServerProfileColors => 211,
             Act::PluginFollowVoiceUser => 212,
+            Act::PluginHideDm => 213,
+            Act::PluginViewRaw => 214,
+            Act::PluginToggleSignature => 215,
         }
     }
 }
@@ -1078,6 +1090,9 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginCopyProfileColors
         | Act::PluginCopyServerProfileColors
         | Act::PluginFollowVoiceUser
+        | Act::PluginHideDm
+        | Act::PluginViewRaw
+        | Act::PluginToggleSignature
         | Act::PluginMakeGif => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
@@ -5001,9 +5016,12 @@ impl Root {
             ],
             // Not in the pinned client: SilentTyping's submenu before Send Message Button
             // (`plugin_hooks/silent_typing.rs`).
-            Target::Composer => self.with_silent_typing_row(composer_items(
-                &self.context.composer.clone().unwrap_or_default(),
-            )),
+            Target::Composer => super::plugin_hooks::signature::with_composer_row(
+                self.with_silent_typing_row(composer_items(
+                    &self.context.composer.clone().unwrap_or_default(),
+                )),
+                target,
+            ),
             Target::TextArea => text_area_items(&self.context.composer.clone().unwrap_or_default()),
             Target::AppDirectory(_) => app_directory_items(developer),
             Target::LauncherApp(_) => launcher_app_items(developer),
@@ -6008,6 +6026,10 @@ impl Root {
         let items = self.with_copy_profile_colors_rows(items, target);
         // Not in the pinned client: FollowVoiceUser's row (`plugin_hooks/follow_voice_user.rs`).
         let items = self.with_follow_voice_user_row(items, target);
+        // Not in the pinned client: HideMessages' "Hide DM" (`plugin_hooks/hide_messages.rs`).
+        let items = self.with_hide_dm_row(items, target);
+        // Not in the pinned client: ViewRaw's "View Raw" (`plugin_hooks/view_raw.rs`).
+        let items = self.with_view_raw_row(items, target);
         self.close_all_context_menus();
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let at = flip_above(at, menu_height(&items), self.viewport.1);
@@ -6379,6 +6401,40 @@ impl Root {
             // Not in the pinned client: FollowVoiceUser (`plugin_hooks/follow_voice_user.rs`).
             (Act::PluginFollowVoiceUser, target) => {
                 self.follow_voice_user_toggle(target, cx);
+            }
+            (Act::PluginHideDm, Target::Dm(channel)) => {
+                super::plugin_hooks::hide_messages::hide_dm(channel);
+                cx.notify();
+            }
+            (Act::PluginToggleSignature, Target::Composer) => {
+                super::plugin_hooks::signature::toggle_signature();
+                cx.notify();
+            }
+            (Act::PluginViewRaw, Target::Guild(guild_id)) => {
+                if let Some(guild) = self.stores.guild(guild_id).cloned() {
+                    self.open_view_raw_guild(&guild, cx);
+                }
+            }
+            (Act::PluginViewRaw, Target::Channel(channel_id)) => {
+                if let Some((guild_id, channel)) = self
+                    .stores
+                    .guilds
+                    .iter()
+                    .find_map(|g| g.channels.iter().find(|c| c.id == channel_id).map(|c| (g.id, c.clone())))
+                {
+                    self.open_view_raw_channel(&channel, Some(guild_id), cx);
+                }
+            }
+            (Act::PluginViewRaw, Target::Dm(channel_id)) => {
+                if let Some(dm) = self
+                    .stores
+                    .private_channels
+                    .iter()
+                    .find(|dm| dm.id == channel_id)
+                    .cloned()
+                {
+                    self.open_view_raw_dm(&dm, cx);
+                }
             }
             // Not in the pinned client: MessageLogger (`plugin_hooks/message_logger.rs`).
             (Act::PluginClearMessageLog, target) => {
