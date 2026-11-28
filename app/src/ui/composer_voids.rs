@@ -78,9 +78,13 @@ impl Root {
                 }
             }
             AtomKind::Text(_) => Kind::Everyone,
+            AtomKind::Unicode(surrogates) => {
+                self.request_emoji_image(surrogates);
+                Kind::Unicode
+            }
         };
         let text = match kind {
-            AtomKind::Text(word) => word.clone(),
+            AtomKind::Text(word) | AtomKind::Unicode(word) => word.clone(),
             _ => String::new(),
         };
         let span = Span {
@@ -231,7 +235,7 @@ impl Root {
                     |channel| format!("#{}", channel.name),
                 ),
             AtomKind::Emoji { name, .. } => format!(":{name}:"),
-            AtomKind::Text(word) => word.clone(),
+            AtomKind::Text(word) | AtomKind::Unicode(word) => word.clone(),
         }
     }
 }

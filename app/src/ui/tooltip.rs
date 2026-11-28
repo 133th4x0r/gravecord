@@ -674,7 +674,18 @@ impl Root {
                 .line_height(px(18.))
                 .font_weight(FontWeight(500.))
                 .text_center()
-                .child(div().max_w(px(MAX_WIDTH - 24.)).child(text.clone()))
+                .child(div().max_w(px(MAX_WIDTH - 24.)).child(
+                    // A name or status with emoji in it shows Discord's pictures (`.emoji`, 1.375em).
+                    match self.emoji_text(
+                        text,
+                        (14., 500., 19.25),
+                        18.,
+                        super::hsla("--text-default"),
+                    ) {
+                        Some(line) => line.into_any_element(),
+                        None => text.clone().into_any_element(),
+                    },
+                ))
                 .into_any_element(),
             Body::Green(text) => frame()
                 .bg(color("--green-360"))

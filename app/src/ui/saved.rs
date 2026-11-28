@@ -207,6 +207,16 @@ impl Root {
         .into_iter()
         .map(|(message, success, opacity, offset)| {
             let icon = self.app_toast.as_ref().and_then(|toast| toast.icon);
+            // A name with emoji in it ("Switched to ...") shows Discord's pictures (`.emoji`, 1.375em of 16px).
+            let message = match self.emoji_text(
+                &message,
+                (16., 400., 22.),
+                20.,
+                super::hsla("--text-strong"),
+            ) {
+                Some(line) => line.into_any_element(),
+                None => message.into_any_element(),
+            };
             toast_view(message, success, icon, opacity, offset)
         })
         .collect()
@@ -215,7 +225,7 @@ impl Root {
 
 /// One toast, `opacity` and `offset` being its enter or leave pose.
 fn toast_view(
-    message: String,
+    message: AnyElement,
     success: bool,
     icon: Option<(&'static str, &'static str)>,
     opacity: f32,

@@ -577,6 +577,45 @@ fn hsla(name: &str) -> Hsla {
     color(name).into()
 }
 
+/// Plain text cut into text and unicode emoji spans (no markdown); `None` when it holds no emoji.
+pub(crate) fn emoji_spans(text: &str) -> Option<Vec<Span>> {
+    let mut spans: Vec<Span> = Vec::new();
+    let mut found = false;
+    let mut plain = String::new();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        if let Some(length) = dc_tokens::emoji_prefix(rest) {
+            if !plain.is_empty() {
+                spans.push(Span {
+                    text: std::mem::take(&mut plain),
+                    style: Default::default(),
+                    kind: Kind::Text,
+                });
+            }
+            spans.push(Span {
+                text: rest[..length].to_owned(),
+                style: Default::default(),
+                kind: Kind::Unicode,
+            });
+            found = true;
+            at += length;
+            continue;
+        }
+        let next = rest.chars().next().map_or(1, char::len_utf8);
+        plain.push_str(&rest[..next]);
+        at += next;
+    }
+    if !plain.is_empty() {
+        spans.push(Span {
+            text: plain,
+            style: Default::default(),
+            kind: Kind::Text,
+        });
+    }
+    found.then_some(spans)
+}
+
 /// `--shadow-high` (`design/tokens/darker.json` vs `light.json`):
 /// `0 12px 24px 0 rgba(0, 0, 0, 0.24)` on dark themes, `0 12px 36px 0 rgba(0, 0, 0, 0.12)` on light.
 pub(crate) fn shadow_high() -> gpui::BoxShadow {
@@ -5826,6 +5865,79 @@ impl Root {
             })
             .collect();
         inline(pieces, px(18.)).truncate()
+    }
+
+    /// User text on one line cut with an ellipsis, its unicode and custom emoji drawn as Discord's pictures (the global
+    /// `.emoji` rule: `--custom-emoji-size-emoji`, 1.375em of the text) rather than the system font's glyphs. `look`
+    /// is the text's size, weight and emoji side; the pictures are asked for as the line is drawn.
+    pub(super) fn emoji_line(
+        &self,
+        spans: &[Span],
+        (size, weight, emoji): (f32, f32, f32),
+        line_height: f32,
+        base: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Inline {
+        for span in spans {
+            let wanted = match &span.kind {
+                Kind::Unicode => dc_tokens::emoji_file(&span.text).map(|file| {
+                    (
+                        format!("emoji:{}", span.text),
+                        format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                    )
+                }),
+                Kind::Emoji { id, .. } => Some((
+                    format!("custom:{id}"),
+                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+                )),
+                _ => None,
+            };
+            if let Some((key, url)) = wanted
+                && self.images.get(&key).is_none()
+            {
+                self.want_image(key, url, cx);
+            }
+        }
+        let pieces = spans
+            .iter()
+            .map(|span| {
+                let mut piece = self.piece(span, base, size, weight, emoji);
+                piece.hover = None;
+                piece.hover_underline = false;
+                piece
+            })
+            .collect();
+        inline(pieces, px(line_height)).truncate()
+    }
+
+    /// Plain text (a tooltip, a toast, a plugin's line) with its unicode emoji as Discord's pictures, wrapping as text
+    /// does; `None` when it holds no emoji, so the caller keeps its plain text. Drawn where no context is at hand: the
+    /// pictures are asked for on the next frame.
+    pub(super) fn emoji_text(
+        &self,
+        text: &str,
+        (size, weight, emoji): (f32, f32, f32),
+        line_height: f32,
+        base: Hsla,
+    ) -> Option<Inline> {
+        let spans = emoji_spans(text)?;
+        for span in spans.iter().filter(|span| span.kind == Kind::Unicode) {
+            let key = format!("emoji:{}", span.text);
+            if self.images.get(&key).is_none()
+                && !self.requested.contains(&key)
+                && let Some(file) = dc_tokens::emoji_file(&span.text)
+            {
+                self.avatar_wants.borrow_mut().push((
+                    key,
+                    format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                ));
+            }
+        }
+        let pieces = spans
+            .iter()
+            .map(|span| self.piece(span, base, size, weight, emoji))
+            .collect();
+        Some(inline(pieces, px(line_height)))
     }
 
     /// Every text field that is open now, for the test harness to find the focused one.

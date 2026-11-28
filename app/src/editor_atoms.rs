@@ -26,6 +26,8 @@ pub enum AtomKind {
     },
     /// `@everyone` or `@here` (`textMention`).
     Text(String),
+    /// A unicode emoji, typed, picked or pasted: Slate's emoji decoration draws it as Discord's emoji picture.
+    Unicode(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +145,17 @@ pub fn find_atoms(text: &str) -> Vec<Atom> {
             out.push(Atom {
                 range: at..at + len,
                 kind,
+            });
+            at += len;
+            continue;
+        }
+        if !first.is_ascii()
+            && !mask[at]
+            && let Some(len) = dc_tokens::emoji_prefix(rest)
+        {
+            out.push(Atom {
+                range: at..at + len,
+                kind: AtomKind::Unicode(rest[..len].to_owned()),
             });
             at += len;
             continue;
@@ -373,6 +386,40 @@ mod tests {
             .into_iter()
             .map(|atom| (atom.range, atom.kind))
             .collect()
+    }
+
+    /// A unicode emoji typed with the system's emoji panel or pasted becomes a void at once (Slate's emoji
+    /// decoration), the whole sequence (a skin tone, a ZWJ family, a variation selector) as one; inside code it stays
+    /// text.
+    #[test]
+    fn unicode_emoji_become_voids_as_they_are_typed() {
+        assert_eq!(
+            kinds("hi \u{1f60e} there"),
+            vec![(3..7, AtomKind::Unicode("\u{1f60e}".into()))]
+        );
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(
+            kinds(&format!("{family}\u{1f44d}\u{1f3fd}")),
+            vec![
+                (0..family.len(), AtomKind::Unicode(family.into())),
+                (
+                    family.len()..family.len() + 8,
+                    AtomKind::Unicode("\u{1f44d}\u{1f3fd}".into())
+                ),
+            ]
+        );
+        assert_eq!(
+            kinds("\u{2764}\u{fe0f}"),
+            vec![(0..6, AtomKind::Unicode("\u{2764}\u{fe0f}".into()))]
+        );
+        assert!(kinds("`\u{1f60e}`").is_empty());
+        assert!(kinds("caf\u{e9} \u{4e2d}\u{6587} 1#*").is_empty());
+        // Backspace after the emoji removes all of it.
+        let text = "a\u{1f44d}\u{1f3fd}";
+        assert_eq!(
+            ending_at(&find_atoms(text), text.len()),
+            Some(1..text.len())
+        );
     }
 
     fn raw(text: &str) -> Vec<(Range<usize>, RawKind)> {
