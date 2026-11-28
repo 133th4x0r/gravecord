@@ -3033,6 +3033,8 @@ impl Root {
             .child(
                 div()
                     .h(px(32.))
+                    .flex()
+                    .items_center()
                     .text_size(px(24.))
                     .line_height(px(32.))
                     .font_weight(FontWeight(600.))
@@ -3042,6 +3044,12 @@ impl Root {
                         display_name,
                         self.name_styles(&user, open_guild).as_ref(),
                         super::name_styles::Display::Animated,
+                    ))
+                    // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
+                    .children(self.user_voice_indicator(
+                        user.id,
+                        super::plugin_hooks::VoicePlace::Profile,
+                        cx,
                     )),
             )
             .child(

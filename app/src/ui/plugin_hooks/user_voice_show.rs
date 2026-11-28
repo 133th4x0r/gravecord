@@ -10,8 +10,11 @@
 //! (`showInMemberList`), in message headers (`showInMessages`) and after the name in the DM sidebar's profile
 //! (`showInUserProfileModal`).
 //!
-//! GAP: the tooltip's row of the channel's members (`UserSummaryItem`), the full profile's and the popout's name, and
-//! the Friends list's action button.
+//! The tooltip also shows the speaker and the avatars of who is in the channel (`UserSummaryItem`, at most 13). The
+//! profile popout and the full profile show the indicator after the name too (`showInUserProfileModal`, the original's
+//! nickname icon).
+//!
+//! GAP: the Friends list's action button.
 
 use super::super::tooltip::{Body, Side, Tip};
 use super::super::{Root, color};
@@ -174,16 +177,39 @@ impl Root {
                 cx.stop_propagation();
                 this.user_voice_clicked(guild, channel, locked, event.click_count(), cx);
             }));
-        let label = if spot.name.is_empty() {
-            "In Voice Chat".to_owned()
+        let label = if guild == 0 {
+            spot.name.clone()
         } else {
             format!("#{}", spot.name)
         };
+        // `VoiceStateStore.getVoiceStatesForChannel(channel)`: who is in it, their avatars asked for now.
+        let members: Vec<Id> = self
+            .stores
+            .voice_states
+            .get(&guild)
+            .map(|states| {
+                states
+                    .iter()
+                    .filter(|state| state.channel_id == channel)
+                    .map(|state| state.user_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for member in members.iter().take(13) {
+            if let Some(user) = self.stores.users.get(member) {
+                let (key, url) = super::super::avatar_source(user);
+                self.want_image(key, url, cx);
+            }
+        }
         Some(
             self.with_tip(
                 key,
                 Tip::body(
-                    Body::Rich("In Voice Chat".into(), SharedString::from(label)),
+                    Body::VoiceChannel {
+                        channel: SharedString::from(label),
+                        locked,
+                        members,
+                    },
                     Side::Top,
                 ),
                 button,

@@ -427,29 +427,40 @@ impl Root {
             .flex()
             .flex_col()
             .child(
-                div().h(px(24.)).flex().items_center().gap(px(4.)).child(
-                    div()
-                        .id("self-popout-display-name")
-                        .cursor_pointer()
-                        .hover(|style| style.underline())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.profile = None;
-                            this.open_full_profile(user.id, window, cx);
-                        }))
-                        .text_size(px(20.))
-                        .line_height(px(24.))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color("--text-default"))
-                        .child(super::name_styles::probed(
-                            super::name_styles::name(
-                                format!("popout-name-{}", user.id),
-                                user.display_name().to_owned(),
-                                self.name_styles(&user, self.guild).as_ref(),
-                                super::name_styles::Display::Animated,
-                            ),
-                            "profile-name-styled",
-                        )),
-                ),
+                div()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id("self-popout-display-name")
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.profile = None;
+                                this.open_full_profile(user.id, window, cx);
+                            }))
+                            .text_size(px(20.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-default"))
+                            .child(super::name_styles::probed(
+                                super::name_styles::name(
+                                    format!("popout-name-{}", user.id),
+                                    user.display_name().to_owned(),
+                                    self.name_styles(&user, self.guild).as_ref(),
+                                    super::name_styles::Display::Animated,
+                                ),
+                                "profile-name-styled",
+                            )),
+                    )
+                    // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
+                    .children(self.user_voice_indicator(
+                        user.id,
+                        super::plugin_hooks::VoicePlace::Profile,
+                        cx,
+                    )),
             )
             .child(
                 div()
