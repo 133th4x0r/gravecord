@@ -24,12 +24,13 @@ const REFRESH: Duration = Duration::from_secs(30 * 60);
 /// `blockedMods`.
 const BLOCKED: &[&str] = &["vencord", "equicord"];
 
-/// A badge as the list gives it.
+/// A badge as the list gives it. Its texts are shared: the list repeats the same few badges for many thousands of
+/// users.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) struct GlobalBadge {
-    pub image: String,
-    pub tooltip: String,
-    pub module: String,
+    pub image: gpui::SharedString,
+    pub tooltip: gpui::SharedString,
+    pub module: gpui::SharedString,
 }
 
 thread_local! {
@@ -84,6 +85,15 @@ fn shown(state: &State, module: &str) -> bool {
 }
 
 fn parse(body: &Value) -> HashMap<Id, Vec<GlobalBadge>> {
+    let mut texts: std::collections::HashSet<gpui::SharedString> = Default::default();
+    let mut shared = |text: &str| -> gpui::SharedString {
+        if let Some(known) = texts.get(text) {
+            return known.clone();
+        }
+        let text = gpui::SharedString::from(text.to_owned());
+        texts.insert(text.clone());
+        text
+    };
     body["users"]
         .as_object()
         .into_iter()
@@ -94,9 +104,9 @@ fn parse(body: &Value) -> HashMap<Id, Vec<GlobalBadge>> {
                 .iter()
                 .filter_map(|badge| {
                     Some(GlobalBadge {
-                        image: badge["badge"].as_str()?.to_owned(),
-                        tooltip: badge["tooltip"].as_str().unwrap_or_default().to_owned(),
-                        module: badge["mod"].as_str().unwrap_or_default().to_owned(),
+                        image: shared(badge["badge"].as_str()?),
+                        tooltip: shared(badge["tooltip"].as_str().unwrap_or_default()),
+                        module: shared(badge["mod"].as_str().unwrap_or_default()),
                     })
                 })
                 .collect();
@@ -107,7 +117,10 @@ fn parse(body: &Value) -> HashMap<Id, Vec<GlobalBadge>> {
 
 /// The image cache key and URL of a badge's picture.
 fn picture_source(badge: &GlobalBadge) -> (String, String) {
-    (format!("global-badge:{}", badge.image), badge.image.clone())
+    (
+        format!("global-badge:{}", badge.image),
+        badge.image.to_string(),
+    )
 }
 
 /// `getGlobalBadges`: the badges shown for `user` (none while the plugin is off).
@@ -277,7 +290,7 @@ impl Root {
                 if picture.is_none() {
                     self.want_image(key, url, cx);
                 }
-                let (name, link) = (badge.tooltip.clone(), badge.image.clone());
+                let (name, link) = (badge.tooltip.to_string(), badge.image.to_string());
                 let target = div()
                     .id(gpui::SharedString::from(format!(
                         "{place}-global-badge-{user}-{index}"
@@ -302,10 +315,7 @@ impl Root {
                     );
                 self.with_tip(
                     format!("{place}-global-badge-tip-{user}-{index}"),
-                    Tip::body(
-                        super::super::tooltip::Body::Text(badge.tooltip.into()),
-                        Side::Top,
-                    ),
+                    Tip::body(super::super::tooltip::Body::Text(badge.tooltip), Side::Top),
                     target,
                     cx,
                 )
@@ -337,6 +347,17 @@ mod tests {
             api_url(&state).as_deref(),
             Some("https://badges.equicord.org/users")
         );
+    }
+
+    #[test]
+    fn users_with_the_same_badge_share_its_texts() {
+        let badge = json!({"badge": "https://badges.example/a-long-badge-name.png", "tooltip": "A badge that many thousands of users share", "mod": "aero"});
+        let parsed = parse(&json!({"users": {"5": [badge.clone()], "6": [badge]}}));
+        let (five, six) = (&parsed[&5][0], &parsed[&6][0]);
+        assert_eq!(five, six);
+        // Short texts are stored inline; long ones are one shared allocation.
+        assert!(std::ptr::eq(five.image.as_ref(), six.image.as_ref()));
+        assert!(std::ptr::eq(five.tooltip.as_ref(), six.tooltip.as_ref()));
     }
 
     #[test]
