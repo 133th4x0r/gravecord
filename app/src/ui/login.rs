@@ -3054,6 +3054,7 @@ mod captcha_notice_tests {
             assert_eq!(actions, &[(CaptchaAction::Browser, "Open it again")]);
         }
     }
+}
 
 // gpui's test context comes with the capture feature's `test-support`.
 #[cfg(all(test, feature = "capture"))]
