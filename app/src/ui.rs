@@ -2353,6 +2353,9 @@ impl Root {
                 if name == "MESSAGE_CREATE" {
                     self.send_echo(&data);
                 }
+                let incoming_arrival = (name == "MESSAGE_CREATE")
+                    .then(|| self.incoming_arrival_before(&data))
+                    .flatten();
                 if name == "GUILD_MEMBER_LIST_UPDATE" {
                     self.member_list_arriving(&data);
                 }
@@ -2360,6 +2363,7 @@ impl Root {
                 // Not in the pinned client: MessageLogger keeps deletes and edits (`plugin_hooks/message_logger.rs`).
                 self.message_logger_before(&name, &data);
                 self.stores.dispatch(&name, &data);
+                self.incoming_arrival_after(incoming_arrival);
                 self.persist_drafts();
                 self.message_logger_after(&name, &data);
                 // Not in the pinned client: Streaks reports a DM message's day (`plugin_hooks/streaks.rs`).
@@ -4015,6 +4019,7 @@ impl Root {
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         if channel != self.channel {
             self.thread_side = None;
+            motion::arrival::clear();
         }
         let from = self.route();
         self.history.visit(

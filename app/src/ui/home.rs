@@ -84,6 +84,9 @@ impl Root {
         self.nitro_open = false;
         self.guild_guide_open = false;
         self.channel_browser_open = false;
+        if channel != self.channel {
+            super::motion::arrival::clear();
+        }
         self.guild = None;
         self.channel = channel;
         // A message menu and the delete question act on the channel that was open when they were asked.

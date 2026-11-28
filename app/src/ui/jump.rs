@@ -129,6 +129,7 @@ impl Root {
     /// `MessageManager` on a channel select (module 123363): the jump state is cleared, and the channel's newest
     /// page is fetched unless the route carries a message, which is fetched instead.
     pub(super) fn open_channel_messages(&mut self, channel: Id) {
+        super::motion::arrival::clear();
         self.jump.pending = None;
         self.jump.flash = None;
         // Mark Unread holds a channel only while it stays open: coming back to it reads it again (module 218461,
