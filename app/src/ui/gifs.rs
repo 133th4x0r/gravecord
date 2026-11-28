@@ -23,6 +23,14 @@ const TILE_WIDTH: f32 = 230.;
 const GAP: f32 = 12.;
 /// `GIF_PICKER_QUERY` asks for 50 results.
 const SEARCH_LIMIT: u32 = 50;
+/// `debounce(y, 250)` of module 497685: a search goes out once the typing has rested this long.
+const SEARCH_DEBOUNCE_MS: u64 = 250;
+/// How far beyond the list's view tiles ask for their pictures: one view above and below, as the masonry list keeps
+/// a chunk of items mounted around what shows.
+const LOAD_AHEAD: f32 = 1.;
+/// Capture only: when the picker's view last changed, for the harness's `gif wait`.
+#[cfg(feature = "capture")]
+static VIEW_CHANGED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GifView {
@@ -39,6 +47,13 @@ pub(crate) struct Gifs {
     pub favorites_search: Entity<Editor>,
     _events: Subscription,
     _favorites_events: Subscription,
+    /// The scroll of the result list: only the tiles in or near its view ask for their pictures.
+    pub results_scroll: gpui::ScrollHandle,
+    /// Counts the search field's edits: a search goes out once the typing has rested (`debounce(y, 250)`).
+    pub search_edits: u64,
+    /// The last search whose answer arrived: its tiles stay while the next query is on its way
+    /// (`GIF_PICKER_QUERY_SUCCESS` sets the items; `GIF_PICKER_QUERY` keeps them).
+    pub shown_search: Option<String>,
 }
 
 /// The filter of module 649529 for the Favorites view: the query lower-cased without `-`, `_` and spaces, found in
@@ -205,6 +220,13 @@ pub(crate) fn no_results_key(
     }
 }
 
+/// Whether a tile `top`..`top + height` of the list is in its view or within `LOAD_AHEAD` views of it, with the list
+/// scrolled to `scroll_top` and `view` tall (before the first frame, when the view is not known yet, 400).
+pub(crate) fn tile_near_view(top: f32, height: f32, scroll_top: f32, view: f32) -> bool {
+    let view = if view > 0. { view } else { 400. };
+    top + height >= scroll_top - LOAD_AHEAD * view && top <= scroll_top + (1. + LOAD_AHEAD) * view
+}
+
 pub(crate) fn masonry(gifs: &[Gif]) -> Vec<(usize, f32, f32)> {
     let mut columns = [0f32; 2];
     gifs.iter()
@@ -234,14 +256,11 @@ impl Root {
                 match event {
                     EditorEvent::Edited => {
                         let query = editor.read(cx).text().trim().to_owned();
-                        this.show_gif_view(
-                            if query.is_empty() {
-                                GifView::Categories
-                            } else {
-                                GifView::Search(query)
-                            },
-                            cx,
-                        );
+                        if query.is_empty() {
+                            this.show_gif_view(GifView::Categories, cx);
+                        } else {
+                            this.type_gif_search(query, cx);
+                        }
                     }
                     EditorEvent::Submit(text) => {
                         editor.update(cx, |editor, _| editor.set_text(text));
@@ -275,6 +294,9 @@ impl Root {
                 favorites_search,
                 _events: events,
                 _favorites_events: favorites_events,
+                results_scroll: gpui::ScrollHandle::new(),
+                search_edits: 0,
+                shown_search: None,
             });
         }
         if !self.fetched.contains_key(TRENDING_KEY) {
@@ -562,10 +584,12 @@ impl Root {
             for gif in gifs_of(&json!([body["gifs"][0].clone()])) {
                 wanted.push((format!("gif:{}", gif.id), runtime_gif_url(&gif.picture)));
             }
-        } else if key == TRENDING_GIFS_KEY || key.starts_with(SEARCH_PREFIX) {
-            for gif in gifs_of(&body) {
-                wanted.push((format!("gif:{}", gif.id), runtime_gif_url(&gif.picture)));
-            }
+        } else if let Some(query) = key.strip_prefix(SEARCH_PREFIX)
+            && let Some(gifs) = self.gifs.as_mut()
+            && gifs.view == GifView::Search(query.to_owned())
+        {
+            // The result tiles ask for their own pictures as they come into view (`gif_results`).
+            gifs.shown_search = Some(query.to_owned());
         }
         for (image, url) in wanted {
             self.request_image(image, url);
@@ -712,13 +736,87 @@ impl Root {
         count
     }
 
-    fn show_gif_view(&mut self, view: GifView, cx: &mut Context<Self>) {
-        match &view {
-            GifView::Favorites => {
-                for gif in self.favorites_as_gifs() {
-                    self.request_image(format!("gif:{}", gif.id), runtime_gif_url(&gif.picture));
-                }
+    /// Capture only: the tiles of the view shown that have a picture drawn, the tiles in it, and when the view last
+    /// changed.
+    #[cfg(feature = "capture")]
+    pub(crate) fn gif_tiles_drawn(
+        &self,
+        cx: &gpui::App,
+    ) -> (usize, usize, Option<std::time::Instant>) {
+        let (_, list) = self.current_gifs(cx);
+        // The last query's tiles kept while this one is on its way are not this query's.
+        let list = match self.gifs.as_ref().map(|gifs| &gifs.view) {
+            Some(GifView::Search(query))
+                if !self
+                    .fetched
+                    .contains_key(&format!("{SEARCH_PREFIX}{query}")) =>
+            {
+                Vec::new()
             }
+            _ => list,
+        };
+        let drawn = list
+            .iter()
+            .filter(|gif| {
+                self.images
+                    .get(&format!("gif:{}", gif.id))
+                    .is_some_and(|image| {
+                        !super::gif_tiles::animated(image.bytes())
+                            || self
+                                .gif_tiles
+                                .borrow()
+                                .has_frame(&format!("gif-result:{}", gif.id))
+                    })
+            })
+            .count();
+        let since = VIEW_CHANGED.lock().ok().and_then(|at| *at);
+        (drawn, list.len(), since)
+    }
+
+    /// A search typed (module 497685 `$P`): `GIF_PICKER_QUERY` at once (the view names the query, the last answer's
+    /// tiles stay), the request once the typing has rested for 250 ms (`debounce(y, 250)`), so the words on the way
+    /// to the query are never asked for.
+    fn type_gif_search(&mut self, query: String, cx: &mut Context<Self>) {
+        #[cfg(feature = "capture")]
+        if let Ok(mut at) = VIEW_CHANGED.lock() {
+            *at = Some(std::time::Instant::now());
+        }
+        let Some(gifs) = self.gifs.as_mut() else {
+            return;
+        };
+        gifs.search_edits += 1;
+        let edit = gifs.search_edits;
+        gifs.view = GifView::Search(query.clone());
+        gifs.results_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(SEARCH_DEBOUNCE_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let current = this.gifs.as_ref().is_some_and(|gifs| {
+                    gifs.search_edits == edit && gifs.view == GifView::Search(query.clone())
+                });
+                if current {
+                    this.show_gif_view(GifView::Search(query), cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn show_gif_view(&mut self, view: GifView, cx: &mut Context<Self>) {
+        #[cfg(feature = "capture")]
+        if let Ok(mut at) = VIEW_CHANGED.lock() {
+            *at = Some(std::time::Instant::now());
+        }
+        // `GIF_PICKER_QUERY` with an empty query clears the results: the next search starts from none.
+        if view == GifView::Categories
+            && let Some(gifs) = self.gifs.as_mut()
+        {
+            gifs.shown_search = None;
+        }
+        match &view {
             GifView::Trending if !self.fetched.contains_key(TRENDING_GIFS_KEY) => {
                 self.gif_fetch(
                     TRENDING_GIFS_KEY.to_owned(),
@@ -762,6 +860,10 @@ impl Root {
                 let list = self
                     .fetched
                     .get(&format!("{SEARCH_PREFIX}{query}"))
+                    .or_else(|| {
+                        let shown = self.gifs.as_ref()?.shown_search.as_ref()?;
+                        self.fetched.get(&format!("{SEARCH_PREFIX}{shown}"))
+                    })
                     .map(gifs_of)
                     .unwrap_or_default();
                 (query, list)
@@ -1076,11 +1178,23 @@ impl Root {
         if let Some(key) = no_results_key(list.is_empty(), view.as_ref(), answered) {
             return Self::gifs_no_results(key);
         }
+        // Module 884037's masonry list mounts the tiles in and near its view, and only those load. The view is the
+        // scroll's last bounds (the panel's list height before the first frame).
+        let (scroll_top, view_height) = self.gifs.as_ref().map_or((0., 0.), |gifs| {
+            (
+                -f32::from(gifs.results_scroll.offset().y),
+                f32::from(gifs.results_scroll.bounds().size.height),
+            )
+        });
+
         let tiles: Vec<AnyElement> = list
             .iter()
             .zip(placed)
             .map(|(gif, (column, top, height))| {
                 let picture = self.images.get(&format!("gif:{}", gif.id)).cloned();
+                if picture.is_none() && tile_near_view(top, height, scroll_top, view_height) {
+                    self.want_image(format!("gif:{}", gif.id), runtime_gif_url(&gif.picture), cx);
+                }
                 let art = picture.map(|image| {
                     self.gif_art(
                         &format!("gif-result:{}", gif.id),
@@ -1214,9 +1328,15 @@ impl Root {
                     .into_any_element()
             })
             .collect();
+        let scroll = self
+            .gifs
+            .as_ref()
+            .map(|gifs| gifs.results_scroll.clone())
+            .unwrap_or_default();
         div()
             .id("gif-results")
             .size_full()
+            .track_scroll(&scroll)
             .overflow_y_scroll()
             .p(px(12.))
             .child(
@@ -1412,6 +1532,21 @@ mod tests {
             "https://media.tenor.com/xyzAAAAM/dance.gif"
         ));
         assert!(!is_mp4_picture("https://cdn.example/a.webp?name=x.mp4"));
+    }
+
+    #[test]
+    fn only_tiles_in_or_near_the_view_load() {
+        // A 400 tall view at the top: tiles down to 800 load, the rest wait for the scroll.
+        assert!(tile_near_view(0., 120., 0., 400.));
+        assert!(tile_near_view(780., 120., 0., 400.));
+        assert!(!tile_near_view(801., 120., 0., 400.));
+        // Scrolled to 1000: a view above and below.
+        assert!(!tile_near_view(400., 120., 1000., 400.));
+        assert!(tile_near_view(500., 120., 1000., 400.));
+        assert!(tile_near_view(1800., 120., 1000., 400.));
+        assert!(!tile_near_view(1801., 120., 1000., 400.));
+        // Before the first frame the view counts as 400.
+        assert!(tile_near_view(780., 10., 0., 0.));
     }
 
     #[test]
