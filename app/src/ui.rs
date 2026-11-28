@@ -560,6 +560,7 @@ pub(crate) fn color(name: &str) -> Rgba {
     // Not in the pinned client: a plugin's colour scope (MessageLogger's deleted text, `plugin_hooks/message_logger.rs`).
     let name = plugin_hooks::scoped_token(name).unwrap_or(name);
     let colour = settings::client_theme::overlay(name)
+        .or_else(|| plugin_hooks::client_theme::overlay(name, theme()))
         .or_else(|| settings::client_theme::high_contrast(name, theme()))
         .unwrap_or_else(|| rgba(theme().color(name)));
     let factor = saturation();
@@ -2357,6 +2358,14 @@ impl Root {
                         Some((guild, user, self.voice_channel_of(guild, user)))
                     })
                     .flatten();
+                let vcl_prev = (name == "VOICE_STATE_UPDATE")
+                    .then(|| {
+                        data["user_id"]
+                            .as_str()
+                            .and_then(|id| id.parse::<Id>().ok())
+                            .and_then(|uid| self.voice_channel_log_snapshot_from_store(uid))
+                    })
+                    .flatten();
                 let ready_prev_place = (name == "READY"
                     && (self.hydrated_from_cache || self.stores.current_user.is_some()))
                 .then_some((self.guild, self.channel));
@@ -2609,6 +2618,8 @@ impl Root {
                     let (others, streamers) = voice_before.unwrap_or_default();
                     self.after_voice_state(others, streamers, &data);
                     self.dm_auto_watch(cx);
+                    let vcl_guild = data["guild_id"].as_str().and_then(|id| id.parse::<Id>().ok());
+                    self.voice_channel_log_on_voice_state(vcl_guild, &data, vcl_prev);
                 }
                 if name.starts_with("RELATIONSHIP_") {
                     let anchor = self.scroll_anchor();
@@ -2637,6 +2648,7 @@ impl Root {
                     self.guild_subscriptions_resumed();
                 }
                 if name == "READY" {
+                    self.i_remember_you_sync_all();
                     // The account's saved theme is read again by the theme rules at the next frame.
                     self.reset_theme_sync();
                     crate::sounds::refresh_soundpack(
@@ -2693,9 +2705,11 @@ impl Root {
                     && let Some(cid) = data["channel_id"]
                         .as_str()
                         .and_then(|id| id.parse::<Id>().ok())
-                    && self.stores.private_channels.iter().any(|dm| dm.id == cid)
                 {
-                    self.sync_ready_dm_cache(false);
+                    self.ghosted_on_message(cid);
+                    if self.stores.private_channels.iter().any(|dm| dm.id == cid) {
+                        self.sync_ready_dm_cache(false);
+                    }
                 }
                 if name == "MESSAGE_CREATE"
                     && self.notification_focused
@@ -2952,6 +2966,12 @@ impl Root {
                 }
                 // Not in the pinned client: DownloadAllAttachments' outcome (`plugin_hooks/download_all.rs`).
                 if self.download_all_answered(&key, &body, cx) {
+                    return;
+                }
+                if self.guild_picker_dumper_answered(&key, &body, cx)
+                    || self.save_favorite_gifs_answered(&key, &body, cx)
+                    || self.show_message_embeds_answered(&key, &body, cx)
+                {
                     return;
                 }
                 self.active_now_fetched(&key, &body);
@@ -4802,8 +4822,24 @@ impl Root {
                         user.nameplate.is_some() && !plugin_hooks::declutter::hides_nameplate();
                     let text_width = Rc::new(std::cell::Cell::new(0.));
                     let measured_width = text_width.clone();
-                    let nameplate =
-                        self.member_nameplate(user, text_width, first_nameplate == Some(user.id));
+                    let suppress_nameplate =
+                        self.banners_everywhere_suppresses_nameplate(user, self.guild);
+                    let nameplate = (!suppress_nameplate)
+                        .then(|| {
+                            self.member_nameplate(user, text_width, first_nameplate == Some(user.id))
+                        })
+                        .flatten();
+                    let member_selected = self
+                        .profile
+                        .as_ref()
+                        .is_some_and(|profile| profile.user == user.id);
+                    let member_banner = self.banners_everywhere_layer(
+                        user,
+                        self.guild,
+                        self.hovered_nameplate == Some(user.id),
+                        member_selected,
+                        cx,
+                    );
                     let member_user = user.id;
                     let item = div()
                         .id(SharedString::from(format!("member-item-{member_user}")))
@@ -4822,11 +4858,10 @@ impl Root {
                         // `.clickable_J1Adu_:active .childContainer_J1Adu_` (56606): the pressed row.
                         .active(|style| style.bg(color("--interactive-background-active")))
                         .when(
-                            self.profile
-                                .as_ref()
-                                .is_some_and(|profile| profile.user == user.id),
+                            member_selected,
                             |this| this.bg(color("--interactive-background-selected")),
                         )
+                        .children(member_banner)
                         .children(nameplate)
                         .child(self.member_avatar(
                             user,
@@ -5741,6 +5776,10 @@ impl Root {
     fn send(&mut self, content: String) {
         if self.screening_pending() {
             return;
+        }
+        if let Some(ch) = self.channel {
+            self.ghosted_on_message(ch);
+            self.i_remember_you_record_channel(ch);
         }
         // Built-in plugins that rewrite outgoing text (ClearURLs, TextReplace, WriteUpperCase, AtSomeone).
         let content = crate::plugins::outgoing_send(&content, self.channel);
@@ -6768,6 +6807,7 @@ impl Root {
                 .children(self.server_list_indicators(cx))
                 // Not in the pinned client: ServerSearch (`plugin_hooks/server_search.rs`).
                 .children(self.server_search_button(cx))
+                .children(self.ghosted_rail_indicator(cx))
                 .children(self.favorites_tile(cx))
                 .children(self.unread_dm_rail(cx))
                 .child(
@@ -8892,6 +8932,8 @@ impl Root {
                                 .into_iter()
                                 .flatten(),
                         )
+                        .children(self.voice_messages_background_bar(cx))
+                        .children(self.voice_channel_log_toolbar_button(self.channel, cx))
                         .children(self.jump_to_top_toolbar(cx))
                         .child(
                             self.header_stop(
@@ -9056,6 +9098,8 @@ impl Root {
                     div()
                         .flex()
                         .gap(px(8.))
+                        .children(self.voice_messages_background_bar(cx))
+                        .children(self.voice_channel_log_toolbar_button(self.channel, cx))
                         .children(self.jump_to_top_toolbar(cx))
                         .child(
                             self.header_stop(
@@ -9684,6 +9728,7 @@ impl Root {
             // `.anchor:hover` underlines a link.
             hover_underline: matches!(span.kind, Kind::Link(_) | Kind::AttachmentLink(_)),
             gradient: role_look.and_then(|(_, colors)| colors),
+            wiggle: None,
         }
     }
 
@@ -12350,6 +12395,13 @@ impl Root {
                         cx.notify();
                     })))
                 }
+                Button::Husk => {
+                    let ch = message.channel_id;
+                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
+                        this.tip = None;
+                        this.husk_react(ch, id, cx);
+                    })))
+                }
                 Button::DownloadAll => {
                     let attachments = message.attachments.clone();
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
@@ -13593,6 +13645,7 @@ fn plain_code_piece(code_font: &Font, color: Hsla, text: String) -> Piece {
         hover: None,
         hover_underline: false,
         gradient: None,
+        wiggle: None,
     }
 }
 
@@ -14175,7 +14228,9 @@ impl Render for Root {
                         || plugin_hooks::custom_user_colors::close()
                         || plugin_hooks::duplicate_category::close()
                         || plugin_hooks::find_reply::close()
-                        || plugin_hooks::in_role::close())
+                        || plugin_hooks::in_role::close()
+                        || plugin_hooks::ghosted::close_modal()
+                        || plugin_hooks::voice_channel_log::close_modal())
                 {
                     cx.stop_propagation();
                     return;
@@ -15857,6 +15912,8 @@ impl Render for Root {
             .children(self.decode_base64_dialog(cx))
             .children(self.view_raw_dialog(cx))
             .children(self.in_role_modal(cx))
+            .children(self.ghosted_dialog(cx))
+            .children(self.voice_channel_log_dialog(cx))
             .children(self.custom_user_colors_dialog(cx))
             .children(self.duplicate_category_dialog(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).

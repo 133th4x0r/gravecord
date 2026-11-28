@@ -382,6 +382,149 @@ pub(crate) fn def(id: &str) -> Option<&'static Def> {
     DEFS.iter().find(|def| def.id == id)
 }
 
+const RPC_ACTIVITY_TYPES: &[(&str, Lit)] = &[
+    ("Keep original", Lit::Int(-1)),
+    ("Playing", Lit::Int(0)),
+    ("Streaming", Lit::Int(1)),
+    ("Listening", Lit::Int(2)),
+    ("Watching", Lit::Int(3)),
+    ("Competing", Lit::Int(5)),
+];
+
+const RPC_EDITOR_FIELDS: &[ListField] = &[
+    ListField {
+        key: "appId",
+        label: "App ID or Name",
+        description: "Application ID, activity name, or * for any",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 128,
+            placeholder: "Application ID or Name",
+        },
+    },
+    ListField {
+        key: "enabled",
+        label: "Enabled",
+        description: "Apply this rule",
+        kind: ListFieldKind::Switch { default: true },
+    },
+    ListField {
+        key: "newActivityType",
+        label: "Activity Type",
+        description: "Override the activity type",
+        kind: ListFieldKind::Select {
+            options: RPC_ACTIVITY_TYPES,
+            default: 0,
+        },
+    },
+    ListField {
+        key: "newName",
+        label: "Name",
+        description: "Replacement name (:name:, or null to clear)",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 128,
+            placeholder: ":name:",
+        },
+    },
+    ListField {
+        key: "newDetails",
+        label: "Details",
+        description: "Replacement details (:details:, or null to clear)",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 128,
+            placeholder: ":details:",
+        },
+    },
+    ListField {
+        key: "newState",
+        label: "State",
+        description: "Replacement state (:state:, or null to clear)",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 128,
+            placeholder: ":state:",
+        },
+    },
+    ListField {
+        key: "newLargeImageUrl",
+        label: "Large Image",
+        description: "Large image URL or asset key",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 512,
+            placeholder: ":large_image:",
+        },
+    },
+    ListField {
+        key: "newLargeImageText",
+        label: "Large Image Text",
+        description: "Tooltip text for the large image",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 128,
+            placeholder: ":large_text:",
+        },
+    },
+    ListField {
+        key: "newSmallImageUrl",
+        label: "Small Image",
+        description: "Small image URL or asset key",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 512,
+            placeholder: ":small_image:",
+        },
+    },
+    ListField {
+        key: "newSmallImageText",
+        label: "Small Image Text",
+        description: "Tooltip text for the small image",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 128,
+            placeholder: ":small_text:",
+        },
+    },
+    ListField {
+        key: "newStreamUrl",
+        label: "Stream URL",
+        description: "Streaming link when Activity Type is Streaming",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 512,
+            placeholder: "https://twitch.tv/...",
+        },
+    },
+    ListField {
+        key: "disableAssets",
+        label: "Disable Assets",
+        description: "Strip activity images",
+        kind: ListFieldKind::Switch { default: false },
+    },
+    ListField {
+        key: "disableTimestamps",
+        label: "Disable Timestamps",
+        description: "Strip activity elapsed timestamps",
+        kind: ListFieldKind::Switch { default: false },
+    },
+];
+
+const GHOSTED_INACTIVE_TIMES: &[(&str, Lit)] = &[
+    ("Never expire", Lit::Int(0)),
+    ("1 Day", Lit::Int(86_400_000)),
+    ("3 Days", Lit::Int(259_200_000)),
+    ("1 Week", Lit::Int(604_800_000)),
+    ("1 Month", Lit::Int(2_592_000_000)),
+];
+
+const VOICE_LOG_AUDIO_TYPES: &[(&str, Lit)] = &[
+    ("OGG (.ogg)", Lit::Str(".ogg")),
+    ("MP3 (.mp3)", Lit::Str(".mp3")),
+    ("WAV (.wav)", Lit::Str(".wav")),
+];
+
 /// `actions` of the original: single and triple clicks.
 const CLICK_ACTIONS: &[(&str, Lit)] = &[
     ("None", Lit::Str("NONE")),
@@ -1219,6 +1362,29 @@ pub(crate) const DEFS: &[Def] = &[
                 max_len: 1000,
             },
         }],
+    },
+    Def {
+        id: "BannersEverywhere",
+        name: "BannersEverywhere",
+        description: "Displays banners in the member list",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/bannersEverywhere/index.tsx",
+        authors: &["lillith <3", "AutumnVN"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "animate",
+                label: "Animate Banners",
+                description: "Animate banners instead of converting to static images",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "preferNameplate",
+                label: "Prefer Nameplate",
+                description: "Prefer user nameplates over banners when both are set",
+                kind: Kind::Switch { default: false },
+            },
+        ],
     },
     Def {
         id: "BetterActivities",
@@ -2445,6 +2611,24 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "ClientTheme",
+        name: "ClientTheme",
+        description: "Recreation of the old client theme experiment. Add a color to your Discord client theme",
+        origin: Origin::Vencord,
+        source: "src/plugins/clientTheme/index.tsx",
+        authors: &["Nuckyz"],
+        default_on: false,
+        settings: &[Setting {
+            key: "color",
+            label: "Theme Color",
+            description: "Hex color used to tint interface surfaces",
+            kind: Kind::Text {
+                default: "313338",
+                max_len: 16,
+            },
+        }],
+    },
+    Def {
         id: "ClipsEnhancements",
         name: "ClipsEnhancements",
         description: "Add more Clip FPS and duration options, custom clip length, RPC tagging and more",
@@ -3292,6 +3476,35 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "ExitSounds",
+        name: "ExitSounds",
+        description: "Play soundboard sounds when you disconnect from voice.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/exitSounds/index.tsx",
+        authors: &["prism"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "soundGuildId",
+                label: "Sound Guild ID",
+                description: "Source server ID of the exit sound (0 for default sounds)",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "soundId",
+                label: "Sound ID",
+                description: "Soundboard sound ID played when leaving a voice channel",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 32,
+                },
+            },
+        ],
+    },
+    Def {
         id: "Experiments",
         name: "Experiments",
         description: "Enable Access to Experiments & other dev-only features in Discord!",
@@ -3453,6 +3666,27 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
         ],
+    },
+    Def {
+        id: "FakeProfileThemes",
+        name: "FakeProfileThemes",
+        description: "Allows profile theming by hiding the colors in your bio thanks to invisible 3y3 encoding",
+        origin: Origin::Vencord,
+        source: "src/plugins/fakeProfileThemes/index.tsx",
+        authors: &["Alyxia Sother", "Remty"],
+        default_on: false,
+        settings: &[Setting {
+            key: "nitroFirst",
+            label: "Color Source Priority",
+            description: "Which profile theme source wins when both Nitro and 3y3 colors exist",
+            kind: Kind::Select {
+                options: &[
+                    ("Nitro colors first", Lit::Bool(true)),
+                    ("Fake 3y3 colors first", Lit::Bool(false)),
+                ],
+                default: 0,
+            },
+        }],
     },
     Def {
         id: "FavoriteEmojiFirst",
@@ -3666,6 +3900,59 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Next to Mute/Deafen", Lit::Str("PANEL")),
                         ("Equicord Toolbox", Lit::Str("TOOLBOX")),
                     ],
+                    default: 0,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "Ghosted",
+        name: "Ghosted",
+        description: "A cute ghost will appear if you don't answer their DMs",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/ghosted/index.tsx",
+        authors: &["Vei", "sadan", "justjxke", "i am me"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showIndicator",
+                label: "Show Indicator",
+                description: "Show ghosted DM counter button on the server rail",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showDmIcons",
+                label: "Show DM Icons",
+                description: "Show ghost badge on unanswered DM rows",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "ignoreGroupDms",
+                label: "Ignore Group DMs",
+                description: "Exclude group DMs from ghost detection",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "exemptedChannels",
+                label: "Exempted Channels",
+                description: "Comma-separated channel IDs excluded from ghost detection",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 4000,
+                },
+            },
+            Setting {
+                key: "ignoreBots",
+                label: "Ignore Bots",
+                description: "Ignore DM channels with bots and apps",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "maxInactiveTimeMs",
+                label: "Max Inactive Time",
+                description: "Stop marking a DM ghosted after this much inactivity",
+                kind: Kind::Select {
+                    options: GHOSTED_INACTIVE_TIMES,
                     default: 0,
                 },
             },
@@ -3970,6 +4257,16 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "GuildPickerDumper",
+        name: "GuildPickerDumper",
+        description: "Context menu to dump and download a server's emojis and stickers.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/guildPickerDumper/index.tsx",
+        authors: &["Cortex", "Samwich", "synthxcx", "thororen"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "HideChatButtons",
         name: "HideChatButtons",
         description: "Able to hide the chat buttons.",
@@ -4067,6 +4364,69 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Text {
                     default: "com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true",
                     max_len: 1024,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "Husk",
+        name: "Husk",
+        description: "Adds Husk button (check settings to change used emoji)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/husk/index.tsx",
+        authors: &["nin0dev"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "findInServer",
+                label: "Find in Server",
+                description: "Look for a matching emoji in the active server before using the configured ID",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "emojiName",
+                label: "Emoji Name",
+                description: "Custom emoji name for the reaction button",
+                kind: Kind::Text {
+                    default: "husk",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "emojiID",
+                label: "Emoji ID",
+                description: "Fallback custom emoji ID",
+                kind: Kind::Text {
+                    default: "1026532993923293184",
+                    max_len: 32,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "IdleAutoRestart",
+        name: "IdleAutoRestart",
+        description: "Automatically restarts the client after being idle for a configurable amount of time, but avoids restarting while you are in VC.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/idleAutoRestart/index.tsx",
+        authors: &["SteelTech"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "isEnabled",
+                label: "Auto Restart Enabled",
+                description: "Allow automatic restart once the idle threshold is reached",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "idleMinutes",
+                label: "Idle Minutes",
+                description: "Minutes of inactivity before restarting outside voice calls",
+                kind: Kind::Number {
+                    default: 30.,
+                    min: 5.,
+                    max: 240.,
+                    step: 5.,
                 },
             },
         ],
@@ -4437,6 +4797,16 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
         ],
+    },
+    Def {
+        id: "IRememberYou",
+        name: "IRememberYou",
+        description: "Locally saves everyone you've been communicating with (including servers), in case of lose",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/iRememberYou/index.tsx",
+        authors: &["zoodogood", "Key", "_.tt"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "JumpTo",
@@ -6588,6 +6958,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "RichMagnetLinks",
+        name: "RichMagnetLinks",
+        description: "Renders magnet links like message links",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/richMagnetLinks/index.tsx",
+        authors: &["cassie", "mochie", "secp192k1"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "RoleColorEverywhere",
         name: "RoleColorEverywhere",
         description: "Adds the top role color anywhere possible",
@@ -6650,6 +7030,41 @@ pub(crate) const DEFS: &[Def] = &[
                 },
             },
         ],
+    },
+    Def {
+        id: "RPCEditor",
+        name: "RPCEditor",
+        description: "Edit the type and content of any Rich Presence",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/rpcEditor/index.tsx",
+        authors: &["nyako", "nin0dev"],
+        default_on: false,
+        settings: &[Setting {
+            key: "replacedAppIds",
+            label: "Replaced Activities",
+            description: "Rules for modifying Rich Presence / activity fields before sending",
+            kind: Kind::List {
+                fields: RPC_EDITOR_FIELDS,
+                defaults: &[],
+                trailing_empty: true,
+                object_key: None,
+            },
+        }],
+    },
+    Def {
+        id: "SaveFavoriteGIFs",
+        name: "SaveFavoriteGIFs",
+        description: "Export favorited GIF urls",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/saveFavoriteGIFs/index.tsx",
+        authors: &["thororen"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showToolboxButton",
+            label: "Show GIF Picker Button",
+            description: "Show an export button in the GIF favorites picker",
+            kind: Kind::Switch { default: true },
+        }],
     },
     Def {
         id: "ScheduledMessages",
@@ -7032,6 +7447,16 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
         ],
+    },
+    Def {
+        id: "ShowMessageEmbeds",
+        name: "ShowMessageEmbeds",
+        description: "Adds a context menu option to show embeds for links that don't have one",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/showMessageEmbeds/index.tsx",
+        authors: &["Suffocate"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "ShowMeYourName",
@@ -8785,6 +9210,86 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "VoiceChannelLog",
+        name: "VoiceChannelLog",
+        description: "Logs voice channel activity including joins, leaves, soundboard, mute, camera, screenshare, and more.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/voiceChannelLog/index.tsx",
+        authors: &[
+            "Sqaaakoi",
+            "thororen",
+            "verticalsync.",
+            "Moxxie",
+            "fres",
+            "Amy",
+        ],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "logJoinLeave",
+                label: "Log Joins and Leaves",
+                description: "Record users joining, moving between, and leaving voice channels",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "logSoundboard",
+                label: "Log Soundboard",
+                description: "Record soundboard effects played in voice channels",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "logMuteDeafen",
+                label: "Log Mute and Deafen",
+                description: "Record self and server mute or deafen changes",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "logVideo",
+                label: "Log Camera",
+                description: "Record camera on/off changes",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "logStream",
+                label: "Log Screenshare",
+                description: "Record Go Live screenshare start and stop changes",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "logActivity",
+                label: "Log Activity",
+                description: "Record stage requests and voice status changes",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "ignoreBlockedUsers",
+                label: "Ignore Blocked Users",
+                description: "Do not record events from blocked users",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "soundboardFileType",
+                label: "Soundboard File Type",
+                description: "Audio file extension used when downloading soundboard sounds",
+                kind: Kind::Select {
+                    options: VOICE_LOG_AUDIO_TYPES,
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "soundboardVolume",
+                label: "Soundboard Volume",
+                description: "Playback volume for soundboard previews in the log modal",
+                kind: Kind::Number {
+                    default: 0.5,
+                    min: 0.,
+                    max: 1.,
+                    step: 0.05,
+                },
+            },
+        ],
+    },
+    Def {
         id: "VoiceChatDoubleClick",
         name: "VoiceChatDoubleClick",
         description: "Join voice chats via double click instead of single click",
@@ -8924,6 +9429,16 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
         ],
+    },
+    Def {
+        id: "VoiceMessagesInBackground",
+        name: "VoiceMessagesInBackground",
+        description: "Keeps voice messages playing across chats with a synchronized mini player.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/voiceMessagesInBackground/index.tsx",
+        authors: &["ELJoOker"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "VoiceMessageTranscriber",
@@ -9090,6 +9605,35 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "WhitelistedEmojis",
+        name: "WhitelistedEmojis",
+        description: "Adds the ability to disable all message emojis except for a whitelisted set.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/whitelistedEmojis/index.tsx",
+        authors: &["creations"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "defaultEmojis",
+                label: "Allow Default Emojis",
+                description: "Allow standard Unicode emojis outside the whitelist",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "serverEmojis",
+                label: "Allow Server Emojis",
+                description: "Allow custom server emojis outside the whitelist",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "disableToasts",
+                label: "Disable Notices",
+                description: "Suppress whitelist change notices",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
         id: "WhoReacted",
         name: "WhoReacted",
         description: "Renders the avatars of users who reacted to a message",
@@ -9117,6 +9661,26 @@ pub(crate) const DEFS: &[Def] = &[
             label: "Show Panel",
             description: "Show spectators under screenshare panel",
             kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
+        id: "WigglyText",
+        name: "WigglyText",
+        description: "Adds a new markdown formatting that makes text wiggly.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/wigglyText/index.tsx",
+        authors: &["Nexpid"],
+        default_on: false,
+        settings: &[Setting {
+            key: "intensity",
+            label: "Wiggle Intensity",
+            description: "Amplitude multiplier for animated wiggle text",
+            kind: Kind::Number {
+                default: 4.,
+                min: 1.,
+                max: 10.,
+                step: 1.,
+            },
         }],
     },
     Def {

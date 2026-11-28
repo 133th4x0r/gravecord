@@ -373,9 +373,11 @@ impl Root {
                 ));
         let text_width = std::rc::Rc::new(std::cell::Cell::new(0f32));
         let measured_width = text_width.clone();
-        let nameplate = show_nameplate
+        let suppress_nameplate = self.banners_everywhere_suppresses_nameplate(&recipient, None);
+        let nameplate = (show_nameplate && !suppress_nameplate)
             .then(|| self.dm_nameplate(&recipient, hovered, row_selected, text_width, false))
             .flatten();
+        let row_banner = self.banners_everywhere_layer(&recipient, None, hovered, row_selected, cx);
         // Not in the pinned client: MessagePeek's age of the last message (`plugin_hooks/message_peek.rs`). The row's
         // right end holds the call's time or the blocked mark while those show.
         let (peek_time, peek_inline) =
@@ -423,6 +425,7 @@ impl Root {
                         .id(SharedString::from(format!("dm-inner-{id}")))
                         .relative()
                         .overflow_hidden()
+                        .children(row_banner)
                         .children(nameplate)
                         .children(peek_time)
                         .h(px(42.))
@@ -566,6 +569,7 @@ impl Root {
                                             super::plugin_hooks::VoicePlace::MemberList,
                                             cx,
                                         ))
+                                        .children(self.ghosted_dm_badge(id))
                                         .children(peek_inline),
                                 )
                                 // `activityStatusText_zln_tS` is `color: inherit`: the line takes the row's text colour.

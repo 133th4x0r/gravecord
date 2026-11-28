@@ -441,6 +441,12 @@ impl Root {
             if !emoji.diversity.is_empty() {
                 continue;
             }
+            if !super::plugin_hooks::whitelisted_emojis::allows_unicode_emoji(
+                emoji.surrogates,
+                emoji.names[0],
+            ) {
+                continue;
+            }
             let Some(score) = emoji
                 .names
                 .iter()

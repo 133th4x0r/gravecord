@@ -519,6 +519,20 @@ impl Root {
     }
 
     pub(super) fn leave_voice(&mut self, cx: &mut Context<Self>) {
+        if let Some(ch) = self
+            .call
+            .as_ref()
+            .filter(|call| call.connected)
+            .map(|call| call.channel)
+            && self.exit_sounds_send_before_leave(ch, cx)
+        {
+            self.finish_leave_after_exit_sound(cx);
+            return;
+        }
+        self.finish_leave_voice(cx);
+    }
+
+    pub(super) fn finish_leave_voice(&mut self, cx: &mut Context<Self>) {
         self.voice_left_by_hand(cx);
         self.voice_rejoin_on_leave();
         self.end_voice(true, cx);
