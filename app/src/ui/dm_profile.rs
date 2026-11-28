@@ -386,6 +386,12 @@ impl Root {
         guild: Option<Id>,
         sidebar: bool,
     ) -> Option<ProfileTheme> {
+        if super::plugin_hooks::no_profile_themes::blocks(
+            user,
+            self.stores.current_user.as_ref().map(|me| me.id),
+        ) {
+            return None;
+        }
         let body = self.fetched.get(&format!("profile:{user}"))?;
         let known = self.stores.users.get(&user);
         let palette = known.and_then(|known| self.avatar_palette_pair(known));
@@ -430,8 +436,16 @@ impl Root {
     /// palette colour, `PRIMARY_800` while that loads.
     pub(super) fn profile_banner_fill(&self, user: &User, guild: Option<Id>) -> Rgba {
         let body = self.fetched.get(&format!("profile:{}", user.id));
+        let no_themes = super::plugin_hooks::no_profile_themes::blocks(
+            user.id,
+            self.stores.current_user.as_ref().map(|me| me.id),
+        );
         let listed = body.and_then(|body| {
-            let theme = |profile: &Value| profile["theme_colors"][0].as_u64();
+            let theme = |profile: &Value| {
+                (!no_themes)
+                    .then(|| profile["theme_colors"][0].as_u64())
+                    .flatten()
+            };
             let for_guild = guild.is_some_and(|g| {
                 body["guild_member_profile"]["guild_id"].as_str() == Some(g.to_string().as_str())
             });
@@ -1213,11 +1227,12 @@ impl Root {
         let servers = body
             .and_then(|body| body["mutual_guilds"].as_array().map(Vec::len))
             .unwrap_or(0);
-        if friends == 0 && servers == 0 {
+        let groups = super::plugin_hooks::mutual_group_dms::mutual_groups(&self.stores, user).len();
+        if friends == 0 && servers == 0 && groups == 0 {
             return None;
         }
-        let both = friends > 0 && servers > 0;
-        let (size, line) = if both { (12., 16.) } else { (14., 18.) };
+        let multi = usize::from(friends > 0) + usize::from(servers > 0) + usize::from(groups > 0) > 1;
+        let (size, line) = if multi { (12., 16.) } else { (14., 18.) };
         let subtle = palette.subtle;
         let section = |id: String| {
             div()
@@ -1255,7 +1270,7 @@ impl Root {
                             .child(dc_intl::t!("5s9jl+", count = friends)),
                     )
                 })
-                .when(both, |this| {
+                .when(friends > 0 && (servers > 0 || groups > 0), |this| {
                     this.child(div().size(px(4.)).rounded_full().bg(subtle))
                 })
                 .when(servers > 0, |this| {
@@ -1272,6 +1287,24 @@ impl Root {
                             }))
                             // Module 791556: the count through 186272 (`eE3oep`).
                             .child(dc_intl::t!("eE3oep", count = servers)),
+                    )
+                })
+                .when(servers > 0 && groups > 0, |this| {
+                    this.child(div().size(px(4.)).rounded_full().bg(subtle))
+                })
+                .when(groups > 0, |this| {
+                    this.child(
+                        section(format!("{place}-mutual-groups"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.profile = None;
+                                this.open_full_profile_tab(
+                                    user,
+                                    super::full_profile::Tab::GroupDms,
+                                    window,
+                                    cx,
+                                )
+                            }))
+                            .child(super::plugin_hooks::mutual_group_dms::count_label(groups)),
                     )
                 })
                 .into_any_element(),

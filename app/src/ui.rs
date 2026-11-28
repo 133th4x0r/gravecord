@@ -355,7 +355,8 @@ mod video_pip;
 pub(crate) use gift_embed::GIFT_BOX_KEY;
 pub(crate) use plugin_hooks::expression_sticker_url;
 pub(crate) use plugin_hooks::{
-    more_commands_outgoing, send_timestamps_on, text_replace_send, write_upper_case_words,
+    more_commands_outgoing, polish_wording_send, send_timestamps_on, signature_send,
+    text_replace_send, write_upper_case_words,
 };
 pub(crate) use plugin_hooks::spotify_premium_forced;
 #[cfg(feature = "capture")]
@@ -5140,6 +5141,7 @@ impl Root {
             }
             if (no_blocked && !self.no_blocked_messages_shows(message))
                 || self.client_side_block_hides_message(message, self.guild)
+                || plugin_hooks::hide_messages::is_message_hidden(message.id)
             {
                 continue;
             }
@@ -10396,6 +10398,9 @@ impl Root {
 
     /// Images in their grid: 2px above, 4px between, natural size up to the official limits, 8px corners.
     fn attachments(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if plugin_hooks::hide_media::is_hidden(message.id) {
+            return None;
+        }
         // "When uploaded directly to Discord" off: pictures come as file cards instead (see `files`).
         let inline = self.pref_on("chat_inline_media_uploads", true);
         let pictures: Vec<&dc_state::Attachment> = message
@@ -12050,6 +12055,82 @@ impl Root {
                         cx.notify();
                     })))
                 }
+                Button::HideMedia => bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
+                    this.tip = None;
+                    plugin_hooks::hide_media::toggle(id);
+                    cx.notify();
+                }))),
+                Button::HideMessage => bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
+                    this.tip = None;
+                    plugin_hooks::hide_messages::hide_message(id);
+                    this.rebuild_rows();
+                    cx.notify();
+                }))),
+                Button::DecodeBase64 => {
+                    let target_msg = message.clone();
+                    bar.child(
+                        tipped(cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tip = None;
+                                if plugin_hooks::decode_base64::right_click_primary() {
+                                    this.copy_decode_base64(&target_msg, cx);
+                                } else {
+                                    this.open_decode_base64(&target_msg, cx);
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener({
+                                    let target_msg = message.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.tip = None;
+                                        if plugin_hooks::decode_base64::right_click_primary() {
+                                            this.open_decode_base64(&target_msg, cx);
+                                        } else {
+                                            this.copy_decode_base64(&target_msg, cx);
+                                        }
+                                    }
+                                }),
+                            ),
+                    )
+                }
+                Button::RepeatMessage => {
+                    let target_msg = message.clone();
+                    bar.child(tipped(cx).on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.tip = None;
+                        this.repeat_message(&target_msg, event.modifiers().shift, cx);
+                    })))
+                }
+                Button::ViewRaw => {
+                    let target_msg = message.clone();
+                    bar.child(
+                        tipped(cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tip = None;
+                                if plugin_hooks::view_raw::right_click_primary() {
+                                    this.copy_raw_message(&target_msg, this.guild, cx);
+                                } else {
+                                    this.open_view_raw_message(&target_msg, this.guild, cx);
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener({
+                                    let target_msg = message.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.tip = None;
+                                        if plugin_hooks::view_raw::right_click_primary() {
+                                            this.open_view_raw_message(&target_msg, this.guild, cx);
+                                        } else {
+                                            this.copy_raw_message(&target_msg, this.guild, cx);
+                                        }
+                                    }
+                                }),
+                            ),
+                    )
+                }
                 Button::DownloadAll => {
                     let attachments = message.attachments.clone();
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
@@ -12522,6 +12603,46 @@ impl Root {
                 cx,
             )
         });
+        let signature_button = plugin_hooks::signature::chat_button_state().map(|enabled| {
+            let button = tool_sized(
+                if enabled {
+                    "settings_edit_pencil"
+                } else {
+                    "channel_status_pencil"
+                },
+                20.,
+                cx,
+            )
+            .relative()
+            .when(!enabled, |this| {
+                this.child(
+                    svg()
+                        .path("icons/plugin_silent_slash.svg")
+                        .absolute()
+                        .left(px(4.))
+                        .top(px(4.))
+                        .size(px(20.))
+                        .text_color(color("--status-danger")),
+                )
+            })
+            .on_click(cx.listener(|_, _, _, cx| {
+                plugin_hooks::signature::toggle_signature();
+                cx.notify();
+            }));
+            self.with_tip(
+                "signature-toggle",
+                tooltip::Tip::text(
+                    if enabled {
+                        "Disable Signature"
+                    } else {
+                        "Enable Signature"
+                    },
+                    tooltip::Side::Top,
+                ),
+                button,
+                cx,
+            )
+        });
         let sticker_button =
             tool("sticker", cx).on_click(cx.listener(move |this, _, window, cx| {
                 let composer = this.tip_anchors.borrow().get("composer-box").copied();
@@ -12759,6 +12880,7 @@ impl Root {
                                     .children(self.scheduled_messages_button(cx))
                                     .children(silent_button)
                                     .children(silent_typing_button)
+                                    .children(signature_button)
                                     .when(
                                         !docked && !plugin_hooks::declutter::hides_gift_button(),
                                         |this| this.child(gift_button),
@@ -13758,7 +13880,10 @@ impl Render for Root {
                     return;
                 }
                 if keys.key == "escape"
-                    && (this.draft_navigator_escape(cx) || this.scheduled_messages_escape(cx))
+                    && (this.draft_navigator_escape(cx)
+                        || this.scheduled_messages_escape(cx)
+                        || plugin_hooks::decode_base64::close()
+                        || plugin_hooks::view_raw::close())
                 {
                     cx.stop_propagation();
                     return;
@@ -15429,6 +15554,8 @@ impl Render for Root {
             .children(self.draft_navigator_layer(cx))
             .children(self.scheduled_messages_layer(cx))
             .children(self.command_palette_layer(cx))
+            .children(self.decode_base64_dialog(cx))
+            .children(self.view_raw_dialog(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
             .children(self.quoter_dialog(window, cx))
             // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).

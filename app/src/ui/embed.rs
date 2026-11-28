@@ -533,6 +533,9 @@ impl Root {
     }
 
     pub(super) fn embeds(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if super::plugin_hooks::hide_media::is_hidden(message.id) {
+            return None;
+        }
         // "Show embeds and link previews" off hides them under every message.
         if !self.pref_on("chat_embeds_render_embeds", true) {
             return None;

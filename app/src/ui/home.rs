@@ -755,6 +755,9 @@ impl Root {
             for (index, category, channels) in &layout.sections {
                 pin_sections.push(self.pin_dms_header(*index, category, cx));
                 for id in channels {
+                    if super::plugin_hooks::hide_messages::is_channel_hidden(*id) {
+                        continue;
+                    }
                     if category.collapsed && self.channel != Some(*id) {
                         continue;
                     }
@@ -769,7 +772,9 @@ impl Root {
         }
         let rows: Vec<AnyElement> = listed
             .into_iter()
-            .filter(|_| !dm_collapsed)
+            .filter(|channel| {
+                !dm_collapsed && !super::plugin_hooks::hide_messages::is_channel_hidden(channel.id)
+            })
             .filter_map(|channel| self.dm_row(channel, cx))
             .collect();
         div()

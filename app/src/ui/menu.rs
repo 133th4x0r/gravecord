@@ -58,6 +58,13 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginToggleDiffView
             | Action::PluginClearMessageHistory
             | Action::PluginMessageLogger
+            | Action::PluginDecodeBase64
+            | Action::PluginExportMessage
+            | Action::PluginHideMessage
+            | Action::PluginRepeatMessage
+            | Action::PluginUnsuppressEmbeds
+            | Action::PluginViewRaw
+            | Action::PluginCopyRaw
     ) {
         label
     } else {
@@ -218,6 +225,19 @@ pub(super) enum Action {
     /// Not in the pinned client: MessageLoggerEnhanced's "Message Logger" submenu
     /// (`plugin_hooks/message_logger_enhanced.rs`).
     PluginMessageLogger,
+    /// Not in the pinned client: DecodeBase64 (`plugin_hooks/decode_base64.rs`).
+    PluginDecodeBase64,
+    /// Not in the pinned client: ExportMessages (`plugin_hooks/export_messages.rs`).
+    PluginExportMessage,
+    /// Not in the pinned client: HideMessages (`plugin_hooks/hide_messages.rs`).
+    PluginHideMessage,
+    /// Not in the pinned client: RepeatMessages (`plugin_hooks/repeat_messages.rs`).
+    PluginRepeatMessage,
+    /// Not in the pinned client: UnsuppressEmbeds (`plugin_hooks/unsuppress_embeds.rs`).
+    PluginUnsuppressEmbeds,
+    /// Not in the pinned client: ViewRaw (`plugin_hooks/view_raw.rs`).
+    PluginViewRaw,
+    PluginCopyRaw,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -284,6 +304,18 @@ pub(super) struct SavedState {
     pub logged: Option<(bool, Option<bool>)>,
     /// Not in the pinned client: MessageLoggerEnhanced's "Message Logger" submenu ends the menu.
     pub message_logger: bool,
+    /// Not in the pinned client: DecodeBase64 (`plugin_hooks/decode_base64.rs`).
+    pub decode_base64: bool,
+    /// Not in the pinned client: ExportMessages (`plugin_hooks/export_messages.rs`).
+    pub export_message: bool,
+    /// Not in the pinned client: HideMessages (`plugin_hooks/hide_messages.rs`).
+    pub hide_message: bool,
+    /// Not in the pinned client: RepeatMessages (`plugin_hooks/repeat_messages.rs`).
+    pub repeat_message: bool,
+    /// Not in the pinned client: UnsuppressEmbeds (`plugin_hooks/unsuppress_embeds.rs`).
+    pub unsuppress_embeds: Option<&'static str>,
+    /// Not in the pinned client: ViewRaw (`plugin_hooks/view_raw.rs`).
+    pub view_raw: bool,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -644,6 +676,46 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             false,
         ));
     }
+    if saved.decode_base64 {
+        actions.push(Item::Entry(
+            "Decode Base64",
+            "file_language",
+            Action::PluginDecodeBase64,
+            false,
+        ));
+    }
+    if saved.export_message {
+        actions.push(Item::Entry(
+            "Export Message",
+            "clips_download",
+            Action::PluginExportMessage,
+            false,
+        ));
+    }
+    if saved.repeat_message {
+        actions.push(Item::Entry(
+            "Repeat",
+            "system_refresh",
+            Action::PluginRepeatMessage,
+            false,
+        ));
+    }
+    if let Some(label) = saved.unsuppress_embeds {
+        actions.push(Item::Entry(
+            label,
+            "clips_eye",
+            Action::PluginUnsuppressEmbeds,
+            false,
+        ));
+    }
+    if saved.hide_message {
+        actions.push(Item::Entry(
+            "Hide Message",
+            "eye_slash",
+            Action::PluginHideMessage,
+            false,
+        ));
+    }
     if !saved.failed && !saved.no_pin {
         actions.push(if saved.pinned {
             Item::Entry("Unpin Message", "menu_pin_message", Action::Pin, false)
@@ -910,6 +982,15 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             )],
         );
     }
+    if saved.view_raw {
+        push_menu_group(
+            &mut items,
+            vec![
+                Item::Entry("Copy Raw", "menu_copy_text", Action::PluginCopyRaw, false),
+                Item::Entry("View Raw", "clips_copy", Action::PluginViewRaw, false),
+            ],
+        );
+    }
     // Not in the pinned client: MessageLogger (`plugin_hooks/message_logger.rs`). A deleted message loses the rows it
     // cannot use (`buttonsToRemove`), and a message with history ends with the plugin's rows.
     if let Some((deleted, diff_off)) = saved.logged {
@@ -1111,6 +1192,15 @@ impl Root {
             dc_state::ChannelKind::Category => 4,
             dc_state::ChannelKind::Other(other) => other,
         });
+        let manage_messages = channel.is_some_and(|channel| {
+            self.can_in_channel(channel, dc_state::permissions::MANAGE_MESSAGES)
+        });
+        let own_message = found.is_some_and(|known| {
+            self.stores
+                .current_user
+                .as_ref()
+                .is_some_and(|me| me.id == known.author.id)
+        });
         SavedState {
             bookmarked: state.is_some(),
             reminder: state.is_some_and(|due| due.is_some()),
@@ -1120,6 +1210,23 @@ impl Root {
             clone_sticker,
             logged,
             message_logger: super::plugin_hooks::message_logger_enhanced_on(),
+            decode_base64: !empty && super::plugin_hooks::decode_base64::on(),
+            export_message: found.is_some()
+                && super::plugin_hooks::export_messages::export_messages_on(),
+            hide_message: found.is_some()
+                && super::plugin_hooks::hide_messages::hide_messages_on(),
+            repeat_message: found.is_some_and(|known| {
+                !known.content.is_empty() || !known.attachments.is_empty()
+            }) && super::plugin_hooks::repeat_messages::on(),
+            unsuppress_embeds: found.and_then(|known| {
+                super::plugin_hooks::unsuppress_embeds::menu_label(
+                    known,
+                    own_message,
+                    manage_messages,
+                )
+            }),
+            view_raw: found.is_some()
+                && super::plugin_hooks::view_raw::message_context_menu_on(),
             pinned,
             reacted,
             manage_reactions: reacted
@@ -1320,6 +1427,19 @@ impl Root {
             }
             // Its rows are in its submenu.
             Action::PluginMessageLogger => {}
+            Action::PluginDecodeBase64 => self.open_decode_base64(&found, cx),
+            Action::PluginExportMessage => self.export_message(&found, cx),
+            Action::PluginHideMessage => {
+                super::plugin_hooks::hide_messages::hide_message(message);
+                self.rebuild_rows();
+                cx.notify();
+            }
+            Action::PluginRepeatMessage => {
+                self.repeat_message(&found, super::hover_bar::shift_held(), cx);
+            }
+            Action::PluginUnsuppressEmbeds => self.toggle_suppress_embeds(&found, cx),
+            Action::PluginViewRaw => self.open_view_raw_message(&found, self.guild, cx),
+            Action::PluginCopyRaw => self.copy_raw_message(&found, self.guild, cx),
             Action::CopyText => {
                 let text = if found.content.is_empty() {
                     parse_block_text(&found.content)
