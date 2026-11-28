@@ -9768,6 +9768,17 @@ impl Root {
     /// A click on a channel mention opens what it names: a channel, a thread or a forum post of a server, or a direct
     /// message. The unknown and inaccessible ones open nothing.
     fn open_channel_mention(&mut self, channel: Id, cx: &mut Context<Self>) {
+        // Not in the pinned client: VoiceChatDoubleClick's `shouldRunOnClick` for a voice or stage channel
+        // (`plugin_hooks/voice_chat_double_click.rs`).
+        let voice = self.stores.guilds.iter().any(|guild| {
+            guild.channels.iter().any(|known| {
+                known.id == channel
+                    && matches!(known.kind, ChannelKind::Voice | ChannelKind::Other(13))
+            })
+        });
+        if !plugin_hooks::voice_chat_double_click_mention(channel, voice) {
+            return;
+        }
         match self.channel_mention_look(channel) {
             channel_mention::Look::Pill {
                 open: Some((0, dm)),
@@ -12396,6 +12407,9 @@ impl Root {
                                         window.prevent_default();
                                     })
                                     .children(preview_button)
+                                    // Not in the pinned client: SendTimestamps' button
+                                    // (`plugin_hooks/send_timestamps.rs`).
+                                    .children(self.send_timestamps_button(cx))
                                     .children(silent_button)
                                     .children(silent_typing_button)
                                     .when(!docked, |this| this.child(gift_button))
@@ -14949,6 +14963,8 @@ impl Render for Root {
             .children(self.leaving_modal(cx))
             .children(self.voice_dialog_layer(cx))
             .children(self.pin_modal(cx))
+            // Not in the pinned client: SendTimestamps' Timestamp Picker (`plugin_hooks/send_timestamps.rs`).
+            .children(self.send_timestamps_modal(cx))
             .children(self.voice_discard_modal(cx))
             .children(self.too_long_modal(cx))
             .children(self.search_popout(window, cx))

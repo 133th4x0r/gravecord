@@ -113,6 +113,7 @@ pub(in crate::ui) use reply_timestamp::reply_timestamp;
 mod role_color_everywhere;
 mod search_fix;
 mod sed_enhanced;
+mod send_timestamps;
 mod server_info;
 pub(in crate::ui) use search_fix::search_fix;
 pub(in crate::ui) use server_info::server_info_on;
@@ -156,7 +157,9 @@ mod view_icons;
 mod voice_message_transcriber;
 pub(in crate::ui) use voice_message_transcriber::{transcriber_button, transcriber_embed};
 mod voice_chat_double_click;
-pub(in crate::ui) use voice_chat_double_click::voice_chat_double_click;
+pub(in crate::ui) use voice_chat_double_click::{
+    voice_chat_double_click, voice_chat_double_click_active_now, voice_chat_double_click_mention,
+};
 mod voice_messages;
 mod voice_stats;
 mod who_reacted;
