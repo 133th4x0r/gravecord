@@ -854,7 +854,7 @@ impl Root {
     /// The Image component's error state (`N` of module 251843): the picture did not load. `imageErrorWrapper_W6wEGA`
     /// (a centred column, `--space-8` apart and above and below) with the illustration (`imageErrorIllustration`: at
     /// most 160 wide, contained, shrinking first) and "Image failed to load." (`body-sm/medium`, `text-subtle`).
-    fn image_failed(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn image_failed(&self, cx: &mut Context<Self>) -> AnyElement {
         let art = self.images.get(IMAGE_ERROR_ART).cloned();
         if art.is_none() {
             self.want_image(IMAGE_ERROR_ART.to_owned(), IMAGE_ERROR_ART.to_owned(), cx);

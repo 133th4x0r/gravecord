@@ -6,7 +6,7 @@
 //! The list (id, name, avatar hash, token status) lives in the local storage like the official store's `users`; the
 //! tokens never do: each sits in the credential store under `account_entry(id)`, and the shell moves them.
 
-use super::{Root, avatar_source, color, icon, login, modal};
+use super::{Root, avatar_source, color, icon, modal};
 use dc_state::User;
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, MouseDownEvent, SharedString, anchored, deferred,
@@ -20,8 +20,6 @@ pub(super) const MAX_ACCOUNTS: usize = 5;
 /// The list's natural top: the "Switch Accounts" row's top edge in the avatar popout (capture).
 const SUBMENU_TOP: f32 = 589.;
 const STORAGE_KEY: &str = "MultiAccountStore";
-/// What the stand-in code on the Add Account dialog encodes: a fixed text, never a real remote-auth fingerprint.
-const ADD_QR_TEXT: &str = "https://discord.com/ra/gravecord-add-account-preview";
 
 /// One entry of `MultiAccountStore.users`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,9 +129,11 @@ pub(super) struct State {
     pub add: Option<AddAccount>,
 }
 
-/// The Add Account dialog: the two login fields are drawn and never submitted from here.
+/// The Add Account dialog (module 365225): the login form with `isMultiAccount`. The form itself is a login screen
+/// the shell makes for it (`RootEvent::AddAccount`), which signs in with the auth controller and, on success, switches
+/// to the new account (`switchAccountToken`).
 pub(super) struct AddAccount {
-    pub reveal: bool,
+    pub login: Option<gpui::Entity<super::login::LoginView>>,
 }
 
 impl Root {
@@ -457,10 +457,7 @@ impl Root {
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if invalid {
-                                        this.account_switcher.manage = false;
-                                        this.account_switcher.add =
-                                            Some(AddAccount { reveal: false });
-                                        cx.notify();
+                                        this.open_add_account(cx);
                                     } else {
                                         this.switch_account(id, cx);
                                     }
@@ -525,9 +522,7 @@ impl Root {
                     modal::Tone::Secondary
                 },
                 |this, _, cx| {
-                    this.account_switcher.manage = false;
-                    this.account_switcher.add = Some(AddAccount { reveal: false });
-                    cx.notify();
+                    this.open_add_account(cx);
                 },
             )],
             close: Box::new(|this, _, _| {
@@ -538,110 +533,60 @@ impl Root {
         Some(modal::render(spec, cx))
     }
 
-    /// Add Account: the login form of the sign-in page in a 680 wide dialog (`design/dom/rail/accounts-modal-add-login`).
-    /// The two fields are drawn and never submitted from here, and Continue does nothing: a second login is the
-    /// sign-in page's business. The code on the right is a stand-in for the remote-auth QR code.
+    /// Add an account, or Log In on an account whose token expired: the list closes and the Add Account dialog opens;
+    /// the shell makes its login screen.
+    pub(super) fn open_add_account(&mut self, cx: &mut Context<Self>) {
+        self.account_switcher.manage = false;
+        self.account_switcher.add = Some(AddAccount { login: None });
+        cx.emit(super::logout::RootEvent::AddAccount);
+        cx.notify();
+    }
+
+    /// The login screen the shell made for the open Add Account dialog. A dialog closed before it came is left closed.
+    pub fn set_add_account_login(
+        &mut self,
+        login: gpui::Entity<super::login::LoginView>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(add) = self.account_switcher.add.as_mut() {
+            add.login = Some(login);
+            cx.notify();
+        }
+    }
+
+    /// Add Account (module 365225 `renderDefault`): the login form beside the QR code in a 680 wide dialog
+    /// (`design/dom/rail/accounts-modal-add-login`), Back to the account list and Continue (`handleLogin`). While the
+    /// Multi-Factor slide or a disabled account's notice is up (`renderMFA`, `renderDisabledAccount`), that step stands
+    /// in for the dialog.
     pub(super) fn add_account_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let add = self.account_switcher.add.as_ref()?;
-        let reveal = add.reveal;
-        let field = |height: f32| {
-            div()
-                .w_full()
-                .h(px(height))
-                .flex_none()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(color("--input-border-default"))
-                .bg(color("--input-background-default"))
-                .flex()
-                .items_center()
-                .px(px(12.))
-        };
-        let form = div()
-            .w(px(358.))
-            .pt(px(84.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .mb(px(9.))
-                    .child(login::label("Email or Phone Number", true)),
-            )
-            .child(field(44.))
-            .child(
-                div()
-                    .mt(px(19.))
-                    .mb(px(9.))
-                    .child(login::label("Password", true)),
-            )
-            .child(
-                field(40.).justify_end().child(
+        let login = add.login.clone();
+        if let Some(login) = login.as_ref().filter(|login| !login.read(cx).shows_form()) {
+            let pose = super::motion::modal_pose("add-account-step");
+            return Some(
+                gpui::deferred(
                     div()
-                        .id("add-account-reveal")
-                        .cursor_pointer()
-                        .child(icon(
-                            if reveal { "eye_slash" } else { "login_eye" },
-                            20.,
-                            "--icon-default",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(add) = this.account_switcher.add.as_mut() {
-                                add.reveal = !add.reveal;
-                            }
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(div().mt(px(4.)).child(login::text_button(
-                "add-account-forgot",
-                "Forgot your password?",
-            )));
-        let code = login::qr_code_card(ADD_QR_TEXT, 176., 8., 4.).map(|card| {
-            div()
-                .relative()
-                .size(px(176.))
-                .flex_none()
-                .child(card)
-                .child(
-                    img(crate::branding::qr_logo())
+                        .id("add-account-step-layer")
+                        .occlude()
                         .absolute()
-                        .left(px(63.))
-                        .top(px(63.))
-                        .size(px(50.)),
+                        .inset_0()
+                        .bg(pose.dim(color("--background-scrim")))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(login.clone()),
                 )
-        });
-        let qr =
-            div()
-                .w(px(240.))
-                .flex_none()
-                .pt(px(16.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .children(code)
-                .child(
-                    div()
-                        .mt(px(32.))
-                        .child(login::heading("Log in with QR Code")),
-                )
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .w(px(240.))
-                        .text_center()
-                        .text_size(px(16.))
-                        .line_height(px(20.))
-                        .text_color(color("--text-default"))
-                        .child(login::rich(
-                            "Scan this with the Discord mobile app to log in instantly.",
-                            19..37,
-                        )),
-                )
-                .child(div().w(px(256.)).p(px(8.)).flex().justify_center().child(
-                    login::text_button("add-account-passkey", "Or sign in with a passkey"),
-                ));
-        let body = div().px(px(24.)).flex().gap(px(32.)).child(form).child(qr);
+                .with_priority(1)
+                .into_any_element(),
+            );
+        }
+        let busy = login.as_ref().is_some_and(|login| login.read(cx).is_busy());
+        // Until the shell's login screen arrives (the next frame), the body keeps its height in the capture
+        // (`body_dvN-MP`, 322px in `accounts-modal-add-login`).
+        let body = match login {
+            Some(login) => login.into_any_element(),
+            None => div().h(px(322.)).into_any_element(),
+        };
         let back = div()
             .id("add-account-back")
             .cursor_pointer()
@@ -663,12 +608,25 @@ impl Root {
                     .child("Logging in to another account will let you easily switch between accounts on this device.")
                     .into_any_element(),
             ),
-            body: Some(body.into_any_element()),
+            body: Some(body),
             buttons: vec![modal::button(
                 "add-account-continue",
                 "Continue",
-                modal::Tone::Primary,
-                |_, _, _| {},
+                if busy {
+                    modal::Tone::PrimaryLoading
+                } else {
+                    modal::Tone::Primary
+                },
+                |this, _, cx| {
+                    if let Some(login) = this
+                        .account_switcher
+                        .add
+                        .as_ref()
+                        .and_then(|add| add.login.clone())
+                    {
+                        login.update(cx, |login, cx| login.submit(cx));
+                    }
+                },
             )],
             close: Box::new(|this, _, _| {
                 this.account_switcher.add = None;
@@ -823,6 +781,25 @@ impl Root {
                 cx.notify();
                 format!("accounts: expired {name} added & manage open")
             }
+            ["add"] => {
+                self.open_add_account(cx);
+                "accounts: add open".into()
+            }
+            // `accounts add-state <state>`: the open Add Account dialog's login in one of the login screen's preview
+            // states (`--login <state>`: mfa, disabled, deletion, captcha, ...), with no network.
+            ["add-state", state] => match self
+                .account_switcher
+                .add
+                .as_ref()
+                .and_then(|add| add.login.clone())
+            {
+                Some(login) => {
+                    login.update(cx, |login, cx| login.preview(state, cx));
+                    cx.notify();
+                    format!("accounts: add dialog in {state}")
+                }
+                None => "accounts: no add dialog".into(),
+            },
             ["manage"] => {
                 self.account_switcher.manage = true;
                 cx.notify();
@@ -841,7 +818,7 @@ impl Root {
                 }
                 Err(_) => "usage: accounts switch <id>".into(),
             },
-            _ => "usage: accounts fake|manage|toast|switch".into(),
+            _ => "usage: accounts fake|manage|add|add-state|toast|switch".into(),
         }
     }
 }

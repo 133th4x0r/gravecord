@@ -292,6 +292,30 @@ impl Root {
     }
 
     #[cfg(feature = "capture")]
+    /// The harness's `nickname open`: Change Friend Nickname for the fixture DM's recipient, as its menu opens it.
+    pub(crate) fn script_friend_nickname_open(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let Some(user) = self
+            .stores
+            .private_channels
+            .iter()
+            .find(|channel| channel.id == FIXTURE_DM)
+            .and_then(|channel| channel.recipients.first().copied())
+        else {
+            return "no fixture DM".into();
+        };
+        self.open_friend_nickname(user, window, cx);
+        if self.friend_nickname.is_some() {
+            "open".into()
+        } else {
+            "not a friend".into()
+        }
+    }
+
+    #[cfg(feature = "capture")]
     pub(crate) fn script_nickname_preview(&mut self, mode: &str, cx: &mut Context<Self>) -> String {
         if (self.channel != Some(FIXTURE_DM) && !self.capture_friend_nickname)
             || std::env::var("GRAVECORD_NO_SETTINGS_WRITE").as_deref() != Ok("1")

@@ -322,6 +322,14 @@ fn initial_start() -> shell::Start {
         if dc_proto::replay::endpoint().is_some() {
             return shell::Start::Token(replay_token());
         }
+        // `GRAVECORD_STORED_LOGIN=1`: the login the installed client keeps in the credential store, for measuring
+        // with a real account (with `GRAVECORD_INERT=1` the run still only reads).
+        if std::env::var_os("GRAVECORD_STORED_LOGIN").is_some() {
+            use dc_auth::credentials::{ACTIVE, Store};
+            if let Ok(Some(token)) = Store::app().load(ACTIVE) {
+                return shell::Start::Token(token);
+            }
+        }
         if let Some(path) = find_upwards("secrets.toml")
             && let Ok(token) = dc_proto::secrets::load(&path)
         {
@@ -346,6 +354,9 @@ fn replay_switches() {
     if let Ok(url) = std::env::var("GRAVECORD_REPLAY") {
         dc_proto::replay::set_endpoint(&url);
         tracing::info!("replaying Discord from the local server");
+        dc_proto::replay::set_public_live(
+            std::env::var("GRAVECORD_REPLAY_PUBLIC_LIVE").as_deref() == Ok("1"),
+        );
     }
     // Both at once records what the replay answered: the recorder's own test.
     if let Some(dir) = std::env::var_os("GRAVECORD_RECORD") {
@@ -554,6 +565,10 @@ fn run() -> Result<()> {
                         // No window and no flash when started to the tray; no focus theft when started by Windows.
                         show: !hidden,
                         focus: !hidden && !flags.inactive,
+                        // An unfocused window still scrolls under the pointer and plays what is on screen: its frames
+                        // come at the monitor's rate, as a focused one's do, not at gpui's 30 Hz for background
+                        // windows. It draws nothing while nothing changes either way.
+                        inactive_frame_interval: None,
                         ..Default::default()
                     },
                     move |window, cx| {

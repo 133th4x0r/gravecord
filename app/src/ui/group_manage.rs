@@ -359,7 +359,7 @@ impl Root {
                             )
                             // Not in the pinned client: MessagePeek's last message in place of the member count
                             // (`plugin_hooks/message_peek.rs`).
-                            .children(match self.message_peek(channel, false) {
+                            .children(match self.message_peek(channel, false, look.text, cx) {
                                 super::plugin_hooks::Peek::Keep => Some(
                                     div()
                                         .mt(px(-2.))

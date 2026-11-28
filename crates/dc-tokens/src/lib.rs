@@ -90,10 +90,24 @@ pub fn emoji_file(text: &str) -> Option<&'static str> {
     Some(emoji::EMOJI_FILES[index].1)
 }
 
+/// Whether `character` can begin an emoji of the table: the leading code points of `emoji::EMOJI_FILES` (checked
+/// by a test) fall in these ranges.
+fn may_begin_emoji(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0xA9 | 0xAE | 0x203C..=0x3299 | 0xE50A | 0x1F000..=0x1FAFF
+    )
+}
+
 /// The longest emoji at the start of `text`, with its length in bytes, a trailing variation selector included.
 pub fn emoji_prefix(text: &str) -> Option<usize> {
     let first = text.chars().next()?;
     if first.is_ascii() && !matches!(first, '#' | '*' | '0'..='9') {
+        return None;
+    }
+    // Every emoji of the table begins in one of these: anything else (accented letters, CJK, Hangul) is text, without
+    // the lookups below.
+    if !first.is_ascii() && !may_begin_emoji(first) {
         return None;
     }
     let mut best = None;
@@ -143,6 +157,17 @@ mod tests {
             Some("thumbsup")
         );
         assert!(super::emoji_by_name("not_an_emoji").is_none());
+    }
+
+    #[test]
+    fn every_emoji_begins_where_the_quick_check_looks() {
+        for (key, _) in super::emoji::EMOJI_FILES {
+            let first = u32::from_str_radix(key.split('-').next().unwrap(), 16).unwrap();
+            let first = char::from_u32(first).unwrap();
+            assert!(first.is_ascii() || super::may_begin_emoji(first), "{key}");
+        }
+        assert_eq!(emoji_prefix("\u{4e2d}\u{6587}"), None);
+        assert_eq!(emoji_prefix("\u{e9}t\u{e9}"), None);
     }
 
     #[test]

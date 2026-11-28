@@ -143,6 +143,19 @@ impl Root {
         cx.notify();
     }
 
+    /// The harness's `toast <kind>`: the forward toast (module 92961) or the reminder toast under the Inbox.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_toast(&mut self, kind: &str, cx: &mut Context<Self>) -> &'static str {
+        match kind {
+            "forwarded" => self.show_app_toast(dc_intl::tr("Message forwarded!"), cx),
+            "reminder-removed" => {
+                self.show_toast(dc_intl::tr("Reminder removed."), ToastIcon::Clock, cx)
+            }
+            _ => return "usage: toast forwarded | toast reminder-removed",
+        }
+        "shown"
+    }
+
     pub(in crate::ui) fn show_app_toast(&mut self, message: &'static str, cx: &mut Context<Self>) {
         self.put_app_toast(message.to_owned(), false, cx);
     }
@@ -207,6 +220,16 @@ impl Root {
         .into_iter()
         .map(|(message, success, opacity, offset)| {
             let icon = self.app_toast.as_ref().and_then(|toast| toast.icon);
+            // A name with emoji in it ("Switched to ...") shows Discord's pictures (`.emoji`, 1.375em of 16px).
+            let message = match self.emoji_text(
+                &message,
+                (16., 400., 22.),
+                20.,
+                super::hsla("--text-strong"),
+            ) {
+                Some(line) => line.into_any_element(),
+                None => message.into_any_element(),
+            };
             toast_view(message, success, icon, opacity, offset)
         })
         .collect()
@@ -215,7 +238,7 @@ impl Root {
 
 /// One toast, `opacity` and `offset` being its enter or leave pose.
 fn toast_view(
-    message: String,
+    message: AnyElement,
     success: bool,
     icon: Option<(&'static str, &'static str)>,
     opacity: f32,

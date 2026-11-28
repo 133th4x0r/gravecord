@@ -39,6 +39,13 @@ pub enum Command {
     StopQr,
     /// "Return to Login", closing the MFA dialog: forgets the ticket and the typed credentials.
     Reset,
+    /// "Or sign in with a passkey" (`authenticatePasswordless`, module 830215): asks for a challenge, answered with
+    /// [`Event::PasskeyPrompt`].
+    Passkey,
+    /// The system prompt gave a credential (its JSON): finishes the sign in with the challenge's ticket.
+    PasskeyCredential(String),
+    /// The system prompt closed without a credential: the ticket is forgotten.
+    PasskeyCancelled,
 }
 
 /// Names the command and nothing it carries: a typed login, password or code never reaches a log or a panic message
@@ -47,6 +54,9 @@ impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Login { .. } => "Command::Login(<redacted>)",
+            Self::Passkey => "Command::Passkey",
+            Self::PasskeyCredential(_) => "Command::PasskeyCredential(<redacted>)",
+            Self::PasskeyCancelled => "Command::PasskeyCancelled",
             Self::CaptchaSolved(_) => "Command::CaptchaSolved(<redacted>)",
             Self::CaptchaDismissed => "Command::CaptchaDismissed",
             Self::Mfa { .. } => "Command::Mfa(<redacted>)",
@@ -88,6 +98,12 @@ pub enum Event {
     ForgotOneTimeLogin,
     ForgotFields(FormErrors),
     Qr(RemoteEvent),
+    /// The challenge of a passkey sign in, for the system prompt (`{"publicKey": {...}}` with no allowed
+    /// credentials: any passkey of discord.com).
+    PasskeyPrompt(String),
+    /// The passkey sign in ended without a token (`PASSWORDLESS_FAILURE`): the page shows nothing and the button
+    /// works again.
+    PasskeyFailed,
 }
 
 /// What the login form is told about a refused `POST /auth/login`. The pinned page (module 275941, `handleLogin`)
@@ -115,7 +131,7 @@ pub struct Config {
 impl Config {
     pub fn pinned() -> Self {
         Self {
-            api_base: dc_proto::pin::API_BASE.to_owned(),
+            api_base: crate::api::LOGGED_OUT_API_BASE.to_owned(),
             remote: remote::Config::default(),
             identity: Identity::new(),
         }
@@ -143,6 +159,8 @@ pub fn spawn(
         challenge: None,
         interrupted_mfa: None,
         remote: None,
+        passkey_ticket: None,
+        interrupted_passkey: None,
     };
     tokio::spawn(controller.run(command_rx));
     Ok((command_tx, event_rx))
@@ -158,6 +176,16 @@ struct Controller {
     /// The second factor step a captcha interrupted.
     interrupted_mfa: Option<(MfaKind, String)>,
     remote: Option<RemoteAuth>,
+    /// The ticket of the passkey sign in waiting on the system prompt.
+    passkey_ticket: Option<String>,
+    /// The passkey request a captcha interrupted, sent again with the answer.
+    interrupted_passkey: Option<PasskeyStep>,
+}
+
+/// A request of the passkey sign in.
+enum PasskeyStep {
+    Start,
+    Finish { ticket: String, credential: String },
 }
 
 impl Controller {
@@ -172,6 +200,21 @@ impl Controller {
     }
 
     async fn handle(&mut self, command: Command) {
+        // A captcha that interrupted a passkey sign in belongs to it, whatever else is waiting.
+        match &command {
+            Command::CaptchaSolved(answer) => match self.interrupted_passkey.take() {
+                Some(PasskeyStep::Start) => return self.passkey_start(Some(answer)).await,
+                Some(PasskeyStep::Finish { ticket, credential }) => {
+                    return self.passkey_finish(ticket, credential, Some(answer)).await;
+                }
+                None => {}
+            },
+            Command::CaptchaDismissed if self.interrupted_passkey.take().is_some() => {
+                self.emit(Event::PasskeyFailed);
+                return;
+            }
+            _ => {}
+        }
         match command {
             Command::Login {
                 login,
@@ -186,13 +229,27 @@ impl Controller {
                 self.login(None).await;
             }
             Command::CaptchaSolved(answer) => {
-                // Resends whichever request the challenge interrupted, as the official HTTP layer does.
+                // Resends whichever request the challenge interrupted, as the official HTTP layer does: the QR
+                // ticket exchange when it is the one waiting.
+                if let Some(remote) = &self.remote
+                    && remote.awaits_captcha()
+                {
+                    remote.answer_captcha(Some(answer));
+                    return;
+                }
                 match self.interrupted_mfa.take() {
                     Some((kind, code)) => self.mfa(kind, &code, Some(&answer)).await,
                     None => self.login(Some(answer)).await,
                 }
             }
-            Command::CaptchaDismissed => self.interrupted_mfa = None,
+            Command::CaptchaDismissed => {
+                if let Some(remote) = &self.remote
+                    && remote.answer_captcha(None)
+                {
+                    return;
+                }
+                self.interrupted_mfa = None;
+            }
             Command::Mfa { kind, code } => self.mfa(kind, &code, None).await,
             Command::SendSms => self.sms().await,
             Command::Forgot { login } => self.forgot(login).await,
@@ -213,6 +270,47 @@ impl Controller {
                 self.challenge = None;
                 self.interrupted_mfa = None;
             }
+            Command::Passkey => self.passkey_start(None).await,
+            Command::PasskeyCredential(credential) => match self.passkey_ticket.take() {
+                Some(ticket) => self.passkey_finish(ticket, credential, None).await,
+                None => self.emit(Event::PasskeyFailed),
+            },
+            Command::PasskeyCancelled => self.passkey_ticket = None,
+        }
+    }
+
+    async fn passkey_start(&mut self, captcha: Option<&CaptchaAnswer>) {
+        match self.api.passkey_start(captcha).await {
+            Ok(challenge) => {
+                self.passkey_ticket = Some(challenge.ticket);
+                self.emit(Event::PasskeyPrompt(challenge.challenge));
+            }
+            Err(failure) => self.fail_passkey(failure, PasskeyStep::Start),
+        }
+    }
+
+    async fn passkey_finish(
+        &mut self,
+        ticket: String,
+        credential: String,
+        captcha: Option<&CaptchaAnswer>,
+    ) {
+        match self.api.passkey_finish(&ticket, &credential, captcha).await {
+            Ok(token) => self.succeed(token),
+            Err(failure) => self.fail_passkey(failure, PasskeyStep::Finish { ticket, credential }),
+        }
+    }
+
+    /// A captcha asks again with its answer (the HTTP layer's resend), a suspended account gets its notice
+    /// (`LOGIN_SUSPENDED_USER`), and anything else ends the attempt quietly.
+    fn fail_passkey(&mut self, failure: Failure, sent: PasskeyStep) {
+        match failure {
+            Failure::Captcha(challenge) => {
+                self.interrupted_passkey = Some(sent);
+                self.emit(Event::Captcha(challenge));
+            }
+            Failure::Suspended => self.emit(Event::Suspended),
+            _ => self.emit(Event::PasskeyFailed),
         }
     }
 
@@ -277,6 +375,8 @@ impl Controller {
         self.challenge = None;
         self.interrupted_mfa = None;
         self.remote = None;
+        self.passkey_ticket = None;
+        self.interrupted_passkey = None;
         self.emit(Event::Success(token));
     }
 

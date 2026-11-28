@@ -129,7 +129,12 @@ impl Retries {
         let State::Resting { at, permanent } = entry.state else {
             return Demand::Busy;
         };
-        let due = if permanent {
+        // Another address for the same picture (a signed attachment link refreshed, a message fetched again) is a new
+        // request, not a retry of the one that failed: it goes at once, as a new `src` loads at once in an `<img>`.
+        let moved = url.is_some_and(|url| url != entry.url);
+        let due = if moved {
+            now_ms
+        } else if permanent {
             at + REST_PERMANENT_MS
         } else if online_since > at {
             // The network came back after it gave up: no need to wait out the rest.
@@ -457,6 +462,33 @@ mod tests {
         assert_eq!(
             failed_in_flight(&mut retries, "badge:a", 20_000, 0.),
             Some(Retry { after_ms: 500 })
+        );
+    }
+
+    /// An attachment whose signed link had expired (404) gets a fresh link when its message is fetched again: that
+    /// address goes out at once instead of waiting out the 404's rest; the old address still waits.
+    #[test]
+    fn a_fresh_address_after_a_404_goes_at_once() {
+        let mut retries = Retries::default();
+        let old = "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=1&hm=1";
+        let fresh = "https://media.discordapp.net/attachments/1/2/a.png?ex=7fffffff&is=1&hm=2";
+        retries.sent("attachment:2", old);
+        assert_eq!(
+            retries.failed("attachment:2", Failure::Permanent, 1_000, 0.),
+            None
+        );
+        assert!(matches!(
+            retries.demand("attachment:2", Some(old), 2_000),
+            Demand::Later(_)
+        ));
+        assert_eq!(
+            retries.demand("attachment:2", Some(fresh), 2_000),
+            Demand::Send(fresh.to_owned())
+        );
+        // In flight now: asking again sends nothing more.
+        assert_eq!(
+            retries.demand("attachment:2", Some(fresh), 2_016),
+            Demand::Busy
         );
     }
 

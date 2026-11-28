@@ -13,7 +13,7 @@ pub mod flow;
 pub mod qr;
 pub mod remote;
 
-pub use api::{MfaChallenge, MfaKind, MfaMethod};
+pub use api::{MfaChallenge, MfaKind, MfaMethod, PasskeyChallenge};
 pub use errors::{CaptchaAnswer, CaptchaChallenge, Failure, FormErrors};
 pub use flow::{Command, Config, Event, spawn};
 pub use remote::{RemoteEvent, RemoteUser};

@@ -16,6 +16,39 @@ use zeroize::Zeroize;
 
 /// The service name every entry lives under.
 pub const SERVICE: &str = "gravecord";
+/// The environment variable naming a separate profile: its own credential service and its own data folder, so a
+/// second copy of the app keeps its login apart from the installed one's.
+pub const PROFILE_VAR: &str = "GRAVECORD_PROFILE";
+
+/// The profile `GRAVECORD_PROFILE` names: 1 to 32 ASCII letters, digits, `-` or `_`, other than the names the
+/// app's own folders and services use (`capture`, `plugins`). Anything else is no profile.
+pub fn profile() -> Option<&'static str> {
+    static PROFILE: OnceLock<Option<String>> = OnceLock::new();
+    PROFILE
+        .get_or_init(|| {
+            std::env::var(PROFILE_VAR)
+                .ok()
+                .filter(|name| valid_profile(name))
+        })
+        .as_deref()
+}
+
+fn valid_profile(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && !["capture", "plugins"].contains(&name.to_ascii_lowercase().as_str())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// The service name of a profile's entries: `gravecord-<profile>`, or [`SERVICE`] without one.
+pub fn service_for(profile: Option<&str>) -> String {
+    match profile {
+        Some(profile) => format!("{SERVICE}-{profile}"),
+        None => SERVICE.to_owned(),
+    }
+}
+
 /// The entry of the account the app opens with.
 pub const ACTIVE: &str = "session";
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -115,8 +148,9 @@ pub struct Store {
 }
 
 impl Store {
+    /// The app's entries: [`SERVICE`], or the profile's own service when `GRAVECORD_PROFILE` names one.
     pub fn app() -> Self {
-        Self::new(SERVICE)
+        Self::new(service_for(profile()))
     }
 
     pub fn new(service: impl Into<String>) -> Self {
@@ -241,6 +275,19 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_has_its_own_service() {
+        assert_eq!(service_for(None), "gravecord");
+        assert_eq!(service_for(Some("qr-test")), "gravecord-qr-test");
+        assert!(valid_profile("qr-test_2"));
+        assert!(!valid_profile(""));
+        assert!(!valid_profile("plugins"));
+        assert!(!valid_profile("Capture"));
+        assert!(!valid_profile("a/b"));
+        assert!(!valid_profile("..\\x"));
+        assert!(!valid_profile(&"x".repeat(33)));
+    }
 
     #[test]
     fn clean_drops_quotes_and_refuses_junk() {

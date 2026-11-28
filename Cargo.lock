@@ -1810,6 +1810,7 @@ dependencies = [
  "base64 0.22.1",
  "dc-http",
  "dc-proto",
+ "dc-webauthn",
  "futures-lite",
  "futures-util",
  "oo7",
@@ -1825,6 +1826,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
  "wreq",
@@ -1985,6 +1987,7 @@ name = "dc-release"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "sha2",
 ]
 
 [[package]]
@@ -2084,11 +2087,13 @@ dependencies = [
 name = "dc-webhost"
 version = "0.1.0"
 dependencies = [
+ "rand 0.9.5",
  "raw-window-handle",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "webview2-com",
  "windows 0.62.2",
  "wry",
@@ -11347,15 +11352,18 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "dc-proto",
  "dc-release",
  "dc-setup",
  "ed25519-dalek",
+ "flate2",
  "image",
  "rand 0.9.5",
  "serde_json",
  "sha2",
  "tungstenite",
+ "url",
  "windows-sys 0.61.2",
  "zstd 0.13.4",
 ]

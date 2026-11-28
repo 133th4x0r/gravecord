@@ -165,6 +165,21 @@ mod tests {
         assert!(decode(b"not an MP4", (400, 300)).is_err());
     }
 
+    /// A High-profile clip with B-frames (Klipy's, Tenor's and Giphy's GIFVs are encoded so): every picture comes
+    /// out with the track's frame times.
+    #[test]
+    fn a_high_profile_clip_with_b_frames_decodes() {
+        let bytes = include_bytes!("../../tests/fixtures/gifv_high_bframes.mp4");
+        let clip = decode(bytes, (64, 48)).unwrap();
+        assert_eq!(clip.frames.len(), 20);
+        assert!(
+            clip.frames
+                .iter()
+                .all(|(duration, _)| *duration == Duration::from_millis(100))
+        );
+        assert_eq!(mp4_first_frame_rgba(bytes).unwrap().dimensions(), (64, 48));
+    }
+
     #[test]
     #[ignore = "requires a local H.264 clip in GRAVECORD_GIFV_TEST_FILE"]
     fn local_clip_decodes_colored_timed_frames() {

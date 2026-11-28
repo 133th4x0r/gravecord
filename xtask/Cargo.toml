@@ -18,6 +18,11 @@ rand.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 sha2 = "0.10"
+# The portable zip (`zip.rs`).
+flate2 = "1"
+crc32fast = "1"
+# The frozen 0.3.0 update check (`legacy_v0_3_0.rs`) parses release addresses as the app does.
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

@@ -40,6 +40,45 @@ pub fn endpoint() -> Option<&'static str> {
     ENDPOINT.get().map(String::as_str)
 }
 
+static PUBLIC_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Capture only (`GRAVECORD_REPLAY_PUBLIC_LIVE=1`): during playback, addresses on hosts that are not Discord's (a GIF
+/// provider's API and media) go to the real host instead of the local server, so a run measures them as they are.
+pub fn set_public_live(live: bool) {
+    PUBLIC_LIVE.store(live, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The registrable domains of Discord's own hosts (as `dc_http::plain::DISCORD_DOMAINS`).
+const DISCORD_DOMAINS: &[&str] = &[
+    "discord.com",
+    "discordapp.com",
+    "discordapp.net",
+    "discord.gg",
+    "discord.media",
+];
+
+/// Whether `url`'s host is one of [`DISCORD_DOMAINS`] or a subdomain of one.
+fn on_discord(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    DISCORD_DOMAINS.iter().any(|domain| {
+        host == *domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|rest| rest.ends_with('.'))
+    })
+}
+
 /// `url` as this run must ask for it: unchanged, or on the replay server with its host as the first path segment.
 pub fn rewrite(url: &str) -> std::borrow::Cow<'_, str> {
     let Some(base) = endpoint() else {
@@ -49,6 +88,9 @@ pub fn rewrite(url: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn rewrite_onto(base: &str, url: &str) -> Option<String> {
+    if PUBLIC_LIVE.load(std::sync::atomic::Ordering::Relaxed) && !on_discord(url) {
+        return None;
+    }
     let (scheme, rest) = url.split_once("://")?;
     let local = match scheme {
         "https" | "http" => base.to_owned(),
@@ -305,6 +347,28 @@ fn write_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_hosts_stay_live_only_when_asked() {
+        assert!(on_discord("https://discord.com/api/v9/gifs/search?q=a"));
+        assert!(on_discord(
+            "https://media.discordapp.net/attachments/1/2/a.png"
+        ));
+        assert!(on_discord("wss://gateway.discord.gg/?v=10"));
+        assert!(!on_discord("https://api.tenor.com/v1/search?q=a"));
+        assert!(!on_discord("https://static.klipy.com/ii/a.webp"));
+        assert!(!on_discord("https://evildiscord.com/"));
+        assert!(!on_discord("https://discord.com.example.net/"));
+        let base = "http://127.0.0.1:4000";
+        assert!(rewrite_onto(base, "https://media.tenor.com/a.gif").is_some());
+        set_public_live(true);
+        assert!(rewrite_onto(base, "https://media.tenor.com/a.gif").is_none());
+        assert_eq!(
+            rewrite_onto(base, "https://cdn.discordapp.com/a.png").as_deref(),
+            Some("http://127.0.0.1:4000/cdn.discordapp.com/a.png")
+        );
+        set_public_live(false);
+    }
 
     #[test]
     fn urls_move_onto_the_local_server_and_back() {

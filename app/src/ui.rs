@@ -232,7 +232,7 @@ mod guild_events;
 mod guild_guide;
 mod guild_navigation;
 mod guild_stack;
-mod hover_bar;
+pub(crate) mod hover_bar;
 pub(crate) mod image_cache;
 mod image_crop;
 pub(crate) mod image_fit;
@@ -575,6 +575,45 @@ fn hsla_from(value: u32) -> Hsla {
 
 fn hsla(name: &str) -> Hsla {
     color(name).into()
+}
+
+/// Plain text cut into text and unicode emoji spans (no markdown); `None` when it holds no emoji.
+pub(crate) fn emoji_spans(text: &str) -> Option<Vec<Span>> {
+    let mut spans: Vec<Span> = Vec::new();
+    let mut found = false;
+    let mut plain = String::new();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        if let Some(length) = dc_tokens::emoji_prefix(rest) {
+            if !plain.is_empty() {
+                spans.push(Span {
+                    text: std::mem::take(&mut plain),
+                    style: Default::default(),
+                    kind: Kind::Text,
+                });
+            }
+            spans.push(Span {
+                text: rest[..length].to_owned(),
+                style: Default::default(),
+                kind: Kind::Unicode,
+            });
+            found = true;
+            at += length;
+            continue;
+        }
+        let next = rest.chars().next().map_or(1, char::len_utf8);
+        plain.push_str(&rest[..next]);
+        at += next;
+    }
+    if !plain.is_empty() {
+        spans.push(Span {
+            text: plain,
+            style: Default::default(),
+            kind: Kind::Text,
+        });
+    }
+    found.then_some(spans)
 }
 
 /// `--shadow-high` (`design/tokens/darker.json` vs `light.json`):
@@ -5321,6 +5360,8 @@ impl Root {
     }
 
     fn begin_edit(&mut self, message: Id, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The channel is fixed when the edit starts: a message of the thread panel saves to the thread.
+        let target = self.message_channel(message);
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             // The edit box is the same rich input as the composer: typed markdown and links are styled.
@@ -5337,7 +5378,7 @@ impl Root {
                 }
                 // Saving or cancelling an edit hands focus back to the composer (module 699344).
                 EditorEvent::Submit(content) => {
-                    if let Some(channel) = this.channel {
+                    if let Some(channel) = target {
                         let _ = this.requests.send(Request::Edit {
                             channel,
                             message,
@@ -5559,6 +5600,10 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A reply to a message of the open thread panel is written in the panel's composer.
+        if self.begin_thread_reply(&message, window, cx) {
+            return;
+        }
         self.replying = Some(message);
         self.reply_ping = true;
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
@@ -5828,6 +5873,79 @@ impl Root {
         inline(pieces, px(18.)).truncate()
     }
 
+    /// User text on one line cut with an ellipsis, its unicode and custom emoji drawn as Discord's pictures (the global
+    /// `.emoji` rule: `--custom-emoji-size-emoji`, 1.375em of the text) rather than the system font's glyphs. `look`
+    /// is the text's size, weight and emoji side; the pictures are asked for as the line is drawn.
+    pub(super) fn emoji_line(
+        &self,
+        spans: &[Span],
+        (size, weight, emoji): (f32, f32, f32),
+        line_height: f32,
+        base: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Inline {
+        for span in spans {
+            let wanted = match &span.kind {
+                Kind::Unicode => dc_tokens::emoji_file(&span.text).map(|file| {
+                    (
+                        format!("emoji:{}", span.text),
+                        format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                    )
+                }),
+                Kind::Emoji { id, .. } => Some((
+                    format!("custom:{id}"),
+                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+                )),
+                _ => None,
+            };
+            if let Some((key, url)) = wanted
+                && self.images.get(&key).is_none()
+            {
+                self.want_image(key, url, cx);
+            }
+        }
+        let pieces = spans
+            .iter()
+            .map(|span| {
+                let mut piece = self.piece(span, base, size, weight, emoji);
+                piece.hover = None;
+                piece.hover_underline = false;
+                piece
+            })
+            .collect();
+        inline(pieces, px(line_height)).truncate()
+    }
+
+    /// Plain text (a tooltip, a toast, a plugin's line) with its unicode emoji as Discord's pictures, wrapping as text
+    /// does; `None` when it holds no emoji, so the caller keeps its plain text. Drawn where no context is at hand: the
+    /// pictures are asked for on the next frame.
+    pub(super) fn emoji_text(
+        &self,
+        text: &str,
+        (size, weight, emoji): (f32, f32, f32),
+        line_height: f32,
+        base: Hsla,
+    ) -> Option<Inline> {
+        let spans = emoji_spans(text)?;
+        for span in spans.iter().filter(|span| span.kind == Kind::Unicode) {
+            let key = format!("emoji:{}", span.text);
+            if self.images.get(&key).is_none()
+                && !self.requested.contains(&key)
+                && let Some(file) = dc_tokens::emoji_file(&span.text)
+            {
+                self.avatar_wants.borrow_mut().push((
+                    key,
+                    format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                ));
+            }
+        }
+        let pieces = spans
+            .iter()
+            .map(|span| self.piece(span, base, size, weight, emoji))
+            .collect();
+        Some(inline(pieces, px(line_height)))
+    }
+
     /// Every text field that is open now, for the test harness to find the focused one.
     #[cfg(feature = "capture")]
     pub fn open_editors(&self) -> Vec<Entity<Editor>> {
@@ -5978,6 +6096,11 @@ impl Root {
         list.extend(self.channel_status_fields());
         list.extend(self.guild_events_editors());
         list.extend(self.schedule_editors());
+        list.extend(
+            self.thread_side
+                .as_ref()
+                .map(|side| side.composer.clone()),
+        );
         list.extend(self.search.as_ref().map(|search| search.field.clone()));
         list.extend(
             self.search
@@ -11328,7 +11451,9 @@ impl Root {
         let lift = motion::hover_value(popover, motion::css(100., motion::Ease::EaseOut));
         let mut bar = div()
             .id(SharedString::from(format!("toolbar-{id}")))
-            .occlude()
+            // The bar keeps clicks and hovers from the message under it, but a wheel over it scrolls the chat, as
+            // `pointer-events` lets it in the page (the wheel goes to the scroller under the bar).
+            .block_mouse_except_scroll()
             .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
                 // The bar reaches above its row, so it keeps the row's hover alive; leaving it for somewhere outside
                 // its message ends it.
@@ -12915,6 +13040,7 @@ impl Render for Root {
             motion::cached_system_preference(),
         ));
         self.selection.borrow_mut().begin_frame();
+        hover_bar::begin_frame();
         motion::set_window_active(window.is_window_active());
         dc_http::set_focused(window.is_window_active());
         self.video_note_window(window, cx);
@@ -14427,6 +14553,9 @@ impl Render for Root {
                                     if this.sidebar_resizing.is_some() {
                                         this.sidebar_resize_move(event, cx);
                                     }
+                                    if this.thread_side_resizing() {
+                                        this.thread_side_resize_move(f32::from(event.position.x), cx);
+                                    }
                                     if this.selection.borrow().is_dragging() {
                                         let mut changed = this
                                             .selection
@@ -14468,6 +14597,9 @@ impl Render for Root {
                                     }
                                     if this.sidebar_resizing.is_some() {
                                         this.sidebar_resize_end(cx);
+                                    }
+                                    if this.thread_side_resizing() {
+                                        this.thread_side_resize_end(cx);
                                     }
                                     if this.selection.borrow().is_dragging() {
                                         this.selection.borrow_mut().end();

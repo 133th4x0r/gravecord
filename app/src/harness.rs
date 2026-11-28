@@ -24,6 +24,7 @@ use std::time::Duration;
 mod crawl;
 mod grab;
 mod hitch;
+mod pace;
 pub(crate) mod native;
 mod settle;
 mod ticks;
@@ -312,6 +313,19 @@ pub async fn run(
                 let note = cx
                     .update(|cx| root.update(cx, |root, cx| root.script_request_badge(value, cx)));
                 let _ = writeln!(output, "{note}");
+            }
+            // `toast forwarded` / `toast reminder-removed`: the toasts of `design/golden/windows/toasts`.
+            ["toast", kind] => {
+                let result = cx.update(|cx| root.update(cx, |root, cx| root.script_toast(kind, cx)));
+                let _ = writeln!(output, "toast: {result}");
+            }
+            ["nickname", "open"] => {
+                let result = cx.update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        root.update(cx, |root, cx| root.script_friend_nickname_open(window, cx))
+                    })
+                });
+                let _ = writeln!(output, "nickname: {result:?}");
             }
             ["nickname", mode] => {
                 let result = cx.update(|cx| {
@@ -2789,6 +2803,18 @@ pub async fn run(
                 );
             }
             // `perf ticks <ms> <label>`: what the window does by itself for `ms` (see `ticks.rs`).
+            // `perf pace <ms> <view> <label>`: frames the window paces itself, against its monitor's rate (see `pace.rs`).
+            ["perf", "pace", ms, view, label @ ..] => {
+                let line = pace::run(
+                    ms.parse().unwrap_or(3000),
+                    view,
+                    &label.join(" "),
+                    window,
+                    cx,
+                )
+                .await;
+                let _ = writeln!(output, "{line}");
+            }
             ["perf", "ticks", ms, label @ ..] => {
                 let line = ticks::run(ms.parse().unwrap_or(5000), &label.join(" "), cx).await;
                 let _ = writeln!(output, "{line}");
@@ -3169,6 +3195,94 @@ pub async fn run(
             ["gif", "state"] => {
                 let report = root.read_with(cx, |root, _| root.gif_report());
                 let _ = writeln!(output, "gif state: {report}");
+            }
+            // `gif wait <n> <ms>`: waits (at most `ms`) until `n` tiles of the view shown have a picture drawn, and
+            // reports the time from the view's last change (the last search keystroke) to then.
+            ["gif", "wait", count, limit] => {
+                let count: usize = count.parse().unwrap_or(12);
+                let limit: u64 = limit.parse().unwrap_or(30_000);
+                let started = std::time::Instant::now();
+                let line = loop {
+                    let (drawn, total, since) =
+                        root.read_with(cx, |root, cx| root.gif_tiles_drawn(cx));
+                    if drawn >= count.min(total.max(1)) && total > 0 {
+                        break format!(
+                            "gif wait: {drawn}/{total} drawn {} ms after the view changed, {} ms after the step began",
+                            since.map_or(0, |at| at.elapsed().as_millis()),
+                            started.elapsed().as_millis()
+                        );
+                    }
+                    if started.elapsed() >= Duration::from_millis(limit) {
+                        break format!(
+                            "gif wait: timed out, {drawn}/{total} drawn {} ms after the view changed, {} ms after the step began",
+                            since.map_or(0, |at| at.elapsed().as_millis()),
+                            started.elapsed().as_millis()
+                        );
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(16))
+                        .await;
+                };
+                let _ = writeln!(output, "{line}");
+            }
+            ["open-dialog", name] => {
+                let note = cx.update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        root.update(cx, |root, cx| root.script_open_dialog(name, window, cx))
+                    })
+                });
+                let _ = writeln!(output, "{note:?}");
+            }
+            // `hover-bar`: the message whose hover bar was drawn last and the bar's box.
+            ["hover-bar"] => {
+                let line = match crate::ui::hover_bar::bar_report() {
+                    Some((id, [x, y, w, h])) => format!("hover-bar: {id} at {x} {y} {w}x{h}"),
+                    None => "hover-bar: none".to_owned(),
+                };
+                let _ = writeln!(output, "{line}");
+            }
+            // `scroll-on-bar <dy>`: a wheel turn over the middle of the hover bar drawn last.
+            ["scroll-on-bar", dy] => {
+                if let (Some((_, [x, y, w, h])), Ok(dy)) =
+                    (crate::ui::hover_bar::bar_report(), dy.parse::<f32>())
+                {
+                    let position = point(px(x + w / 2.), px(y + h / 2.));
+                    cx.update(|cx| {
+                        dispatch(cx, window, moved(position, None));
+                        dispatch(
+                            cx,
+                            window,
+                            PlatformInput::Scroll(ScrollEvent {
+                                position,
+                                delta: ScrollDelta::Pixels(point(px(0.), px(-dy))),
+                                modifiers: Modifiers::default(),
+                                touch_phase: TouchPhase::Moved,
+                                source: ScrollSource::Pointer,
+                            }),
+                        );
+                    });
+                    let _ = writeln!(
+                        output,
+                        "scroll-on-bar at {} {} by {dy}",
+                        x + w / 2.,
+                        y + h / 2.
+                    );
+                } else {
+                    let _ = writeln!(output, "scroll-on-bar: no bar");
+                }
+            }
+            // `gifv state`: each silent GIFV clip known now (chat embeds, the lightbox, picker tiles).
+            ["gifv", "state"] => {
+                let report = root.read_with(cx, |root, _| root.gifv_report());
+                let _ = writeln!(output, "gifv state: {report}");
+            }
+            // `image timing <prefix>`: how the download of each picture whose key starts with `prefix` went.
+            ["image", "timing", prefix] => {
+                let lines = crate::net::image_timing_lines(prefix);
+                let _ = writeln!(output, "image timing {prefix}: {} pictures", lines.len());
+                for line in lines {
+                    let _ = writeln!(output, "  {line}");
+                }
             }
             ["gif", "seed", url, src, format, width, height] => {
                 if let (Ok(format), Ok(width), Ok(height)) =

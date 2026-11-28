@@ -528,6 +528,116 @@ pub(crate) fn image_permits_free() -> usize {
 #[cfg(feature = "capture")]
 pub(crate) static IMAGE_ERRORS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// How each picture's last download went, by image key, for the harness's `image timing` line.
+#[cfg(feature = "capture")]
+pub(crate) static IMAGE_TIMINGS: std::sync::Mutex<std::collections::BTreeMap<String, ImageTiming>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(feature = "capture")]
+#[derive(Clone, Debug)]
+pub(crate) struct ImageTiming {
+    pub host: String,
+    pub discord: bool,
+    pub status: String,
+    pub version: String,
+    pub redirected: bool,
+    /// Asked for, to a download slot.
+    pub queued_ms: u128,
+    pub headers_ms: u128,
+    pub total_ms: u128,
+    pub bytes: usize,
+    pub done_at: std::time::Instant,
+}
+
+/// One line per picture of `prefix` in [`IMAGE_TIMINGS`], first finished first, with the times from the first one.
+#[cfg(feature = "capture")]
+pub(crate) fn image_timing_lines(prefix: &str) -> Vec<String> {
+    let Ok(timings) = IMAGE_TIMINGS.lock() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(&String, &ImageTiming)> = timings
+        .iter()
+        .filter(|(key, _)| key.starts_with(prefix))
+        .collect();
+    rows.sort_by_key(|(_, timing)| timing.done_at);
+    rows.iter()
+        .map(|(key, t)| {
+            format!(
+                "{} host={} client={} status={} {} redirected={} queued={}ms headers={}ms total={}ms bytes={}",
+                key.chars().take(48).collect::<String>(),
+                t.host,
+                if t.discord { "discord" } else { "plain" },
+                t.status,
+                t.version,
+                t.redirected,
+                t.queued_ms,
+                t.headers_ms,
+                t.total_ms,
+                t.bytes
+            )
+        })
+        .collect()
+}
+
+#[cfg(feature = "capture")]
+fn note_image_timing(
+    key: &str,
+    url: &str,
+    asked: std::time::Instant,
+    started: std::time::Instant,
+    answer: &Result<Result<dc_http::PublicFetch, dc_http::Error>, tokio::time::error::Elapsed>,
+) {
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let queued_ms = started.duration_since(asked).as_millis();
+    let timing = match answer {
+        Ok(Ok(fetched)) => ImageTiming {
+            host,
+            discord: fetched.discord,
+            status: "200".to_owned(),
+            version: fetched.version.clone(),
+            redirected: fetched.redirected,
+            queued_ms,
+            headers_ms: fetched.headers_after.as_millis(),
+            total_ms: fetched.total.as_millis(),
+            bytes: fetched.bytes.len(),
+            done_at: std::time::Instant::now(),
+        },
+        Ok(Err(error)) => ImageTiming {
+            host,
+            discord: is_discord_url(url),
+            status: match http_status(error) {
+                0 => dc_http::redact::text(&error.to_string()).into_owned(),
+                code => code.to_string(),
+            },
+            version: String::new(),
+            redirected: false,
+            queued_ms,
+            headers_ms: 0,
+            total_ms: started.elapsed().as_millis(),
+            bytes: 0,
+            done_at: std::time::Instant::now(),
+        },
+        Err(_) => ImageTiming {
+            host,
+            discord: is_discord_url(url),
+            status: "timeout".to_owned(),
+            version: String::new(),
+            redirected: false,
+            queued_ms,
+            headers_ms: 0,
+            total_ms: started.elapsed().as_millis(),
+            bytes: 0,
+            done_at: std::time::Instant::now(),
+        },
+    };
+    if let Ok(mut timings) = IMAGE_TIMINGS.lock() {
+        timings.insert(key.to_owned(), timing);
+    }
+}
+
 /// Capture runs only: `GRAVECORD_IMAGE_FAIL_FIRST=<key prefix>=<count>` makes the first `count` downloads of each
 /// matching picture fail, to reproduce a transport error that the retry has to survive.
 #[cfg(feature = "capture")]
@@ -3429,8 +3539,12 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             }
                         }
                     }
+                    #[cfg(feature = "capture")]
+                    let asked = std::time::Instant::now();
                     let fetched = {
                         let _slot = IMAGE_FETCHES.acquire().await;
+                        #[cfg(feature = "capture")]
+                        let started = std::time::Instant::now();
                         // The client has no timeout of its own: a request that stalls would hold its slot for ever
                         // and its picture would never arrive. It fails after `IMAGE_TIMEOUT` instead, and the UI
                         // asks again.
@@ -3441,12 +3555,17 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         if injected {
                             Err(("injected failure".to_owned(), injected_image_status()))
                         } else {
-                            match tokio::time::timeout(IMAGE_TIMEOUT, client.fetch_public(&url))
-                                .await
-                            {
-                                Ok(result) => {
-                                    result.map_err(|error| (error.to_string(), http_status(&error)))
-                                }
+                            let answer = tokio::time::timeout(
+                                IMAGE_TIMEOUT,
+                                client.fetch_public_timed(&url),
+                            )
+                            .await;
+                            #[cfg(feature = "capture")]
+                            note_image_timing(&key, &url, asked, started, &answer);
+                            match answer {
+                                Ok(result) => result
+                                    .map(|fetched| fetched.bytes)
+                                    .map_err(|error| (error.to_string(), http_status(&error))),
                                 Err(_) => {
                                     Err((format!("no answer in {} s", IMAGE_TIMEOUT.as_secs()), 0))
                                 }

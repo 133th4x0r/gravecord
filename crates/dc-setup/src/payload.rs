@@ -73,11 +73,15 @@ fn parse_tail(last: &[u8], total: u64) -> Result<Tail> {
     Ok(Tail::Current { start, end, hash })
 }
 
-/// The exe without a signed update manifest after it (`trailer`): what the payload format describes.
+/// The exe without an Authenticode certificate table and a signed update manifest after it (`dc_release`): what the
+/// payload format describes.
 fn unsigned(exe: &[u8]) -> &[u8] {
-    match dc_release::parse(exe, exe.len() as u64) {
+    let head = &exe[..exe.len().min(dc_release::authenticode::HEAD_LEN)];
+    let end = dc_release::authenticode::data_len(head, exe.len() as u64);
+    let data = &exe[..end as usize];
+    match dc_release::parse_before_signature(data, end, end < exe.len() as u64) {
         Some(footer) => &exe[..footer.body_len() as usize],
-        None => exe,
+        None => data,
     }
 }
 
@@ -207,12 +211,19 @@ pub struct Loaded {
 pub fn load(path: &Path) -> Result<Loaded> {
     let mut file = std::fs::File::open(path)?;
     let mut total = file.metadata()?.len();
+    // An Authenticode signature: everything of ours ends where its certificate table begins.
+    let mut head = vec![0u8; dc_release::authenticode::HEAD_LEN.min(total as usize)];
+    file.read_exact(&mut head)?;
+    let end = dc_release::authenticode::data_len(&head, total);
+    let signed = end < total;
+    total = end;
     // A signed setup (`trailer`): the payload ends where the update manifest starts.
-    let mut footer = vec![0u8; dc_release::FOOTER_LEN.min(total as usize)];
+    let want = dc_release::FOOTER_LEN + dc_release::authenticode::ALIGN as usize;
+    let mut footer = vec![0u8; want.min(total as usize)];
     file.seek(SeekFrom::Start(total - footer.len() as u64))?;
     file.read_exact(&mut footer)?;
-    if let Some(signed) = dc_release::parse(&footer, total) {
-        total = signed.body_len();
+    if let Some(trailer) = dc_release::parse_before_signature(&footer, total, signed) {
+        total = trailer.body_len();
     }
     let from = total.saturating_sub(TAIL_LEN as u64);
     file.seek(SeekFrom::Start(from))?;
@@ -233,6 +244,8 @@ pub fn load(path: &Path) -> Result<Loaded> {
             file.seek(SeekFrom::Start(0))?;
             let mut stub = vec![0u8; start as usize];
             file.read_exact(&mut stub)?;
+            // The uninstaller is this stub: it carries no signature, so no checksum or directory naming one.
+            dc_release::authenticode::clear(&mut stub);
             let mut packed = vec![0u8; (end - start) as usize];
             file.read_exact(&mut packed)?;
             Ok(Loaded {
@@ -437,6 +450,35 @@ mod tests {
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.archive, Some(archive));
         assert_eq!(loaded.stub, b"MZ stub");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A setup with an Authenticode signature after its update manifest (`dc_release::authenticode`): the installer
+    /// finds its payload before the certificate table, and the uninstaller it copies out carries no pointer to it.
+    #[test]
+    fn the_installer_reads_its_payload_through_an_authenticode_signature() {
+        let stub = dc_release::authenticode::test_image(4096 + 100);
+        let archive = Archive {
+            version: "0.3.1".into(),
+            entries: vec![Entry {
+                path: "gravecord.exe".into(),
+                data: b"app".to_vec(),
+            }],
+        };
+        let image = append(&stub, &archive).unwrap();
+        let mut signed = dc_release::append(&image, b"{\"format\":1}", &[1; 64]).unwrap();
+        dc_release::authenticode::attach(&mut signed, &[0x30; 777]);
+        assert_eq!(read(&signed).unwrap(), Some(archive.clone()));
+        assert_eq!(stub_len(&signed), stub.len());
+        let dir =
+            std::env::temp_dir().join(format!("gc-authenticode-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gravecord-setup.exe");
+        std::fs::write(&path, &signed).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.archive, Some(archive));
+        assert_eq!(loaded.stub, stub);
+        assert_eq!(dc_release::authenticode::table(&loaded.stub), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

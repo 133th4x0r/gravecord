@@ -23,6 +23,43 @@ pub use upload::Progress;
 /// The connection a WebSocket of [`chromium::websocket`] runs on.
 pub use wreq::Upgraded;
 
+/// The answer of [`Client::fetch_public_timed`].
+#[derive(Debug)]
+pub struct PublicFetch {
+    pub bytes: Vec<u8>,
+    /// It went through the Discord client ([`chromium`]) rather than the plain one.
+    pub discord: bool,
+    /// The HTTP version of the answer (`HTTP/2.0`, `HTTP/1.1`).
+    pub version: String,
+    /// The answer came from another address than the one asked for.
+    pub redirected: bool,
+    /// From the request to its answer's headers.
+    pub headers_after: Duration,
+    /// From the request to the end of the body.
+    pub total: Duration,
+}
+
+/// The address an answer came from, in one spelling for both clients, to tell a followed redirect.
+trait AnsweredFrom {
+    fn answered_from(&self) -> String;
+}
+
+impl AnsweredFrom for reqwest::Response {
+    fn answered_from(&self) -> String {
+        self.url().to_string()
+    }
+}
+
+impl AnsweredFrom for wreq::Response {
+    fn answered_from(&self) -> String {
+        normalized_url(&self.uri().to_string())
+    }
+}
+
+fn normalized_url(url: &str) -> String {
+    reqwest::Url::parse(url).map_or_else(|_| url.to_owned(), |parsed| parsed.to_string())
+}
+
 /// The answer of [`Client::fetch_public_limited`].
 #[derive(Debug)]
 pub enum LimitedGet {
@@ -696,12 +733,22 @@ impl Client {
 
     /// A public asset: no authorization, so tokens never reach a CDN.
     pub async fn fetch_public(&self, url: &str) -> Result<Vec<u8>, Error> {
+        self.fetch_public_timed(url)
+            .await
+            .map(|fetched| fetched.bytes)
+    }
+
+    /// [`Client::fetch_public`] with how the answer came: the client, the HTTP version, whether a redirect was
+    /// followed and when the headers arrived.
+    pub async fn fetch_public_timed(&self, url: &str) -> Result<PublicFetch, Error> {
         let asked = std::time::Instant::now();
+        let target = dc_proto::replay::rewrite(url).into_owned();
+        let discord = plain::is_discord_url(url);
         with_http!(self.public_http(url), |http| {
-            let response = http
-                .get(dc_proto::replay::rewrite(url).as_ref())
-                .send()
-                .await?;
+            let response = http.get(&target).send().await?;
+            let headers_after = asked.elapsed();
+            let version = format!("{:?}", response.version());
+            let redirected = response.answered_from() != normalized_url(&target);
             let status = response.status();
             let content_type = content_type(response.headers());
             let response = match response.error_for_status() {
@@ -727,7 +774,14 @@ impl Client {
                 asked.elapsed(),
                 &bytes,
             );
-            Ok(bytes)
+            Ok(PublicFetch {
+                bytes,
+                discord,
+                version,
+                redirected,
+                headers_after,
+                total: asked.elapsed(),
+            })
         })
     }
 

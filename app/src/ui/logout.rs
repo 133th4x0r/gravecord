@@ -13,6 +13,8 @@ pub enum RootEvent {
     AccountRemoved(u64),
     /// The account list asked to reconnect with this account's token.
     SwitchAccount(u64),
+    /// The Add Account dialog opened: the shell makes its login screen (`Root::set_add_account_login`).
+    AddAccount,
 }
 
 impl EventEmitter<RootEvent> for Root {}

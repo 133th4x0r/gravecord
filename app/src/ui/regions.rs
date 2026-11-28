@@ -82,6 +82,42 @@ thread_local! {
     static IDS: RefCell<(Option<EntityId>, Vec<EntityId>)> = const { RefCell::new((None, Vec::new())) };
     /// The views animated things were drawn in since the last wake (`None`: drawn where no view was known).
     static DRAWN: RefCell<HashSet<Option<EntityId>>> = RefCell::new(HashSet::new());
+    /// The region views built since the last `take_reused`.
+    static RENDERED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
+}
+
+/// The region views not built since the last call: each reused its previous frame.
+pub(crate) fn take_reused() -> HashSet<EntityId> {
+    let rendered = RENDERED.with(|rendered| std::mem::take(&mut *rendered.borrow_mut()));
+    IDS.with(|ids| {
+        ids.borrow()
+            .1
+            .iter()
+            .filter(|id| !rendered.contains(id))
+            .copied()
+            .collect()
+    })
+}
+
+/// The view of the region named in `NAMES`, or the main view for `root`.
+#[cfg_attr(not(feature = "capture"), allow(dead_code))]
+pub(crate) fn view_named(name: &str) -> Option<EntityId> {
+    IDS.with(|ids| {
+        let ids = ids.borrow();
+        if name == "root" {
+            return ids.0;
+        }
+        let index = NAMES.iter().position(|known| *known == name)?;
+        ids.1.get(index).copied()
+    })
+}
+
+/// Redraws these views on the next frame and nothing else (the main view renders every frame anyway, as their
+/// parent).
+pub(crate) fn wake_views(cx: &mut App, views: &[EntityId]) {
+    for view in views {
+        cx.notify(*view);
+    }
 }
 
 /// Notifies every region (the main view's observers do the same on its own notify).
@@ -148,6 +184,7 @@ impl Render for Region {
             started: std::time::Instant::now(),
         };
         let cached = enabled(self.kind);
+        RENDERED.with(|rendered| rendered.borrow_mut().insert(cx.entity_id()));
         if cached {
             motion::begin_view(cx.entity_id());
         } else {

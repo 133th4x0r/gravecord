@@ -2,9 +2,10 @@
 //! compared with `design/golden/windows/login/*@1.png`. Everything that talks to Discord is `dc-auth`; this file only
 //! draws the states it reports and turns clicks and typing into its commands.
 //!
-//! Left out here, on purpose: the passkey sign in with no password. The WebAuthn second factor runs the
-//! system's prompt through `dc-webauthn`. The captcha is hCaptcha's own widget in a `dc-webhost` surface over the
-//! dialog's slot.
+//! The passkey sign in and the WebAuthn second factor run the system's prompt through `dc-webauthn`, as the desktop
+//! build runs its native WebAuthn module. The captcha is hCaptcha's own widget in a `dc-webhost` surface over the
+//! dialog's slot; where no surface can show it (no WebView2 Runtime, or one that fails), the slot says so and the same
+//! widget opens in the system browser from a one-time loopback page instead.
 
 use super::{color, editor_style, icon, window_controls};
 use crate::editor::{Editor, EditorEvent};
@@ -18,7 +19,9 @@ use dc_auth::{
     RemoteEvent,
 };
 use dc_proto::secrets::Token;
-use dc_webhost::{Area, CaptchaEvent, HostEvent, Placement, WebHost, captcha_event};
+use dc_webhost::{
+    Area, BrowserCaptcha, CaptchaEvent, HostEvent, Placement, Rgb, Runtime, WebHost, captcha_event,
+};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable as _, FontWeight, HighlightStyle, Image, ImageFormat, IntoElement, KeyDownEvent,
@@ -141,16 +144,33 @@ pub struct LoginView {
     /// The captcha widget's surface, up while the dialog is, and the bounds it was last placed at.
     captcha_host: Option<WebHost>,
     captcha_bounds: Placement,
+    /// The captcha's loopback page, while it is solved in the system browser instead.
+    captcha_browser: Option<BrowserCaptcha>,
+    /// No WebView2 Runtime was found when the captcha opened.
+    captcha_no_runtime: bool,
+    /// When the open captcha came up, and whether its widget said it is on screen.
+    captcha_opened: Option<std::time::Instant>,
+    captcha_rendered: bool,
+    /// The way to the browser under the slot is up (an unsolved captcha after [`CAPTCHA_BROWSER_OFFER`]).
+    captcha_offered: bool,
+    /// A passkey sign in is under way: the button does nothing until it ends (`getIsPasswordlessActive`).
+    passkey_active: bool,
+    /// The window the passkey prompt belongs to, taken when the button was pressed.
+    passkey_window: isize,
     captcha_failed: bool,
     captcha_poll: Option<gpui::Task<()>>,
     /// The Multi-Factor dialog a captcha interrupted, put back when the captcha is done.
     captcha_behind: Option<Mfa>,
+    /// The open captcha is the QR ticket exchange's: solving it leaves the form as it is.
+    captcha_for_qr: bool,
     /// Module 916226 (`EmailOrPhoneInput`): selected country index into `phone_countries::COUNTRIES`.
     country_idx: usize,
     /// Module 916226 (`CountryCodePopout`): whether the 220x240 searchable country picker is open.
     country_popout_open: bool,
     /// Module 916226: search query editor inside the country code popout (`hGOODh`).
     country_query: Entity<Editor>,
+    /// Drawn inside the Add Account dialog (module 365225) instead of as the page.
+    embedded: bool,
 }
 
 /// Module 916226 / `628387.Vl`: detects phone-like login input (`len >= 3 && /^[-() \d]+$/`).
@@ -218,6 +238,61 @@ const REQUIRED: &str = "This field is required";
 /// `xSCvBf`: what the security key slide shows when the key step fails (module 397404 `Z`).
 const WEBAUTHN_FAILED: &str = "An error occurred. Please try again.";
 
+/// How long the captcha's web view may take to show the widget before the slot treats it as failed.
+const CAPTCHA_RENDER_WAIT: Duration = Duration::from_secs(30);
+/// How long an unsolved captcha waits before the dialog also offers the browser, for a widget that shows nothing
+/// although its page says it is there.
+const CAPTCHA_BROWSER_OFFER: Duration = Duration::from_secs(10);
+
+/// What the captcha slot offers in place of the widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptchaAction {
+    /// Serve the captcha on a loopback page and open it in the system browser (again).
+    Browser,
+    /// Open Microsoft's WebView2 Runtime download page.
+    GetRuntime,
+}
+
+/// What the captcha slot says when the widget is not shown there: why, in plain words, and what can be done. `None`
+/// while the widget is (or may still be) on its way.
+fn captcha_notice(
+    failed: bool,
+    no_runtime: bool,
+    in_browser: bool,
+) -> Option<(&'static str, &'static [(CaptchaAction, &'static str)])> {
+    if in_browser {
+        return Some((
+            "Finish the captcha in your browser, then come back here.",
+            &[(CaptchaAction::Browser, "Open it again")],
+        ));
+    }
+    if no_runtime {
+        return Some((
+            "This system has no WebView2 Runtime to show the captcha.",
+            &[
+                (CaptchaAction::Browser, "Solve it in your browser"),
+                (CaptchaAction::GetRuntime, "Get WebView2"),
+            ],
+        ));
+    }
+    if failed {
+        return Some((
+            "The captcha could not load here.",
+            &[(CaptchaAction::Browser, "Solve it in your browser")],
+        ));
+    }
+    None
+}
+
+/// Opens `url` in the system browser. Tests and capture builds never open one: the call is noted instead.
+fn open_external(url: &str, cx: &mut gpui::App) {
+    if cfg!(test) || cfg!(feature = "capture") {
+        crate::inert::note("skipped opening the browser");
+        return;
+    }
+    cx.open_url(url);
+}
+
 impl LoginView {
     pub fn new(
         commands: UnboundedSender<Command>,
@@ -230,6 +305,9 @@ impl LoginView {
                 let mut editor = Editor::new(editor_style(), cx);
                 editor.set_keeps_text(true);
                 editor.set_masked(masked);
+                // The form's `<input>`s are in the tab order: Tab from the email reaches the password, also where the
+                // window's own Tab handling moves the focus (the Add Account dialog).
+                editor.set_tab_stop(true, cx);
                 editor
             });
             cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
@@ -278,12 +356,21 @@ impl LoginView {
             frozen: false,
             captcha_host: None,
             captcha_bounds: Placement::default(),
+            captcha_browser: None,
+            captcha_no_runtime: false,
+            captcha_opened: None,
+            captcha_rendered: false,
+            captcha_offered: false,
+            passkey_active: false,
+            passkey_window: 0,
             captcha_failed: false,
             captcha_poll: None,
             captcha_behind: None,
+            captcha_for_qr: false,
             country_idx: default_country_index(),
             country_popout_open: false,
             country_query,
+            embedded: false,
         };
         this.send(Command::StartQr);
         cx.spawn(async move |this, cx| {
@@ -301,6 +388,7 @@ impl LoginView {
                     let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
                     if this
                         .update(cx, |this, cx| {
+                            tracing::debug!("login: the scanned account's picture applied");
                             this.avatar = Some(image);
                             cx.notify();
                         })
@@ -323,6 +411,31 @@ impl LoginView {
     /// Where the keyboard starts: the email field.
     pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
         window.focus(&self.email.focus_handle(cx), cx);
+    }
+
+    /// Module 365225 (`isMultiAccount`): the form is drawn as the Add Account dialog's body, its other steps (the
+    /// Multi-Factor slide, a disabled account) take the dialog's place, and nothing of the page is drawn.
+    pub fn embed(&mut self) {
+        self.embedded = true;
+    }
+
+    /// The Add Account dialog shows its title and buttons round the form: false while a step of its own (the
+    /// Multi-Factor slide, a disabled or deleted account) stands in for the dialog.
+    pub fn shows_form(&self) -> bool {
+        !matches!(
+            self.dialog,
+            Dialog::Mfa(_) | Dialog::Disabled | Dialog::Deletion
+        )
+    }
+
+    /// A login is on its way (Continue shows its loading dots).
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Continue (`handleLogin`).
+    pub fn submit(&mut self, cx: &mut Context<Self>) {
+        self.log_in(cx);
     }
 
     pub fn has_art(&self) -> bool {
@@ -577,6 +690,12 @@ impl LoginView {
     // ---- what the controller reports ----
 
     pub(crate) fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
+        if matches!(
+            event,
+            Event::Success(_) | Event::Suspended | Event::PasskeyFailed
+        ) {
+            self.passkey_active = false;
+        }
         match event {
             Event::LoggingIn => {
                 self.busy = true;
@@ -584,6 +703,7 @@ impl LoginView {
                 self.password_error = None;
             }
             Event::Success(token) => {
+                tracing::debug!("login: signed in, handing the token to the app");
                 self.busy = false;
                 self.dialog = Dialog::None;
                 self.clear_secrets(cx);
@@ -654,8 +774,10 @@ impl LoginView {
                 self.dialog = Dialog::Suspended;
             }
             Event::Captcha(challenge) => {
+                self.reset_captcha();
                 self.busy = false;
                 self.captcha_failed = false;
+                self.captcha_for_qr = false;
                 if let Dialog::Mfa(mfa) = std::mem::replace(&mut self.dialog, Dialog::None) {
                     self.captcha_behind = Some(mfa);
                 }
@@ -672,6 +794,8 @@ impl LoginView {
             Event::ForgotOneTimeLogin => self.dialog = Dialog::OneTimeLogin,
             Event::ForgotFields(errors) => self.show_field_errors(&errors),
             Event::Qr(event) => self.apply_qr(event),
+            Event::PasskeyPrompt(options) => self.passkey_prompt(options, cx),
+            Event::PasskeyFailed => self.busy = false,
         }
         cx.notify();
     }
@@ -692,6 +816,17 @@ impl LoginView {
     }
 
     fn apply_qr(&mut self, event: RemoteEvent) {
+        tracing::debug!(
+            "login: QR step {}",
+            match &event {
+                RemoteEvent::Initializing => "initializing",
+                RemoteEvent::Code { .. } => "code",
+                RemoteEvent::Scanned(_) => "scanned",
+                RemoteEvent::Finishing => "finishing",
+                RemoteEvent::Captcha(_) => "captcha",
+                RemoteEvent::Token(_) => "token",
+            }
+        );
         self.qr = match event {
             RemoteEvent::Initializing => QrState::Initializing,
             RemoteEvent::Code { fingerprint } => qr::matrix(&qr::login_url(&fingerprint))
@@ -709,6 +844,18 @@ impl LoginView {
                 }
             }
             RemoteEvent::Finishing => QrState::Finishing,
+            // The exchange waits behind the captcha dialog; the panel keeps its loading cubes.
+            RemoteEvent::Captcha(challenge) => {
+                if matches!(self.dialog, Dialog::None) {
+                    self.captcha_failed = false;
+                    self.captcha_for_qr = true;
+                    self.dialog = Dialog::Captcha(challenge);
+                } else {
+                    // Another dialog is open: the exchange gives up and a new session starts.
+                    self.send(Command::CaptchaDismissed);
+                }
+                QrState::Finishing
+            }
             // `LoginEvent::Success` follows from the controller's own `Event::Success`.
             RemoteEvent::Token(_) => self.qr.clone(),
         };
@@ -894,12 +1041,9 @@ impl LoginView {
 
     /// The widget's answers: a person solved it (the token goes back with the resend), it expired, or it failed.
     fn poll_captcha(&mut self, cx: &mut Context<Self>) {
-        let Some(host) = &self.captcha_host else {
-            return;
-        };
-        for event in host.poll() {
-            match captcha_event(&event) {
-                Some(CaptchaEvent::Solved(token)) => {
+        for event in self.captcha_events(cx) {
+            match event {
+                CaptchaEvent::Solved(token) => {
                     let Dialog::Captcha(challenge) = &self.dialog else {
                         return;
                     };
@@ -915,7 +1059,7 @@ impl LoginView {
                             Dialog::Mfa(mfa)
                         }
                         None => {
-                            self.busy = true;
+                            self.busy = !std::mem::take(&mut self.captcha_for_qr);
                             Dialog::None
                         }
                     };
@@ -923,17 +1067,150 @@ impl LoginView {
                     cx.notify();
                     return;
                 }
-                Some(CaptchaEvent::Failed) => {
+                CaptchaEvent::Failed => {
                     self.captcha_failed = true;
                     cx.notify();
                 }
                 _ => {}
             }
-            if let HostEvent::Failed(_) = event {
-                self.captcha_failed = true;
-                cx.notify();
+        }
+    }
+
+    /// What the widget in the surface and the page in the browser said since the last look. A surface that failed, or
+    /// that has not shown the widget within [`CAPTCHA_RENDER_WAIT`], is dropped and counts as a failure, so the slot
+    /// offers the browser instead of staying empty.
+    fn captcha_events(&mut self, cx: &mut Context<Self>) -> Vec<CaptchaEvent> {
+        let mut events = Vec::new();
+        let mut failure = None;
+        if let Some(host) = &self.captcha_host {
+            for event in host.poll() {
+                if let HostEvent::Failed(why) = &event {
+                    failure = Some(why.clone());
+                    continue;
+                }
+                match captcha_event(&event) {
+                    Some(CaptchaEvent::Rendered) => self.captcha_rendered = true,
+                    Some(CaptchaEvent::Failed) => {
+                        failure = Some("the widget reported an error".to_owned())
+                    }
+                    Some(event) => events.push(event),
+                    None => {}
+                }
+            }
+            let waited = self
+                .captcha_opened
+                .is_some_and(|opened| opened.elapsed() >= CAPTCHA_RENDER_WAIT);
+            if failure.is_none() && !self.captcha_rendered && waited {
+                failure = Some(format!(
+                    "the widget did not show within {}s",
+                    CAPTCHA_RENDER_WAIT.as_secs()
+                ));
             }
         }
+        if let Some(why) = failure {
+            tracing::warn!("captcha: the web view cannot show it: {why}");
+            self.captcha_host = None;
+            self.captcha_failed = true;
+            cx.notify();
+        }
+        if !self.captcha_offered
+            && self
+                .captcha_opened
+                .is_some_and(|opened| opened.elapsed() >= CAPTCHA_BROWSER_OFFER)
+        {
+            self.captcha_offered = true;
+            cx.notify();
+        }
+        if let Some(browser) = &self.captcha_browser {
+            events.extend(browser.poll());
+        }
+        if events
+            .iter()
+            .any(|event| matches!(event, CaptchaEvent::Solved(_)))
+        {
+            self.captcha_browser = None;
+        }
+        // The browser page's own errors are shown there; the slot keeps saying where to look.
+        if self.captcha_browser.is_some() {
+            events.retain(|event| !matches!(event, CaptchaEvent::Failed));
+        }
+        events
+    }
+
+    /// Forgets everything about the last captcha before a new one opens.
+    fn reset_captcha(&mut self) {
+        self.captcha_host = None;
+        self.captcha_browser = None;
+        self.captcha_no_runtime = false;
+        self.captcha_opened = None;
+        self.captcha_rendered = false;
+        self.captcha_offered = false;
+        self.captcha_poll = None;
+    }
+
+    /// Looks at the captcha's answers every 100 ms while its dialog is up.
+    fn start_captcha_poll(&mut self, cx: &mut Context<Self>) {
+        self.captcha_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                if this.update(cx, |this, cx| this.poll_captcha(cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Serves the open captcha on a loopback page and opens it in the system browser. The surface goes: the captcha is
+    /// solved in one place only.
+    fn captcha_in_browser(&mut self, cx: &mut Context<Self>) {
+        let Dialog::Captcha(challenge) = &self.dialog else {
+            return;
+        };
+        match BrowserCaptcha::serve(&challenge.sitekey, challenge.rqdata.as_deref()) {
+            Ok(browser) => {
+                open_external(browser.url(), cx);
+                self.captcha_host = None;
+                self.captcha_browser = Some(browser);
+            }
+            Err(error) => tracing::warn!("captcha: the loopback page could not start: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// "Or sign in with a passkey" (`J` in module 785161): asks for a challenge unless a sign in is already under way.
+    /// `window` is the handle the system prompt will belong to.
+    fn start_passkey(&mut self, window: isize, cx: &mut Context<Self>) {
+        if self.passkey_active {
+            return;
+        }
+        self.passkey_active = true;
+        self.passkey_window = window;
+        self.send(Command::Passkey);
+        cx.notify();
+    }
+
+    /// The challenge came: the system prompt asks for any passkey of discord.com. A credential finishes the sign in;
+    /// a prompt closed without one ends it quietly, as the official button's `.catch(() => {})` does.
+    fn passkey_prompt(&mut self, options: String, cx: &mut Context<Self>) {
+        let answer =
+            crate::webauthn::start(crate::webauthn::Kind::Get, self.passkey_window, options);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await.unwrap_or(Err(dc_webauthn::Error::Cancelled));
+            this.update(cx, |this, cx| {
+                match answer {
+                    Ok(credential) => this.send(Command::PasskeyCredential(credential)),
+                    Err(_) => {
+                        this.send(Command::PasskeyCancelled);
+                        this.passkey_active = false;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Keeps the widget's surface matched to the dialog: made when the captcha dialog opens, placed over its slot,
@@ -945,9 +1222,20 @@ impl LoginView {
         height: f32,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(self.dialog, Dialog::Captcha(_)) {
+            self.reset_captcha();
+            return;
+        }
+        if self.captcha_opened.is_none() {
+            self.captcha_opened = Some(std::time::Instant::now());
+            self.start_captcha_poll(cx);
+            if let Runtime::Missing = dc_webhost::runtime() {
+                tracing::warn!("captcha: no WebView2 Runtime is installed");
+                self.captcha_no_runtime = true;
+                self.captcha_failed = true;
+            }
+        }
         let Dialog::Captcha(challenge) = &self.dialog else {
-            self.captcha_host = None;
-            self.captcha_poll = None;
             return;
         };
         // The dialog is 400 x 380 in the middle; the widget's 302 x 76 frame sits 49px in and 268.5px down.
@@ -965,41 +1253,38 @@ impl LoginView {
             }
             return;
         }
-        if self.captcha_failed {
+        if self.captcha_failed || self.captcha_browser.is_some() {
             return;
         }
         let Some(dir) = crate::storage::data_dir().map(|dir| dir.join("captcha")) else {
             self.captcha_failed = true;
             return;
         };
+        let background = color("--background-surface-high");
+        let byte = |channel: f32| (channel.clamp(0., 1.) * 255.).round() as u8;
         match WebHost::captcha(
             window,
             dir,
             bounds,
             &challenge.sitekey,
             challenge.rqdata.as_deref(),
+            Rgb(byte(background.r), byte(background.g), byte(background.b)),
         ) {
             Ok(host) => {
                 self.captcha_host = Some(host);
                 self.captcha_bounds = bounds;
-                self.captcha_poll = Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(100))
-                            .await;
-                        if this.update(cx, |this, cx| this.poll_captcha(cx)).is_err() {
-                            return;
-                        }
-                    }
-                }));
             }
-            Err(_) => self.captcha_failed = true,
+            Err(error) => {
+                tracing::warn!("captcha: no surface: {error}");
+                self.captcha_failed = true;
+            }
         }
     }
 
     fn close_dialog(&mut self, cx: &mut Context<Self>) {
         if matches!(self.dialog, Dialog::Captcha(_)) {
             self.send(Command::CaptchaDismissed);
+            self.captcha_for_qr = false;
             self.captcha_host = None;
             self.dialog = match self.captcha_behind.take() {
                 Some(mfa) => Dialog::Mfa(mfa),
@@ -1256,7 +1541,14 @@ impl LoginView {
             .child(div().flex_1().min_w(px(0.)).child(editor.clone()))
     }
 
-    fn login_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The email (or phone) and password fields with their labels and errors, as the page and the Add Account dialog
+    /// draw them.
+    fn form_fields(
+        &mut self,
+        label_gap: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Div, gpui::Div) {
         let email_focused = self.email.focus_handle(cx).is_focused(window);
         let password_focused = self.password.focus_handle(cx).is_focused(window);
         let email_error = self.login_error.clone();
@@ -1447,7 +1739,7 @@ impl LoginView {
         let email_field = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(label_gap))
             .child(label("Email or Phone Number", true))
             .child(
                 div()
@@ -1460,7 +1752,7 @@ impl LoginView {
         let password_field = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(label_gap))
             .child(label("Password", true))
             .child(
                 div()
@@ -1502,6 +1794,47 @@ impl LoginView {
                     .children(password_error.as_deref().map(field_error)),
             );
 
+        (email_field, password_field)
+    }
+
+    /// The page's card, or the Add Account dialog's body when embedded.
+    fn card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.embedded {
+            self.add_account_body(window, cx)
+        } else {
+            self.login_card(window, cx)
+        }
+    }
+
+    /// `renderDefault` of module 365225: the form beside the QR code, 32 apart, as the Add Account dialog's body
+    /// (`design/dom/rail/accounts-modal-add-login`). Its title, Back and Continue are the dialog's.
+    fn add_account_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (email_field, password_field) = self.form_fields(9., window, cx);
+        let form = div()
+            .w(px(358.))
+            .pt(px(84.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(email_field.mb(px(19.)))
+            .child(password_field)
+            .child(
+                div().mt(px(4.)).child(
+                    text_button("add-account-forgot", "Forgot your password?")
+                        .on_click(cx.listener(|this, _, _, cx| this.forgot_password(cx))),
+                ),
+            );
+        div()
+            .px(px(24.))
+            .flex()
+            .gap(px(32.))
+            .child(form)
+            .child(div().pt(px(16.)).child(self.qr_panel(cx)))
+            .into_any_element()
+    }
+
+    fn login_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (email_field, password_field) = self.form_fields(8., window, cx);
         let log_in = button_with(
             "login-submit",
             if self.busy {
@@ -1676,14 +2009,14 @@ impl LoginView {
                                 19..37,
                             )),
                     )
-                    .child(
-                        div()
-                            .w(px(256.))
-                            .p(px(8.))
-                            .flex()
-                            .justify_center()
-                            .child(text_button("login-passkey", "Or sign in with a passkey")),
-                    )
+                    .child(div().w(px(256.)).p(px(8.)).flex().justify_center().child(
+                        text_button("login-passkey", "Or sign in with a passkey").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                let parent = crate::webauthn::parent(window);
+                                this.start_passkey(parent, cx)
+                            }),
+                        ),
+                    ))
                     .into_any_element()
             }
         }
@@ -2359,8 +2692,21 @@ impl LoginView {
     }
 
     /// "Wait! Are you human?": the 400 x 380 dialog. The widget itself is hCaptcha's own page in a surface that sits over
-    /// the slot (`sync_captcha`); only what it cannot show (a failure to load) is drawn here.
+    /// the slot (`sync_captcha`); only what it cannot show is drawn here: why the widget is missing and the way to
+    /// solve it in the browser, and, under the slot of a captcha left unsolved for a while, the same way out.
     fn captcha_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let notice = captcha_notice(
+            self.captcha_failed,
+            self.captcha_no_runtime,
+            self.captcha_browser.is_some(),
+        );
+        let offer = notice.is_none() && !self.frozen && self.captcha_offered;
+        let action = |id: &'static str, label: &'static str, action: CaptchaAction| {
+            text_button(id, label).on_click(cx.listener(move |this, _, _, cx| match action {
+                CaptchaAction::Browser => this.captcha_in_browser(cx),
+                CaptchaAction::GetRuntime => open_external(dc_webhost::WEBVIEW2_DOWNLOAD, cx),
+            }))
+        };
         div()
             .id("captcha-dialog")
             .occlude()
@@ -2372,19 +2718,13 @@ impl LoginView {
             .border_color(color("--border-subtle"))
             .bg(color("--background-surface-high"))
             .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(160.))
-                    .bg(gpui::linear_gradient(
-                        160.,
-                        gpui::linear_color_stop(rgba(0x333764ff), 0.),
-                        gpui::linear_color_stop(color("--background-surface-high"), 1.),
-                    )),
-            )
+            .child(div().absolute().top_0().left_0().w_full().h(px(160.)).bg(
+                gpui::linear_gradient(
+                    160.,
+                    gpui::linear_color_stop(rgba(0x333764ff), 0.),
+                    gpui::linear_color_stop(color("--background-surface-high"), 1.),
+                ),
+            ))
             .children(self.art.mascot.clone().map(|mascot| {
                 img(mascot)
                     .absolute()
@@ -2428,11 +2768,47 @@ impl LoginView {
                     .text_center()
                     .text_size(px(14.))
                     .line_height(px(18.))
-                    .text_color(color("--text-feedback-critical"))
-                    .when(self.captcha_failed, |this| {
-                        this.child("The captcha could not load. Close this and try again, or sign in with the QR code.")
+                    .text_color(color(if self.captcha_browser.is_some() {
+                        "--text-default"
+                    } else {
+                        "--text-feedback-critical"
+                    }))
+                    .when_some(notice, |this, (text, actions)| {
+                        this.flex_col().gap(px(8.)).child(text).child(
+                            div()
+                                .flex()
+                                .gap(px(16.))
+                                .children(actions.iter().enumerate().map(
+                                    |(index, (kind, label))| {
+                                        action(
+                                            if index == 0 {
+                                                "captcha-action-0"
+                                            } else {
+                                                "captcha-action-1"
+                                            },
+                                            label,
+                                            *kind,
+                                        )
+                                    },
+                                )),
+                        )
                     }),
             )
+            .when(offer, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(350.))
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(action(
+                            "captcha-offer-browser",
+                            "Trouble? Solve it in your browser",
+                            CaptchaAction::Browser,
+                        )),
+                )
+            })
             .child(
                 div()
                     .id("captcha-close")
@@ -2466,7 +2842,7 @@ impl Render for LoginView {
         );
         self.sync_captcha(window, width, height, cx);
         let (center, overlay): (AnyElement, Option<AnyElement>) = match &self.dialog {
-            Dialog::None => (self.login_card(window, cx), None),
+            Dialog::None => (self.card(window, cx), None),
             Dialog::Mfa(mfa) => (self.mfa_dialog(mfa, cx), None),
             Dialog::Disabled => (self.account_dialog(true, cx), None),
             Dialog::Deletion => (self.account_dialog(false, cx), None),
@@ -2481,7 +2857,7 @@ impl Render for LoginView {
                     "Okay",
                     cx,
                 );
-                (self.login_card(window, cx), Some(note))
+                (self.card(window, cx), Some(note))
             }
             // Module 365225's ONE_TIME_LOGIN modal (189213): the title, the body in body-md (`--text-default`) and Okay.
             Dialog::OneTimeLogin => {
@@ -2495,9 +2871,9 @@ impl Render for LoginView {
                     dc_intl::t("BddRzS"),
                     cx,
                 );
-                (self.login_card(window, cx), Some(note))
+                (self.card(window, cx), Some(note))
             }
-            Dialog::Captcha(_) => (self.login_card(window, cx), Some(self.captcha_dialog(cx))),
+            Dialog::Captcha(_) => (self.card(window, cx), Some(self.captcha_dialog(cx))),
             Dialog::PhoneVerification => {
                 let note = self.notice(
                     "phone-verification",
@@ -2508,7 +2884,7 @@ impl Render for LoginView {
                     "Okay",
                     cx,
                 );
-                (self.login_card(window, cx), Some(note))
+                (self.card(window, cx), Some(note))
             }
             Dialog::Suspended => {
                 let note = self.notice(
@@ -2520,9 +2896,47 @@ impl Render for LoginView {
                     "Okay",
                     cx,
                 );
-                (self.login_card(window, cx), Some(note))
+                (self.card(window, cx), Some(note))
             }
         };
+        if self.embedded {
+            let pose = crate::ui::motion::modal_pose("login-dialog");
+            if overlay.is_some() && (pose.opacity < 1. || pose.scrim < 1.) {
+                window.request_animation_frame();
+            }
+            return div()
+                .id("login")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key))
+                .font_family(super::SANS)
+                .font_features(super::kerning())
+                .text_size(px(16.))
+                .line_height(px(22.))
+                .text_color(color("--text-default"))
+                .child(center)
+                .children(overlay.map(|dialog| {
+                    // The form sits in the dialog's body: the scrim starts at the window's origin, not the body's.
+                    deferred(
+                        gpui::anchored()
+                            .position(gpui::point(px(0.), px(0.)))
+                            .child(
+                                div()
+                                    .id("login-scrim")
+                                    .occlude()
+                                    .w(px(width))
+                                    .h(px(height))
+                                    .bg(pose.dim(rgba(0x000000b8)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_dialog(cx)))
+                                    .child(div().posed(pose).child(dialog)),
+                            ),
+                    )
+                    .with_priority(3)
+                }))
+                .into_any_element();
+        }
         div()
             .id("login")
             .track_focus(&self.focus)
@@ -2577,6 +2991,7 @@ impl Render for LoginView {
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(div().absolute().top_0().right_0().child(window_controls()))
+            .into_any_element()
     }
 }
 
@@ -2598,5 +3013,113 @@ mod email_or_phone_tests {
         assert!(!fuzzy_country_match("xyz", "Turkey", "+90"));
         assert_eq!(dc_intl::t("hGOODh"), "Search a country");
         assert_eq!(dc_intl::t("PoWNfe"), "None");
+    }
+}
+
+#[cfg(test)]
+mod captcha_notice_tests {
+    use super::{CaptchaAction, captcha_notice};
+
+    #[test]
+    fn the_widget_on_its_way_needs_no_notice() {
+        assert_eq!(captcha_notice(false, false, false), None);
+    }
+
+    #[test]
+    fn a_missing_runtime_says_so_and_offers_the_browser_and_the_download() {
+        let (text, actions) = captcha_notice(true, true, false).expect("a notice");
+        assert!(text.contains("WebView2 Runtime"));
+        assert_eq!(
+            actions
+                .iter()
+                .map(|(action, _)| *action)
+                .collect::<Vec<_>>(),
+            [CaptchaAction::Browser, CaptchaAction::GetRuntime]
+        );
+    }
+
+    #[test]
+    fn a_failed_web_view_offers_the_browser() {
+        let (text, actions) = captcha_notice(true, false, false).expect("a notice");
+        assert!(text.contains("could not load"));
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].0, CaptchaAction::Browser);
+    }
+
+    #[test]
+    fn a_captcha_in_the_browser_says_where_to_finish_it() {
+        for (failed, no_runtime) in [(false, false), (true, false), (true, true)] {
+            let (text, actions) = captcha_notice(failed, no_runtime, true).expect("a notice");
+            assert!(text.contains("browser"));
+            assert_eq!(actions, &[(CaptchaAction::Browser, "Open it again")]);
+        }
+    }
+}
+
+// gpui's test context comes with the capture feature's `test-support`.
+#[cfg(all(test, feature = "capture"))]
+mod add_account_tests {
+    use super::*;
+
+    fn embedded(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<LoginView>,
+        &mut gpui::VisualTestContext,
+        UnboundedReceiver<Command>,
+    ) {
+        let (commands, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, events) = tokio::sync::mpsc::unbounded_channel();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut login = LoginView::new(commands, events, None, cx);
+            login.embed();
+            login
+        });
+        cx.run_until_parked();
+        (view, cx, sent)
+    }
+
+    /// The Add Account dialog's form takes the keyboard: the email field has the focus once drawn, typing lands in
+    /// it, Tab moves to the password, and Continue sends both to the auth controller.
+    #[gpui::test]
+    fn the_add_account_form_takes_typing_and_logs_in(cx: &mut gpui::TestAppContext) {
+        let (view, cx, mut sent) = embedded(cx);
+        assert!(matches!(sent.try_recv(), Ok(Command::StartQr)));
+        cx.simulate_input("me@example.com");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("hunter2");
+        view.update(cx, |login, cx| {
+            assert_eq!(login.email.read(cx).text(), "me@example.com");
+            assert_eq!(login.password.read(cx).text(), "hunter2");
+            assert!(login.shows_form());
+            login.submit(cx);
+            assert!(login.is_busy());
+        });
+        match sent.try_recv() {
+            Ok(Command::Login {
+                login,
+                password,
+                undelete,
+            }) => {
+                assert_eq!(login, "me@example.com");
+                assert_eq!(password.as_str(), "hunter2");
+                assert!(!undelete);
+            }
+            _ => panic!("Continue sent no login"),
+        }
+    }
+
+    /// Continue with an empty form marks both fields required and sends nothing.
+    #[gpui::test]
+    fn an_empty_add_account_form_is_not_sent(cx: &mut gpui::TestAppContext) {
+        let (view, cx, mut sent) = embedded(cx);
+        let _ = sent.try_recv();
+        view.update(cx, |login, cx| {
+            login.submit(cx);
+            assert_eq!(login.login_error.as_deref(), Some(REQUIRED));
+            assert_eq!(login.password_error.as_deref(), Some(REQUIRED));
+            assert!(!login.is_busy());
+        });
+        assert!(sent.try_recv().is_err());
     }
 }

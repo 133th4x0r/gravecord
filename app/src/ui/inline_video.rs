@@ -94,6 +94,34 @@ pub(super) fn supported_dimensions(width: u32, height: u32) -> bool {
 }
 
 impl Cache {
+    /// Capture only: each clip's state for the harness's `gifv state` line (hosts only, no full addresses).
+    #[cfg(feature = "capture")]
+    pub(super) fn report(&self) -> String {
+        let mut rows: Vec<String> = self
+            .entries
+            .values()
+            .map(|entry| {
+                let host = entry
+                    .url
+                    .split('/')
+                    .nth(2)
+                    .unwrap_or_default()
+                    .to_owned();
+                format!(
+                    "{host} fetched={} failed={} fetch_failures={} decoding={} frames={} playing={}",
+                    entry.encoded.is_some(),
+                    entry.failed,
+                    entry.fetch_failures,
+                    entry.decoding,
+                    entry.clip.as_ref().map_or(0, |clip| clip.frames.len()),
+                    entry.clock.playing,
+                )
+            })
+            .collect();
+        rows.sort();
+        rows.join("; ")
+    }
+
     fn encoded_used(&self) -> usize {
         self.entries
             .values()
@@ -399,6 +427,12 @@ fn key(message: Id, index: usize, url: &str) -> String {
 }
 
 impl Root {
+    /// Capture only: the silent clips' states (`gifv state`).
+    #[cfg(feature = "capture")]
+    pub(crate) fn gifv_report(&self) -> String {
+        self.inline_videos.borrow().report()
+    }
+
     pub(super) fn inline_video_fetched(&mut self, key: &str, bytes: Vec<u8>) {
         self.inline_videos.borrow_mut().fetched(key, bytes);
     }
