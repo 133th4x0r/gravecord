@@ -2340,14 +2340,20 @@ impl Root {
                 let ready_prev_place = (name == "READY"
                     && (self.hydrated_from_cache || self.stores.current_user.is_some()))
                 .then_some((self.guild, self.channel));
-                let rebuild_messages = matches!(
-                    name.as_str(),
-                    "MESSAGE_CREATE"
-                        | "MESSAGE_DELETE"
+                let open_channel = self.channel.map(|id| id.to_string());
+                let event_channel = data["channel_id"].as_str();
+                let affects_open_channel = event_channel.is_none()
+                    || event_channel == open_channel.as_deref();
+                let rebuild_messages = affects_open_channel
+                    && match name.as_str() {
+                        // A detached window ignores arriving messages (`receive_message`), so rows do not change.
+                        "MESSAGE_CREATE" => !self.window_detached(),
+                        "MESSAGE_DELETE"
                         | "MESSAGE_UPDATE"
                         | "MESSAGE_ACK"
-                        | "AUTO_MODERATION_CONTENT_DELETED"
-                );
+                        | "AUTO_MODERATION_CONTENT_DELETED" => true,
+                        _ => false,
+                    };
                 // Capture before dispatch changes the message indices that the current rows refer to.
                 let message_anchor = rebuild_messages.then(|| self.scroll_anchor()).flatten();
                 if name == "MESSAGE_CREATE" {
@@ -2464,7 +2470,9 @@ impl Root {
                     if self.guild == Some(guild) {
                         self.select_home(None);
                     } else {
+                        let anchor = self.scroll_anchor();
                         self.rebuild_rows();
+                        self.restore_scroll_anchor(anchor);
                     }
                 }
                 if matches!(
@@ -2565,7 +2573,9 @@ impl Root {
                     self.dm_auto_watch(cx);
                 }
                 if name.starts_with("RELATIONSHIP_") {
+                    let anchor = self.scroll_anchor();
                     self.rebuild_rows();
+                    self.restore_scroll_anchor(anchor);
                     self.request_images();
                 }
                 if matches!(
@@ -2690,20 +2700,28 @@ impl Root {
                 page,
                 started_ms,
             } => {
+                // An initial latest-page request that raced behind a jump must not overwrite the jumped window.
+                if jump::should_ignore_initial_load(
+                    &self.stores.window(channel),
+                    self.jump_pending_for(channel),
+                ) {
+                    return;
+                }
                 // Not in the pinned client: the plugins' look at a loaded page (`plugin_hooks.rs`).
                 let hooked = self.plugins_loaded_page(channel, true, false, &page);
-                let anchor = self.scroll_anchor();
+                let for_open = Some(channel) == self.channel;
+                let anchor = for_open.then(|| self.scroll_anchor()).flatten();
                 self.stores.load_messages_since(
                     channel,
                     hooked.as_ref().unwrap_or(&page),
                     started_ms,
                 );
                 self.reinsert_local_sends(channel);
-                if Some(channel) == self.channel {
+                if for_open {
                     self.read_current_channel();
+                    self.rebuild_rows();
+                    self.restore_scroll_anchor(anchor);
                 }
-                self.rebuild_rows();
-                self.restore_scroll_anchor(anchor);
                 self.request_images();
                 if Some(channel) == self.channel {
                     let pictures = self.start_pictures();
@@ -4926,6 +4944,7 @@ impl Root {
     fn rebuild_rows(&mut self) {
         self.rebuild_rows_only();
         self.list.reset(self.rows.len());
+        self.on_rows_rebuilt();
     }
 
     /// Builds `rows` for `channel` without touching the chat's list (the thread panel builds its own rows with it).
@@ -11008,6 +11027,7 @@ impl Root {
                         let preview = self
                             .reply_preview(&target, mention, compact, stamp)
                             .into_any_element();
+                        let reply_id = message.id;
                         div()
                             .id(SharedString::from(format!("reply-jump-{}", message.id)))
                             .mb(px(4.))
@@ -11015,28 +11035,31 @@ impl Root {
                             // The preview jumps to the message replied to, through the check of module 81437
                             // (module 21299 `z`).
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.jump_to_message_checked(&target, cx);
+                                this.jump_to_reply_checked(&target, reply_id, cx);
                             }))
                             .child(preview)
                             .into_any_element()
                     }
-                    Reference::NotLoaded { channel, id } => div()
-                        .id(SharedString::from(format!("reply-jump-{}", message.id)))
-                        .mb(px(4.))
-                        .cursor_pointer()
-                        // `onClickReply` without a loaded message: `jumpToMessage` with no check.
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.jump_to_message_id(channel, id, true, None);
-                            cx.notify();
-                        }))
-                        // Not in the pinned client: ValidReply's fetch (`plugin_hooks/valid_reply.rs`).
-                        .on_hover(cx.listener(move |this, over: &bool, _, _| {
-                            if *over {
-                                this.valid_reply_hovered(channel, id);
-                            }
-                        }))
-                        .child(self.reply_missing(message.id, false, compact))
-                        .into_any_element(),
+                    Reference::NotLoaded { channel, id } => {
+                        let reply_id = message.id;
+                        div()
+                            .id(SharedString::from(format!("reply-jump-{}", message.id)))
+                            .mb(px(4.))
+                            .cursor_pointer()
+                            // `onClickReply` without a loaded message: `jumpToMessage` with no check.
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.jump_to_message_id(channel, id, true, Some(reply_id));
+                                cx.notify();
+                            }))
+                            // Not in the pinned client: ValidReply's fetch (`plugin_hooks/valid_reply.rs`).
+                            .on_hover(cx.listener(move |this, over: &bool, _, _| {
+                                if *over {
+                                    this.valid_reply_hovered(channel, id);
+                                }
+                            }))
+                            .child(self.reply_missing(message.id, false, compact))
+                            .into_any_element()
+                    }
                     Reference::Deleted => div()
                         .mb(px(4.))
                         .child(self.reply_missing(message.id, true, compact))
@@ -13179,7 +13202,12 @@ impl Render for Root {
             let generation = dc_intl::generation();
             if ROWS_GENERATION.swap(generation, std::sync::atomic::Ordering::Relaxed) != generation
             {
+                let anchor = self.scroll_anchor();
                 self.rebuild_rows();
+                self.restore_scroll_anchor(anchor);
+                if self.jump_pending() {
+                    window.request_animation_frame();
+                }
             }
             // Not in the pinned client: a plugin setting can change which rows there are (NoBlockedMessages,
             // BlockKeywords, BetterBlockedUsers' merge), so a change of the plugins' state rebuilds them too.
@@ -13191,6 +13219,9 @@ impl Render for Root {
                 let anchor = self.scroll_anchor();
                 self.rebuild_rows();
                 self.restore_scroll_anchor(anchor);
+                if self.jump_pending() {
+                    window.request_animation_frame();
+                }
             }
         }
         // The regions reuse their frame until notified: a global they read that changed without a notify of this

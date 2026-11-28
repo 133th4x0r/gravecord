@@ -491,15 +491,21 @@ impl Root {
                     super::message_part("yIDvPL", &[("username", "".into())], 1),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let found = target.and_then(|target| {
-                        this.stores
-                            .messages
-                            .get(&channel)
-                            .and_then(|list| list.iter().find(|known| known.id == target))
-                            .cloned()
-                    });
-                    if let Some(found) = found {
-                        this.jump_to_message(&found, cx);
+                    let Some(target) = target else {
+                        return;
+                    };
+                    let found = this
+                        .stores
+                        .messages
+                        .get(&channel)
+                        .and_then(|list| list.iter().find(|known| known.id == target))
+                        .cloned();
+                    match found {
+                        Some(found) => this.jump_to_message_checked(&found, cx),
+                        None => {
+                            this.jump_to_message_id(channel, target, true, None);
+                            cx.notify();
+                        }
                     }
                 })),
             )
