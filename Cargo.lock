@@ -1986,6 +1986,7 @@ name = "dc-release"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "sha2",
 ]
 
 [[package]]
