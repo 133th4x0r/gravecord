@@ -52,8 +52,8 @@ struct Message {
 
 impl Message {
     /// The message of one catalog value, `None` for a value of another shape (which the catalog then lacks).
-    fn parse(raw: &RawValue, formatters: &locale_data::Formatters) -> Option<Message> {
-        let value: serde_json::Value = serde_json::from_str(raw.get()).ok()?;
+    fn parse(raw: &str, formatters: &locale_data::Formatters) -> Option<Message> {
+        let value: serde_json::Value = serde_json::from_str(raw).ok()?;
         let nodes = ast::parse(&value)?;
         let text = ast::needs_no_values(&nodes)
             .then(|| format::plain(&nodes, &[], formatters).into_boxed_str());
@@ -61,22 +61,91 @@ impl Message {
     }
 }
 
-/// One key of a catalog: its value as it stands in the catalog JSON, and its message once something looked it up.
+/// Sentinel `Entry::source_idx` indicating the key/value live in `Catalog::overflow`.
+const OVERFLOW_SOURCE: u8 = u8::MAX;
+
+/// Compact 12-byte index record referencing slices inside `Catalog::sources` (down from 56 bytes with an inline
+/// `Cow` + `&RawValue` + `OnceLock` per entry).
+#[derive(Clone, Copy)]
 struct Entry {
-    key: Cow<'static, str>,
-    raw: &'static RawValue,
-    parsed: OnceLock<Option<Box<Message>>>,
+    key_off: u32,
+    raw_off: u32,
+    raw_len: u16,
+    source_idx: u8,
+    key_len: u8,
 }
 
-/// A locale's catalog. The JSON is kept as text with its keys sorted beside it, and a message is parsed the first time
-/// it is looked up: of some 29,000 en-US messages a run reads a few hundred, and the whole catalog parsed held about
-/// 18 MB against the 2 MB of its text.
+struct OverflowEntry {
+    key: Cow<'static, str>,
+    raw: &'static str,
+}
+
+/// Thread-safe lazy cache of parsed messages, keyed by entry index so only the few hundred messages actually looked
+/// up occupy heap instead of allocating a `OnceLock` for all ~29,000 catalog keys.
+#[derive(Default)]
+struct ParsedCache {
+    map: RwLock<HashMap<u32, Option<*const Message>>>,
+}
+
+// SAFETY: `Message` is `Send + Sync`; pointers refer to immutable heap-allocated `Box<Message>` entries owned
+// exclusively by `ParsedCache` until `Drop`.
+unsafe impl Send for ParsedCache {}
+unsafe impl Sync for ParsedCache {}
+
+impl ParsedCache {
+    fn peek(&self, index: u32) -> Option<Option<&Message>> {
+        let guard = self.map.read().ok()?;
+        let ptr = *guard.get(&index)?;
+        // SAFETY: `ptr` lives for the lifetime of `&self` and is never mutated or freed while `&self` is borrowed.
+        Some(ptr.map(|p| unsafe { &*p }))
+    }
+
+    fn get_or_insert(&self, index: u32, parse: impl FnOnce() -> Option<Message>) -> Option<&Message> {
+        if let Some(found) = self.peek(index) {
+            return found;
+        }
+        let parsed = parse();
+        let Ok(mut guard) = self.map.write() else {
+            return None;
+        };
+        let ptr = *guard.entry(index).or_insert_with(|| {
+            parsed.map(|message| Box::into_raw(Box::new(message)) as *const Message)
+        });
+        // SAFETY: `ptr` lives for the lifetime of `&self` and is never mutated or freed while `&self` is borrowed.
+        ptr.map(|p| unsafe { &*p })
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.read().map_or(0, |map| map.len())
+    }
+}
+
+impl Drop for ParsedCache {
+    fn drop(&mut self) {
+        if let Ok(map) = self.map.get_mut() {
+            for (_, ptr) in map.drain() {
+                if let Some(ptr) = ptr {
+                    // SAFETY: Every `Some` pointer was created by `Box::into_raw(Box::new(message))` and is freed
+                    // exactly once here when `&mut self` is dropped.
+                    unsafe { drop(Box::from_raw(ptr as *mut Message)) };
+                }
+            }
+        }
+    }
+}
+
+/// A locale's catalog. The JSON is kept as text with a compact 12-byte sorted index beside it, and a message is parsed
+/// the first time it is looked up: of some 29,000 en-US messages a run reads a few hundred.
 struct Catalog {
     formatters: &'static locale_data::Formatters,
     /// The catalog JSONs, in the order they were given.
     sources: Vec<&'static str>,
+    /// Rare entries with escaped keys, oversized slices, or source indices `>= 255`.
+    overflow: Box<[OverflowEntry]>,
     /// Every key by name; of a key given twice, the last value that is a message.
-    entries: Vec<Entry>,
+    entries: Box<[Entry]>,
+    parsed: ParsedCache,
 }
 
 /// A catalog key, borrowed from the JSON unless it holds an escape.
@@ -125,6 +194,35 @@ fn each_raw<'de>(
     deserializer.end()
 }
 
+fn slice_offset(container: &str, slice: &str) -> Option<u32> {
+    let base = container.as_ptr() as usize;
+    let end = base.checked_add(container.len())?;
+    let ptr = slice.as_ptr() as usize;
+    if ptr >= base && ptr.checked_add(slice.len())? <= end {
+        u32::try_from(ptr - base).ok()
+    } else {
+        None
+    }
+}
+
+fn key_of<'a>(entry: Entry, sources: &'a [&'static str], overflow: &'a [OverflowEntry]) -> &'a str {
+    if entry.source_idx == OVERFLOW_SOURCE {
+        overflow[entry.key_off as usize].key.as_ref()
+    } else {
+        let start = entry.key_off as usize;
+        &sources[entry.source_idx as usize][start..start + entry.key_len as usize]
+    }
+}
+
+fn raw_of(entry: Entry, sources: &[&'static str], overflow: &[OverflowEntry]) -> &'static str {
+    if entry.source_idx == OVERFLOW_SOURCE {
+        overflow[entry.key_off as usize].raw
+    } else {
+        let start = entry.raw_off as usize;
+        &sources[entry.source_idx as usize][start..start + entry.raw_len as usize]
+    }
+}
+
 impl Catalog {
     /// The catalog of one or more catalog JSONs (a locale has one per loader), merged. The JSONs are copied and kept for
     /// the rest of the run.
@@ -141,55 +239,100 @@ impl Catalog {
     fn from_static(locale: &str, sources: Vec<&'static str>) -> Result<Catalog, String> {
         let formatters = locale_data::formatters(locale);
         let mut entries = Vec::new();
-        for json in sources.iter().copied() {
+        let mut overflow = Vec::new();
+        for (source_i, json) in sources.iter().copied().enumerate() {
+            let source_u8 = u8::try_from(source_i)
+                .ok()
+                .filter(|&idx| idx < OVERFLOW_SOURCE);
             each_raw(json, &mut |key, raw| {
-                entries.push(Entry {
-                    key,
-                    raw,
-                    parsed: OnceLock::new(),
-                });
+                let raw_str = raw.get();
+                let compact = match (&key, source_u8) {
+                    (Cow::Borrowed(borrowed_key), Some(source_idx)) => {
+                        match (
+                            slice_offset(json, borrowed_key),
+                            u8::try_from(borrowed_key.len()),
+                            slice_offset(json, raw_str),
+                            u16::try_from(raw_str.len()),
+                        ) {
+                            (Some(key_off), Ok(key_len), Some(raw_off), Ok(raw_len)) => {
+                                Some(Entry {
+                                    key_off,
+                                    raw_off,
+                                    raw_len,
+                                    source_idx,
+                                    key_len,
+                                })
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(entry) = compact {
+                    entries.push(entry);
+                } else {
+                    let overflow_idx = overflow.len() as u32;
+                    overflow.push(OverflowEntry { key, raw: raw_str });
+                    entries.push(Entry {
+                        key_off: overflow_idx,
+                        raw_off: 0,
+                        raw_len: 0,
+                        source_idx: OVERFLOW_SOURCE,
+                        key_len: 0,
+                    });
+                }
             })
             .map_err(|error| format!("{locale}: {error}"))?;
         }
         // Stable: a key's values stay in the order they came.
-        entries.sort_by(|a, b| a.key.cmp(&b.key));
+        entries.sort_by(|a, b| key_of(*a, &sources, &overflow).cmp(key_of(*b, &sources, &overflow)));
         let mut kept: Vec<Entry> = Vec::with_capacity(entries.len());
         let mut entries = entries.into_iter().peekable();
         while let Some(first) = entries.next() {
+            let first_key = key_of(first, &sources, &overflow);
+            if entries
+                .peek()
+                .is_none_or(|next| key_of(*next, &sources, &overflow) != first_key)
+            {
+                kept.push(first);
+                continue;
+            }
             let mut same = vec![first];
-            while entries.peek().is_some_and(|next| next.key == same[0].key) {
+            while entries
+                .peek()
+                .is_some_and(|next| key_of(*next, &sources, &overflow) == first_key)
+            {
                 same.extend(entries.next());
             }
             // A key given twice (keys are unique across the loaders, so this does not happen in the pinned build) keeps
             // its last value that is a message, as a merge that skipped the others would.
             let last = same.len() - 1;
-            let chosen = if last == 0 {
-                0
-            } else {
-                (0..same.len())
-                    .rev()
-                    .find(|index| Message::parse(same[*index].raw, formatters).is_some())
-                    .unwrap_or(last)
-            };
+            let chosen = (0..same.len())
+                .rev()
+                .find(|index| {
+                    Message::parse(raw_of(same[*index], &sources, &overflow), formatters).is_some()
+                })
+                .unwrap_or(last);
             kept.push(same.swap_remove(chosen));
         }
         Ok(Catalog {
             formatters,
             sources,
-            entries: kept,
+            overflow: overflow.into_boxed_slice(),
+            entries: kept.into_boxed_slice(),
+            parsed: ParsedCache::default(),
         })
     }
 
     fn get(&self, key: &str) -> Option<&Message> {
         let index = self
             .entries
-            .binary_search_by(|entry| (*entry.key).cmp(key))
+            .binary_search_by(|entry| key_of(*entry, &self.sources, &self.overflow).cmp(key))
             .ok()?;
-        let entry = &self.entries[index];
-        entry
-            .parsed
-            .get_or_init(|| Message::parse(entry.raw, self.formatters).map(Box::new))
-            .as_deref()
+        let entry = self.entries[index];
+        self.parsed.get_or_insert(index as u32, || {
+            Message::parse(raw_of(entry, &self.sources, &self.overflow), self.formatters)
+        })
     }
 
     /// Every message in catalog order, with its key. A message nothing looked up yet is parsed for the call and not kept,
@@ -199,20 +342,22 @@ impl Catalog {
             let _ = each_raw(json, &mut |key, raw| {
                 let Ok(index) = self
                     .entries
-                    .binary_search_by(|entry| (*entry.key).cmp(&*key))
+                    .binary_search_by(|entry| key_of(*entry, &self.sources, &self.overflow).cmp(&*key))
                 else {
                     return;
                 };
-                let entry = &self.entries[index];
+                let entry_raw = raw_of(self.entries[index], &self.sources, &self.overflow);
                 // A key given twice is the message of the value it kept, once.
-                if !std::ptr::eq(entry.raw, raw) {
+                if !std::ptr::eq(entry_raw.as_ptr(), raw.get().as_ptr())
+                    || entry_raw.len() != raw.get().len()
+                {
                     return;
                 }
-                match entry.parsed.get() {
+                match self.parsed.peek(index as u32) {
                     Some(Some(message)) => each(&key, message),
                     Some(None) => {}
                     None => {
-                        if let Some(message) = Message::parse(entry.raw, self.formatters) {
+                        if let Some(message) = Message::parse(entry_raw, self.formatters) {
                             each(&key, &message);
                         }
                     }
@@ -224,10 +369,7 @@ impl Catalog {
     /// How many keys have a parsed message, for the tests.
     #[cfg(test)]
     fn parsed_count(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| entry.parsed.get().is_some())
-            .count()
+        self.parsed.len()
     }
 }
 

@@ -62,9 +62,123 @@ fn current() -> Option<Settings> {
     crate::plugins::with(settings_of)
 }
 
+/// Prefix tag bytes inside `PackedUrls::data`.
+const URL_VERBATIM: char = '\x00';
+const URL_USERPFP_IMG: char = '\x01';
+
+/// Sorted, prefix-compressed table for the remote UserPFP list (avoids per-entry heap `String`s and repeating
+/// `USERPFP_IMG_URL` thousands of times).
+#[derive(Default)]
+struct PackedUrls {
+    users: Box<[Id]>,
+    ends: Box<[u32]>,
+    data: String,
+}
+
+impl PackedUrls {
+    fn from_remote(remote: &serde_json::Map<String, Value>) -> Self {
+        let mut pairs: Vec<(Id, &str)> = remote
+            .iter()
+            .filter_map(|(id, url)| Some((id.parse::<Id>().ok()?, url.as_str()?)))
+            .collect();
+        pairs.sort_unstable_by_key(|(id, _)| *id);
+        pairs.dedup_by_key(|(id, _)| *id);
+        let estimated: usize = pairs
+            .iter()
+            .map(|(_, url)| {
+                1 + url
+                    .strip_prefix(USERPFP_IMG_URL)
+                    .map_or(url.len(), str::len)
+            })
+            .sum();
+        let mut users = Vec::with_capacity(pairs.len());
+        let mut ends = Vec::with_capacity(pairs.len());
+        let mut data = String::with_capacity(estimated);
+        for (id, url) in pairs {
+            if let Some(rest) = url.strip_prefix(USERPFP_IMG_URL) {
+                data.push(URL_USERPFP_IMG);
+                data.push_str(rest);
+            } else {
+                data.push(URL_VERBATIM);
+                data.push_str(url);
+            }
+            let Ok(end) = u32::try_from(data.len()) else {
+                break;
+            };
+            users.push(id);
+            ends.push(end);
+        }
+        Self {
+            users: users.into_boxed_slice(),
+            ends: ends.into_boxed_slice(),
+            data,
+        }
+    }
+
+    fn get(&self, user: Id) -> Option<String> {
+        let index = self.users.binary_search(&user).ok()?;
+        let start = index.checked_sub(1).map_or(0, |before| self.ends[before]) as usize;
+        let entry = self.data.get(start..self.ends[index] as usize)?;
+        if let Some(rest) = entry.strip_prefix(URL_USERPFP_IMG) {
+            let mut out = String::with_capacity(USERPFP_IMG_URL.len() + rest.len());
+            out.push_str(USERPFP_IMG_URL);
+            out.push_str(rest);
+            Some(out)
+        } else {
+            entry.strip_prefix(URL_VERBATIM).map(str::to_owned)
+        }
+    }
+
+    fn contains(&self, user: Id) -> bool {
+        self.users.binary_search(&user).is_ok()
+    }
+}
+
+/// Combined avatar lookup: in-session overrides win over the remote list, which wins over local storage.
+struct AvatarStore {
+    local: HashMap<Id, String>,
+    remote: PackedUrls,
+    overrides: HashMap<Id, Option<String>>,
+}
+
+impl AvatarStore {
+    fn from_local(local: HashMap<Id, String>) -> Self {
+        Self {
+            local,
+            remote: PackedUrls::default(),
+            overrides: HashMap::new(),
+        }
+    }
+
+    fn get(&self, user: Id) -> Option<String> {
+        if let Some(entry) = self.overrides.get(&user) {
+            return entry.clone();
+        }
+        self.remote
+            .get(user)
+            .or_else(|| self.local.get(&user).cloned())
+    }
+
+    fn contains(&self, user: Id) -> bool {
+        if let Some(entry) = self.overrides.get(&user) {
+            return entry.is_some();
+        }
+        self.remote.contains(user) || self.local.contains_key(&user)
+    }
+
+    fn apply_remote(&mut self, remote: &serde_json::Map<String, Value>) {
+        self.remote = PackedUrls::from_remote(remote);
+        self.overrides.clear();
+    }
+
+    fn set_override(&mut self, user: Id, url: Option<String>) {
+        self.overrides.insert(user, url);
+    }
+}
+
 thread_local! {
     /// `data.avatars`: the local ones, then the remote list over them.
-    static AVATARS: RefCell<Option<HashMap<Id, String>>> = const { RefCell::new(None) };
+    static AVATARS: RefCell<Option<AvatarStore>> = const { RefCell::new(None) };
     static ASKED: Cell<bool> = const { Cell::new(false) };
     static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
 }
@@ -92,10 +206,10 @@ fn local() -> HashMap<Id, String> {
         .unwrap_or_default()
 }
 
-fn avatars<R>(read: impl FnOnce(&HashMap<Id, String>) -> R) -> R {
+fn avatars<R>(read: impl FnOnce(&AvatarStore) -> R) -> R {
     AVATARS.with(|cell| {
         let mut cell = cell.borrow_mut();
-        read(cell.get_or_insert_with(local))
+        read(cell.get_or_insert_with(|| AvatarStore::from_local(local())))
     })
 }
 
@@ -151,7 +265,7 @@ pub(in crate::ui) fn userpfp_avatar(user: &User, animated: bool) -> Option<Strin
     {
         return None;
     }
-    let url = avatars(|list| list.get(&user.id).cloned())?;
+    let url = avatars(|list| list.get(user.id))?;
     Some(custom_url(&url, animated))
 }
 
@@ -162,7 +276,7 @@ pub(in crate::ui) fn userpfp_server_avatar(
     has_server_avatar: bool,
 ) -> Option<(String, String)> {
     current().filter(|settings| settings.override_server)?;
-    if let Some(url) = avatars(|list| list.get(&user.id).cloned()) {
+    if let Some(url) = avatars(|list| list.get(user.id)) {
         let url = custom_url(&url, false);
         return Some((format!("userpfp:{url}"), url));
     }
@@ -201,12 +315,8 @@ impl Root {
         if let Some(remote) = body["avatars"].as_object() {
             avatars(|_| ());
             AVATARS.with(|cell| {
-                if let Some(list) = cell.borrow_mut().as_mut() {
-                    for (id, url) in remote {
-                        if let (Ok(id), Some(url)) = (id.parse::<Id>(), url.as_str()) {
-                            list.insert(id, url.to_owned());
-                        }
-                    }
+                if let Some(store) = cell.borrow_mut().as_mut() {
+                    store.apply_remote(remote);
                 }
             });
             cx.notify();
@@ -232,7 +342,7 @@ impl Root {
     }
 
     pub(in crate::ui) fn userpfp_open(&mut self, user: Id, cx: &mut Context<Self>) {
-        let saved = avatars(|list| list.get(&user).cloned()).unwrap_or_default();
+        let saved = avatars(|list| list.get(user)).unwrap_or_default();
         let (shown, upload) = if saved.starts_with("data:") {
             ("(uploaded file)".to_owned(), Some(saved))
         } else {
@@ -283,20 +393,13 @@ impl Root {
     fn userpfp_store(&mut self, user: Id, url: Option<String>) {
         avatars(|_| ());
         AVATARS.with(|cell| {
-            if let Some(list) = cell.borrow_mut().as_mut() {
-                match url {
-                    Some(url) => {
-                        list.insert(user, url);
-                    }
-                    None => {
-                        list.remove(&user);
-                    }
-                }
+            if let Some(store) = cell.borrow_mut().as_mut() {
+                store.set_override(user, url);
             }
         });
         // Only the ones set here are kept (the remote list is fetched again at start).
         let mut kept = local();
-        match avatars(|list| list.get(&user).cloned()) {
+        match avatars(|list| list.get(user)) {
             Some(url) => {
                 kept.insert(user, url);
             }
@@ -428,7 +531,7 @@ impl Root {
             id: user,
             ..person.clone()
         });
-        let original = if avatars(|list| list.contains_key(&user)) {
+        let original = if avatars(|list| list.contains(user)) {
             // `IconUtils.getUserAvatarURL` is hooked too; the original box shows the person's own picture.
             match &person.avatar {
                 Some(hash) => {
@@ -571,7 +674,7 @@ impl Root {
             )
             .into_any_element();
         let mut buttons = Vec::new();
-        if avatars(|list| list.contains_key(&user)) {
+        if avatars(|list| list.contains(user)) {
             buttons.push(modal::button(
                 "userpfp-delete",
                 "Delete",
@@ -689,6 +792,42 @@ mod tests {
         assert_eq!(
             settings.source,
             "https://userpfp.github.io/UserPFP/source/data.json"
+        );
+    }
+
+    #[test]
+    fn packed_avatar_store_preserves_prefix_and_override_precedence() {
+        let mut local = HashMap::new();
+        local.insert(1, "https://local.example/1.png".to_owned());
+        local.insert(2, "https://local.example/2.png".to_owned());
+        let mut store = AvatarStore::from_local(local);
+        assert_eq!(store.get(1).as_deref(), Some("https://local.example/1.png"));
+
+        let remote = json!({
+            "2": format!("{USERPFP_IMG_URL}/main/2.gif"),
+            "9": "https://other.example/9.png",
+            "5": format!("{USERPFP_IMG_URL}/main/5.png"),
+        });
+        store.apply_remote(remote.as_object().unwrap());
+        assert_eq!(store.get(1).as_deref(), Some("https://local.example/1.png"));
+        assert_eq!(
+            store.get(2).as_deref(),
+            Some("https://raw.githubusercontent.com/UserPFP/img/main/2.gif")
+        );
+        assert_eq!(
+            store.get(5).as_deref(),
+            Some("https://raw.githubusercontent.com/UserPFP/img/main/5.png")
+        );
+        assert_eq!(store.get(9).as_deref(), Some("https://other.example/9.png"));
+        assert!(store.contains(5) && !store.contains(7));
+
+        store.set_override(2, None);
+        assert_eq!(store.get(2), None);
+        assert!(!store.contains(2));
+        store.set_override(7, Some("https://custom.example/7.png".to_owned()));
+        assert_eq!(
+            store.get(7).as_deref(),
+            Some("https://custom.example/7.png")
         );
     }
 }

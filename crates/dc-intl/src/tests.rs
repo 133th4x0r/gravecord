@@ -569,3 +569,9 @@ fn merged_catalogs_keep_the_last_message_of_a_key() {
     assert!(Catalog::parse(DEFAULT_LOCALE, &["[1, 2]"]).is_err());
     assert!(Catalog::parse(DEFAULT_LOCALE, &["{\"a\": "]).is_err());
 }
+
+#[test]
+fn catalog_entry_stays_compact() {
+    assert_eq!(std::mem::size_of::<Entry>(), 12);
+    assert!(en_us().overflow.is_empty());
+}
