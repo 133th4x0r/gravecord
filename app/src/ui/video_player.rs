@@ -265,7 +265,13 @@ impl VideoHub {
             LoadStatus::Failed(reason) => {
                 let code = if reason.starts_with("decoder") {
                     3
-                } else if reason.starts_with("MP4") || reason.starts_with("timing") {
+                } else if reason.starts_with("unsupported")
+                    || reason.starts_with("container")
+                    || reason.starts_with("MP4")
+                    || reason.starts_with("WebM")
+                    || reason.starts_with("MKV")
+                    || reason.starts_with("timing")
+                {
                     4
                 } else {
                     2
@@ -553,7 +559,7 @@ impl VideoHub {
         is_fullscreen: bool,
         now: Instant,
     ) -> bool {
-        if !entry.has_clicked_play {
+        if !entry.has_clicked_play || matches!(entry.tick.status, LoadStatus::Failed(_)) {
             return false;
         }
         let volume_open = self.is_volume_open(key, entry, now);
@@ -804,6 +810,29 @@ fn control_bar_bg() -> gpui::Hsla {
 
 fn play_circle_bg(hover: bool) -> gpui::Hsla {
     hsla(0.0, 0.0, 0.0, if hover { 0.8 } else { 0.6 })
+}
+
+/// Concise user-facing subtitle for the video error overlay derived from `LoadStatus::Failed(reason)`.
+fn error_overlay_detail(reason: &str) -> String {
+    if let Some(rest) = reason.strip_prefix("unsupported codec (")
+        && let Some(codec) = rest.split(')').next()
+        && !codec.is_empty()
+    {
+        return format!("Unsupported video codec ({codec}).");
+    }
+    if reason.starts_with("unsupported")
+        || reason.starts_with("container")
+        || reason.starts_with("MP4")
+        || reason.starts_with("WebM")
+        || reason.starts_with("MKV")
+        || reason.starts_with("timing")
+    {
+        "This video format is not supported or the file is corrupt.".to_owned()
+    } else if reason.starts_with("decoder") {
+        "Unable to decode this video stream.".to_owned()
+    } else {
+        "Could not load the video file.".to_owned()
+    }
 }
 
 impl Root {
@@ -1241,7 +1270,54 @@ impl Root {
             div().size_full().bg(gpui::black()).into_any_element()
         };
 
-        let center_overlay: Option<AnyElement> = if !has_clicked_play {
+        let center_overlay: Option<AnyElement> = if let LoadStatus::Failed(ref reason) = tick_status
+        {
+            // Modeled on Discord's `videoOverlayMessage_hFq1lM` + `endScreenOverlay_hFq1lM` (module 931853):
+            // dimmed scrim with a centered translucent card instead of a stuck 0:00 / -:-- bar.
+            let detail = error_overlay_detail(reason);
+            Some(
+                div()
+                    .parity("video-error-overlay")
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba(0x191a1cbf))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(12.0))
+                    .child(
+                        div()
+                            .max_w(px(320.0))
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .rounded(px(12.0))
+                            .bg(color("--opacity-black-72"))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(icon("warning_triangle", 20.0, "--text-feedback-critical"))
+                            .child(
+                                div()
+                                    .text_center()
+                                    .text_size(px(14.0))
+                                    .line_height(px(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(gpui::white())
+                                    .child(dc_intl::tr("Unable to play embedded video.")),
+                            )
+                            .child(
+                                div()
+                                    .text_center()
+                                    .text_size(px(12.0))
+                                    .line_height(px(16.0))
+                                    .text_color(color("--text-muted"))
+                                    .child(detail),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        } else if !has_clicked_play {
             let play_hub = hub.clone();
             let play_key = key.clone();
             Some(
@@ -2096,7 +2172,100 @@ impl Root {
                 cx.notify();
                 format!("video: volume popout opened on {key}")
             }
-            _ => "video: usage `embeds video state | play <k> | play-latest | pause <k> | clock <s> <k> | seek <s> <k> | volume-open <k|off>`".to_owned(),
+            ["demo-file", filename, path] => {
+                drop(hub);
+                let Some(channel) = self.channel else {
+                    return "video: no channel open".to_owned();
+                };
+                let bytes = match std::fs::read(path) {
+                    Ok(bytes) => Arc::new(bytes),
+                    Err(error) => return format!("video: read failed: {error}"),
+                };
+                let now = chrono::Utc::now();
+                let base = ((now.timestamp_millis() - 1_420_070_400_000) as u64) << 22;
+                let msg_id = (base + 501).to_string();
+                let att_id = (base + 601).to_string();
+                let proxy = format!("https://media.example/{att_id}/{filename}");
+                let ct = if filename.ends_with(".webm") {
+                    "video/webm"
+                } else {
+                    "video/mp4"
+                };
+                self.seed_video_bytes(proxy.clone(), bytes.clone());
+                self.update(
+                    crate::net::Update::Dispatch {
+                        name: "MESSAGE_CREATE".to_owned(),
+                        data: serde_json::json!({
+                            "id": msg_id,
+                            "channel_id": channel.to_string(),
+                            "type": 0,
+                            "flags": 0,
+                            "content": format!("Local clip: {filename}"),
+                            "author": {"id": "900", "username": "ada"},
+                            "timestamp": now.to_rfc3339_opts(chrono::SecondsFormat::Micros, false),
+                            "embeds": [],
+                            "attachments": [{
+                                "id": att_id,
+                                "filename": filename,
+                                "size": bytes.len(),
+                                "url": format!("https://cdn.example/{att_id}/{filename}"),
+                                "proxy_url": proxy,
+                                "content_type": ct,
+                                "width": 320,
+                                "height": 180
+                            }],
+                            "mentions": [],
+                            "mention_roles": []
+                        }),
+                    },
+                    cx,
+                );
+                cx.notify();
+                format!("video: dispatched attachment:{att_id}")
+            }
+            ["demo-error", filename] => {
+                drop(hub);
+                let Some(channel) = self.channel else {
+                    return "video: no channel open".to_owned();
+                };
+                let now = chrono::Utc::now();
+                let base = ((now.timestamp_millis() - 1_420_070_400_000) as u64) << 22;
+                let msg_id = (base + 502).to_string();
+                let att_id = (base + 602).to_string();
+                let proxy = format!("https://media.example/{att_id}/{filename}");
+                self.seed_video_bytes(proxy.clone(), Arc::new(b"not a valid video file".to_vec()));
+                self.update(
+                    crate::net::Update::Dispatch {
+                        name: "MESSAGE_CREATE".to_owned(),
+                        data: serde_json::json!({
+                            "id": msg_id,
+                            "channel_id": channel.to_string(),
+                            "type": 0,
+                            "flags": 0,
+                            "content": format!("Undecodable clip: {filename}"),
+                            "author": {"id": "900", "username": "ada"},
+                            "timestamp": now.to_rfc3339_opts(chrono::SecondsFormat::Micros, false),
+                            "embeds": [],
+                            "attachments": [{
+                                "id": att_id,
+                                "filename": filename,
+                                "size": 22,
+                                "url": format!("https://cdn.example/{att_id}/{filename}"),
+                                "proxy_url": proxy,
+                                "content_type": "video/mp4",
+                                "width": 320,
+                                "height": 180
+                            }],
+                            "mentions": [],
+                            "mention_roles": []
+                        }),
+                    },
+                    cx,
+                );
+                cx.notify();
+                format!("video: dispatched attachment:{att_id}")
+            }
+            _ => "video: usage `embeds video state | play <k> | play-latest | pause <k> | clock <s> <k> | seek <s> <k> | volume-open <k|off> | demo-file <name> <path> | demo-error <name>`".to_owned(),
         }
     }
 }
@@ -3270,5 +3439,49 @@ mod tests {
             assert!(Theme::Midnight.has(token), "Midnight missing {token}");
             assert!(Theme::Dark.has(token), "Dark missing {token}");
         }
+    }
+
+    #[test]
+    fn failed_video_hides_stuck_controls_and_formats_error_detail() {
+        let mut hub = VideoHub::new();
+        hub.seed_bytes(
+            "https://example.test/broken.mp4",
+            Arc::new(b"not a valid video".to_vec()),
+        );
+        hub.ensure_entry("bad", "https://example.test/broken.mp4", (320, 180), true);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut failed = false;
+        while Instant::now() < deadline {
+            let entry = hub.entries.get_mut("bad").expect("entry");
+            entry.tick = entry.player.tick();
+            if matches!(entry.tick.status, LoadStatus::Failed(_)) {
+                failed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(failed, "broken video should enter Failed state");
+        let entry = hub.entries.get("bad").expect("entry");
+        assert!(!entry.tick.playing);
+        assert!(
+            !hub.controls_visible("bad", entry, false, Instant::now()),
+            "failed video must not show a stuck control bar"
+        );
+        assert_eq!(
+            error_overlay_detail("unsupported codec (HEVC) in MP4"),
+            "Unsupported video codec (HEVC)."
+        );
+        assert_eq!(
+            error_overlay_detail("container error (x): no moov box"),
+            "This video format is not supported or the file is corrupt."
+        );
+        assert_eq!(
+            error_overlay_detail("decoder error (AV1): no frames"),
+            "Unable to decode this video stream."
+        );
+        assert_eq!(
+            error_overlay_detail("HTTP 404"),
+            "Could not load the video file."
+        );
     }
 }

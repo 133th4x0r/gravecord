@@ -52,6 +52,7 @@ mod ui;
 mod updater;
 mod upload_flow;
 mod video_clip;
+mod video_container;
 mod video_vod;
 mod webauthn;
 #[cfg(feature = "capture")]

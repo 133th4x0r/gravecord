@@ -56,8 +56,11 @@ impl Track {
     }
 }
 
-/// Reads the codec information of an MP4 file.
+/// Reads the codec information of an MP4, WebM, or Matroska video file.
 pub(crate) fn read(file: &[u8]) -> CodecInfo {
+    if crate::video_container::is_ebml(file) {
+        return crate::video_container::read_ebml_info(file);
+    }
     let top = boxes(file);
     let Some(moov) = top.iter().position(|entry| &entry.kind == b"moov") else {
         return CodecInfo::default();
