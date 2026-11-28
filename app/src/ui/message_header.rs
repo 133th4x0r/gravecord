@@ -286,9 +286,13 @@ impl Root {
         // `y.Cw`: the server tag, which is a button opening the server's profile.
         if let Some(tag) = author.tag.as_ref() {
             let guild = tag.guild_id;
-            let badge = tag
-                .badge_url()
-                .and_then(|url| self.images.get(&url).cloned());
+            let badge = tag.badge_url().and_then(|url| {
+                let found = self.images.get(&url).cloned();
+                if found.is_none() {
+                    self.images.want(url.clone(), url);
+                }
+                found
+            });
             let key = format!("message-tag-{id}");
             let chip = div()
                 .id(SharedString::from(key.clone()))
@@ -599,42 +603,42 @@ impl Root {
             return None;
         }
         let image = match (picture.icon_url(role, 40), picture.unicode_emoji.as_deref()) {
-            (Some(url), _) => self.images.get(&role_icon_key(role, &url))?.clone(),
-            (None, Some(emoji)) => self.images.get(&format!("emoji:{emoji}"))?.clone(),
+            (Some(url), _) => {
+                let key = role_icon_key(role, &url);
+                match self.images.get(&key) {
+                    Some(image) => image.clone(),
+                    None => {
+                        self.images.want(key, url);
+                        return None;
+                    }
+                }
+            }
+            (None, Some(emoji)) => {
+                let key = format!("emoji:{emoji}");
+                match self.images.get(&key) {
+                    Some(image) => image.clone(),
+                    None => {
+                        if let Some(file) = dc_tokens::emoji_file(emoji) {
+                            self.images.want(
+                                key,
+                                format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                            );
+                        }
+                        return None;
+                    }
+                }
+            }
             (None, None) => return None,
         };
         Some(img(image).size(px(size)).into_any_element())
     }
 
-    /// The role icons the open channel's authors show, and those of the server's roles that the profile chips show.
+    /// The role icons the open channel's authors show.
     pub(super) fn request_role_icon_images(&mut self) {
         let Some(guild) = self.current_guild() else {
             return;
         };
         let guild_id = guild.id;
-        let guild_shows = guild.features.iter().any(|feature| feature == "ROLE_ICONS");
-        let mut chips: Vec<(Id, RoleIcon)> = guild
-            .role_icons
-            .iter()
-            .filter(|(_, picture)| guild_shows || picture.subscription)
-            .map(|(role, picture)| (*role, picture.clone()))
-            .collect();
-        chips.sort_by_key(|(role, _)| *role);
-        for (role, picture) in chips {
-            if let Some(url) = picture.icon_url(role, 40) {
-                self.request_image(role_icon_key(role, &url), url);
-            } else if let Some(glyph) = picture.unicode_emoji
-                && let Some(file) = dc_tokens::emoji_file(&glyph)
-            {
-                self.request_image(
-                    format!("emoji:{glyph}"),
-                    format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
-                );
-            }
-        }
-        let Some(guild) = self.current_guild() else {
-            return;
-        };
         let Some(messages) = self
             .channel
             .and_then(|channel| self.stores.messages.get(&channel))

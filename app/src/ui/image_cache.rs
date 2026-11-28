@@ -132,8 +132,13 @@ impl<V> Tracker<V> {
     /// Whether a later sweep can still drop something: a picture that no window shows in its latest frames.
     /// Pictures that are on screen are only released once their window paints without them, which comes with a draw.
     pub(super) fn has_unprotected(&self) -> bool {
-        let protected: HashSet<u64> = self.on_screen.values().flatten().copied().collect();
+        let protected = self.protected_ids();
         self.entries.keys().any(|id| !protected.contains(id))
+    }
+
+    /// Image ids currently painted on screen across every window.
+    pub(super) fn protected_ids(&self) -> HashSet<u64> {
+        self.on_screen.values().flatten().copied().collect()
     }
 
     #[cfg(any(test, feature = "capture"))]
@@ -205,6 +210,11 @@ pub(crate) fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Image ids painted in the latest frames of any window; their encoded bytes stay pinned while on screen.
+pub(super) fn protected_ids() -> HashSet<u64> {
+    CACHE.with(|cache| cache.borrow().protected_ids())
 }
 
 /// The pictures kept and their decoded bytes, for the perf harness.

@@ -725,6 +725,8 @@ impl Root {
             self.nitro.home_opened = Some((Instant::now(), motion::now()));
             tracing::debug!("nitro home: opened");
         }
+        // The gradient's picture from an earlier run: on screen with the page's first frame.
+        self.load_nitro_background();
         self.request_subscriber_data();
         self.request_subscriber_card_art();
         self.request_subscriber_hero_art();
@@ -761,20 +763,6 @@ impl Root {
         self.request_image(BACKGROUND_KEY.to_owned(), BACKGROUND_URL.to_owned());
         self.request_image(GIFT_BANNER_KEY.to_owned(), GIFT_BANNER_URL.to_owned());
         self.request_image(BOTTOM_KEY.to_owned(), BOTTOM_URL.to_owned());
-    }
-
-    /// Pre-requests Nitro subscriber home art and profile data on startup when cached.
-    pub(super) fn warm_subscriber_home(&mut self) {
-        // The gradient's picture from an earlier run: on screen with the page's first frame.
-        self.load_nitro_background();
-        if !crate::ui::start_cache::enabled() {
-            return;
-        }
-        self.request_subscriber_hero_art();
-        if self.premium() == PremiumType::Nitro {
-            self.request_subscriber_data();
-            self.request_subscriber_card_art();
-        }
     }
 
     /// The gradient's picture saved by an earlier run, when there is one and it is not shown yet.

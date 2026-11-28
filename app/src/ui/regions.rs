@@ -192,7 +192,11 @@ impl Render for Region {
         }
         let kind = self.kind;
         let content = match self.root.upgrade() {
-            Some(root) => root.update(cx, |root, cx| root.render_region(kind, window, cx)),
+            Some(root) => root.update(cx, |root, cx| {
+                let content = root.render_region(kind, window, cx);
+                root.flush_image_demands(cx);
+                content
+            }),
             None => div().into_any_element(),
         };
         motion::leave_view();
@@ -318,6 +322,7 @@ impl Root {
                         let row = this.row(index, cx);
                         let row = this.arrival_row(index, row);
                         let row = this.departure_row(index, row, cx);
+                        this.flush_image_demands(cx);
                         motion::leave_view();
                         row
                     }),

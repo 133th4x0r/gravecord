@@ -74,22 +74,6 @@ impl Root {
         }
     }
 
-    /// Prefetches a channel's pinned messages and empty-state artwork in the background.
-    pub(super) fn warm_channel_pins(&mut self, channel: Id) {
-        if !super::start_cache::enabled() {
-            return;
-        }
-        let key = pins_key(channel);
-        if !self.fetched.contains_key(&key) && self.requested.insert(format!("warm-pins:{channel}"))
-        {
-            let _ = self.requests.send(Request::Fetch {
-                key,
-                route: format!("/channels/{channel}/messages/pins?limit=25"),
-            });
-            self.request_image("pins-empty".to_owned(), EMPTY_IMAGE.to_owned());
-        }
-    }
-
     /// Pins can be outside the loaded history window, so fetch their own avatars and media.
     pub(super) fn pins_fetched(&mut self, key: &str) {
         let messages: Vec<Message> = self

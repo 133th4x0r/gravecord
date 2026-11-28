@@ -599,37 +599,6 @@ impl Root {
         }
     }
 
-    pub(super) fn warm_gifs(&mut self) {
-        if !super::start_cache::enabled() {
-            return;
-        }
-        if !self.fetched.contains_key(TRENDING_KEY)
-            && self.requested.insert(TRENDING_KEY.to_owned())
-        {
-            self.gif_fetch(
-                TRENDING_KEY.to_owned(),
-                "/gifs/trending?locale=en-US&media_format=webm".to_owned(),
-                crate::plugins::gif_provider::Ask::Categories,
-            );
-        }
-        if !self.fetched.contains_key(TRENDING_GIFS_KEY)
-            && self.requested.insert(TRENDING_GIFS_KEY.to_owned())
-        {
-            self.gif_fetch(
-                TRENDING_GIFS_KEY.to_owned(),
-                format!("/gifs/trending-gifs?media_format=webm&locale=en-US&limit={SEARCH_LIMIT}"),
-                crate::plugins::gif_provider::Ask::Trending,
-            );
-        }
-        self.request_image(
-            "gif:favorites".to_owned(),
-            runtime_gif_url(FAVORITES_PICTURE),
-        );
-        for gif in self.favorites_as_gifs().into_iter().take(24) {
-            self.request_image(format!("gif:{}", gif.id), runtime_gif_url(&gif.picture));
-        }
-    }
-
     /// Capture only: how each favourite of the account is stored and whether its picture arrived (hosts and file
     /// kinds only, no full addresses).
     #[cfg(feature = "capture")]

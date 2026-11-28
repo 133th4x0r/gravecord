@@ -170,7 +170,6 @@ impl Root {
             // What the arriving page would have done: the newest messages are on screen, so they are read.
             self.read_current_channel();
         }
-        self.warm_channel_pins(channel);
     }
 
     /// The one way to go to a message (`jumpToMessage`): opens its channel when another one is open, loads the page
