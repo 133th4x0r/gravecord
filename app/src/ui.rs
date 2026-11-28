@@ -2296,7 +2296,7 @@ impl Root {
                 // Not in the pinned client: KeywordNotify's interceptor (`plugin_hooks/keyword_notify.rs`).
                 let data = self.keyword_notify_dispatch(&name, data);
                 // Not in the pinned client: ReplyPingControl's `modifyMentions` (`plugin_hooks/reply_ping_control.rs`).
-                let data = self.reply_ping_control_dispatch(&name, data);
+                let mut data = self.reply_ping_control_dispatch(&name, data);
                 // Not in the pinned client: NoBlockedMessages' `disableNotification`
                 // (`plugin_hooks/no_blocked_messages.rs`).
                 if self.no_blocked_messages_drops(&name, &data) {
@@ -2605,16 +2605,14 @@ impl Root {
                     }
                     if start_cache::enabled() {
                         let trimming = std::time::Instant::now();
-                        let trimmed =
-                            start_cache::trim_ready_value(&data, self.cache_guild().as_deref());
+                        let last_guild = self.cache_guild();
+                        let dm_patch = (!self.stores.private_channels.is_empty())
+                            .then(|| start_cache::DmCachePatch::from_stores(&self.stores));
+                        let ready = std::mem::take(&mut data);
+                        self.cached_ready
+                            .trim_and_save(ready, last_guild, dm_patch);
                         crate::start_trace::took("dur_ready_trim", trimming);
-                        if let Some(mut trimmed) = trimmed {
-                            if !self.stores.private_channels.is_empty() {
-                                start_cache::sync_private_channels(&mut trimmed, &self.stores);
-                            }
-                            self.cached_ready.store_and_save(trimmed);
-                            self.last_ready_cache_save = Some(Instant::now());
-                        }
+                        self.last_ready_cache_save = Some(Instant::now());
                     }
                 }
                 if name == "READY_SUPPLEMENTAL" {
@@ -15315,24 +15313,60 @@ impl Render for Root {
     }
 }
 
+/// Tracks window activation transitions so initial startup activation does not emit a spurious `AppActive`
+/// backoff reset that tears down the in-flight gateway handshake.
+struct ActivationTracker {
+    was_active: bool,
+    saw_inactive: bool,
+    started_at: Instant,
+}
+
+impl ActivationTracker {
+    const INITIAL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn new(initial_active: bool, started_at: Instant) -> Self {
+        Self {
+            was_active: initial_active,
+            saw_inactive: false,
+            started_at,
+        }
+    }
+
+    fn observe(&mut self, active: bool, now: Instant) -> bool {
+        let emit = if active {
+            !self.was_active
+                && (self.saw_inactive
+                    || now.saturating_duration_since(self.started_at) >= Self::INITIAL_GRACE)
+        } else {
+            self.saw_inactive = true;
+            false
+        };
+        self.was_active = active;
+        emit
+    }
+}
+
 pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) {
     let handle = root.read(cx).composer.read(cx).focus_handle(cx);
     window.focus(&handle, cx);
     // Without the system-wide hook, push to talk is only seen while the window is active.
     root.update(cx, |this, cx| {
-        this.notification_focused = window.is_window_active();
+        let initial_active = window.is_window_active();
+        this.notification_focused = initial_active;
         this.start_inventory_idle_timer(cx);
         this.notification_runtime.attach(window);
         this.refresh_notification_badge();
         this.tray_runtime.attach(window);
-        cx.observe_window_activation(window, |this, window, cx| {
-            this.notification_focus_changed(window.is_window_active(), cx);
+        let mut activation = ActivationTracker::new(initial_active, Instant::now());
+        cx.observe_window_activation(window, move |this, window, cx| {
+            let active = window.is_window_active();
+            this.notification_focus_changed(active, cx);
             // `APP_STATE_UPDATE` to active: the gateway and the call reset their backoff.
-            if window.is_window_active() {
+            if activation.observe(active, Instant::now()) {
                 this.system_event(dc_gateway::SystemEvent::AppActive, cx);
             }
             this.schedule_inventory(cx);
-            if !window.is_window_active() {
+            if !active {
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);
             }
@@ -16044,5 +16078,22 @@ mod tests {
         assert_eq!(super::group_label("offline", None), "Offline");
         assert_eq!(super::group_label("42", Some(&roles)), "Moderators");
         assert_eq!(super::group_label("43", Some(&roles)), "43");
+    }
+
+    #[test]
+    fn activation_tracker_skips_initial_launch_but_emits_on_refocus_or_delayed_show() {
+        let start = std::time::Instant::now();
+        let mut tracker = super::ActivationTracker::new(false, start);
+        // Initial window activation right after launch does not trigger a spurious reconnect.
+        assert!(!tracker.observe(true, start + std::time::Duration::from_millis(25)));
+        // Redundant active callback does not emit.
+        assert!(!tracker.observe(true, start + std::time::Duration::from_millis(50)));
+        // Deactivating then re-activating always emits, even shortly after launch.
+        assert!(!tracker.observe(false, start + std::time::Duration::from_millis(100)));
+        assert!(tracker.observe(true, start + std::time::Duration::from_millis(200)));
+
+        // A window started hidden/inactive and shown after the initial grace emits on first focus.
+        let mut hidden = super::ActivationTracker::new(false, start);
+        assert!(hidden.observe(true, start + std::time::Duration::from_secs(5)));
     }
 }

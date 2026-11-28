@@ -2190,10 +2190,6 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             return;
         }
     };
-    // The RPC pipe lives as long as this task, that is as long as the login.
-    let _rpc = crate::rpc::start(client.clone(), updates.clone());
-    let spotify = crate::spotify::Worker::start(client.clone(), updates.clone());
-    let spotify_observer = spotify.as_ref().map(crate::spotify::Worker::observer);
     let installation_id = installation_id(&identity).await;
     let (commands, mut events) = spawn(Config {
         token,
@@ -2203,6 +2199,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             ..IdentifyState::default()
         },
     });
+    // The RPC pipe and Spotify worker start while the gateway handshake is already in flight.
+    let _rpc = crate::rpc::start(client.clone(), updates.clone());
+    let spotify = crate::spotify::Worker::start(client.clone(), updates.clone());
+    let spotify_observer = spotify.as_ref().map(crate::spotify::Worker::observer);
     // Network and power events, for as long as this login (`system_events`).
     let (system_send, mut system_events) = mpsc::unbounded_channel();
     let _system_watch = crate::system_events::start(system_send);
@@ -3866,13 +3866,20 @@ async fn plugin_service(
             for (name, part) in parts {
                 form = match part {
                     ServicePart::Text(text) => form.text(name, text),
-                    ServicePart::File { path, name: file, mime } => {
-                        let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(path)).await else {
+                    ServicePart::File {
+                        path,
+                        name: file,
+                        mime,
+                    } => {
+                        let Ok(Ok(bytes)) =
+                            tokio::task::spawn_blocking(move || std::fs::read(path)).await
+                        else {
                             warn!("plugin service file not read");
                             return json!({"ok": false, "status": 0, "body": null});
                         };
-                        let Ok(part) =
-                            reqwest::multipart::Part::bytes(bytes).file_name(file).mime_str(&mime)
+                        let Ok(part) = reqwest::multipart::Part::bytes(bytes)
+                            .file_name(file)
+                            .mime_str(&mime)
                         else {
                             return json!({"ok": false, "status": 0, "body": null});
                         };
@@ -3886,7 +3893,11 @@ async fn plugin_service(
     match request.send().await {
         Ok(response) => {
             let status = response.status();
-            let bytes = response.bytes().await.map(|bytes| bytes.to_vec()).unwrap_or_default();
+            let bytes = response
+                .bytes()
+                .await
+                .map(|bytes| bytes.to_vec())
+                .unwrap_or_default();
             let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
                 if bytes.is_empty() {
                     Value::Null
@@ -3900,7 +3911,10 @@ async fn plugin_service(
             json!({"ok": status.is_success(), "status": status.as_u16(), "body": body})
         }
         Err(error) => {
-            warn!("plugin service call failed: {}", dc_http::redact::url(&error.to_string()));
+            warn!(
+                "plugin service call failed: {}",
+                dc_http::redact::url(&error.to_string())
+            );
             json!({"ok": false, "status": 0, "body": null})
         }
     }
