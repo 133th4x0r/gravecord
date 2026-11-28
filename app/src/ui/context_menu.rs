@@ -39,6 +39,12 @@ pub(super) enum Target {
         role: Id,
         guild: Id,
     },
+    /// Not in the pinned client: a ShowRolesInChat badge in a message header (`plugin_hooks/show_roles_in_chat.rs`).
+    PluginChatRole {
+        guild: Id,
+        role: Id,
+        user: Id,
+    },
     PluginPermissionUser(Id),
     /// Not in the pinned client: the "Wave to say hi!" button of a join message (GreetStickerPicker,
     /// `plugin_hooks/greet_sticker_picker.rs`).
@@ -495,6 +501,16 @@ pub(super) enum Act {
     PluginSilenceUser,
     /// Not in the pinned client: StickerBlocker's "Block Sticker"/"Unblock Sticker" (`plugin_hooks/sticker_blocker.rs`).
     PluginBlockSticker,
+    /// Not in the pinned client: FriendTags' "Tag" submenu (`plugin_hooks/friend_tags.rs`).
+    PluginFriendTags,
+    /// Not in the pinned client: JumpTo's "Jump To First Message" (`plugin_hooks/jump_to.rs`).
+    PluginJumpToFirst,
+    /// Not in the pinned client: JumpTo's "Jump To Last Message" (`plugin_hooks/jump_to.rs`).
+    PluginJumpToLast,
+    /// Not in the pinned client: ShowRolesInChat's hide/show role toggle (`plugin_hooks/show_roles_in_chat.rs`).
+    PluginToggleChatRole,
+    /// Not in the pinned client: ShowRolesInChat's "Unhide Roles in Chat" submenu (`plugin_hooks/show_roles_in_chat.rs`).
+    PluginUnhideChatRoles,
     /// "Edit Tags" of a forum post (module 565846): a submenu of the forum's tags, five at most.
     EditTags,
     /// "Copy Link" of a GIF picker result (`gif-picker`, module 400017).
@@ -557,7 +573,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 221] = [
+    pub(super) const ALL: [Act; 226] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -746,6 +762,11 @@ impl Act {
         Act::PluginReplaceGoogleSearch,
         Act::PluginSilenceUser,
         Act::PluginBlockSticker,
+        Act::PluginFriendTags,
+        Act::PluginJumpToFirst,
+        Act::PluginJumpToLast,
+        Act::PluginToggleChatRole,
+        Act::PluginUnhideChatRoles,
         Act::PluginMakeGif,
         Act::ViewAsRole,
         Act::ConnectSpotify,
@@ -1005,6 +1026,11 @@ impl Act {
             Act::PluginReplaceGoogleSearch => 218,
             Act::PluginSilenceUser => 219,
             Act::PluginBlockSticker => 220,
+            Act::PluginFriendTags => 221,
+            Act::PluginJumpToFirst => 222,
+            Act::PluginJumpToLast => 223,
+            Act::PluginToggleChatRole => 224,
+            Act::PluginUnhideChatRoles => 225,
         }
     }
 }
@@ -1118,6 +1144,11 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginReplaceGoogleSearch
         | Act::PluginSilenceUser
         | Act::PluginBlockSticker
+        | Act::PluginFriendTags
+        | Act::PluginJumpToFirst
+        | Act::PluginJumpToLast
+        | Act::PluginToggleChatRole
+        | Act::PluginUnhideChatRoles
         | Act::PluginMakeGif => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
@@ -1342,7 +1373,7 @@ impl Row {
         self
     }
 
-    fn caret(mut self) -> Self {
+    pub(in crate::ui) fn caret(mut self) -> Self {
         self.caret = true;
         self
     }
@@ -5060,6 +5091,9 @@ impl Root {
             Target::AttachmentLink => attachment_link_items(),
             Target::ForumTag(_) => forum_tag_items(),
             Target::RoleChip(_) => role_chip_items(),
+            Target::PluginChatRole { guild, role, user } => {
+                self.show_roles_in_chat_items(guild, role, user)
+            }
             Target::RaidAlert(_) => raid_alert_items(),
             Target::ModerationUser {
                 user,
@@ -6167,6 +6201,9 @@ impl Root {
         let items = self.with_hide_dm_row(items, target);
         // Not in the pinned client: ViewRaw's "View Raw" (`plugin_hooks/view_raw.rs`).
         let items = self.with_view_raw_row(items, target);
+        let items = self.with_friend_tags_row(items, target);
+        let items = self.with_jump_to_rows(items, target);
+        let items = self.with_chat_role_row(items, target);
         self.close_all_context_menus();
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let at = flip_above(at, menu_height(&items), self.viewport.1);
@@ -6381,6 +6418,7 @@ impl Root {
             state.manual = false;
         }
         self.stores.read_states.ack_local(channel, latest, false);
+        super::plugin_hooks::unread_count_badge::on_local_ack(channel, latest);
         self.data_revision += 1;
         if self.channel == Some(channel) {
             self.rebuild_rows();
@@ -6617,6 +6655,22 @@ impl Root {
                     self.open_view_raw_dm(&dm, cx);
                 }
             }
+            (Act::PluginJumpToFirst, Target::Channel(ch) | Target::Thread(ch) | Target::Dm(ch)) => {
+                self.jump_to_channel_edge(ch, true, cx);
+            }
+            (Act::PluginJumpToLast, Target::Channel(ch) | Target::Thread(ch) | Target::Dm(ch)) => {
+                self.jump_to_channel_edge(ch, false, cx);
+            }
+            (
+                Act::PluginToggleChatRole,
+                Target::PluginChatRole { role, .. }
+                | Target::Role { role, .. }
+                | Target::RoleChip(role),
+            ) => {
+                super::plugin_hooks::show_roles_in_chat::toggle_excluded_role(role);
+                cx.notify();
+            }
+            (Act::PluginFriendTags | Act::PluginUnhideChatRoles, _) => {}
             // Not in the pinned client: MessageLogger (`plugin_hooks/message_logger.rs`).
             (Act::PluginClearMessageLog, target) => {
                 if let Some(channel) = self.message_logger_menu_channel(target) {
@@ -7405,6 +7459,7 @@ impl Root {
                     | Target::EditProfileMenu(guild) => guild,
                     Target::RtcChannel { channel, .. } => channel,
                     Target::Role { role, .. }
+                    | Target::PluginChatRole { role, .. }
                     | Target::PluginPermissionRole { role, .. }
                     | Target::CommandPermRole { role, .. } => role,
                     Target::PluginPermissionUser(user) => user,
@@ -8667,6 +8722,14 @@ impl Root {
             Act::PluginSilentTyping => self.silent_typing_sub_rows(),
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => self.message_logger_enhanced_sub_rows(target),
+            Act::PluginFriendTags => self.friend_tags_sub_rows(target),
+            Act::PluginUnhideChatRoles => {
+                if let Target::PluginChatRole { guild, user, .. } = target {
+                    self.show_roles_unhide_sub_rows(guild, user)
+                } else {
+                    Vec::new()
+                }
+            }
             Act::PluginReplaceGoogleSearch => {
                 if let Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(
                     engines,
@@ -8884,6 +8947,19 @@ impl Root {
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => {
                 self.message_logger_enhanced_run_sub(target, index, cx);
+            }
+            Act::PluginFriendTags => {
+                self.friend_tags_toggle_index(target, index);
+                cx.notify();
+            }
+            Act::PluginUnhideChatRoles => {
+                if let Target::PluginChatRole { guild, user, .. } = target
+                    && let Some((role_id, _)) =
+                        self.show_roles_hidden_list(guild, user).into_iter().nth(index)
+                {
+                    super::plugin_hooks::show_roles_in_chat::toggle_excluded_role(role_id);
+                    cx.notify();
+                }
             }
             Act::PluginReplaceGoogleSearch => {
                 if let Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(engines)) =

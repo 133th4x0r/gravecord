@@ -107,7 +107,8 @@ impl RingAudio {
                 .map(|time| time.subsec_nanos())
                 .unwrap_or(0);
             let played = if name == "call_ringing" {
-                ring_variant(nanos % 1000 + 1, nanos / 1000)
+                super::plugin_hooks::secret_ringtone::ringtone_override(nanos / 1000)
+                    .unwrap_or_else(|| ring_variant(nanos % 1000 + 1, nanos / 1000))
             } else {
                 name
             };

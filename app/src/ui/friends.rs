@@ -552,8 +552,24 @@ impl Root {
                 )
         };
         let subtitle = match kind {
-            RELATIONSHIP_INCOMING => dc_intl::tr("Incoming Friend Request").to_owned(),
-            RELATIONSHIP_OUTGOING => dc_intl::tr("Outgoing Friend Request").to_owned(),
+            RELATIONSHIP_INCOMING => {
+                let base = dc_intl::tr("Incoming Friend Request");
+                match super::plugin_hooks::sort_friends::date_suffix(
+                    self.stores.relationship_since.get(&id).map(String::as_str),
+                ) {
+                    Some(date) => format!("{base} — {date}"),
+                    None => base.to_owned(),
+                }
+            }
+            RELATIONSHIP_OUTGOING => {
+                let base = dc_intl::tr("Outgoing Friend Request");
+                match super::plugin_hooks::sort_friends::date_suffix(
+                    self.stores.relationship_since.get(&id).map(String::as_str),
+                ) {
+                    Some(date) => format!("{base} — {date}"),
+                    None => base.to_owned(),
+                }
+            }
             _ => status_label(&status).to_owned(),
         };
         let actions: Vec<AnyElement> = match kind {
@@ -1584,6 +1600,11 @@ fn pending_people_rows(
             user.display_name().to_lowercase(),
         )
     });
+    super::plugin_hooks::sort_friends::maybe_sort_pending(
+        &mut list,
+        &stores.relationship_since,
+        RELATIONSHIP_INCOMING,
+    );
     list
 }
 

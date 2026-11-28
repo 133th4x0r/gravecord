@@ -275,6 +275,7 @@ impl Root {
             self.show_call_channel(guild, channel, cx);
         }
         self.sync_dm_call_idle_timer(cx);
+        self.status_while_active_sync(cx);
         cx.notify();
     }
 
@@ -516,6 +517,7 @@ impl Root {
 
     pub(super) fn leave_voice(&mut self, cx: &mut Context<Self>) {
         self.voice_left_by_hand(cx);
+        self.voice_rejoin_on_leave();
         self.end_voice(true, cx);
     }
 
@@ -593,6 +595,7 @@ impl Root {
             }
             self.voice_call_ended();
         }
+        self.status_while_active_sync(cx);
         // The layout chosen in a call is that call's: the next one starts with its chat, its people and the grid.
         self.dmc.no_chat = false;
         self.vv.members_hidden = false;
@@ -1819,6 +1822,22 @@ impl Root {
                 // (`plugin_hooks/role_color_everywhere.rs`).
                 let role_look =
                     self.role_color_everywhere(super::plugin_hooks::RolePlace::VoiceUsers, member);
+                let buttons_left = self.voice_member_buttons(
+                    guild,
+                    channel,
+                    &user,
+                    state,
+                    super::plugin_hooks::voice_buttons::ButtonPosition::Left,
+                    cx,
+                );
+                let buttons_right = self.voice_member_buttons(
+                    guild,
+                    channel,
+                    &user,
+                    state,
+                    super::plugin_hooks::voice_buttons::ButtonPosition::Right,
+                    cx,
+                );
                 div()
                     .id(gpui::SharedString::from(format!("{prefix}-{member}")))
                     .on_mouse_up(
@@ -1959,6 +1978,7 @@ impl Root {
                             })
                             .children(timer_under),
                     )
+                    .children(buttons_left)
                     // `icons_YUoOxm` (`Kc`, module 293277): the microphone mark, then the headphones mark, 16px in
                     // `--channels-default`, a server's in `--icon-feedback-critical` (`iconServer_YUoOxm`).
                     .children(marks.iter().map(|&(mark, server)| {
@@ -1997,6 +2017,7 @@ impl Root {
                         )
                     })
                     .children(timer_icon)
+                    .children(buttons_right)
                     .into_any_element()
             })
             .collect()

@@ -437,6 +437,24 @@ PORTED = {
     'VolumeBooster': 'User Volume (context menu, call tile menu, call tray) and Stream Volume sliders to their top x '
                      '`multiplier`; the voice engine takes the higher gain. The app syncs no volumes to the account, '
                      'so the original\'s 200% cap on the sync has nothing to cap.',
+    'ChannelBadges': 'plugins/channel_badges.rs + plugin_hooks/channel_badges.rs + ui.rs + threads.rs: draws colored channel-type badges in sidebar channel rows and thread rows (including NSFW, locked, and rules badges) with configurable per-type colors and visibility switches.',
+    'FriendTags': 'plugins/friend_tags.rs + plugin_hooks/friend_tags.rs + context_menu.rs + quickswitcher.rs: stores user-defined friend tag groups in `tagConfiguration` with user context menu toggles and `&tag` filtering in Quick Switcher.',
+    'FriendshipRanks': 'plugins/friendship_ranks.rs + plugin_hooks/friendship_ranks.rs + badge_modal.rs + message_header.rs + ui.rs: computes seven friendship milestone tiers from relationship `since` dates, adds clickable profile badges opening the rank modal, and optionally displays rank icons beside chat headers (`showFriendsInChat`).',
+    'HomeTyping': 'plugin_hooks/home_typing.rs + home.rs: switches the server rail Home button icon to animated typing dots when anyone is typing in DMs.',
+    'JumpTo': 'plugin_hooks/jump_to.rs + menu.rs + context_menu.rs + ui.rs: adds Jump To First Message and Jump To Last Message to channel, thread, and DM menus using channel history fetches from ID `0` or present jumps.',
+    'MessageColors': 'plugins/message_colors.rs + plugin_hooks/message_colors.rs + ui.rs: renders inline color swatches (`LEFT`, `RIGHT`, or `BOTH`) or foreground/background colored spans for hex, `rgb`, `rgba`, `hsl`, and `hsla` tokens in messages (`renderType`, `enableShortHexCodes`, `blockView`).',
+    'PauseInvitesForever': 'plugin_hooks/pause_invites_forever.rs + raid_alerts.rs: restores the indefinite "Pause Indefinitely." duration toggle inside server Security Actions invite pause controls.',
+    'SecretRingToneEnabler': 'plugin_hooks/secret_ringtone.rs + incoming_call.rs: replaces the regular incoming call ringtone (`onlySnow` or snowflake-seeded variants) with the secret ringtone audio variants.',
+    'ShowRolesInChat': 'plugins/show_roles_in_chat.rs + plugin_hooks/show_roles_in_chat.rs + message_header.rs + context_menu.rs: shows the author\'s highest unexcluded role pill (`useRoleColor`, `showBots`) in message headers with role context menu actions to hide or unhide roles (`plugin-show-roles-in-chat-excluded`).',
+    'ShowSongName': 'plugin_hooks/show_song_name.rs + presence.rs: displays the Spotify track title instead of the artist on presence status lines.',
+    'SortFriends': 'plugins/sort_friends.rs + plugin_hooks/sort_friends.rs + friends.rs: sorts pending friend requests newest-first by `since` timestamp and appends receipt dates when `showDates` is enabled.',
+    'StatusWhileActive': 'plugin_hooks/status_while_active.rs + voice.rs + ui.rs: saves your previous status and switches to `statusToSet` while connected to a voice channel, restoring the saved status when disconnecting.',
+    'Title': 'plugin_hooks/title.rs + main.rs + oauth.rs + ui.rs: replaces the default Gravecord window title prefix with the configured `title` text.',
+    'ToneIndicators': 'plugins/tone_indicators.rs + plugin_hooks/message_colors.rs + plugin_hooks/tone_indicators.rs + ui.rs: matches built-in and `customIndicators` tone tags with `prefix` and attaches hover tooltips explaining each tag.',
+    'UnreadCountBadge': 'plugins/unread_count_badge.rs + plugin_hooks/unread_count_badge.rs + ui.rs + threads.rs + unread.rs + mark_read.rs + context_menu.rs: tracks unread counts across creates, deletes, and acks and renders numeric badges on channel and thread rows (`showOnMutedChannels`, `notificationCountLimit`).',
+    'VoiceButtons': 'plugin_hooks/voice_buttons.rs + voice.rs: renders quick DM chat, local or server mute, and deafen buttons on voice channel participant rows with configurable placement, naming, and self-button modes.',
+    'VoiceJoinMessages': 'plugins/voice_join_messages.rs + plugin_hooks/voice_join_messages.rs + ui.rs: emits local ephemeral DM notices when filtered friends join voice channels with optional channel member lists and counts.',
+    'VoiceRejoin': 'plugins/voice_rejoin.rs + plugin_hooks/voice_rejoin.rs + voice.rs + ui.rs: persists active voice channel state across abrupt disconnects or restarts (`rejoinDelay`, `rejoinTimeout`, `applyOnlyToDms`, `preventReconnectIfCallEnded`) and automatically rejoins when eligible.',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -650,6 +668,24 @@ TESTS = {
     'ShowMeYourName': '`template_fallbacks_and_deduplication_match_upstream`, `role_color_brightness_adjusts_cleanly`, hooks `off_state_disables_all_places_and_formatting`',
     'StatusPresets': '`imports_equicord_map_and_deduplicates_kept_presets`, hooks `off_state_disables_status_presets`',
     'VCPanelSettings': '`off_state_and_defaults_follow_vc_panel_settings`',
+    'ChannelBadges': '`plugins::channel_badges::tests` (2), `plugin_hooks::channel_badges::tests` (1)',
+    'FriendTags': '`plugins::friend_tags::tests` (1), `plugin_hooks::friend_tags::tests` (1)',
+    'FriendshipRanks': '`plugins::friendship_ranks::tests` (2), `plugin_hooks::friendship_ranks::tests` (1)',
+    'HomeTyping': '`plugin_hooks::home_typing::tests` (1)',
+    'JumpTo': '`plugin_hooks::jump_to::tests` (1)',
+    'MessageColors': '`plugins::message_colors::tests` (1), `plugin_hooks::message_colors::tests` (1)',
+    'PauseInvitesForever': '`plugin_hooks::pause_invites_forever::tests` (1)',
+    'SecretRingToneEnabler': '`plugin_hooks::secret_ringtone::tests` (1)',
+    'ShowRolesInChat': '`plugins::show_roles_in_chat::tests` (1), `plugin_hooks::show_roles_in_chat::tests` (1)',
+    'ShowSongName': '`plugin_hooks::show_song_name::tests` (1)',
+    'SortFriends': '`plugins::sort_friends::tests` (1), `plugin_hooks::sort_friends::tests` (1)',
+    'StatusWhileActive': '`plugin_hooks::status_while_active::tests` (1)',
+    'Title': '`plugin_hooks::title::tests` (1)',
+    'ToneIndicators': '`plugins::tone_indicators::tests` (1), `plugin_hooks::tone_indicators::tests` (1)',
+    'UnreadCountBadge': '`plugins::unread_count_badge::tests` (2), `plugin_hooks::unread_count_badge::tests` (1)',
+    'VoiceButtons': '`plugin_hooks::voice_buttons::tests` (1)',
+    'VoiceJoinMessages': '`plugins::voice_join_messages::tests` (1), `plugin_hooks::voice_join_messages::tests` (1)',
+    'VoiceRejoin': '`plugins::voice_rejoin::tests` (1), `plugin_hooks::voice_rejoin::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -791,6 +827,8 @@ NATIVE = {
     'AlwaysExpandRoles': 'profile popouts and modals (`profile_other.rs`, `full_profile.rs`) already display all member '
                          'role chips without a collapse toggle or chevron (GAP: main app), so there is no collapsed '
                          'role list to expand; if role collapsing is added later, `hideArrow` needs its hook there.',
+    'NoOnboardingDelay': 'the server onboarding questionnaire modal (`member_onboarding.rs`) enables Next immediately '
+                         'with no 3-second countdown lock (GAP: main app).',
 }
 
 # Plumbing of the client mod itself: nothing to port.

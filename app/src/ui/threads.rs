@@ -405,6 +405,10 @@ impl Root {
         let threads = self.sidebar_threads(parent);
         let count = threads.len();
         let now = chrono::Utc::now();
+        let parent_nsfw = self
+            .current_guild()
+            .and_then(|g| g.channels.iter().find(|c| c.id == parent))
+            .is_some_and(|c| c.nsfw);
         threads
             .into_iter()
             .enumerate()
@@ -489,12 +493,24 @@ impl Root {
                                     color("--channels-default")
                                 })
                                 .child(div().flex_1().truncate().child(thread.name.clone()))
-                                .children(super::unread_badges::animated_number(
-                                    super::motion::key(&("thread-badge", id)),
-                                    mentions,
-                                    "--background-feedback-notification",
-                                    None,
-                                )),
+                                .children(self.channel_badges_for_thread(&thread, parent_nsfw, cx))
+                                .children(
+                                    super::unread_badges::animated_number(
+                                        super::motion::key(&("thread-badge", id)),
+                                        mentions,
+                                        "--background-feedback-notification",
+                                        None,
+                                    )
+                                    .or_else(|| {
+                                        super::plugin_hooks::unread_count_badge::unread_pill_for_channel(
+                                            &self.stores,
+                                            guild,
+                                            id,
+                                            thread.is_muted(now),
+                                            mentions,
+                                        )
+                                    }),
+                                ),
                         ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {

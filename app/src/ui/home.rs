@@ -159,6 +159,11 @@ impl Root {
                 .text_color(motion::rail::tile_foreground(row_key, selected))
                 .into_any_element(),
         };
+        let glyph: AnyElement = if self.home_typing_active() {
+            super::typing_avatar::three_dots(3.).into_any_element()
+        } else {
+            glyph
+        };
         div()
             .relative()
             .w(px(72.))

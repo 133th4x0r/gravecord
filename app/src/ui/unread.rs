@@ -42,6 +42,7 @@ impl Root {
 
     fn send_channel_ack(&mut self, channel: Id, message: Id) {
         self.stores.read_states.ack_local(channel, message, false);
+        super::plugin_hooks::unread_count_badge::on_local_ack(channel, message);
         self.data_revision += 1;
         let _ = self.requests.send(Request::Ack {
             channel,

@@ -1098,6 +1098,8 @@ pub struct Root {
     /// Soundboard Echo store & hover details state (module 120246, `soundboard_echo`).
     soundboard_echo: soundboard_echo::SoundboardEchoState,
     badge_modal: Option<badge_modal::BadgeModal>,
+    plugin_friendship_rank_modal: Option<plugin_hooks::friendship_ranks::RankModal>,
+    plugin_window_title: Option<String>,
     /// The application storefront modal (module 719847, `app_storefront`).
     app_storefront: Option<app_storefront::Open>,
     /// "New in the Shop: Profile Frames" (module 627781) is open, and whether it was opened this session.
@@ -1827,6 +1829,8 @@ impl Root {
             restricted_profile_bypass: std::collections::HashSet::new(),
             soundboard_echo: Default::default(),
             badge_modal: None,
+            plugin_friendship_rank_modal: None,
+            plugin_window_title: None,
             app_storefront: None,
             frames_announcement: false,
             frames_announcement_seen: false,
@@ -2385,6 +2389,7 @@ impl Root {
                 // Not in the pinned client: MessageLogger keeps deletes and edits (`plugin_hooks/message_logger.rs`).
                 self.message_logger_before(&name, &data);
                 self.stores.dispatch(&name, &data);
+                plugin_hooks::unread_count_badge::dispatch_event(&name, &data, &self.stores);
                 self.incoming_arrival_after(incoming_arrival);
                 self.persist_drafts();
                 self.message_logger_after(&name, &data);
@@ -2422,6 +2427,7 @@ impl Root {
                 if let Some((guild, user, old)) = voice_mover {
                     let new = self.voice_channel_of(guild, user);
                     self.blocked_voice_state(user, old, new, cx);
+                    self.voice_join_messages_on_state(user, old, new, (guild != 0).then_some(guild));
                 }
                 if name.starts_with("RELATIONSHIP_") {
                     self.blocked_relationship_changed(&data, cx);
@@ -2431,6 +2437,12 @@ impl Root {
                     self.ended_stream_voice_state();
                     self.stage_invite_check(&data, cx);
                     self.voice_state_of_other_session(&data, cx);
+                    if let Some(uid) = data["user_id"].as_str().and_then(|s| s.parse::<Id>().ok()) {
+                        let gid = data["guild_id"].as_str().and_then(|s| s.parse::<Id>().ok());
+                        let cid = data["channel_id"].as_str().and_then(|s| s.parse::<Id>().ok());
+                        self.voice_rejoin_on_voice_state(uid, gid, cid);
+                    }
+                    self.status_while_active_sync(cx);
                     // Not in the pinned client: the VoiceStats plugin (`plugin_hooks/voice_stats.rs`).
                     self.voice_stats_observe(cx);
                     // Not in the pinned client: FollowVoiceUser (`plugin_hooks/follow_voice_user.rs`).
@@ -2471,6 +2483,7 @@ impl Root {
                 self.interaction_dispatched(&name, &data, cx);
                 if name == "READY" {
                     self.voice_after_dispatch(&name, cx);
+                    self.voice_rejoin_on_ready(cx);
                     self.inventory_connection_open();
                     self.detect_ready();
                     self.clips_connection_open(cx);
@@ -3588,6 +3601,9 @@ impl Root {
                 }
                 if key == threads::CREATE_KEY {
                     self.thread_created(&body, cx);
+                    return;
+                }
+                if self.jump_to_handle_fetch(&key, &body, cx) {
                     return;
                 }
                 let gif_answer = key.starts_with("gifs:");
@@ -7164,6 +7180,7 @@ impl Root {
                         )
                         // Not in the pinned client: TypingIndicator (`plugin_hooks/typing_indicator.rs`).
                         .children(self.typing_indicator(channel.id, self.guild, cx))
+                        .children(self.channel_badges_for_channel(channel, cx))
                         // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
                         // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
                         .children(
@@ -7173,6 +7190,15 @@ impl Root {
                                 "--background-feedback-notification",
                                 None,
                             )
+                            .or_else(|| {
+                                plugin_hooks::unread_count_badge::unread_pill_for_channel(
+                                    &self.stores,
+                                    self.guild,
+                                    channel.id,
+                                    muted,
+                                    mentions,
+                                )
+                            })
                             .map(|badge| {
                                 div()
                                     .absolute()
@@ -9553,6 +9579,8 @@ impl Root {
         key: (u64, u32),
         marks: &[(String, Option<chrono::DateTime<chrono::Utc>>)],
     ) -> Inline {
+        let (spans, plugin_decor) = plugin_hooks::message_colors::decorate_spans(spans);
+        let spans: &[Span] = &spans;
         // Stylesheet 738015 `.compact_2i8Bfm .messageContent_2i8Bfm .jumboable`: compact mode keeps emojis inline.
         let jumbo = !self.compact_messages() && dc_markdown::is_jumbo(spans);
         // `AccessibilityStore.fontSize`: the text, its 1.375 line and the 22px emoji scale with the chat font.
@@ -9566,15 +9594,24 @@ impl Root {
         let mut pieces: Vec<Piece> = spans
             .iter()
             .zip(&spoilers)
-            .map(|(span, start)| {
-                self.piece_with_spoiler(
+            .enumerate()
+            .map(|(index, (span, start))| {
+                let mut piece = self.piece_with_spoiler(
                     span,
                     *start,
                     key,
                     text_color,
                     (font_size, 400., emoji_size),
-                )
+                );
+                if let Some(decor) = plugin_decor.get(index).and_then(Option::as_ref) {
+                    plugin_hooks::message_colors::apply_piece_decor(&mut piece, Some(decor));
+                }
+                piece
             })
+            .collect();
+        let plugin_hovers: Vec<Option<Tip>> = plugin_decor
+            .into_iter()
+            .map(|decor| decor.and_then(|decor| decor.tip))
             .collect();
         let mut extra_hovers = Vec::new();
         for (text, at) in marks {
@@ -9597,7 +9634,14 @@ impl Root {
         };
         let element =
             inline(pieces, line).selectable(key, self.selection.clone(), hsla_from(SELECTION));
-        let element = self.wire_inline_spans(element, spans, &spoilers, key, &extra_hovers);
+        let element = self.wire_inline_spans(
+            element,
+            spans,
+            &spoilers,
+            key,
+            &extra_hovers,
+            &plugin_hovers,
+        );
         // Not in the pinned client: MessageLogger's edit marker opens the edit history (`EditMarker`,
         // `plugin_hooks/message_logger.rs`).
         let edited_marks: Vec<usize> = marks
@@ -9668,11 +9712,13 @@ impl Root {
         spoilers: &[Option<usize>],
         key: (u64, u32),
         extra_hovers: &[Option<Tip>],
+        plugin_hovers: &[Option<Tip>],
     ) -> Inline {
         // What the pointer finds on a piece: the "(edited)" mark and a stamp carry a tooltip, an emoji opens its popout.
         let mut hovers: Vec<Option<Tip>> = spans
             .iter()
-            .map(|span| match &span.kind {
+            .enumerate()
+            .map(|(index, span)| match &span.kind {
                 Kind::Timestamp { unix, .. } => message_tips::stamp_tip(*unix),
                 // Module 632760: the sound's card after 500ms (`delay: 500`, `position: "top"`).
                 Kind::Sound { id, .. } => self.soundmoji_sound(*id).map(|sound| {
@@ -9682,7 +9728,7 @@ impl Root {
                     )
                     .after(500)
                 }),
-                _ => None,
+                _ => plugin_hovers.get(index).cloned().flatten(),
             })
             .collect();
         hovers.extend(extra_hovers.iter().cloned());
@@ -10028,7 +10074,7 @@ impl Root {
             .collect();
         let element =
             inline(pieces, px(line)).selectable(key, self.selection.clone(), hsla_from(SELECTION));
-        self.wire_inline_spans(element, spans, &spoilers, key, &[])
+        self.wire_inline_spans(element, spans, &spoilers, key, &[], &[])
     }
 
     fn subtext(&self, spans: &[Span], key: (u64, u32)) -> Inline {
@@ -10047,7 +10093,7 @@ impl Root {
             .collect();
         let element =
             inline(pieces, px(19.25)).selectable(key, self.selection.clone(), hsla_from(SELECTION));
-        self.wire_inline_spans(element, spans, &spoilers, key, &[])
+        self.wire_inline_spans(element, spans, &spoilers, key, &[], &[])
     }
 
     /// The official pills: 30px tall, a 20px emoji, the count 6px after it, 4px between pills.
@@ -13646,6 +13692,7 @@ impl Render for Root {
         // (`plugin_hooks/mute_channel_mentions.rs`).
         self.mute_channel_mentions_sync();
         self.streamer_apply(window);
+        self.sync_window_title(window);
         motion::begin_view(cx.entity_id());
         self.regions.ensure(&cx.entity(), cx);
         regions::begin_frame(window.window_handle().window_id().as_u64());
@@ -15890,6 +15937,7 @@ impl Render for Root {
             .children(self.poll_modal(cx))
             .children(self.schedule_modal_layer(window, cx))
             .children(self.badge_modal_layer(cx))
+            .children(self.friendship_rank_modal_layer(cx))
             .children(app_storefront)
             .children(self.frames_announcement_layer(cx))
             .children(self.age_verification_modal_layer(cx))

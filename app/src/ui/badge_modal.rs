@@ -404,7 +404,8 @@ impl Root {
             return Vec::new();
         };
         // Not in the pinned client: GlobalBadges' badges lead the row (`plugin_hooks/global_badges.rs`).
-        let leading = self.global_badge_elements(place, user, cx);
+        let mut leading = self.global_badge_elements(place, user, cx);
+        leading.extend(self.friendship_rank_badge(place, user, cx));
         let name = self
             .stores
             .users
