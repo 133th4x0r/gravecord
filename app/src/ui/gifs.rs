@@ -1410,7 +1410,28 @@ impl Root {
                                         .flex_1()
                                         .min_w(px(0.)),
                                 )
-                            }),
+                            })
+                            .when(
+                                view == GifView::Favorites
+                                    && has_favorites
+                                    && super::plugin_hooks::save_favorite_gifs::show_toolbox_button(
+                                    ),
+                                |this| {
+                                    this.child(
+                                        super::plugin_hooks::action_chip(
+                                            "gifs-export-btn",
+                                            "Save GIFs",
+                                            false,
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.save_favorite_gifs_export(cx);
+                                            }),
+                                        ),
+                                    )
+                                },
+                            ),
                     )
                     .into_any_element()
             }

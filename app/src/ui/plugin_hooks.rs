@@ -28,20 +28,29 @@ pub(in crate::ui) mod copy_status_urls;
 pub(in crate::ui) mod custom_status_timeouts;
 mod custom_timestamps;
 pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_time};
+pub(in crate::ui) mod banners_everywhere;
+pub(in crate::ui) mod client_theme;
 pub(in crate::ui) mod custom_user_colors;
 pub(in crate::ui) mod declutter;
 pub(in crate::ui) mod decode_base64;
 pub(in crate::ui) mod discord_dev_banner;
 pub(in crate::ui) mod draft_navigator;
 pub(in crate::ui) mod duplicate_category;
+pub(in crate::ui) mod exit_sounds;
 pub(in crate::ui) mod export_messages;
+pub(in crate::ui) mod fake_profile_themes;
 pub(in crate::ui) mod find_reply;
 pub(in crate::ui) mod follow_voice_user;
+pub(in crate::ui) mod ghosted;
+pub(in crate::ui) mod guild_picker_dumper;
 pub(in crate::ui) mod hide_chat_buttons;
 pub(in crate::ui) mod hide_media;
 pub(in crate::ui) mod hide_messages;
 pub(in crate::ui) mod hide_servers;
 pub(in crate::ui) mod hop_on;
+pub(in crate::ui) mod husk;
+pub(in crate::ui) mod i_remember_you;
+pub(in crate::ui) mod idle_auto_restart;
 mod ignore_calls;
 pub(in crate::ui) mod in_role;
 pub(in crate::ui) mod ingtoninator;
@@ -70,9 +79,13 @@ pub(in crate::ui) mod reaction_timestamps;
 mod recent_dm_switcher;
 pub(in crate::ui) mod repeat_messages;
 pub(in crate::ui) mod replace_google_search;
+pub(in crate::ui) mod rich_magnet_links;
+pub(in crate::ui) mod rpc_editor;
+pub(in crate::ui) mod save_favorite_gifs;
 pub(in crate::ui) mod scheduled_messages;
 mod show_badges_in_chat;
 pub(in crate::ui) mod show_me_your_name;
+pub(in crate::ui) mod show_message_embeds;
 pub(in crate::ui) mod show_timeout_duration;
 pub(in crate::ui) mod signature;
 pub(crate) use signature::signature_send;
@@ -91,9 +104,13 @@ pub(in crate::ui) mod unsuppress_embeds;
 pub(in crate::ui) mod url_highlighter;
 mod vc_panel_settings;
 pub(in crate::ui) mod view_raw;
+pub(in crate::ui) mod voice_channel_log;
 pub(in crate::ui) mod voice_chat_utilities;
+pub(in crate::ui) mod voice_messages_in_background;
 pub(in crate::ui) mod wait_for_slot;
+pub(in crate::ui) mod whitelisted_emojis;
 pub(in crate::ui) mod whos_watching;
+pub(in crate::ui) mod wiggly_text;
 pub(in crate::ui) use better_gif_alt_text::better_gif_alt_text;
 mod better_plus_reacts;
 pub(in crate::ui) use better_forwards::{
@@ -1138,6 +1155,12 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
         id,
         "MessageTags"
             | "ClipsEnhancements"
+            | "ClientTheme"
+            | "ExitSounds"
+            | "FakeProfileThemes"
+            | "IRememberYou"
+            | "SaveFavoriteGIFs"
+            | "WhitelistedEmojis"
             | "USRBG"
             | "UserPFP"
             | "GlobalBadges"
@@ -1200,6 +1223,12 @@ impl super::Root {
         match id {
             "MessageTags" => Some(self.message_tags_settings(cx)),
             "USRBG" => Some(self.usrbg_settings(cx)),
+            "ClientTheme" => Some(self.client_theme_settings(cx)),
+            "ExitSounds" => Some(self.exit_sounds_settings(cx)),
+            "FakeProfileThemes" => Some(self.fake_profile_themes_settings(cx)),
+            "IRememberYou" => Some(self.i_remember_you_settings(cx)),
+            "SaveFavoriteGIFs" => Some(self.save_favorite_gifs_settings(cx)),
+            "WhitelistedEmojis" => Some(self.whitelisted_emojis_settings(cx)),
             "UserPFP" => Some(self.userpfp_settings(cx)),
             "GlobalBadges" => Some(self.global_badges_settings(cx)),
             "CustomRPC" => Some(self.custom_rpc_settings(cx)),

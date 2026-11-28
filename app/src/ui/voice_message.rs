@@ -550,6 +550,10 @@ impl Root {
 
         let play_button = {
             let (hub, key, url) = (hub.clone(), key.clone(), url.clone());
+            let bg_channel = message.channel_id;
+            let bg_guild = self.guild;
+            let bg_msg = message.id;
+            let bg_author = message.author.display_name().to_owned();
             let base = div()
                 .id(("voice-play", salt))
                 .parity("voice-play")
@@ -563,6 +567,15 @@ impl Root {
                 .rounded_full()
                 .cursor_pointer()
                 .on_click(move |_, window, _| {
+                    super::plugin_hooks::voice_messages_in_background::record_started(
+                        &key,
+                        bg_channel,
+                        bg_guild,
+                        bg_msg,
+                        bg_author.clone(),
+                        url.clone(),
+                        span,
+                    );
                     hub.borrow_mut().toggle(&key, &url, span);
                     window.refresh();
                 });

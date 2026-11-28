@@ -577,13 +577,25 @@ pub(super) enum Act {
     PluginVoiceTools,
     /// Not in the pinned client: WaitForSlot's "Join Queue" / "Leave Queue" (`plugin_hooks/wait_for_slot.rs`).
     PluginWaitForSlot,
+    /// Not in the pinned client: ExitSounds (`plugin_hooks/exit_sounds.rs`).
+    PluginSetExitSound,
+    /// Not in the pinned client: Ghosted (`plugin_hooks/ghosted.rs`).
+    PluginUnghostDm,
+    /// Not in the pinned client: GuildPickerDumper (`plugin_hooks/guild_picker_dumper.rs`).
+    PluginDumpGuildEmojis,
+    PluginDumpGuildStickers,
+    /// Not in the pinned client: WhitelistedEmojis (`plugin_hooks/whitelisted_emojis.rs`).
+    PluginWhitelistGuildEmojis,
+    PluginToggleWhitelistEmoji,
+    /// Not in the pinned client: VoiceChannelLog (`plugin_hooks/voice_channel_log.rs`).
+    PluginVoiceChannelLog,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 231] = [
+    pub(super) const ALL: [Act; 238] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -815,6 +827,13 @@ impl Act {
         Act::PluginInRole,
         Act::PluginVoiceTools,
         Act::PluginWaitForSlot,
+        Act::PluginSetExitSound,
+        Act::PluginUnghostDm,
+        Act::PluginDumpGuildEmojis,
+        Act::PluginDumpGuildStickers,
+        Act::PluginWhitelistGuildEmojis,
+        Act::PluginToggleWhitelistEmoji,
+        Act::PluginVoiceChannelLog,
     ];
 
     #[cfg(test)]
@@ -1051,6 +1070,13 @@ impl Act {
             Act::PluginInRole => 228,
             Act::PluginVoiceTools => 229,
             Act::PluginWaitForSlot => 230,
+            Act::PluginSetExitSound => 231,
+            Act::PluginUnghostDm => 232,
+            Act::PluginDumpGuildEmojis => 233,
+            Act::PluginDumpGuildStickers => 234,
+            Act::PluginWhitelistGuildEmojis => 235,
+            Act::PluginToggleWhitelistEmoji => 236,
+            Act::PluginVoiceChannelLog => 237,
         }
     }
 }
@@ -1174,7 +1200,14 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginLastActiveUser
         | Act::PluginInRole
         | Act::PluginVoiceTools
-        | Act::PluginWaitForSlot => Wired,
+        | Act::PluginWaitForSlot
+        | Act::PluginSetExitSound
+        | Act::PluginUnghostDm
+        | Act::PluginDumpGuildEmojis
+        | Act::PluginDumpGuildStickers
+        | Act::PluginWhitelistGuildEmojis
+        | Act::PluginToggleWhitelistEmoji
+        | Act::PluginVoiceChannelLog => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::ViewAllActivity
@@ -6233,6 +6266,7 @@ impl Root {
         let items = self.with_last_active_rows(items, target);
         let items = self.with_voice_chat_utilities_row(items, target);
         let items = self.with_wait_for_slot_row(items, target);
+        let items = self.with_target_plugin_rows(items, target);
         self.close_all_context_menus();
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let at = flip_above(at, menu_height(&items), self.viewport.1);
@@ -6607,6 +6641,21 @@ impl Root {
             (Act::PluginWaitForSlot, Target::Channel(channel)) => {
                 self.wait_for_slot_toggle(channel, cx);
             }
+            (Act::PluginUnghostDm, Target::Dm(channel)) => {
+                self.unghost_dm(channel, cx);
+            }
+            (Act::PluginDumpGuildEmojis, Target::Guild(guild)) => {
+                self.guild_dump_emojis(guild, cx);
+            }
+            (Act::PluginDumpGuildStickers, Target::Guild(guild)) => {
+                self.guild_dump_stickers(guild, cx);
+            }
+            (Act::PluginWhitelistGuildEmojis, Target::Guild(guild)) => {
+                self.whitelist_guild_emojis(guild, cx);
+            }
+            (Act::PluginVoiceChannelLog, Target::Channel(channel)) => {
+                self.open_voice_channel_log(channel, cx);
+            }
             // Not in the pinned client: IgnoreCalls (`plugin_hooks/ignore_calls.rs`).
             (Act::PluginIgnoreCalls, target) => self.ignore_calls_toggle(target, cx),
             // Not in the pinned client: HideServers (`plugin_hooks/hide_servers.rs`).
@@ -6871,6 +6920,11 @@ impl Root {
                     self.put_app_toast("Success! Copied emoji markdown.".to_owned(), true, cx);
                 }
             }
+            (Act::PluginToggleWhitelistEmoji, Target::PickerEmoji) => {
+                if let Some(item) = self.context.picker_emoji.take() {
+                    self.toggle_whitelisted_emoji(&item, cx);
+                }
+            }
             (Act::CopyEmoji, Target::PickerEmoji) => {
                 if let Some(item) = self.context.picker_emoji.take() {
                     cx.write_to_clipboard(ClipboardItem::new_string(item.message_text(0)));
@@ -6890,6 +6944,7 @@ impl Root {
                 | Act::EntranceServer
                 | Act::EntranceGlobal
                 | Act::DownloadSound
+                | Act::PluginSetExitSound
                 | Act::CopyId,
                 Target::PickerSound,
             ) => {
@@ -6918,6 +6973,7 @@ impl Root {
                     }
                     Act::EntranceGlobal => self.set_entrance_sound(0, &sound),
                     Act::DownloadSound => self.download_sound(&sound, cx),
+                    Act::PluginSetExitSound => self.set_global_exit_sound(&sound, cx),
                     _ => cx.write_to_clipboard(ClipboardItem::new_string(sound.id.clone())),
                 }
             }
@@ -9999,6 +10055,95 @@ pub(super) fn game_mention_items(developer: bool) -> Vec<Entry> {
         );
     }
     tidy(out)
+}
+
+impl super::Root {
+    fn with_target_plugin_rows(&self, mut items: Vec<Entry>, target: Target) -> Vec<Entry> {
+        match target {
+            Target::PickerSound => {
+                if super::plugin_hooks::exit_sounds::active_sound().is_some()
+                    || (!crate::plugins::bypassed() && crate::plugin_on!("ExitSounds"))
+                {
+                    items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSetExitSound,
+                        "Set as global exit sound",
+                    )));
+                }
+            }
+            Target::Dm(id) => {
+                if self.is_dm_ghosted_here(id) {
+                    items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginUnghostDm,
+                        "Mark as Not Ghosted",
+                    )));
+                }
+            }
+            Target::Guild(_) => {
+                let dump_on = super::plugin_hooks::guild_picker_dumper::on();
+                let wl_on = super::plugin_hooks::whitelisted_emojis::on();
+                if dump_on || wl_on {
+                    items.push(Entry::Separator);
+                }
+                if dump_on {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginDumpGuildEmojis,
+                        "Download Emojis",
+                    )));
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginDumpGuildStickers,
+                        "Download Stickers",
+                    )));
+                }
+                if wl_on {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginWhitelistGuildEmojis,
+                        "Whitelist Server Emojis",
+                    )));
+                }
+            }
+            Target::PickerEmoji => {
+                if super::plugin_hooks::whitelisted_emojis::on()
+                    && let Some(item) = self.context.picker_emoji.as_ref()
+                {
+                    let entry =
+                        super::plugin_hooks::whitelisted_emojis::entry_for_picker_item(item);
+                    let label =
+                        if super::plugin_hooks::whitelisted_emojis::is_whitelisted(&entry.id) {
+                            "Remove from Emoji Whitelist"
+                        } else {
+                            "Whitelist Emoji"
+                        };
+                    items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(Act::PluginToggleWhitelistEmoji, label)));
+                }
+            }
+            Target::Channel(id)
+                if super::plugin_hooks::voice_channel_log::on()
+                    && self
+                        .stores
+                        .guilds
+                        .iter()
+                        .flat_map(|g| &g.channels)
+                        .find(|c| c.id == id)
+                        .is_some_and(|c| {
+                            matches!(
+                                c.kind,
+                                dc_state::ChannelKind::Voice | dc_state::ChannelKind::Other(13)
+                            )
+                        }) =>
+            {
+                items.push(Entry::Separator);
+                items.push(Entry::Row(Row::new(
+                    Act::PluginVoiceChannelLog,
+                    "View Voice Channel Logs",
+                )));
+            }
+            _ => {}
+        }
+        tidy(items)
+    }
 }
 
 #[cfg(test)]

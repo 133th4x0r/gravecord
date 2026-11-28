@@ -96,6 +96,7 @@ Every plugin below is off by default and contacts nothing until you switch it on
 | OpenInApp | `spotify.link`, `s.team` and the address they redirect to | A request that follows the short link to find the real one | When you click such a link |
 | BetterActivities | Spotify's image server | Picture requests | While on, when member and DM lists show Spotify activities |
 | ZipPreview | Discord only | A download of the ZIP file, size-capped. A ZIP stored anywhere but Discord is not downloaded. | When you open the preview. For an attachment it asks first, as the original plugin does. |
+| SaveFavoriteGIFs | Hosts of your saved Favorite GIFs | Plain reachability checks with no Discord identity headers | Only when you export working GIFs |
 | ReverseImageSearch | Google Lens, Yandex, SauceNAO, IQDB, Bing, TinEye, ImgOps | Nothing from the app. It opens your browser with the picture's address. | When you choose it from the menu |
 
 **Other plugins:**

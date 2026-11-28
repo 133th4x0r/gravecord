@@ -490,6 +490,23 @@ PORTED = {
     'VoiceChatUtilities': 'plugin_hooks/voice_chat_utilities.rs + context_menu.rs: adds a "Voice Tools" submenu on populated voice and stage channels to mention, mute, deafen, disconnect, or move members (`waitAfter`, `waitSeconds`).',
     'WaitForSlot': 'plugin_hooks/wait_for_slot.rs + context_menu.rs + voice.rs + plugin_notifications.rs + ui.rs: queues on full limited voice channels, notifies with optional sound (`notificationSound`), and joins when a slot opens (`autoJoin`).',
     'WhosWatching': 'plugin_hooks/whos_watching.rs + voice.rs: shows active stream spectators on hover over the stream icon and in a clickable avatar row below the stream panel (`showPanel`).',
+    'BannersEverywhere': 'plugins/banners_everywhere.rs + plugin_hooks/banners_everywhere.rs + ui.rs + home.rs: draws cached profile or USRBG banners behind member list and DM rows, stripping animated extensions when `animate` is false and respecting `preferNameplate`.',
+    'ClientTheme': 'plugins/client_theme.rs + plugin_hooks/client_theme.rs + ui.rs: applies hex `color` surface and text tinting across theme tokens when native Client Themes preview is inactive, with luminance contrast warnings, preset swatches, and a Reset Color action.',
+    'ExitSounds': 'plugin_hooks/exit_sounds.rs + context_menu.rs + voice.rs: adds "Set as global exit sound" to soundboard menus (`soundGuildId`, `soundId`) and plays the sound in channel before disconnecting unless deafened.',
+    'FakeProfileThemes': 'plugins/fake_profile_themes.rs + plugin_hooks/fake_profile_themes.rs + dm_profile.rs + profile_editor/panel.rs: encodes and decodes invisible 3y3 `[#rrggbb,#rrggbb]` profile themes in bios, arbitrates priority with `nitroFirst`, strips raw tag characters from displayed bios, and adds Copy 3y3 controls.',
+    'Ghosted': 'plugins/ghosted.rs + plugin_hooks/ghosted.rs + ui.rs + home.rs + context_menu.rs: detects unanswered DMs with filters (`ignoreGroupDms`, `ignoreBots`, `exemptedChannels`, `maxInactiveTimeMs`), renders a rail counter (`showIndicator`) and DM badges (`showDmIcons`), adds Mark as Not Ghosted, and opens a Ghosted DMs modal.',
+    'GuildPickerDumper': 'plugin_hooks/guild_picker_dumper.rs + context_menu.rs: adds server menu Download Emojis and Download Stickers actions that pack server assets into a ZIP in Downloads.',
+    'Husk': 'plugins/husk.rs + plugin_hooks/husk.rs + hover_bar.rs + ui.rs: adds a message hover bar reaction button using server lookup (`findInServer`) or fallback (`emojiName`, `emojiID`).',
+    'IdleAutoRestart': 'plugins/idle_auto_restart.rs + plugin_hooks/idle_auto_restart.rs + running_games.rs: relaunches the client when system idle time exceeds `idleMinutes` while enabled (`isEnabled`) and not in a voice call.',
+    'IRememberYou': 'plugins/i_remember_you.rs + plugin_hooks/i_remember_you.rs + ui.rs: maintains a local persistent JSON backup of DM contacts, server owners, and guild members (capped at 1000 per guild) with searchable preview and JSON export in settings.',
+    'RichMagnetLinks': 'plugins/rich_magnet_links.rs + plugin_hooks/rich_magnet_links.rs + message_colors.rs: parses `magnet:?` links into clickable inline chips displaying the decoded filename (`dn`) and tracker count.',
+    'RPCEditor': 'plugins/rpc_editor.rs + plugin_hooks/rpc_editor.rs + running_games.rs: applies `replacedAppIds` override rules with placeholder expansion (`:name:`, `:details:`, `:state:`, `:large_image:`, `:large_text:`, `:small_image:`, `:small_text:`), `null` clearing, activity type changes, and asset/timestamp removal.',
+    'SaveFavoriteGIFs': 'plugins/save_favorite_gifs.rs + plugin_hooks/save_favorite_gifs.rs + plugin_commands.rs + gifs.rs: exports favorite GIF URLs via native save dialog (`/savegifs`, `/saveworkinggifs`, `showToolboxButton`, and settings card actions).',
+    'ShowMessageEmbeds': 'plugins/show_message_embeds.rs + plugin_hooks/show_message_embeds.rs + menu.rs: adds Show Embed / Remove Embed context actions normalizing YouTube/X/TikTok URLs and unfurling embeds via Discord.',
+    'VoiceChannelLog': 'plugins/voice_channel_log.rs + plugin_hooks/voice_channel_log.rs + ui.rs + soundboard.rs + context_menu.rs: records voice joins, leaves, moves, mute/deafen, camera, screenshare, stage requests, and soundboard effects (`logJoinLeave`, `logSoundboard`, `logMuteDeafen`, `logVideo`, `logStream`, `logActivity`, `ignoreBlockedUsers`, `soundboardFileType`, `soundboardVolume`) with header/channel menu viewer and audio preview/save.',
+    'VoiceMessagesInBackground': 'plugin_hooks/voice_messages_in_background.rs + voice_message.rs + ui.rs: keeps voice message audio playing across channel switches with a header mini player for pause/resume, jump to message, and stop.',
+    'WhitelistedEmojis': 'plugins/whitelisted_emojis.rs + plugin_hooks/whitelisted_emojis.rs + picker.rs + autocomplete.rs + context_menu.rs: filters picker categories, search, and autocomplete by the persisted whitelist (`defaultEmojis`, `serverEmojis`, `disableToasts`) with context menu toggles and JSON import/export/reset in settings.',
+    'WigglyText': 'plugins/wiggly_text.rs + plugin_hooks/wiggly_text.rs + message_colors.rs + inline.rs: animates `<~text~>`, `^~text~^`, and `)~text~(` segments per glyph according to `intensity` (honoring reduced motion).',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -743,6 +760,23 @@ TESTS = {
     'VoiceChatUtilities': '`plugin_hooks::voice_chat_utilities::tests` (1)',
     'WaitForSlot': '`plugin_hooks::wait_for_slot::tests` (1)',
     'WhosWatching': '`plugin_hooks::whos_watching::tests` (1)',
+    'BannersEverywhere': '`plugins::banners_everywhere::tests` (1), `plugin_hooks::banners_everywhere::tests` (1)',
+    'ClientTheme': '`plugins::client_theme::tests` (1), `plugin_hooks::client_theme::tests` (1)',
+    'ExitSounds': '`plugin_hooks::exit_sounds::tests` (1)',
+    'FakeProfileThemes': '`plugins::fake_profile_themes::tests` (1), `plugin_hooks::fake_profile_themes::tests` (1)',
+    'Ghosted': '`plugins::ghosted::tests` (1), `plugin_hooks::ghosted::tests` (1)',
+    'GuildPickerDumper': '`plugin_hooks::guild_picker_dumper::tests` (1)',
+    'Husk': '`plugins::husk::tests` (1), `plugin_hooks::husk::tests` (1)',
+    'IdleAutoRestart': '`plugins::idle_auto_restart::tests` (1), `plugin_hooks::idle_auto_restart::tests` (1)',
+    'IRememberYou': '`plugins::i_remember_you::tests` (1), `plugin_hooks::i_remember_you::tests` (1)',
+    'RichMagnetLinks': '`plugins::rich_magnet_links::tests` (1), `plugin_hooks::rich_magnet_links::tests` (1)',
+    'RPCEditor': '`plugins::rpc_editor::tests` (1), `plugin_hooks::rpc_editor::tests` (1)',
+    'SaveFavoriteGIFs': '`plugins::save_favorite_gifs::tests` (1), `plugin_hooks::save_favorite_gifs::tests` (1)',
+    'ShowMessageEmbeds': '`plugins::show_message_embeds::tests` (1), `plugin_hooks::show_message_embeds::tests` (1)',
+    'VoiceChannelLog': '`plugins::voice_channel_log::tests` (1), `plugin_hooks::voice_channel_log::tests` (1)',
+    'VoiceMessagesInBackground': '`plugin_hooks::voice_messages_in_background::tests` (1)',
+    'WhitelistedEmojis': '`plugins::whitelisted_emojis::tests` (1), `plugin_hooks::whitelisted_emojis::tests` (1)',
+    'WigglyText': '`plugins::wiggly_text::tests` (1), `plugin_hooks::wiggly_text::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -848,6 +882,15 @@ SKIPPED_SETTINGS = {
     'IgnoreActivities': {
         'importCustomRPC': "not applicable yet: it copies CustomRPC's application id, and CustomRPC is not ported.",
         'ignoredActivities': 'kept apart from the settings (storage key plugin-ignore-activities), written by the Enable Activity check of a registered game.',
+    },
+    'ClientTheme': {
+        'resetColor': "ported as the plugin card's Reset Color button (`client_theme_settings`), not a setting.",
+    },
+    'WhitelistedEmojis': {
+        'whiteListedEmojis': 'kept apart from the settings (storage key plugin-whitelisted-emojis), edited by the picker and settings card.',
+        'exportEmojis': "ported as the plugin card's Export JSON button (`whitelisted_emojis_settings`), not a setting.",
+        'importEmojis': "ported as the plugin card's Import JSON box and button (`whitelisted_emojis_settings`), not a setting.",
+        'resetEmojis': "ported as the plugin card's Reset button (`whitelisted_emojis_settings`), not a setting.",
     },
     'FavoriteEmojiFirst': {
         'aliases': 'not ported yet: the emoji alias editor (Set Alias in the emoji menus, this list, `:alias:` written '

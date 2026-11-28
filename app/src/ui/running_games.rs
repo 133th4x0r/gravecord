@@ -471,6 +471,7 @@ impl Root {
         // Not in the pinned client: IgnoreActivities keeps the ignored ones off your status
         // (`plugin_hooks/ignore_activities.rs`).
         let activities = self.ignore_activities_filter(activities);
+        let activities = super::plugin_hooks::rpc_editor::transform(activities);
         if !status.is_empty() {
             // Invisible shows nothing, whatever another session reports.
             let shown = if activities.is_empty() && status == "invisible" {
@@ -548,6 +549,7 @@ impl Root {
     /// says whether it is idle or AFK; a change goes out as op 3 (`refresh_own_presence`). A lapsed timed status is
     /// noticed on the same beat.
     pub(super) fn idle_beat(&mut self, system_idle_ms: u64, cx: &mut Context<Self>) {
+        self.idle_auto_restart_check(system_idle_ms, cx);
         let now = now_ms();
         let afk_seconds = self
             .stores

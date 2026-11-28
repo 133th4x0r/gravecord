@@ -43,6 +43,9 @@ enum Does {
     Signature,
     /// InRole's `/inrole <role>`.
     InRole,
+    /// SaveFavoriteGIFs' `/savegifs` and `/saveworkinggifs`.
+    SaveGifs,
+    SaveWorkingGifs,
 }
 
 struct Command {
@@ -100,6 +103,18 @@ const COMMANDS: &[Command] = &[
         name: "inrole",
         description: "Know who is in a role",
         does: Does::InRole,
+    },
+    Command {
+        plugin: "SaveFavoriteGIFs",
+        name: "savegifs",
+        description: "Export all favorite GIF URLs to a text file",
+        does: Does::SaveGifs,
+    },
+    Command {
+        plugin: "SaveFavoriteGIFs",
+        name: "saveworkinggifs",
+        description: "Test favorite GIF URLs and export working ones",
+        does: Does::SaveWorkingGifs,
     },
     Command {
         plugin: "MessageTags",
@@ -413,6 +428,8 @@ impl Root {
                     self.open_in_role_modal(guild_id, role_id, cx);
                 }
             }
+            Does::SaveGifs => self.save_favorite_gifs_export(cx),
+            Does::SaveWorkingGifs => self.save_working_favorite_gifs_export(cx),
             Does::Refresh => {
                 // `APPLICATION_COMMAND_INDEX_FETCH_REQUEST` for the channel's (or server's) index, fetched again.
                 self.clyde_says(channel, "Refreshing application commands...", "Clyde");

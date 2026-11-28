@@ -366,6 +366,7 @@ impl Root {
             hover: None,
             hover_underline: link,
             gradient: None,
+            wiggle: None,
         }
     }
 
@@ -431,6 +432,7 @@ impl Root {
             hover: Some((hsla("--brand-500"), hsla("--white"))),
             hover_underline: false,
             gradient: None,
+            wiggle: None,
         }
     }
 

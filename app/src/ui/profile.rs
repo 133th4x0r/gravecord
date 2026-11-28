@@ -861,6 +861,7 @@ fn status_text() -> impl IntoElement {
             hover: None,
             hover_underline: false,
             gradient: None,
+            wiggle: None,
         };
     div().w(px(155.)).child(crate::inline::inline(
         vec![

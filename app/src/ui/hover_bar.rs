@@ -186,6 +186,8 @@ pub(super) struct Caps {
     pub find_reply: bool,
     /// Not in the pinned client: UnitConverter (`plugin_hooks/unit_converter.rs`).
     pub unit_converter: bool,
+    /// Not in the pinned client: Husk (`plugin_hooks/husk.rs`).
+    pub husk: bool,
 }
 
 /// One button of the bar, in its order.
@@ -229,6 +231,8 @@ pub(super) enum Button {
     FindReply,
     /// Not in the pinned client: UnitConverter (`plugin_hooks/unit_converter.rs`).
     UnitConverter,
+    /// Not in the pinned client: Husk (`plugin_hooks/husk.rs`).
+    Husk,
 }
 
 /// The buttons of `nA`, left to right. The expanded bar (Shift held) leads with the shortcuts and drops the quick
@@ -299,6 +303,9 @@ pub(super) fn buttons(caps: Caps) -> Vec<Button> {
     }
     if caps.unit_converter {
         out.push(Button::UnitConverter);
+    }
+    if caps.husk {
+        out.push(Button::Husk);
     }
     if caps.can_react {
         out.push(Button::AddReaction);
@@ -461,6 +468,7 @@ impl Root {
             find_reply: self.find_reply_button_visible(message),
             unit_converter: super::plugin_hooks::unit_converter::is_enabled()
                 && !message.content.trim().is_empty(),
+            husk: super::plugin_hooks::husk::on() && can_react,
         }
     }
 }
@@ -509,6 +517,7 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::ViewRaw => ("View Raw", "clips_copy"),
         Button::FindReply => ("Jump to Reply", "menu_reply"),
         Button::UnitConverter => ("Convert Units", "system_refresh"),
+        Button::Husk => ("Husk", "msg_react"),
     }
 }
 
