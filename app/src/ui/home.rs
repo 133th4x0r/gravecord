@@ -86,6 +86,7 @@ impl Root {
         self.channel_browser_open = false;
         if channel != self.channel {
             super::motion::arrival::clear();
+            super::motion::reactions::clear();
         }
         self.guild = None;
         self.channel = channel;

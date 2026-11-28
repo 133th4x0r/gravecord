@@ -35,6 +35,7 @@ pub(crate) mod media_open;
 pub(crate) mod messages;
 pub(crate) mod new_messages;
 pub(crate) mod rail;
+pub(crate) mod reactions;
 pub(crate) mod toasts;
 pub(crate) mod typing;
 use std::cell::RefCell;
