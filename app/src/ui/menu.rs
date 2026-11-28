@@ -65,6 +65,10 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginUnsuppressEmbeds
             | Action::PluginViewRaw
             | Action::PluginCopyRaw
+            | Action::PluginReplaceGoogleSearch
+            | Action::PluginFindReply
+            | Action::PluginUnitConverter
+            | Action::PluginBlockSticker
     ) {
         label
     } else {
@@ -238,6 +242,14 @@ pub(super) enum Action {
     /// Not in the pinned client: ViewRaw (`plugin_hooks/view_raw.rs`).
     PluginViewRaw,
     PluginCopyRaw,
+    /// Not in the pinned client: ReplaceGoogleSearch (`plugin_hooks/replace_google_search.rs`).
+    PluginReplaceGoogleSearch,
+    /// Not in the pinned client: FindReply (`plugin_hooks/find_reply.rs`).
+    PluginFindReply,
+    /// Not in the pinned client: UnitConverter (`plugin_hooks/unit_converter.rs`).
+    PluginUnitConverter,
+    /// Not in the pinned client: StickerBlocker (`plugin_hooks/sticker_blocker.rs`).
+    PluginBlockSticker,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -316,6 +328,14 @@ pub(super) struct SavedState {
     pub unsuppress_embeds: Option<&'static str>,
     /// Not in the pinned client: ViewRaw (`plugin_hooks/view_raw.rs`).
     pub view_raw: bool,
+    /// Not in the pinned client: ReplaceGoogleSearch (`plugin_hooks/replace_google_search.rs`).
+    pub replace_search_submenu: bool,
+    /// Not in the pinned client: FindReply (`plugin_hooks/find_reply.rs`).
+    pub find_reply: bool,
+    /// Not in the pinned client: UnitConverter (`plugin_hooks/unit_converter.rs`).
+    pub unit_converter: bool,
+    /// Not in the pinned client: StickerBlocker (`plugin_hooks/sticker_blocker.rs`).
+    pub block_sticker: Option<bool>,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -485,6 +505,8 @@ pub(super) enum SubmenuKind {
     SearchImage,
     /// Not in the pinned client: MessageLoggerEnhanced's rows (`plugin_hooks/message_logger_enhanced.rs`).
     MessageLogger,
+    /// Not in the pinned client: ReplaceGoogleSearch's engines (`plugin_hooks/replace_google_search.rs`).
+    ReplaceGoogleSearch,
 }
 
 /// The submenu hanging off a menu row.
@@ -601,12 +623,21 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             false,
         ));
         items.push(Item::Separator);
-        items.push(Item::Entry(
-            "Search with Google",
-            "search",
-            Action::SearchGoogle,
-            false,
-        ));
+        if saved.replace_search_submenu {
+            items.push(Item::Entry(
+                "Search Text",
+                "search",
+                Action::PluginReplaceGoogleSearch,
+                true,
+            ));
+        } else {
+            items.push(Item::Entry(
+                "Search with Google",
+                "search",
+                Action::SearchGoogle,
+                false,
+            ));
+        }
     }
     let mut reactions = Vec::new();
     if !saved.no_react {
@@ -713,6 +744,22 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             "Hide Message",
             "eye_slash",
             Action::PluginHideMessage,
+            false,
+        ));
+    }
+    if saved.find_reply {
+        actions.push(Item::Entry(
+            "Find Reply",
+            "menu_reply",
+            Action::PluginFindReply,
+            false,
+        ));
+    }
+    if saved.unit_converter {
+        actions.push(Item::Entry(
+            "Convert Units",
+            "system_refresh",
+            Action::PluginUnitConverter,
             false,
         ));
     }
@@ -857,6 +904,21 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             "Favorite Sticker",
             "clips_star",
             Action::FavoriteSticker,
+            false,
+        )),
+        None => {}
+    }
+    match saved.block_sticker {
+        Some(true) => pictures.push(Item::Entry(
+            "Unblock Sticker",
+            "clips_eye",
+            Action::PluginBlockSticker,
+            false,
+        )),
+        Some(false) => pictures.push(Item::Entry(
+            "Block Sticker",
+            "circle_warning",
+            Action::PluginBlockSticker,
             false,
         )),
         None => {}
@@ -1213,11 +1275,10 @@ impl Root {
             decode_base64: !empty && super::plugin_hooks::decode_base64::on(),
             export_message: found.is_some()
                 && super::plugin_hooks::export_messages::export_messages_on(),
-            hide_message: found.is_some()
-                && super::plugin_hooks::hide_messages::hide_messages_on(),
-            repeat_message: found.is_some_and(|known| {
-                !known.content.is_empty() || !known.attachments.is_empty()
-            }) && super::plugin_hooks::repeat_messages::on(),
+            hide_message: found.is_some() && super::plugin_hooks::hide_messages::hide_messages_on(),
+            repeat_message: found
+                .is_some_and(|known| !known.content.is_empty() || !known.attachments.is_empty())
+                && super::plugin_hooks::repeat_messages::on(),
             unsuppress_embeds: found.and_then(|known| {
                 super::plugin_hooks::unsuppress_embeds::menu_label(
                     known,
@@ -1225,8 +1286,21 @@ impl Root {
                     manage_messages,
                 )
             }),
-            view_raw: found.is_some()
-                && super::plugin_hooks::view_raw::message_context_menu_on(),
+            view_raw: found.is_some() && super::plugin_hooks::view_raw::message_context_menu_on(),
+            replace_search_submenu: matches!(
+                super::plugin_hooks::replace_google_search::menu_mode(),
+                Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(_))
+            ),
+            find_reply: found.is_some_and(|known| self.find_reply_button_visible(known)),
+            unit_converter: !empty && super::plugin_hooks::unit_converter::is_enabled(),
+            block_sticker: match &self.menu_extra.hit {
+                Some(Hit::Sticker { id }) if super::plugin_hooks::sticker_blocker::is_enabled() => {
+                    Some(super::plugin_hooks::sticker_blocker::is_sticker_blocked(
+                        *id,
+                    ))
+                }
+                _ => None,
+            },
             pinned,
             reacted,
             manage_reactions: reacted
@@ -1440,6 +1514,16 @@ impl Root {
             Action::PluginUnsuppressEmbeds => self.toggle_suppress_embeds(&found, cx),
             Action::PluginViewRaw => self.open_view_raw_message(&found, self.guild, cx),
             Action::PluginCopyRaw => self.copy_raw_message(&found, self.guild, cx),
+            Action::PluginReplaceGoogleSearch => {}
+            Action::PluginFindReply => self.find_reply_jump(&found, cx),
+            Action::PluginUnitConverter => {
+                super::plugin_hooks::unit_converter::convert_message(&found);
+            }
+            Action::PluginBlockSticker => {
+                if let Some(Hit::Sticker { id }) = &self.menu_extra.hit {
+                    super::plugin_hooks::sticker_blocker::toggle_sticker_block(*id);
+                }
+            }
             Action::CopyText => {
                 let text = if found.content.is_empty() {
                     parse_block_text(&found.content)
@@ -1632,6 +1716,41 @@ impl Root {
             36.,
         ));
         rows
+    }
+
+    fn replace_google_search_rows(&self, cx: &mut Context<Self>) -> Vec<(AnyElement, f32)> {
+        let Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(engines)) =
+            super::plugin_hooks::replace_google_search::menu_mode()
+        else {
+            return Vec::new();
+        };
+        let query = self.menu_extra.selection.clone();
+        engines
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, url_prefix))| {
+                let query = query.clone();
+                (
+                    self.submenu_item(
+                        SharedString::from(format!("replace-google-search-{index}")),
+                        None,
+                        name,
+                        36.,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.submenu = None;
+                        this.menu = None;
+                        cx.open_url(&crate::plugins::replace_google_search::search_url(
+                            &url_prefix,
+                            &query,
+                        ));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                    36.,
+                )
+            })
+            .collect()
     }
 
     fn remove_reaction_rows(
@@ -1865,6 +1984,7 @@ impl Root {
                 Action::RemoveReactions => Some(SubmenuKind::RemoveReactions),
                 Action::SearchImage => Some(SubmenuKind::SearchImage),
                 Action::PluginMessageLogger => Some(SubmenuKind::MessageLogger),
+                Action::PluginReplaceGoogleSearch => Some(SubmenuKind::ReplaceGoogleSearch),
                 _ => None,
             };
             if kind == Some(SubmenuKind::Apps) {
@@ -1912,6 +2032,7 @@ impl Root {
                             | Action::RemoveReactions
                             | Action::SearchImage
                             | Action::PluginMessageLogger
+                            | Action::PluginReplaceGoogleSearch
                     ) {
                         // These rows open their submenus, on a click as on a hover.
                         let kind = if run == Action::Apps {
@@ -1923,6 +2044,8 @@ impl Root {
                             SubmenuKind::SearchImage
                         } else if run == Action::PluginMessageLogger {
                             SubmenuKind::MessageLogger
+                        } else if run == Action::PluginReplaceGoogleSearch {
+                            SubmenuKind::ReplaceGoogleSearch
                         } else {
                             SubmenuKind::Reminder
                         };
@@ -1962,7 +2085,18 @@ impl Root {
                 // `label_M3qk4j`: one line, cut with an ellipsis.
                 .truncate()
                 // Not in the pinned client: a plugin's row keeps its English label, as the original does.
-                .child(message_row_label(label, run)),
+                .child({
+                    if run == Action::SearchGoogle
+                        && let Some(crate::plugins::replace_google_search::SearchMenuMode::Direct {
+                            label: custom_label,
+                            ..
+                        }) = super::plugin_hooks::replace_google_search::menu_mode()
+                    {
+                        SharedString::from(custom_label)
+                    } else {
+                        SharedString::from(message_row_label(label, run))
+                    }
+                }),
         )
         // The keyboard shortcut of Copy (module 373963 `keyCombo`).
         .when(run == Action::CopySelection, |this| {
@@ -2250,6 +2384,7 @@ impl Root {
             SubmenuKind::MessageLogger => {
                 self.message_logger_enhanced_message_rows(channel, submenu.message, cx)
             }
+            SubmenuKind::ReplaceGoogleSearch => self.replace_google_search_rows(cx),
         };
         Some(self.submenu_frame(rows, submenu.row, window))
     }

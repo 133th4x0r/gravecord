@@ -732,7 +732,11 @@ impl Root {
             return;
         };
         let has_text = !self.composer.read(cx).text().trim().is_empty();
-        if !self.pending_files.is_empty() || self.sticker_ui.staged.is_some() || has_text {
+        if super::plugin_hooks::sticker_paste::should_stage_only()
+            || !self.pending_files.is_empty()
+            || self.sticker_ui.staged.is_some()
+            || has_text
+        {
             self.sticker_ui.staged = Some(id);
         } else {
             let reply = self
@@ -1653,6 +1657,16 @@ impl Root {
                 .gap(px(4.))
                 .children(stickers.iter().map(|(id, name, format_type)| {
                     let sticker = *id;
+                    let content = self.blocked_sticker_card(*id, name, cx).unwrap_or_else(|| {
+                        self.sticker_target(
+                            *id,
+                            name,
+                            *format_type,
+                            interacting,
+                            MESSAGE_STICKER,
+                            cx,
+                        )
+                    });
                     // A right press tells the message menu it was on this sticker (module 253925).
                     div()
                         .on_mouse_up(
@@ -1664,14 +1678,7 @@ impl Root {
                                 ));
                             }),
                         )
-                        .child(self.sticker_target(
-                            *id,
-                            name,
-                            *format_type,
-                            interacting,
-                            MESSAGE_STICKER,
-                            cx,
-                        ))
+                        .child(content)
                 }))
                 .into_any_element(),
         )

@@ -378,6 +378,10 @@ impl Root {
                                             .text_size(px(16.))
                                             .line_height(px(20.))
                                             .font_weight(look.weight())
+                                            .when_some(
+                                                super::plugin_hooks::custom_user_colors::dm_list_color_rgb(id),
+                                                |this, rgb| this.text_color(gpui::rgb(rgb)),
+                                            )
                                             .child(self.private_channel_name(channel)),
                                     )
                                     .children(peek_inline),

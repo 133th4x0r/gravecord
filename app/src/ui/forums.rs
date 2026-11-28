@@ -690,14 +690,18 @@ impl Root {
                 }));
                 cx.notify();
             });
+            let (override_gallery, override_sort) =
+                super::plugin_hooks::override_forum_defaults::forum_defaults()
+                    .map_or((None, None), |(gallery, sort)| (Some(gallery), Some(sort)));
             entry.insert(Forum {
                 field,
                 _events: events,
                 debounce: None,
                 query: String::new(),
                 generation: 0,
-                sort: channel.default_sort_order.unwrap_or(0),
-                gallery: channel.is_media() || channel.default_forum_layout == 2,
+                sort: override_sort.unwrap_or(channel.default_sort_order.unwrap_or(0)),
+                gallery: override_gallery
+                    .unwrap_or(channel.is_media() || channel.default_forum_layout == 2),
                 tags: BTreeSet::new(),
                 match_all: false,
                 guidelines: false,

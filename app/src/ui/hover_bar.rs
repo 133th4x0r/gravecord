@@ -182,6 +182,10 @@ pub(super) struct Caps {
     pub repeat_message: bool,
     /// Not in the pinned client: ViewRaw (`plugin_hooks/view_raw.rs`).
     pub view_raw: bool,
+    /// Not in the pinned client: FindReply (`plugin_hooks/find_reply.rs`).
+    pub find_reply: bool,
+    /// Not in the pinned client: UnitConverter (`plugin_hooks/unit_converter.rs`).
+    pub unit_converter: bool,
 }
 
 /// One button of the bar, in its order.
@@ -221,6 +225,10 @@ pub(super) enum Button {
     RepeatMessage,
     /// Not in the pinned client: ViewRaw (`plugin_hooks/view_raw.rs`).
     ViewRaw,
+    /// Not in the pinned client: FindReply (`plugin_hooks/find_reply.rs`).
+    FindReply,
+    /// Not in the pinned client: UnitConverter (`plugin_hooks/unit_converter.rs`).
+    UnitConverter,
 }
 
 /// The buttons of `nA`, left to right. The expanded bar (Shift held) leads with the shortcuts and drops the quick
@@ -285,6 +293,12 @@ pub(super) fn buttons(caps: Caps) -> Vec<Button> {
     }
     if caps.view_raw {
         out.push(Button::ViewRaw);
+    }
+    if caps.find_reply {
+        out.push(Button::FindReply);
+    }
+    if caps.unit_converter {
+        out.push(Button::UnitConverter);
     }
     if caps.can_react {
         out.push(Button::AddReaction);
@@ -440,11 +454,13 @@ impl Root {
             hide_media: super::plugin_hooks::hide_media::hide_media_on()
                 && (!message.attachments.is_empty() || !message.embeds.is_empty()),
             hide_message: super::plugin_hooks::hide_messages::show_popover_button(),
-            decode_base64: super::plugin_hooks::decode_base64::on()
-                && !message.content.is_empty(),
+            decode_base64: super::plugin_hooks::decode_base64::on() && !message.content.is_empty(),
             repeat_message: super::plugin_hooks::repeat_messages::on()
                 && (!message.content.is_empty() || !message.attachments.is_empty()),
             view_raw: super::plugin_hooks::view_raw::on(),
+            find_reply: self.find_reply_button_visible(message),
+            unit_converter: super::plugin_hooks::unit_converter::is_enabled()
+                && !message.content.trim().is_empty(),
         }
     }
 }
@@ -491,6 +507,8 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::DecodeBase64 => ("Decode Base64", "file_language"),
         Button::RepeatMessage => ("Repeat (Shift: Reply)", "system_refresh"),
         Button::ViewRaw => ("View Raw", "clips_copy"),
+        Button::FindReply => ("Jump to Reply", "menu_reply"),
+        Button::UnitConverter => ("Convert Units", "system_refresh"),
     }
 }
 

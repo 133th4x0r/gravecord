@@ -261,14 +261,16 @@ impl Root {
 
     /// The people `@` can offer, with the name each is ranked and shown by.
     pub(super) fn mention_candidates(&self) -> Vec<(User, Option<String>)> {
+        let scope = super::plugin_hooks::universal_mention::scope();
         let mut out: Vec<(User, Option<String>)> = Vec::new();
         if let Some(guild) = self.current_guild() {
             let channel = self.autocomplete_channel();
             for member in self.stores.members.of(guild.id) {
-                if member.pending {
+                if member.pending && !scope.bypass_channel_access {
                     continue;
                 }
-                if let Some(channel) = &channel
+                if !scope.bypass_channel_access
+                    && let Some(channel) = &channel
                     && !ac::member_can_view(guild, channel, member)
                 {
                     continue;
@@ -282,6 +284,12 @@ impl Root {
                 }
             }
         }
+        super::plugin_hooks::universal_mention::append_extra_users(
+            &mut out,
+            &self.stores.users,
+            &self.stores.private_channels,
+            scope,
+        );
         if let Some(me) = &self.stores.current_user
             && !out.iter().any(|(user, _)| user.id == me.id)
         {

@@ -356,7 +356,7 @@ pub(crate) use gift_embed::GIFT_BOX_KEY;
 pub(crate) use plugin_hooks::expression_sticker_url;
 pub(crate) use plugin_hooks::{
     more_commands_outgoing, polish_wording_send, send_timestamps_on, signature_send,
-    text_replace_send, write_upper_case_words,
+    talk_in_reverse_send, text_replace_send, write_upper_case_words,
 };
 pub(crate) use plugin_hooks::spotify_premium_forced;
 #[cfg(feature = "capture")]
@@ -1604,6 +1604,7 @@ impl Root {
                     crate::storage::get(dc_state::draft::PERSIST_KEY).as_ref(),
                     None,
                 );
+                stores.silenced_author = Some(plugin_hooks::silence_users::is_silenced);
                 stores
             },
             requests,
@@ -4448,6 +4449,12 @@ impl Root {
         if let Some(irc) = self.irc_color_for(user, role_color, member_list) {
             return gpui::rgb(irc);
         }
+        if let Some(custom) = plugin_hooks::custom_user_colors::chat_color_rgb(
+            user,
+            self.current_guild().is_some(),
+        ) {
+            return gpui::rgb(custom);
+        }
         // Not in the pinned client: BetterRoleDot's `bothStyles` (`plugin_hooks/better_role_dot.rs`).
         if !self.role_names_colored() {
             return color(fallback);
@@ -4478,6 +4485,11 @@ impl Root {
         }
         if self
             .irc_color_for(user.id, self.role_color_of(user.id), false)
+            .is_none()
+            && plugin_hooks::custom_user_colors::chat_color_rgb(
+                user.id,
+                self.current_guild().is_some(),
+            )
             .is_none()
             && let Some(colors) = self.role_gradient_of(user)
             && self.name_styles(user, self.guild).is_none()
@@ -4637,6 +4649,9 @@ impl Root {
                     None => row,
                 };
                 match row {
+                MemberRow::Group { .. } if plugin_hooks::no_role_headers::is_enabled() => {
+                    div().h(px(0.)).into_any_element()
+                }
                 MemberRow::Group { id, count } => div()
                     .flex_none()
                     .h(px(42.))
@@ -5261,6 +5276,9 @@ impl Root {
 
     /// Whether the message mentions the signed-in account (module 451919 with the guild's suppress settings).
     fn mentions_me(&self, message: &Message) -> bool {
+        if plugin_hooks::silence_users::is_silenced(message.author.id) {
+            return false;
+        }
         let Some(me) = self.stores.current_user.as_ref().map(|user| user.id) else {
             return false;
         };
@@ -5941,7 +5959,13 @@ impl Root {
                         .flex_none()
                         .opacity(0.64)
                         .font_weight(FontWeight(500.))
-                        .text_color(self.guild_author_color(referenced.author.id, "--text-strong"))
+                        .text_color(
+                            plugin_hooks::custom_user_colors::reply_color_rgb(referenced.author.id)
+                                .map(gpui::rgb)
+                                .unwrap_or_else(|| {
+                                    self.guild_author_color(referenced.author.id, "--text-strong")
+                                }),
+                        )
                         .flex()
                         .when(mention && !self.smyn_hide_reply_at(), |name| name.child("@"))
                         .child(
@@ -6110,6 +6134,8 @@ impl Root {
         list.extend(self.full_profile.as_ref().map(|open| open.note.clone()));
         list.extend(self.custom_status.as_ref().map(|open| open.input.clone()));
         list.extend(self.friend_nickname.as_ref().map(|open| open.input.clone()));
+        list.extend(self.custom_user_colors_editor());
+        list.extend(self.duplicate_category_editor());
         list.extend(plugin_hooks::batch_d_editors());
         list.extend(
             self.favorite_nickname
@@ -10406,9 +10432,10 @@ impl Root {
             .iter()
             .filter(|attachment| inline && (attachment.is_image() || attachment.is_video()))
             .collect();
-        if pictures.len() > 1 {
+        if pictures.len() > 1 && !plugin_hooks::no_mosaic::disables_mosaic() {
             return Some(self.mosaic(message, &pictures, cx));
         }
+        let inline_video = plugin_hooks::no_mosaic::inline_video_enabled();
         let images: Vec<AnyElement> = pictures
             .into_iter()
             .map(|attachment| {
@@ -10420,12 +10447,22 @@ impl Root {
                 let shown = width.min(self.content_width.max(1.));
                 let (width, height) = (px(shown), px(height * shown / width));
                 if attachment.is_video() {
-                    let video = self.attachment_video_obscured(
-                        message,
-                        attachment,
-                        (width, height),
-                        cx,
-                    );
+                    let video = if inline_video {
+                        self.attachment_video_obscured(
+                            message,
+                            attachment,
+                            (width, height),
+                            cx,
+                        )
+                    } else {
+                        self.attachment_tile_obscured(
+                            message,
+                            attachment,
+                            (width, height),
+                            false,
+                            cx,
+                        )
+                    };
                     return self.with_blur_nsfw(
                         video,
                         message.channel_id,
@@ -11227,6 +11264,7 @@ impl Root {
                         // Not in the pinned client: Translate+'s translation, the last of the accessories
                         // (`plugin_hooks/translate_plus.rs`).
                         .children(self.translate_plus_accessory(message, cx))
+                        .children(self.unit_converter_accessory(message, cx))
                         .into_any_element(),
                 };
                 let row = div().pr(px(16.));
@@ -12129,6 +12167,21 @@ impl Root {
                             ),
                     )
                 }
+                Button::FindReply => {
+                    let target_msg = message.clone();
+                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
+                        this.tip = None;
+                        this.find_reply_jump(&target_msg, cx);
+                    })))
+                }
+                Button::UnitConverter => {
+                    let target_msg = message.clone();
+                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
+                        this.tip = None;
+                        plugin_hooks::unit_converter::convert_message(&target_msg);
+                        cx.notify();
+                    })))
+                }
                 Button::DownloadAll => {
                     let attachments = message.attachments.clone();
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
@@ -12641,6 +12694,61 @@ impl Root {
                 cx,
             )
         });
+        let talk_in_reverse_button =
+            plugin_hooks::talk_in_reverse::button_state().map(|active| {
+                let button = tool_sized("system_refresh", 20., cx)
+                    .when(active, |this| {
+                        this.bg(color("--background-mod-subtle"))
+                            .text_color(color("--status-positive"))
+                    })
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        plugin_hooks::talk_in_reverse::toggle();
+                        cx.notify();
+                    }));
+                self.with_tip(
+                    "talk-in-reverse-toggle",
+                    tooltip::Tip::text(
+                        if active {
+                            "Disable Talk In Reverse"
+                        } else {
+                            "Enable Talk In Reverse"
+                        },
+                        tooltip::Side::Top,
+                    ),
+                    button,
+                    cx,
+                )
+            });
+        let hide_chat_state = plugin_hooks::hide_chat_buttons::bar_state();
+        let show_chat_buttons = hide_chat_state.is_none_or(|state| state.open);
+        let hide_chat_button = hide_chat_state.map(|state| {
+            let icon_name = if state.open {
+                "plugin_chevron_right"
+            } else {
+                "chevron_small_left"
+            };
+            let button = tool_sized(icon_name, 16., cx)
+                .when(state.tint_red, |this| {
+                    this.text_color(color("--status-danger"))
+                })
+                .on_click(cx.listener(|_, _, _, cx| {
+                    plugin_hooks::hide_chat_buttons::toggle();
+                    cx.notify();
+                }));
+            self.with_tip(
+                "hide-chat-buttons-toggle",
+                tooltip::Tip::text(
+                    if state.open {
+                        "Hide Chat Buttons"
+                    } else {
+                        "Show Chat Buttons"
+                    },
+                    tooltip::Side::Top,
+                ),
+                button,
+                cx,
+            )
+        });
         let sticker_button =
             tool("sticker", cx).on_click(cx.listener(move |this, _, window, cx| {
                 let composer = this.tip_anchors.borrow().get("composer-box").copied();
@@ -12725,6 +12833,7 @@ impl Root {
             .pb(px(8.))
             .children(self.typing_bar(cx))
             .children(self.slowmode_notice(cx))
+            .children(self.find_reply_navigator_bar(cx))
             .children(self.guide_channel_action_bar(false, cx))
             .child(self.regions.composer_probe())
             .child(
@@ -12870,24 +12979,29 @@ impl Root {
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
-                                    .children(preview_button)
-                                    // Not in the pinned client: SendTimestamps' button
-                                    // (`plugin_hooks/send_timestamps.rs`).
-                                    .children(self.send_timestamps_button(cx))
-                                    .children(self.draft_navigator_button(cx))
-                                    .children(self.scheduled_messages_button(cx))
-                                    .children(silent_button)
-                                    .children(silent_typing_button)
-                                    .children(signature_button)
-                                    .when(
-                                        !docked && !plugin_hooks::declutter::hides_gift_button(),
-                                        |this| this.child(gift_button),
-                                    )
-                                    .when(!docked && !condensed, |this| {
-                                        this.child(gif_button).child(sticker_button)
+                                    .when(show_chat_buttons, |this| {
+                                        this.children(preview_button)
+                                            // Not in the pinned client: SendTimestamps' button
+                                            // (`plugin_hooks/send_timestamps.rs`).
+                                            .children(self.send_timestamps_button(cx))
+                                            .children(self.draft_navigator_button(cx))
+                                            .children(self.scheduled_messages_button(cx))
+                                            .children(silent_button)
+                                            .children(silent_typing_button)
+                                            .children(signature_button)
+                                            .children(talk_in_reverse_button)
+                                            .when(
+                                                !docked
+                                                    && !plugin_hooks::declutter::hides_gift_button(),
+                                                |this| this.child(gift_button),
+                                            )
+                                            .when(!docked && !condensed, |this| {
+                                                this.child(gif_button).child(sticker_button)
+                                            })
+                                            .child(emoji_button)
+                                            .child(apps_button)
                                     })
-                                    .child(emoji_button)
-                                    .child(apps_button)
+                                    .children(hide_chat_button)
                                     .children(send_button),
                             )
                             .into_any_element(),
@@ -13881,7 +13995,10 @@ impl Render for Root {
                     && (this.draft_navigator_escape(cx)
                         || this.scheduled_messages_escape(cx)
                         || plugin_hooks::decode_base64::close()
-                        || plugin_hooks::view_raw::close())
+                        || plugin_hooks::view_raw::close()
+                        || plugin_hooks::custom_user_colors::close()
+                        || plugin_hooks::duplicate_category::close()
+                        || plugin_hooks::find_reply::close())
                 {
                     cx.stop_propagation();
                     return;
@@ -15554,6 +15671,8 @@ impl Render for Root {
             .children(self.command_palette_layer(cx))
             .children(self.decode_base64_dialog(cx))
             .children(self.view_raw_dialog(cx))
+            .children(self.custom_user_colors_dialog(cx))
+            .children(self.duplicate_category_dialog(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
             .children(self.quoter_dialog(window, cx))
             // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).

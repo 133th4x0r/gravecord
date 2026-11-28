@@ -103,6 +103,7 @@ mod tests {
             reference_guild_id: None,
             sticker_items: Vec::new(),
             extra: Default::default(),
+            nonce: None,
         }
     }
 

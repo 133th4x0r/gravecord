@@ -51,6 +51,7 @@ pub(crate) mod command_palette;
 pub(crate) mod content_warning;
 pub(crate) mod custom_status_timeouts;
 pub(crate) mod custom_timestamps;
+pub(crate) mod custom_user_colors;
 pub(crate) mod decode_base64;
 pub(crate) mod export_messages;
 pub(crate) mod fix_file_extensions;
@@ -59,12 +60,19 @@ pub(crate) mod google_that;
 pub(crate) mod hide_messages;
 pub(crate) mod hide_servers;
 pub(crate) mod irc_colors;
+pub(crate) mod message_latency;
 pub(crate) mod polish_wording;
 pub(crate) mod recent_dm_switcher;
+pub(crate) mod replace_google_search;
 pub(crate) mod scheduled_messages;
 pub(crate) mod show_me_your_name;
+pub(crate) mod show_timeout_duration;
 pub(crate) mod signature;
+pub(crate) mod silence_users;
 pub(crate) mod status_presets;
+pub(crate) mod sticker_blocker;
+pub(crate) mod talk_in_reverse;
+pub(crate) mod unit_converter;
 pub(crate) mod view_raw;
 
 pub(crate) use backup::{Report, export, import};
@@ -273,7 +281,8 @@ pub(crate) fn outgoing_send(content: &str, channel: Option<dc_state::Id>) -> Str
         content = outgoing_text::write_upper_case(&content, &blocked);
     }
     content = crate::ui::polish_wording_send(&content);
-    crate::ui::signature_send(&content)
+    content = crate::ui::signature_send(&content);
+    crate::ui::talk_in_reverse_send(&content)
 }
 
 #[cfg(test)]

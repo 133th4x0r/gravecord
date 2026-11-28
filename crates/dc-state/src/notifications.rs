@@ -273,6 +273,7 @@ pub fn message_decision_with(
         .private_channels
         .iter()
         .find(|known| known.id == channel);
+    let silenced = stores.is_silenced_author(author);
     let (notification_level, mentioned, normal_allowed, all_allowed) =
         if let Some((guild, thread)) = thread {
             // 411238 `$`, thread branch: a muted thread is silent; otherwise its member level decides, and a
@@ -285,7 +286,7 @@ pub fn message_decision_with(
                 return silent;
             }
             let notify = thread_level == THREAD_ALL_MESSAGES
-                || mentions_user(message, me.id, &guild.my_roles, false, false);
+                || (!silenced && mentions_user(message, me.id, &guild.my_roles, false, false));
             (
                 if notify { ALL_MESSAGES } else { ONLY_MENTIONS },
                 false,
@@ -304,13 +305,14 @@ pub fn message_decision_with(
                 return silent;
             };
             let settings = stores.guild_settings.guilds.get(&guild.id);
-            let mentioned = mentions_user(
-                message,
-                me.id,
-                &guild.my_roles,
-                settings.is_some_and(|settings| settings.suppress_everyone),
-                settings.is_some_and(|settings| settings.suppress_roles),
-            );
+            let mentioned = !silenced
+                && mentions_user(
+                    message,
+                    me.id,
+                    &guild.my_roles,
+                    settings.is_some_and(|settings| settings.suppress_everyone),
+                    settings.is_some_and(|settings| settings.suppress_roles),
+                );
             let voice = target.kind == ChannelKind::Voice || target.kind == ChannelKind::Other(13);
             (
                 level,
@@ -327,7 +329,7 @@ pub fn message_decision_with(
             };
             (
                 level,
-                mentions_user(message, me.id, &[], false, false),
+                !silenced && mentions_user(message, me.id, &[], false, false),
                 !private.is_request() && !(private.kind == 3 && message_type == 2),
                 true,
             )

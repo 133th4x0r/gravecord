@@ -485,6 +485,16 @@ pub(super) enum Act {
     PluginViewRaw,
     /// Not in the pinned client: Signature's composer toggle (`plugin_hooks/signature.rs`).
     PluginToggleSignature,
+    /// Not in the pinned client: CustomUserColors' "Set Color" (`plugin_hooks/custom_user_colors.rs`).
+    PluginSetCustomColor,
+    /// Not in the pinned client: DuplicateCategory's "Duplicate Category" (`plugin_hooks/duplicate_category.rs`).
+    PluginDuplicateCategory,
+    /// Not in the pinned client: ReplaceGoogleSearch's engine submenu (`plugin_hooks/replace_google_search.rs`).
+    PluginReplaceGoogleSearch,
+    /// Not in the pinned client: SilenceUsers' "Silence User"/"Unsilence User" (`plugin_hooks/silence_users.rs`).
+    PluginSilenceUser,
+    /// Not in the pinned client: StickerBlocker's "Block Sticker"/"Unblock Sticker" (`plugin_hooks/sticker_blocker.rs`).
+    PluginBlockSticker,
     /// "Edit Tags" of a forum post (module 565846): a submenu of the forum's tags, five at most.
     EditTags,
     /// "Copy Link" of a GIF picker result (`gif-picker`, module 400017).
@@ -547,7 +557,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 216] = [
+    pub(super) const ALL: [Act; 221] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -731,6 +741,11 @@ impl Act {
         Act::PluginHideDm,
         Act::PluginViewRaw,
         Act::PluginToggleSignature,
+        Act::PluginSetCustomColor,
+        Act::PluginDuplicateCategory,
+        Act::PluginReplaceGoogleSearch,
+        Act::PluginSilenceUser,
+        Act::PluginBlockSticker,
         Act::PluginMakeGif,
         Act::ViewAsRole,
         Act::ConnectSpotify,
@@ -985,6 +1000,11 @@ impl Act {
             Act::PluginHideDm => 213,
             Act::PluginViewRaw => 214,
             Act::PluginToggleSignature => 215,
+            Act::PluginSetCustomColor => 216,
+            Act::PluginDuplicateCategory => 217,
+            Act::PluginReplaceGoogleSearch => 218,
+            Act::PluginSilenceUser => 219,
+            Act::PluginBlockSticker => 220,
         }
     }
 }
@@ -1093,6 +1113,11 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginHideDm
         | Act::PluginViewRaw
         | Act::PluginToggleSignature
+        | Act::PluginSetCustomColor
+        | Act::PluginDuplicateCategory
+        | Act::PluginReplaceGoogleSearch
+        | Act::PluginSilenceUser
+        | Act::PluginBlockSticker
         | Act::PluginMakeGif => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
@@ -5209,7 +5234,27 @@ impl Root {
                 .map(|(name, color)| Entry::Row(Row::new(Act::Noop, name.clone()).role_dot(*color)))
                 .collect(),
             Target::PickerSticker(sticker) => {
-                picker_sticker_items(self.sticker_favorited(sticker), developer)
+                let mut rows = picker_sticker_items(self.sticker_favorited(sticker), developer);
+                if super::plugin_hooks::sticker_blocker::is_enabled() {
+                    let blocked = super::plugin_hooks::sticker_blocker::is_sticker_blocked(sticker);
+                    rows.push(Entry::Separator);
+                    rows.push(Entry::Row(
+                        Row::new(
+                            Act::PluginBlockSticker,
+                            if blocked {
+                                "Unblock Sticker"
+                            } else {
+                                "Block Sticker"
+                            },
+                        )
+                        .icon(if blocked {
+                            "clips_eye"
+                        } else {
+                            "circle_warning"
+                        }),
+                    ));
+                }
+                rows
             }
             Target::PickerGif => gif_picker_items(),
             Target::PickerEmoji => {
@@ -5298,14 +5343,30 @@ impl Root {
                                     && self.has_unread_or_mentions(thread.id)
                             })
                     });
-                    category_items(
+                    let mut rows = category_items(
                         unread,
                         collapsed,
                         can_manage,
                         developer,
                         level,
                         self.list_opt_in_for(guild, &known),
-                    )
+                    );
+                    if can_manage && super::plugin_hooks::duplicate_category::is_enabled() {
+                        let pos = rows
+                            .iter()
+                            .position(|entry| {
+                                matches!(entry, Entry::Row(row) if row.act == Act::DeleteChannel)
+                            })
+                            .map_or(rows.len(), |idx| idx + 1);
+                        rows.insert(
+                            pos,
+                            Entry::Row(Row::new(
+                                Act::PluginDuplicateCategory,
+                                "Duplicate Category",
+                            )),
+                        );
+                    }
+                    rows
                 } else if known.flags & (1 << 19) != 0 {
                     // Module 907647 (`IS_MODERATOR_REPORT_CHANNEL = 524_288`): report-to-mod channel menu.
                     target = Target::ModReportChannel(id);
@@ -5480,7 +5541,31 @@ impl Root {
                 let Some(text) = self.context.text_selection_target.as_deref() else {
                     return;
                 };
-                text_selection_items(text)
+                let mut rows = text_selection_items(text);
+                if let Some(mode) = super::plugin_hooks::replace_google_search::menu_mode() {
+                    for entry in &mut rows {
+                        if let Entry::Row(row) = entry
+                            && row.act == Act::SearchGoogle
+                        {
+                            match &mode {
+                                crate::plugins::replace_google_search::SearchMenuMode::Direct {
+                                    label,
+                                    ..
+                                } => {
+                                    row.label = label.clone();
+                                }
+                                crate::plugins::replace_google_search::SearchMenuMode::Submenu(
+                                    _,
+                                ) => {
+                                    *row = Row::new(Act::PluginReplaceGoogleSearch, "Search Text")
+                                        .icon("search")
+                                        .caret();
+                                }
+                            }
+                        }
+                    }
+                }
+                rows
             }
             Target::ModReportChannel(id) => {
                 let Some(guild) = self.guild_of_channel(id) else {
@@ -5772,6 +5857,31 @@ impl Root {
                         Entry::Row(Row::new(Act::FavoritesNickname, dc_intl::t("dilOF6"))),
                     );
                 }
+                if super::plugin_hooks::custom_user_colors::is_enabled() {
+                    items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(Act::PluginSetCustomColor, "Set Color")));
+                }
+                if super::plugin_hooks::silence_users::is_enabled()
+                    && let Some(uid) = self.dm_user(channel)
+                    && self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .is_none_or(|me| me.id != uid)
+                {
+                    let silenced = super::plugin_hooks::silence_users::is_silenced(uid);
+                    items.push(Entry::Row(
+                        Row::new(
+                            Act::PluginSilenceUser,
+                            if silenced {
+                                "Unsilence User"
+                            } else {
+                                "Silence User"
+                            },
+                        )
+                        .check(silenced),
+                    ));
+                }
                 items
             }
             Target::OverlayUser {
@@ -5969,6 +6079,33 @@ impl Root {
                             }
                             rows.push(Entry::Row(row));
                         }
+                    }
+                }
+                let show_color = super::plugin_hooks::custom_user_colors::is_enabled();
+                let show_silence = super::plugin_hooks::silence_users::is_enabled()
+                    && self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .is_none_or(|me| me.id != user);
+                if show_color || show_silence {
+                    rows.push(Entry::Separator);
+                    if show_color {
+                        rows.push(Entry::Row(Row::new(Act::PluginSetCustomColor, "Set Color")));
+                    }
+                    if show_silence {
+                        let silenced = super::plugin_hooks::silence_users::is_silenced(user);
+                        rows.push(Entry::Row(
+                            Row::new(
+                                Act::PluginSilenceUser,
+                                if silenced {
+                                    "Unsilence User"
+                                } else {
+                                    "Silence User"
+                                },
+                            )
+                            .check(silenced),
+                        ));
                     }
                 }
                 rows
@@ -6410,18 +6547,62 @@ impl Root {
                 super::plugin_hooks::signature::toggle_signature();
                 cx.notify();
             }
+            (Act::PluginDuplicateCategory, Target::Category(category)) => {
+                self.open_duplicate_category(category, window, cx);
+            }
+            (Act::PluginSetCustomColor, Target::User { user, .. }) => {
+                let label = self
+                    .stores
+                    .users
+                    .get(&user)
+                    .map(|u| u.display_name().to_owned())
+                    .unwrap_or_else(|| user.to_string());
+                self.open_set_custom_color(user, label, window, cx);
+            }
+            (Act::PluginSetCustomColor, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    let label = self
+                        .stores
+                        .users
+                        .get(&user)
+                        .map(|u| u.display_name().to_owned())
+                        .unwrap_or_else(|| user.to_string());
+                    self.open_set_custom_color(user, label, window, cx);
+                } else {
+                    let label = self
+                        .stores
+                        .private_channels
+                        .iter()
+                        .find(|dm| dm.id == channel)
+                        .and_then(|dm| dm.name.clone())
+                        .unwrap_or_else(|| "Group DM".to_owned());
+                    self.open_set_custom_color(channel, label, window, cx);
+                }
+            }
+            (Act::PluginSilenceUser, Target::User { user, .. }) => {
+                super::plugin_hooks::silence_users::toggle_silenced(user);
+                self.rebuild_rows();
+                cx.notify();
+            }
+            (Act::PluginSilenceUser, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    super::plugin_hooks::silence_users::toggle_silenced(user);
+                    self.rebuild_rows();
+                    cx.notify();
+                }
+            }
             (Act::PluginViewRaw, Target::Guild(guild_id)) => {
                 if let Some(guild) = self.stores.guild(guild_id).cloned() {
                     self.open_view_raw_guild(&guild, cx);
                 }
             }
             (Act::PluginViewRaw, Target::Channel(channel_id)) => {
-                if let Some((guild_id, channel)) = self
-                    .stores
-                    .guilds
-                    .iter()
-                    .find_map(|g| g.channels.iter().find(|c| c.id == channel_id).map(|c| (g.id, c.clone())))
-                {
+                if let Some((guild_id, channel)) = self.stores.guilds.iter().find_map(|g| {
+                    g.channels
+                        .iter()
+                        .find(|c| c.id == channel_id)
+                        .map(|c| (g.id, c.clone()))
+                }) {
                     self.open_view_raw_channel(&channel, Some(guild_id), cx);
                 }
             }
@@ -6557,6 +6738,10 @@ impl Root {
             }
             (Act::FavoriteExpression, Target::PickerSticker(sticker)) => {
                 self.toggle_favorite_sticker(sticker, cx);
+            }
+            (Act::PluginBlockSticker, Target::PickerSticker(sticker)) => {
+                super::plugin_hooks::sticker_blocker::toggle_sticker_block(sticker);
+                cx.notify();
             }
             (Act::CopyExpressionLink, Target::PickerSticker(sticker)) => {
                 if let Some(known) = self.stores.stickers.sticker(sticker) {
@@ -6861,10 +7046,9 @@ impl Root {
             }
             (Act::SearchGoogle, Target::TextSelection) => {
                 if let Some(text) = self.context.text_selection_target.clone() {
-                    cx.open_url(&format!(
-                        "https://www.google.com/search?q={}",
-                        dc_http::percent_encode(&text)
-                    ));
+                    cx.open_url(
+                        &super::plugin_hooks::replace_google_search::direct_search_url(&text),
+                    );
                 }
             }
             (Act::CopySelection, Target::TextSelection) => {
@@ -8483,6 +8667,22 @@ impl Root {
             Act::PluginSilentTyping => self.silent_typing_sub_rows(),
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => self.message_logger_enhanced_sub_rows(target),
+            Act::PluginReplaceGoogleSearch => {
+                if let Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(
+                    engines,
+                )) = super::plugin_hooks::replace_google_search::menu_mode()
+                {
+                    engines
+                        .into_iter()
+                        .map(|(name, _)| SubRow {
+                            label: name,
+                            ..SubRow::default()
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
             Act::EditTags => match target {
                 Target::Thread(thread) => self
                     .post_tags(thread)
@@ -8684,6 +8884,18 @@ impl Root {
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => {
                 self.message_logger_enhanced_run_sub(target, index, cx);
+            }
+            Act::PluginReplaceGoogleSearch => {
+                if let Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(engines)) =
+                    super::plugin_hooks::replace_google_search::menu_mode()
+                    && let Some((_, url_prefix)) = engines.into_iter().nth(index)
+                    && let Some(text) = self.context.text_selection_target.clone()
+                {
+                    cx.open_url(&crate::plugins::replace_google_search::search_url(
+                        &url_prefix,
+                        &text,
+                    ));
+                }
             }
             Act::EditTags => {
                 if let (Some(row), Target::Thread(thread)) = (row, target)
