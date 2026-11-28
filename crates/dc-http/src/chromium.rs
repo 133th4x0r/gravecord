@@ -141,6 +141,17 @@ pub fn cookie_names(url: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `(name, value)` pairs of the cookies a request to `url` carries, sorted by name, for comparing two sends
+/// without logging any cookie value.
+pub fn cookie_snapshot(url: &str) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = cookies()
+        .matches(url)
+        .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
 /// Whether a client carrying the Discord identity may follow a redirect from `previous` to `next`: to another Discord
 /// host, or to the same host and port. A hop to any other host is refused, so the identity never reaches a site
 /// outside Discord through a redirect.

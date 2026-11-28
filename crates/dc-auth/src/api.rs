@@ -5,12 +5,15 @@
 //! No call here carries an `authorization` header except `logout`, and no log line carries a body.
 
 use crate::errors::{CaptchaAnswer, Failure, classify};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use dc_proto::identity::Identity;
 use dc_proto::pin;
 use dc_proto::secrets::Token;
 use reqwest::Method;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use tokio::sync::Mutex;
 use tracing::debug;
 use zeroize::Zeroizing;
@@ -113,11 +116,139 @@ pub const LOGGED_OUT_ORIGIN: &str = "https://discord.com";
 /// The REST root of the logged-out page.
 pub const LOGGED_OUT_API_BASE: &str = "https://discord.com/api/v9";
 
+/// The state of the logged-out page's initial `/experiments` (and `/apex/experiments` fallback) bootstrap.
+/// Once settled (`Done`), it does not run again on this client, so a failed `/experiments` cannot succeed later
+/// between a first login request and its captcha resend.
+enum Bootstrap {
+    Pending,
+    Done { fingerprint: Option<String> },
+}
+
+/// The identity headers captured on a first request and reused on its captcha resend so `X-Fingerprint`,
+/// `X-Installation-ID` and `X-Super-Properties` stay byte-for-byte identical even if window focus or process-wide
+/// installation state changes while the captcha is being solved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IdentitySnapshot {
+    fingerprint: Option<String>,
+    installation_id: Option<String>,
+    super_properties: String,
+    cookies: Vec<(String, String)>,
+}
+
+/// The fields decoded from `X-Super-Properties` for comparing send #1 and send #2 in the debug log without printing
+/// any id value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SuperPropertiesFields {
+    client_launch_id: Option<String>,
+    launch_signature: Option<String>,
+    client_heartbeat_session_id: Option<String>,
+    client_app_state: Option<String>,
+}
+
+impl SuperPropertiesFields {
+    fn decode(header: &str) -> Option<Self> {
+        let bytes = STANDARD.decode(header).ok()?;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        let field = |name: &str| {
+            value[name]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        Some(Self {
+            client_launch_id: field("client_launch_id"),
+            launch_signature: field("launch_signature"),
+            client_heartbeat_session_id: field("client_heartbeat_session_id"),
+            client_app_state: field("client_app_state"),
+        })
+    }
+}
+
+fn yes_no(present: bool) -> &'static str {
+    if present { "yes" } else { "no" }
+}
+
+/// Summarises the identity headers of an auth send for the debug log without printing any header, id or cookie value.
+fn format_identity_log(
+    route: &str,
+    current: &IdentitySnapshot,
+    first: Option<&IdentitySnapshot>,
+) -> String {
+    let decoded = SuperPropertiesFields::decode(&current.super_properties);
+    let cookie_names: Vec<&str> = current
+        .cookies
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let sp_present = !current.super_properties.is_empty();
+    let has_launch = decoded
+        .as_ref()
+        .is_some_and(|fields| fields.client_launch_id.is_some());
+    let has_signature = decoded
+        .as_ref()
+        .is_some_and(|fields| fields.launch_signature.is_some());
+    let has_heartbeat = decoded
+        .as_ref()
+        .is_some_and(|fields| fields.client_heartbeat_session_id.is_some());
+    let app_state = decoded
+        .as_ref()
+        .and_then(|fields| fields.client_app_state.as_deref())
+        .unwrap_or("none");
+
+    match first {
+        None => format!(
+            "{route}: identity headers: X-Fingerprint={}, X-Installation-ID={}, X-Super-Properties={} (client_launch_id={}, launch_signature={}, client_heartbeat_session_id={}, client_app_state={app_state}), cookies={cookie_names:?}",
+            yes_no(current.fingerprint.is_some()),
+            yes_no(current.installation_id.is_some()),
+            yes_no(sp_present),
+            yes_no(has_launch),
+            yes_no(has_signature),
+            yes_no(has_heartbeat),
+        ),
+        Some(first) => {
+            let first_decoded = SuperPropertiesFields::decode(&first.super_properties);
+            let fp_same = current.fingerprint == first.fingerprint;
+            let inst_same = current.installation_id == first.installation_id;
+            let sp_same = current.super_properties == first.super_properties;
+            let launch_same = decoded.as_ref().map(|fields| &fields.client_launch_id)
+                == first_decoded
+                    .as_ref()
+                    .map(|fields| &fields.client_launch_id);
+            let sig_same = decoded.as_ref().map(|fields| &fields.launch_signature)
+                == first_decoded
+                    .as_ref()
+                    .map(|fields| &fields.launch_signature);
+            let hb_same = decoded
+                .as_ref()
+                .map(|fields| &fields.client_heartbeat_session_id)
+                == first_decoded
+                    .as_ref()
+                    .map(|fields| &fields.client_heartbeat_session_id);
+            let state_same = decoded.as_ref().map(|fields| &fields.client_app_state)
+                == first_decoded
+                    .as_ref()
+                    .map(|fields| &fields.client_app_state);
+            let cookies_same = current.cookies == first.cookies;
+            format!(
+                "{route}: identity headers: X-Fingerprint={} (same={fp_same}), X-Installation-ID={} (same={inst_same}), X-Super-Properties={} (same={sp_same}, client_launch_id={}/same={launch_same}, launch_signature={}/same={sig_same}, client_heartbeat_session_id={}/same={hb_same}, client_app_state={app_state}/same={state_same}), cookies={cookie_names:?} (same={cookies_same})",
+                yes_no(current.fingerprint.is_some()),
+                yes_no(current.installation_id.is_some()),
+                yes_no(sp_present),
+                yes_no(has_launch),
+                yes_no(has_signature),
+                yes_no(has_heartbeat),
+            )
+        }
+    }
+}
+
 pub struct AuthApi {
     http: wreq::Client,
     base: String,
     identity: Identity,
-    fingerprint: Mutex<Option<String>>,
+    bootstrap: Mutex<Bootstrap>,
+    /// The identity snapshot carried by the last non-captcha POST to each route, reused on its captcha resend.
+    captcha_context: std::sync::Mutex<HashMap<String, IdentitySnapshot>>,
     /// The page the requests come from: [`LOGGED_OUT_ORIGIN`] for the logged-out REST root, the web app's origin for
     /// any other.
     page: &'static str,
@@ -150,7 +281,8 @@ impl AuthApi {
             http,
             base,
             identity,
-            fingerprint: Mutex::new(None),
+            bootstrap: Mutex::new(Bootstrap::Pending),
+            captcha_context: std::sync::Mutex::new(HashMap::new()),
             page,
         })
     }
@@ -164,26 +296,53 @@ impl AuthApi {
         &self.identity.system.locale
     }
 
+    fn current_identity(&self, fingerprint: Option<String>, url: &str) -> IdentitySnapshot {
+        IdentitySnapshot {
+            fingerprint,
+            installation_id: dc_http::installation_id(),
+            super_properties: self
+                .identity
+                .logged_out_super_properties_header(dc_http::focused()),
+            cookies: dc_http::chromium::cookie_snapshot(url),
+        }
+    }
+
     /// A request of the logged-out page (module 596339's `prepareRequest`): `X-Super-Properties` without a heartbeat
-    /// session, `X-Installation-ID` once known, the page's `Origin` (not on a `GET`) and the login page as its
-    /// `Referer`.
-    fn request(&self, method: Method, url: String) -> wreq::RequestBuilder {
+    /// session, `X-Fingerprint` and `X-Installation-ID` from `identity`, the page's `Origin` (not on a `GET`) and the
+    /// login page as its `Referer`.
+    fn request_with(
+        &self,
+        method: Method,
+        url: String,
+        identity: &IdentitySnapshot,
+    ) -> wreq::RequestBuilder {
         let mut request = self
             .http
             .request(method.clone(), url)
-            .header(
-                "x-super-properties",
-                self.identity
-                    .logged_out_super_properties_header(dc_http::focused()),
-            )
+            .header("x-super-properties", &identity.super_properties)
             .header("referer", format!("{}{LOGIN_PAGE}", self.page));
-        if let Some(installation) = dc_http::installation_id() {
-            request = request.header("x-installation-id", installation);
+        if let Some(fingerprint) = &identity.fingerprint
+            && let Ok(value) = reqwest::header::HeaderValue::from_str(fingerprint)
+        {
+            request = request.header("x-fingerprint", value);
+        }
+        if let Some(installation) = &identity.installation_id
+            && let Ok(value) = reqwest::header::HeaderValue::from_str(installation)
+        {
+            request = request.header("x-installation-id", value);
         }
         if dc_http::origin(&method).is_some() {
             request = request.header("origin", self.page);
         }
         request
+    }
+
+    /// Runs the logged-out page's initial `/experiments` request (and `/apex/experiments?surface=2` when no
+    /// installation id is known yet), matching `AuthenticationStore.initialize` (module 46653). Safe to call from
+    /// both the page-load warm-up and the first login request: later callers wait for the one in flight and reuse its
+    /// settled result.
+    pub async fn warm(&self) {
+        let _ = self.prepare().await;
     }
 
     /// The installation id of this install (`installation_id_v3`): the logged-out page asks `GET /experiments` for
@@ -193,62 +352,96 @@ impl AuthApi {
         if let Some(known) = dc_http::installation_id() {
             return Some(known);
         }
-        let _ = self.fingerprint().await;
-        if dc_http::installation_id().is_none()
-            && let Ok(answer) = self
-                .request(
-                    Method::GET,
-                    format!("{}/apex/experiments?surface=2", self.base),
-                )
-                .send()
-                .await
-            && let Ok(body) = answer.json::<Value>().await
-            && let Some(id) = body["installation"].as_str()
-        {
-            dc_http::set_installation_id(id);
-        }
+        let _ = self.prepare().await;
         dc_http::installation_id()
     }
 
-    /// `X-Fingerprint` comes from `GET /experiments`, as the logged-out client gets it (`ee` in module 46653). A failure
-    /// only means the header is left out.
-    async fn fingerprint(&self) -> Option<String> {
-        let mut cached = self.fingerprint.lock().await;
-        if cached.is_none() {
-            let asked = std::time::Instant::now();
-            let answer = self
-                .request(
-                    Method::GET,
-                    format!("{}/experiments?with_guild_experiments=true", self.base),
-                )
-                // The login page's location, as it sends it (`{"location":"Login"}`,
-                // TRAFFIC/login-page-logged-out.json).
-                .header("x-context-properties", LOGIN_CONTEXT)
+    /// Fetches `X-Fingerprint` (and cookies / `X-Installation-ID`) once from `GET /experiments`, plus
+    /// `GET /apex/experiments?surface=2` when no installation id is known yet, holding the bootstrap lock across both
+    /// so no login request can race ahead. A failure settles as `None` and is not retried between a request and its
+    /// captcha resend.
+    async fn prepare(&self) -> Option<String> {
+        let mut state = self.bootstrap.lock().await;
+        if let Bootstrap::Done { fingerprint } = &*state {
+            return fingerprint.clone();
+        }
+        let experiments_url = format!("{}/experiments?with_guild_experiments=true", self.base);
+        let experiments_identity = self.current_identity(None, &experiments_url);
+        let asked = std::time::Instant::now();
+        let answer = self
+            .request_with(Method::GET, experiments_url, &experiments_identity)
+            // The login page's location, as it sends it (`{"location":"Login"}`,
+            // TRAFFIC/login-page-logged-out.json).
+            .header("x-context-properties", LOGIN_CONTEXT)
+            .send()
+            .await;
+        dc_http::chromium::save_cookies();
+        let mut fingerprint = None;
+        let mut transport_ok = false;
+        match answer {
+            Ok(answer) => {
+                transport_ok = true;
+                let status = answer.status();
+                debug!(
+                    "experiments: {} after {}ms",
+                    status.as_u16(),
+                    asked.elapsed().as_millis()
+                );
+                if status.is_success()
+                    && let Ok(body) = answer.json::<Value>().await
+                {
+                    if let Some(id) = body["installation"].as_str().filter(|id| !id.is_empty()) {
+                        dc_http::set_installation_id(id);
+                    }
+                    fingerprint = body["fingerprint"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned);
+                }
+            }
+            Err(error) => {
+                debug!(
+                    "experiments: no answer after {}ms: {error}",
+                    asked.elapsed().as_millis()
+                );
+            }
+        }
+        if transport_ok && dc_http::installation_id().is_none() {
+            let apex_url = format!("{}/apex/experiments?surface=2", self.base);
+            let apex_identity = self.current_identity(fingerprint.clone(), &apex_url);
+            let apex_asked = std::time::Instant::now();
+            match self
+                .request_with(Method::GET, apex_url, &apex_identity)
                 .send()
-                .await;
-            dc_http::chromium::save_cookies();
-            let answer = match answer {
-                Ok(answer) => answer,
+                .await
+            {
+                Ok(answer) => {
+                    dc_http::chromium::save_cookies();
+                    let status = answer.status();
+                    debug!(
+                        "apex experiments: {} after {}ms",
+                        status.as_u16(),
+                        apex_asked.elapsed().as_millis()
+                    );
+                    if status.is_success()
+                        && let Ok(body) = answer.json::<Value>().await
+                        && let Some(id) = body["installation"].as_str().filter(|id| !id.is_empty())
+                    {
+                        dc_http::set_installation_id(id);
+                    }
+                }
                 Err(error) => {
                     debug!(
-                        "experiments: no answer after {}ms: {error}",
-                        asked.elapsed().as_millis()
+                        "apex experiments: no answer after {}ms: {error}",
+                        apex_asked.elapsed().as_millis()
                     );
-                    return None;
                 }
-            };
-            debug!(
-                "experiments: {} after {}ms",
-                answer.status().as_u16(),
-                asked.elapsed().as_millis()
-            );
-            let body: Value = answer.json().await.ok()?;
-            if let Some(id) = body["installation"].as_str() {
-                dc_http::set_installation_id(id);
             }
-            *cached = body["fingerprint"].as_str().map(str::to_owned);
         }
-        cached.clone()
+        *state = Bootstrap::Done {
+            fingerprint: fingerprint.clone(),
+        };
+        fingerprint
     }
 
     async fn post(
@@ -258,6 +451,43 @@ impl AuthApi {
         captcha: Option<&CaptchaAnswer>,
         token: Option<&Token>,
     ) -> Result<(u16, Value), Failure> {
+        let url = format!("{}{route}", self.base);
+        let (identity_headers, first_snapshot) = if captcha.is_some() {
+            let saved = self
+                .captcha_context
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(route)
+                .cloned();
+            match saved {
+                Some(first) => {
+                    let current = IdentitySnapshot {
+                        fingerprint: first.fingerprint.clone(),
+                        installation_id: first.installation_id.clone(),
+                        super_properties: first.super_properties.clone(),
+                        cookies: dc_http::chromium::cookie_snapshot(&url),
+                    };
+                    (current, Some(first))
+                }
+                None => {
+                    let fingerprint = self.prepare().await;
+                    (self.current_identity(fingerprint, &url), None)
+                }
+            }
+        } else {
+            let fingerprint = self.prepare().await;
+            let current = self.current_identity(fingerprint, &url);
+            self.captcha_context
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(route.to_owned(), current.clone());
+            (current, None)
+        };
+        debug!(
+            "{}",
+            format_identity_log(route, &identity_headers, first_snapshot.as_ref())
+        );
+
         let mut headers = HeaderMap::new();
         let mut put = |name: &'static str, value: &str| {
             if let (Ok(name), Ok(value)) = (
@@ -267,9 +497,6 @@ impl AuthApi {
                 headers.insert(name, value);
             }
         };
-        if let Some(fingerprint) = self.fingerprint().await {
-            put("x-fingerprint", &fingerprint);
-        }
         if let Some(answer) = captcha {
             let chars: Vec<char> = answer.key.chars().collect();
             tracing::debug!(
@@ -294,7 +521,7 @@ impl AuthApi {
             put("authorization", token.expose());
         }
         let mut request = self
-            .request(Method::POST, format!("{}{route}", self.base))
+            .request_with(Method::POST, url, &identity_headers)
             .headers(headers);
         // `Value::Null` is a request with no body at all, as the page sends one without `body`.
         if !body.is_null() {
@@ -309,6 +536,12 @@ impl AuthApi {
         } else {
             serde_json::from_str(&text).unwrap_or(Value::Null)
         };
+        if !(status == 400 && value["captcha_key"].is_array()) {
+            self.captcha_context
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(route);
+        }
         Ok((status, value))
     }
 
@@ -440,12 +673,16 @@ impl AuthApi {
         ticket: &str,
         captcha: Option<&CaptchaAnswer>,
     ) -> Result<String, Failure> {
+        if captcha.is_none() {
+            self.warm().await;
+        }
         static SENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let number = SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let url = format!("{}/users/@me/remote-auth/login", self.base);
         tracing::debug!(
             "remote auth login: send #{number}, with a captcha answer: {}, cookies {:?}",
             captcha.is_some(),
-            dc_http::chromium::cookie_names(&self.base)
+            dc_http::chromium::cookie_names(&url)
         );
         let (status, answer) = self
             .post(
@@ -700,5 +937,252 @@ mod tests {
         assert!(token_of(&json!({"token": ""})).is_none());
         assert!(token_of(&json!({"token": null})).is_none());
         assert!(token_of(&json!({"token": "a.b.c"})).is_some());
+    }
+
+    #[test]
+    fn identity_log_summary_prints_no_secret_values() {
+        let identity = Identity::new();
+        let super_properties = identity.logged_out_super_properties_header(true);
+        let first = IdentitySnapshot {
+            fingerprint: Some("123456.SECRET-FP-VALUE".to_owned()),
+            installation_id: Some("SECRET-INSTALL-ID".to_owned()),
+            super_properties: super_properties.clone(),
+            cookies: vec![
+                ("__dcfduid".to_owned(), "SECRET-DC-COOKIE".to_owned()),
+                ("_cfuvid".to_owned(), "SECRET-CF-COOKIE".to_owned()),
+            ],
+        };
+        let second = first.clone();
+
+        let line1 = format_identity_log("/users/@me/remote-auth/login", &first, None);
+        let line2 = format_identity_log("/users/@me/remote-auth/login", &second, Some(&first));
+
+        assert!(line1.contains("X-Fingerprint=yes"), "{line1}");
+        assert!(line1.contains("X-Installation-ID=yes"), "{line1}");
+        assert!(line1.contains("X-Super-Properties=yes"), "{line1}");
+        assert!(line1.contains("client_launch_id=yes"), "{line1}");
+        assert!(line1.contains("launch_signature=yes"), "{line1}");
+        assert!(line1.contains("client_heartbeat_session_id=no"), "{line1}");
+        assert!(line1.contains("client_app_state=focused"), "{line1}");
+        assert!(line1.contains("[\"__dcfduid\", \"_cfuvid\"]"), "{line1}");
+
+        assert!(line2.contains("X-Fingerprint=yes (same=true)"), "{line2}");
+        assert!(
+            line2.contains("X-Installation-ID=yes (same=true)"),
+            "{line2}"
+        );
+        assert!(
+            line2.contains(
+                "X-Super-Properties=yes (same=true, client_launch_id=yes/same=true, launch_signature=yes/same=true, client_heartbeat_session_id=no/same=true, client_app_state=focused/same=true)"
+            ),
+            "{line2}"
+        );
+        assert!(
+            line2.contains("cookies=[\"__dcfduid\", \"_cfuvid\"] (same=true)"),
+            "{line2}"
+        );
+
+        for secret in [
+            "SECRET-FP-VALUE",
+            "SECRET-INSTALL-ID",
+            "SECRET-DC-COOKIE",
+            "SECRET-CF-COOKIE",
+            identity.launch.client_launch_id.as_str(),
+            identity.launch.launch_signature.as_str(),
+            identity.launch.client_heartbeat_session_id.as_str(),
+            super_properties.as_str(),
+        ] {
+            assert!(!line1.contains(secret), "{secret} leaked in {line1}");
+            assert!(!line2.contains(secret), "{secret} leaked in {line2}");
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_experiments_keeps_first_and_captcha_retry_headers_identical() {
+        use std::collections::BTreeMap;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex as StdMutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        #[derive(Clone, Debug)]
+        struct Recorded {
+            path: String,
+            headers: Vec<(String, String)>,
+            body: Value,
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(StdMutex::new(Vec::<Recorded>::new()));
+        let exp_calls = Arc::new(AtomicUsize::new(0));
+        let log = seen.clone();
+        let exp_counter = exp_calls.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let log = log.clone();
+                let exp_counter = exp_counter.clone();
+                tokio::spawn(async move {
+                    let mut buffer = Vec::new();
+                    loop {
+                        let (head, rest) = loop {
+                            if let Some(at) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let rest = buffer.split_off(at + 4);
+                                break (String::from_utf8_lossy(&buffer).into_owned(), rest);
+                            }
+                            let mut chunk = [0u8; 4096];
+                            match stream.read(&mut chunk).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                            }
+                        };
+                        let mut lines = head.split("\r\n");
+                        let mut first = lines.next().unwrap().split(' ');
+                        let _method = first.next().unwrap();
+                        let path = first.next().unwrap().split('?').next().unwrap().to_owned();
+                        let headers: Vec<(String, String)> = lines
+                            .filter_map(|line| line.split_once(": "))
+                            .map(|(k, v)| (k.to_ascii_lowercase(), v.to_owned()))
+                            .collect();
+                        let length: usize = headers
+                            .iter()
+                            .find(|(k, _)| k == "content-length")
+                            .and_then(|(_, v)| v.parse().ok())
+                            .unwrap_or(0);
+                        let mut body = rest;
+                        while body.len() < length {
+                            let mut chunk = [0u8; 4096];
+                            match stream.read(&mut chunk).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => body.extend_from_slice(&chunk[..n]),
+                            }
+                        }
+                        buffer = body.split_off(length);
+                        let parsed = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        let has_captcha = headers.iter().any(|(k, _)| k == "x-captcha-key");
+                        log.lock().unwrap().push(Recorded {
+                            path: path.clone(),
+                            headers,
+                            body: parsed,
+                        });
+                        let (status, extra_headers, answer) = match path.as_str() {
+                            "/fail-exp/experiments" => {
+                                let n = exp_counter.fetch_add(1, Ordering::SeqCst);
+                                if n == 0 {
+                                    (500, "", json!({"message": "Internal Server Error"}))
+                                } else {
+                                    (
+                                        200,
+                                        "set-cookie: _cfuvid=late-cookie; Path=/fail-exp\r\n",
+                                        json!({"fingerprint": "999.late-fp", "installation": "late-install"}),
+                                    )
+                                }
+                            }
+                            "/fail-exp/apex/experiments" => (500, "", json!({"message": "err"})),
+                            "/fail-exp/users/@me/remote-auth/login" if !has_captcha => (
+                                400,
+                                "",
+                                json!({
+                                    "captcha_key": ["captcha-required"],
+                                    "captcha_service": "hcaptcha",
+                                    "captcha_sitekey": "TEST-SITEKEY",
+                                    "captcha_session_id": "TEST-SESSION",
+                                    "captcha_rqdata": "TEST-RQDATA",
+                                    "captcha_rqtoken": "TEST-RQTOKEN"
+                                }),
+                            ),
+                            "/fail-exp/users/@me/remote-auth/login" => {
+                                (200, "", json!({"encrypted_token": "ENC-TOKEN"}))
+                            }
+                            _ => (404, "", json!({})),
+                        };
+                        let text = answer.to_string();
+                        let reply = format!(
+                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{extra_headers}content-length: {}\r\n\r\n{text}",
+                            text.len()
+                        );
+                        if stream.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        dc_http::set_focused(true);
+        let api = AuthApi::new(format!("http://{addr}/fail-exp"), Identity::new()).unwrap();
+        let err = api
+            .remote_auth_login("TICKET-1", None)
+            .await
+            .expect_err("first send asks for captcha");
+        let Failure::Captcha(challenge) = err else {
+            panic!("expected captcha, got {err:?}");
+        };
+
+        // Simulate window unfocusing (user switched to the browser) and a late global installation id arriving
+        // before send #2.
+        dc_http::set_focused(false);
+        dc_http::set_installation_id("late-global-install");
+
+        let answer = CaptchaAnswer {
+            key: "TEST-CAPTCHA-TOKEN".to_owned(),
+            rqtoken: challenge.rqtoken,
+            session_id: challenge.session_id,
+        };
+        let encrypted = api
+            .remote_auth_login("TICKET-1", Some(&answer))
+            .await
+            .expect("second send succeeds");
+        dc_http::set_focused(true);
+        assert_eq!(encrypted, "ENC-TOKEN");
+        assert_eq!(
+            exp_calls.load(Ordering::SeqCst),
+            1,
+            "/experiments must not be retried between send #1 and send #2"
+        );
+
+        let login_posts: Vec<Recorded> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|req| req.path == "/fail-exp/users/@me/remote-auth/login")
+            .cloned()
+            .collect();
+        assert_eq!(login_posts.len(), 2);
+        assert_eq!(login_posts[0].body, login_posts[1].body);
+
+        let to_map = |headers: &[(String, String)]| -> BTreeMap<String, Vec<String>> {
+            let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (k, v) in headers {
+                map.entry(k.clone()).or_default().push(v.clone());
+            }
+            map
+        };
+        let first = to_map(&login_posts[0].headers);
+        let mut second = to_map(&login_posts[1].headers);
+        assert!(!first.contains_key("x-fingerprint"));
+        assert!(!second.contains_key("x-fingerprint"));
+        assert!(!first.contains_key("x-installation-id"));
+        assert!(!second.contains_key("x-installation-id"));
+        assert_eq!(
+            second.remove("x-captcha-key"),
+            Some(vec!["TEST-CAPTCHA-TOKEN".to_owned()])
+        );
+        assert_eq!(
+            second.remove("x-captcha-rqtoken"),
+            Some(vec!["TEST-RQTOKEN".to_owned()])
+        );
+        assert_eq!(
+            second.remove("x-captcha-session-id"),
+            Some(vec!["TEST-SESSION".to_owned()])
+        );
+        assert_eq!(
+            first, second,
+            "every non-captcha header must be identical between send #1 and send #2"
+        );
     }
 }

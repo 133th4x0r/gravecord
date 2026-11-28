@@ -163,10 +163,11 @@ pub fn spawn(
         passkey_ticket: None,
         interrupted_passkey: None,
     };
-    // The page asks for its experiments (and with them its fingerprint, installation id and cookies) as it loads, not
-    // when the first form is sent.
+    // The logged-out page asks for `/experiments` (fingerprint, cookies and installation id, with `/apex/experiments`
+    // when no installation id is known yet) as it opens, before any login request (`AuthenticationStore.initialize`,
+    // module 46653).
     tokio::spawn(async move {
-        let _ = warm.installation().await;
+        warm.warm().await;
     });
     tokio::spawn(controller.run(command_rx));
     Ok((command_tx, event_rx))
