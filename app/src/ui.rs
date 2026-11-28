@@ -5290,6 +5290,8 @@ impl Root {
     }
 
     fn begin_edit(&mut self, message: Id, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The channel is fixed when the edit starts: a message of the thread panel saves to the thread.
+        let target = self.message_channel(message);
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             // The edit box is the same rich input as the composer: typed markdown and links are styled.
@@ -5306,7 +5308,7 @@ impl Root {
                 }
                 // Saving or cancelling an edit hands focus back to the composer (module 699344).
                 EditorEvent::Submit(content) => {
-                    if let Some(channel) = this.channel {
+                    if let Some(channel) = target {
                         let _ = this.requests.send(Request::Edit {
                             channel,
                             message,
@@ -5518,6 +5520,10 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A reply to a message of the open thread panel is written in the panel's composer.
+        if self.begin_thread_reply(&message, window, cx) {
+            return;
+        }
         self.replying = Some(message);
         self.reply_ping = true;
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
@@ -5926,6 +5932,11 @@ impl Root {
         list.extend(self.channel_status_fields());
         list.extend(self.guild_events_editors());
         list.extend(self.schedule_editors());
+        list.extend(
+            self.thread_side
+                .as_ref()
+                .map(|side| side.composer.clone()),
+        );
         list.extend(self.search.as_ref().map(|search| search.field.clone()));
         list.extend(
             self.search
@@ -14244,6 +14255,9 @@ impl Render for Root {
                                     if this.sidebar_resizing.is_some() {
                                         this.sidebar_resize_move(event, cx);
                                     }
+                                    if this.thread_side_resizing() {
+                                        this.thread_side_resize_move(f32::from(event.position.x), cx);
+                                    }
                                     if this.selection.borrow().is_dragging() {
                                         let mut changed = this
                                             .selection
@@ -14285,6 +14299,9 @@ impl Render for Root {
                                     }
                                     if this.sidebar_resizing.is_some() {
                                         this.sidebar_resize_end(cx);
+                                    }
+                                    if this.thread_side_resizing() {
+                                        this.thread_side_resize_end(cx);
                                     }
                                     if this.selection.borrow().is_dragging() {
                                         this.selection.borrow_mut().end();

@@ -143,6 +143,19 @@ impl Root {
         cx.notify();
     }
 
+    /// The harness's `toast <kind>`: the forward toast (module 92961) or the reminder toast under the Inbox.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_toast(&mut self, kind: &str, cx: &mut Context<Self>) -> &'static str {
+        match kind {
+            "forwarded" => self.show_app_toast(dc_intl::tr("Message forwarded!"), cx),
+            "reminder-removed" => {
+                self.show_toast(dc_intl::tr("Reminder removed."), ToastIcon::Clock, cx)
+            }
+            _ => return "usage: toast forwarded | toast reminder-removed",
+        }
+        "shown"
+    }
+
     pub(in crate::ui) fn show_app_toast(&mut self, message: &'static str, cx: &mut Context<Self>) {
         self.put_app_toast(message.to_owned(), false, cx);
     }

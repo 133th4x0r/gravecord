@@ -162,12 +162,26 @@ impl Root {
                         .border_color(color("--border-subtle"))
                         .bg(color("--background-surface-high"))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(guild) = guild {
-                                this.select(guild, Some(id));
-                            }
-                            cx.notify();
-                        }))
+                        // `openThreadAsSidebar` (module 747926 `JA`): beside the chat with Open threads in split
+                        // view on, unless shift is held; as the channel otherwise.
+                        .on_click(
+                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                if !event.modifiers().shift && this.threads_split_view() {
+                                    this.open_thread_side(id, cx);
+                                    if let Some(side) = this.thread_side.as_ref() {
+                                        let focus = gpui::Focusable::focus_handle(
+                                            side.composer.read(cx),
+                                            cx,
+                                        );
+                                        window.focus(&focus, cx);
+                                    }
+                                } else if let Some(guild) = guild {
+                                    this.select(guild, Some(id));
+                                }
+                                cx.notify();
+                            }),
+                        )
                         .child(
                             div()
                                 .flex()
