@@ -15,11 +15,11 @@ use std::num::NonZeroIsize;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-    TranslateMessage, WS_OVERLAPPED,
+    TranslateMessage, WS_OVERLAPPED, WS_VISIBLE,
 };
 use windows::core::w;
 
-/// A window that is never shown: the surfaces need an owner.
+/// The owner window the surfaces need, shown on the hidden desktop the test runs on.
 struct Owner(windows::Win32::Foundation::HWND);
 
 impl Owner {
@@ -30,7 +30,8 @@ impl Owner {
                 Default::default(),
                 w!("STATIC"),
                 w!("owner"),
-                WS_OVERLAPPED,
+                // Shown (on the hidden desktop this runs on): a surface owned by a hidden window stays hidden too.
+                WS_OVERLAPPED | WS_VISIBLE,
                 0,
                 0,
                 400,
@@ -78,6 +79,25 @@ fn note(line: &str) {
     }
 }
 
+/// The crate's own debug lines go to the same log file.
+fn log_steps() {
+    let Some(path) = std::env::var_os("GRAVECORD_TEST_LOG") else {
+        return;
+    };
+    let writer = move || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .expect("log file")
+    };
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(writer)
+        .try_init();
+}
+
 /// The owner's thread must keep pumping: the surface's popup is owned by this window, and showing it sends messages here.
 fn pump_owner() {
     let mut message = MSG::default();
@@ -115,6 +135,7 @@ fn wait_for(
 #[test]
 #[ignore = "needs WebView2 and network; run on the hidden desktop"]
 fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
+    log_steps();
     let owner = Owner::new();
     note("owner window made");
     // WebView2's setup can wait on the owner's thread for good on a desktop it cannot use: end the run, never hang.
@@ -132,6 +153,7 @@ fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
         "10000000-ffff-ffff-ffff-000000000001",
         Some("test-rqdata"),
+        dc_webhost::Rgb(0x24, 0x24, 0x29),
     )
     .expect("captcha surface");
     note("captcha surface made");
@@ -156,6 +178,25 @@ fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
         "nothing may solve it"
     );
     note("widget rendered");
+    // A picture of the widget, for whoever runs this: the page draws it a moment after it says it rendered.
+    if let Some(path) = std::env::var_os("GRAVECORD_TEST_PNG") {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(4) {
+            pump_owner();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        host.capture();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            pump_owner();
+            if let Some(png) = host.take_still() {
+                std::fs::write(&path, png).expect("picture written");
+                note("picture saved");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     drop(host);
 
     // The relay passes what a framed page posts, under that page's own origin, which is never the captcha origin.
@@ -188,4 +229,49 @@ fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
     );
     note("relay passed the fake token");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A runtime that cannot start must say so: run with `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` naming an empty folder, or
+/// with `GRAVECORD_TEST_DATA_DIR` naming a folder that cannot be written. Exits 0 when the surface reported a failure,
+/// 2 when the widget rendered after all, 3 when nothing was reported.
+#[test]
+#[ignore = "needs a broken WebView2 setup; run on the hidden desktop"]
+fn a_runtime_that_cannot_start_reports_a_failure() {
+    log_steps();
+    let owner = Owner::new();
+    note(&format!("runtime: {:?}", dc_webhost::runtime()));
+    let dir = std::env::var_os("GRAVECORD_TEST_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("gravecord-webhost-fail-{}", std::process::id()))
+        });
+    note(&format!("data dir: {}", dir.display()));
+    let host = WebHost::captcha(
+        &owner,
+        dir,
+        dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
+        "10000000-ffff-ffff-ffff-000000000001",
+        None,
+        dc_webhost::Rgb(0x24, 0x24, 0x29),
+    )
+    .expect("the surface thread starts");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(60) {
+        pump_owner();
+        for event in host.poll() {
+            note(&format!("after {:?}: {event:?}", start.elapsed()));
+            if let HostEvent::Failed(_) = event {
+                std::mem::forget(host);
+                std::process::exit(0);
+            }
+            if captcha_event(&event) == Some(CaptchaEvent::Rendered) {
+                std::mem::forget(host);
+                std::process::exit(2);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    note("nothing reported in 60 s");
+    std::mem::forget(host);
+    std::process::exit(3);
 }

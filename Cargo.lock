@@ -1810,6 +1810,7 @@ dependencies = [
  "base64 0.22.1",
  "dc-http",
  "dc-proto",
+ "dc-webauthn",
  "futures-lite",
  "futures-util",
  "oo7",
@@ -2084,11 +2085,13 @@ dependencies = [
 name = "dc-webhost"
 version = "0.1.0"
 dependencies = [
+ "rand 0.9.5",
  "raw-window-handle",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "webview2-com",
  "windows 0.62.2",
  "wry",

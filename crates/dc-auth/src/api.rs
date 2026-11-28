@@ -102,11 +102,21 @@ pub enum ForgotOutcome {
 /// The page the logged-out client shows (`/login`), the `Referer` of its requests.
 const LOGIN_PAGE: &str = "/login";
 
+/// Where the logged-out desktop client's page lives: a clean profile of the pinned client opens
+/// `https://discord.com/login` and sends its requests to that host, with that page as `Referer`
+/// (`design/snapshot/TRAFFIC/login-page-logged-out.json`).
+pub const LOGGED_OUT_ORIGIN: &str = "https://discord.com";
+/// The REST root of the logged-out page.
+pub const LOGGED_OUT_API_BASE: &str = "https://discord.com/api/v9";
+
 pub struct AuthApi {
     http: wreq::Client,
     base: String,
     identity: Identity,
     fingerprint: Mutex<Option<String>>,
+    /// The page the requests come from: [`LOGGED_OUT_ORIGIN`] for the logged-out REST root, the web app's origin for
+    /// any other.
+    page: &'static str,
 }
 
 fn token_of(body: &Value) -> Option<Token> {
@@ -124,11 +134,18 @@ impl AuthApi {
         let http = dc_http::chromium::builder()
             .default_headers(dc_http::fixed_headers(&identity)?)
             .build()?;
+        let base = base.into().trim_end_matches('/').to_owned();
+        let page = if base.starts_with(LOGGED_OUT_ORIGIN) {
+            LOGGED_OUT_ORIGIN
+        } else {
+            pin::WEBAPP_ORIGIN
+        };
         Ok(Self {
             http,
-            base: base.into().trim_end_matches('/').to_owned(),
+            base,
             identity,
             fingerprint: Mutex::new(None),
+            page,
         })
     }
 
@@ -141,22 +158,24 @@ impl AuthApi {
         &self.identity.system.locale
     }
 
-    /// A request of the logged-out page (module 596339's `prepareRequest`): `X-Super-Properties`, `X-Installation-ID`
-    /// once known, the page's `Origin` (not on a `GET`) and the login page as its `Referer`.
+    /// A request of the logged-out page (module 596339's `prepareRequest`): `X-Super-Properties` without a heartbeat
+    /// session, `X-Installation-ID` once known, the page's `Origin` (not on a `GET`) and the login page as its
+    /// `Referer`.
     fn request(&self, method: Method, url: String) -> wreq::RequestBuilder {
         let mut request = self
             .http
             .request(method.clone(), url)
             .header(
                 "x-super-properties",
-                self.identity.super_properties_header(dc_http::focused()),
+                self.identity
+                    .logged_out_super_properties_header(dc_http::focused()),
             )
-            .header("referer", format!("{}{LOGIN_PAGE}", pin::WEBAPP_ORIGIN));
+            .header("referer", format!("{}{LOGIN_PAGE}", self.page));
         if let Some(installation) = dc_http::installation_id() {
             request = request.header("x-installation-id", installation);
         }
-        if let Some(origin) = dc_http::origin(&method) {
-            request = request.header("origin", origin);
+        if dc_http::origin(&method).is_some() {
+            request = request.header("origin", self.page);
         }
         request
     }
@@ -238,13 +257,14 @@ impl AuthApi {
         if let Some(token) = token {
             put("authorization", token.expose());
         }
-        let answer = self
+        let mut request = self
             .request(Method::POST, format!("{}{route}", self.base))
-            .headers(headers)
-            .json(body)
-            .send()
-            .await
-            .map_err(|_| Failure::Network)?;
+            .headers(headers);
+        // `Value::Null` is a request with no body at all, as the page sends one without `body`.
+        if !body.is_null() {
+            request = request.json(body);
+        }
+        let answer = request.send().await.map_err(|_| Failure::Network)?;
         let status = answer.status().as_u16();
         let text = answer.text().await.map_err(|_| Failure::Network)?;
         let value = if text.is_empty() {
@@ -391,6 +411,55 @@ impl AuthApi {
         Err(classify(status, &answer))
     }
 
+    /// `POST /auth/passwordless/start` (`WEBAUTHN_PASSWORDLESS_CHALLENGE`, `YS` in module 917136), sent with no body:
+    /// the WebAuthn options of a sign in with any passkey of discord.com, and the ticket that finishes it.
+    pub async fn passkey_start(
+        &self,
+        captcha: Option<&CaptchaAnswer>,
+    ) -> Result<PasskeyChallenge, Failure> {
+        let (status, answer) = self
+            .post("/auth/passwordless/start", &Value::Null, captcha, None)
+            .await?;
+        if !(200..300).contains(&status) {
+            return Err(classify(status, &answer));
+        }
+        PasskeyChallenge::parse(&answer).ok_or(Failure::Other {
+            status,
+            message: None,
+        })
+    }
+
+    /// `POST /auth/conditional/finish` (`WEBAUTHN_CONDITIONAL_UI_LOGIN`, `loginWebAuthn` in module 830215): the
+    /// credential JSON of the system prompt and the ticket of [`AuthApi::passkey_start`]. The button of the login page
+    /// passes no `source` and no `giftCodeSKUId`, so the body holds only these two. The request is tried twice
+    /// (`retries: 1`) when no answer comes.
+    pub async fn passkey_finish(
+        &self,
+        ticket: &str,
+        credential: &str,
+        captcha: Option<&CaptchaAnswer>,
+    ) -> Result<Token, Failure> {
+        let body = json!({"credential": credential, "ticket": ticket});
+        let mut tries = 0;
+        let (status, answer) = loop {
+            tries += 1;
+            match self
+                .post("/auth/conditional/finish", &body, captcha, None)
+                .await
+            {
+                Err(Failure::Network) if tries < 2 => continue,
+                other => break other?,
+            }
+        };
+        if !(200..300).contains(&status) {
+            return Err(classify(status, &answer));
+        }
+        token_of(&answer).ok_or(Failure::Other {
+            status,
+            message: None,
+        })
+    }
+
     /// `POST /auth/logout`, with the token being retired. Best effort: the local token is dropped either way.
     pub async fn logout(&self, token: &Token) -> Result<(), Failure> {
         let body =
@@ -400,6 +469,35 @@ impl AuthApi {
             return Ok(());
         }
         Err(classify(status, &answer))
+    }
+}
+
+/// What `POST /auth/passwordless/start` answers: `{challenge, ticket}`. The challenge is the JSON document the system
+/// prompt takes (`{"publicKey": {...}}`); the ticket is a bearer of the half-finished sign in and stays out of `{:?}`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PasskeyChallenge {
+    pub challenge: String,
+    pub ticket: String,
+}
+
+impl PasskeyChallenge {
+    fn parse(answer: &Value) -> Option<Self> {
+        let text = |name: &str| {
+            answer[name]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        Some(Self {
+            challenge: text("challenge")?,
+            ticket: text("ticket")?,
+        })
+    }
+}
+
+impl std::fmt::Debug for PasskeyChallenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasskeyChallenge").finish_non_exhaustive()
     }
 }
 
@@ -504,6 +602,19 @@ mod tests {
             ["webauthn", "totp", "backup", "sms"]
         );
         assert_eq!(found.login_instance_id.as_deref(), Some("i"));
+    }
+
+    #[test]
+    fn a_passkey_challenge_needs_both_fields() {
+        let found = PasskeyChallenge::parse(
+            &json!({"challenge": "{\"publicKey\":{}}", "ticket": "SECRET-TICKET"}),
+        )
+        .expect("challenge");
+        assert_eq!(found.challenge, "{\"publicKey\":{}}");
+        assert_eq!(found.ticket, "SECRET-TICKET");
+        assert!(!format!("{found:?}").contains("SECRET-TICKET"));
+        assert!(PasskeyChallenge::parse(&json!({"challenge": "x"})).is_none());
+        assert!(PasskeyChallenge::parse(&json!({"challenge": "", "ticket": "t"})).is_none());
     }
 
     #[test]

@@ -35,4 +35,5 @@ futures-lite = "2"
 aes-gcm.workspace = true
 
 [dev-dependencies]
+dc-webauthn.workspace = true
 uuid.workspace = true
