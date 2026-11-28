@@ -364,6 +364,14 @@ impl Root {
         let nameplate = show_nameplate
             .then(|| self.dm_nameplate(&recipient, hovered, row_selected, text_width, false))
             .flatten();
+        // Not in the pinned client: MessagePeek's age of the last message (`plugin_hooks/message_peek.rs`). The row's
+        // right end holds the call's time or the blocked mark while those show.
+        let (peek_time, peek_inline) =
+            match self.message_peek_time(id, hovered, timer.is_some() || marked) {
+                Some((time, true)) => (None, Some(time)),
+                Some((time, false)) => (Some(time), None),
+                None => (None, None),
+            };
         Some(
             div()
                 .id(SharedString::from(format!("dm-{id}")))
@@ -401,12 +409,10 @@ impl Root {
                 .child(
                     div()
                         .id(SharedString::from(format!("dm-inner-{id}")))
-                        // Not in the pinned client: MessagePeek's age of the last message
-                        // (`plugin_hooks/message_peek.rs`).
                         .relative()
                         .overflow_hidden()
                         .children(nameplate)
-                        .children(self.message_peek_time(id, hovered))
+                        .children(peek_time)
                         .h(px(42.))
                         .w(px(self.sidebar_row_width()))
                         .pl(px(8.))
@@ -539,7 +545,8 @@ impl Root {
                                             recipient.id,
                                             super::plugin_hooks::VoicePlace::MemberList,
                                             cx,
-                                        )),
+                                        ))
+                                        .children(peek_inline),
                                 )
                                 // `activityStatusText_zln_tS` is `color: inherit`: the line takes the row's text colour.
                                 // Not in the pinned client: MessagePeek's last message in its place
@@ -573,7 +580,12 @@ impl Root {
                                             let presence = self.activity_status_line(
                                                 &recipient, None, 16., look.text, "dm", cx,
                                             );
-                                            match self.message_peek(channel, presence.is_some()) {
+                                            match self.message_peek(
+                                                channel,
+                                                presence.is_some(),
+                                                look.text,
+                                                cx,
+                                            ) {
                                                 super::plugin_hooks::Peek::Keep => presence,
                                                 super::plugin_hooks::Peek::Empty => None,
                                                 super::plugin_hooks::Peek::Line(line) => Some(line),
@@ -653,6 +665,7 @@ impl Root {
             .badge_url()
             .and_then(|url| self.images.get(&url).cloned());
         div()
+            .flex_none()
             .ml(px(7.5))
             .h(px(16.))
             .px(px(4.))

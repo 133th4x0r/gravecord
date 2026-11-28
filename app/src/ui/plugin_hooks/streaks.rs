@@ -261,6 +261,7 @@ impl Root {
             api::IDLE_COLOR
         };
         let badge = div()
+            .flex_none()
             .ml(px(4.))
             .flex()
             .items_center()

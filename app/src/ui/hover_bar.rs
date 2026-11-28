@@ -38,6 +38,13 @@ thread_local! {
     static ROW: Cell<Option<(Id, Bounds<Pixels>)>> = const { Cell::new(None) };
 }
 
+/// A new frame: the boxes recorded by the last one are forgotten, so a bar whose message scrolled out of view (and
+/// is no longer drawn) cannot keep the pointer's hover after a wheel turn moved another message under it.
+pub(super) fn begin_frame() {
+    BAR.with(|cell| cell.set(None));
+    ROW.with(|cell| cell.set(None));
+}
+
 /// Records where the bar of `message` was laid out this frame.
 pub(super) fn record_bar(message: Id, bounds: Bounds<Pixels>) {
     BAR.with(|cell| cell.set(Some((message, bounds))));
@@ -66,6 +73,22 @@ pub(super) fn probe(message: Id, bar: bool) -> gpui::AnyElement {
     .left_0()
     .size_full()
     .into_any_element()
+}
+
+/// Capture only: the message whose bar was drawn last and the bar's box (`x y w h`), for the harness.
+#[cfg(feature = "capture")]
+pub(crate) fn bar_report() -> Option<(Id, [f32; 4])> {
+    BAR.with(Cell::get).map(|(id, bounds)| {
+        (
+            id,
+            [
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            ],
+        )
+    })
 }
 
 /// The pointer at `at` is inside the box of `message` (as last laid out with its bar).
@@ -612,6 +635,21 @@ mod tests {
             hover_after(1, true, Some(7), point(px(5.), px(5.))),
             Some(7)
         );
+    }
+
+    /// A wheel turn over the bar scrolls its message away: the next frame draws no bar for it, so the message now
+    /// under the pointer takes the hover.
+    #[test]
+    fn after_a_scroll_the_row_under_the_pointer_takes_the_bar() {
+        let at = point(px(1150.), px(514.));
+        record_bar(
+            1,
+            Bounds::new(point(px(1068.), px(498.)), gpui::size(px(181.), px(32.))),
+        );
+        // The bar is still where it was drawn: the pointer on it stays on its message.
+        assert_eq!(hover_after(2, true, Some(1), at), Some(1));
+        begin_frame();
+        assert_eq!(hover_after(2, true, Some(1), at), Some(2));
     }
 
     #[test]

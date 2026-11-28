@@ -877,6 +877,47 @@ mod tests {
         ));
     }
 
+    /// A field inside a dialog (Add Account's login, Create Channel's name, a report form, the MFA code): the
+    /// dialog's route never swallows the key and never sends it to the composer, so the field's own input handler
+    /// gets it.
+    #[test]
+    fn a_field_inside_a_dialog_keeps_its_typing() {
+        let field_in_dialog = Facts {
+            modal: true,
+            typing: true,
+            ..Facts::default()
+        };
+        for key in [
+            "a",
+            "shift-a",
+            "1",
+            "@",
+            "space",
+            "backspace",
+            "delete",
+            "left",
+            "home",
+            "enter",
+            "tab",
+        ] {
+            assert!(
+                matches!(route(&stroke(key), field_in_dialog), Route::Overlay),
+                "{key}"
+            );
+        }
+        let field_in_layer = Facts {
+            layers: true,
+            typing: true,
+            ..Facts::default()
+        };
+        for key in ["a", "space", "backspace"] {
+            assert!(
+                matches!(route(&stroke(key), field_in_layer), Route::Input),
+                "{key}"
+            );
+        }
+    }
+
     #[test]
     fn a_text_field_keeps_plain_keys_but_not_global_combos() {
         let typing = Facts {

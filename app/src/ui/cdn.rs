@@ -153,9 +153,162 @@ pub(super) fn activity_asset(application: Option<&str>, asset: &str, size: u32) 
     ))
 }
 
+/// Module 679164 `u`: the hosts whose signed links expire (`CDN_HOST`, `MEDIA_PROXY_ENDPOINT`).
+const SIGNED_HOSTS: [&str; 2] = ["cdn.discordapp.com", "media.discordapp.net"];
+/// Module 256964 `p`: the paths of attachments.
+const ATTACHMENT_PATHS: [&str; 2] = ["/attachments/", "/ephemeral-attachments/"];
+
+/// Module 679164 `_`: `host` is one of [`SIGNED_HOSTS`], a subdomain of one, or a numbered sibling of one
+/// (`media-2.discordapp.net`: the first label begins with the host's first label and a dash).
+fn signed_host(host: &str) -> bool {
+    SIGNED_HOSTS.iter().any(|known| {
+        if host == *known || host.ends_with(&format!(".{known}")) {
+            return true;
+        }
+        let (Some((first, rest)), Some((known_first, known_rest))) =
+            (host.split_once('.'), known.split_once('.'))
+        else {
+            return false;
+        };
+        let prefix = format!("{known_first}-");
+        rest == known_rest && first.starts_with(&prefix) && first.len() > prefix.len()
+    })
+}
+
+/// Module 679164 `A`: the link's `ex` (hex seconds) is gone, unreadable, or at most an hour from `now_ms`.
+fn expires_within_the_hour(url: &url::Url, now_ms: u64) -> bool {
+    let expiry = url
+        .query_pairs()
+        .find(|(name, _)| name == "ex")
+        .and_then(|(_, value)| u64::from_str_radix(&value, 16).ok());
+    expiry.is_none_or(|seconds| seconds.saturating_mul(1000) <= now_ms + 3_600_000)
+}
+
+/// Module 679164 `f`: an attachment's `url` that has expired or expires within the hour.
+pub(crate) fn attachment_link_expiring(url: &str, now_ms: u64) -> bool {
+    url::Url::parse(url).is_ok_and(|parsed| expires_within_the_hour(&parsed, now_ms))
+}
+
+/// Module 679164 `h`: an embed picture or video on a signed host (not the proxy's `/external/` copies) that carries
+/// `ex` or is an attachment, and has expired or expires within the hour.
+pub(crate) fn embed_link_expiring(url: &str, now_ms: u64) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if !signed_host(host) || parsed.path().starts_with("/external/") {
+        return false;
+    }
+    let signed = parsed.query_pairs().any(|(name, _)| name == "ex")
+        || ATTACHMENT_PATHS
+            .iter()
+            .any(|path| parsed.path().starts_with(path));
+    signed && expires_within_the_hour(&parsed, now_ms)
+}
+
+/// Module 679164 `$r`: a message holding a link that has expired or expires within the hour. The channel's messages
+/// are cleared and fetched again on its select (module 123363), so its pictures come with fresh links.
+pub(crate) fn message_links_expiring(message: &dc_state::Message, now_ms: u64) -> bool {
+    let media = |media: &Option<dc_state::EmbedMedia>| {
+        media
+            .as_ref()
+            .is_some_and(|media| embed_link_expiring(&media.url, now_ms))
+    };
+    message
+        .attachments
+        .iter()
+        .any(|attachment| attachment_link_expiring(&attachment.url, now_ms))
+        || message.embeds.iter().any(|embed| {
+            media(&embed.image)
+                || embed
+                    .images
+                    .iter()
+                    .any(|image| embed_link_expiring(&image.url, now_ms))
+                || media(&embed.video)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_links_expire_an_hour_early_as_module_679164_reads_them() {
+        let now = 0x6afc_2ab2_u64 * 1000;
+        let attachment = |ex: &str| {
+            format!("https://cdn.discordapp.com/attachments/1/2/a.png?ex={ex}&is=6afad932&hm=00")
+        };
+        // Expired, at the hour mark, and well inside it.
+        assert!(attachment_link_expiring(&attachment("6afc2ab2"), now));
+        assert!(attachment_link_expiring(&attachment("6afc38c2"), now));
+        assert!(!attachment_link_expiring(&attachment("6afc38c3"), now));
+        // No `ex`, or one that is not hex: treated as expired (`null == n`).
+        assert!(attachment_link_expiring(
+            "https://cdn.discordapp.com/attachments/1/2/a.png",
+            now
+        ));
+        assert!(attachment_link_expiring(&attachment("zz"), now));
+        // An embed picture counts only on a signed host, outside `/external/`, and signed or under an attachment path.
+        assert!(embed_link_expiring(
+            "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=1&hm=1&format=webp",
+            now
+        ));
+        assert!(embed_link_expiring(
+            "https://media-2.discordapp.net/stickers/1.png?ex=1",
+            now
+        ));
+        assert!(embed_link_expiring(
+            "https://cdn.discordapp.com/ephemeral-attachments/1/2/a.png",
+            now
+        ));
+        assert!(!embed_link_expiring(
+            "https://images-ext-1.discordapp.net/external/x/https/example.com/a.png",
+            now
+        ));
+        assert!(!embed_link_expiring(
+            "https://media.discordapp.net/external/x/https/example.com/a.png?ex=1",
+            now
+        ));
+        assert!(!embed_link_expiring(
+            "https://cdn.discordapp.com/emojis/1.webp",
+            now
+        ));
+        assert!(!embed_link_expiring(
+            "https://example.com/attachments/a.png?ex=1",
+            now
+        ));
+        assert!(!embed_link_expiring(
+            &format!(
+                "https://cdn.discordapp.com/attachments/1/2/a.png?ex={:x}",
+                now / 1000 + 7200
+            ),
+            now
+        ));
+        assert!(!signed_host("media-.discordapp.net"));
+        assert!(!signed_host("evilcdn.discordapp.com.example.net"));
+    }
+
+    #[test]
+    fn a_message_with_an_expiring_attachment_or_embed_is_stale() {
+        let now = 10_000_000_000_u64;
+        let fresh = format!("{:x}", now / 1000 + 86_400);
+        let mut message = dc_state::Message::from_value(&serde_json::json!({
+            "id": "1", "channel_id": "2", "type": 0, "content": "",
+            "author": {"id": "3", "username": "a"}, "attachments": [], "embeds": [],
+            "timestamp": "2026-11-18T00:00:00+00:00"
+        }))
+        .unwrap();
+        assert!(!message_links_expiring(&message, now));
+        message.attachments.push(dc_state::Attachment {
+            url: format!("https://cdn.discordapp.com/attachments/2/1/a.png?ex={fresh}"),
+            ..Default::default()
+        });
+        assert!(!message_links_expiring(&message, now));
+        message.attachments[0].url = "https://cdn.discordapp.com/attachments/2/1/a.png?ex=1".into();
+        assert!(message_links_expiring(&message, now));
+    }
 
     #[test]
     fn sizes_take_the_next_step_of_the_ladder() {

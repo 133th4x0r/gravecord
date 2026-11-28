@@ -367,6 +367,9 @@ impl Root {
                 self.forward.is_some(),
                 self.invite.is_some(),
                 self.create_channel.is_some(),
+                // Report Issue: its first step has no field, so a letter typed there must not reach
+                // the composer behind it.
+                self.report_issue.is_some(),
                 self.report.is_some(),
                 self.member_action.is_some(),
                 self.group_edit.is_some(),

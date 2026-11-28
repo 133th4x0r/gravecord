@@ -354,6 +354,9 @@ fn replay_switches() {
     if let Ok(url) = std::env::var("GRAVECORD_REPLAY") {
         dc_proto::replay::set_endpoint(&url);
         tracing::info!("replaying Discord from the local server");
+        dc_proto::replay::set_public_live(
+            std::env::var("GRAVECORD_REPLAY_PUBLIC_LIVE").as_deref() == Ok("1"),
+        );
     }
     // Both at once records what the replay answered: the recorder's own test.
     if let Some(dir) = std::env::var_os("GRAVECORD_RECORD") {
