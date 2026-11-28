@@ -301,21 +301,6 @@ pub(super) fn blocked(guild: &Guild) -> bool {
 }
 
 impl Root {
-    /// Requests the current guild's invite splash image (`getGuildSplashURL`, module 140354) when needed.
-    pub(super) fn request_onboarding_splash(&mut self) {
-        let Some(guild) = self.current_guild() else {
-            return;
-        };
-        let Some(splash) = guild.splash.as_deref().filter(|s| !s.is_empty()) else {
-            return;
-        };
-        let Some(url) = guild_splash_url(guild) else {
-            return;
-        };
-        let key = guild_splash_key(guild.id, splash);
-        self.request_image(key, url);
-    }
-
     /// True while the interactive onboarding flow (`215764`) is open for the current server.
     pub(super) fn onboarding_flow_active(&self) -> bool {
         self.onboarding_flow
@@ -341,7 +326,16 @@ impl Root {
             .splash
             .as_deref()
             .filter(|s| !s.is_empty())
-            .and_then(|splash| self.images.get(&guild_splash_key(id, splash)).cloned());
+            .and_then(|splash| {
+                let key = guild_splash_key(id, splash);
+                let found = self.images.get(&key).cloned();
+                if found.is_none()
+                    && let Some(url) = guild_splash_url(guild)
+                {
+                    self.images.want(key, url);
+                }
+                found
+            });
         // `.md.hasText` of the button (65406): 38px children box (7px/15px padding) inside a 1px border, 100px wide
         // at least, `--radius-sm` corners, `body-md/medium`; `overlay-primary` colours.
         let button = div()

@@ -668,9 +668,13 @@ impl Root {
 
     /// `chipletContainerInner_k8jyN7`: the server tag after a name, 4px on, a 14px badge and 12/16 semibold text.
     pub(super) fn server_tag_chip(&self, tag: &dc_state::ServerTag) -> gpui::Div {
-        let badge = tag
-            .badge_url()
-            .and_then(|url| self.images.get(&url).cloned());
+        let badge = tag.badge_url().and_then(|url| {
+            let found = self.images.get(&url).cloned();
+            if found.is_none() {
+                self.images.want(url.clone(), url);
+            }
+            found
+        });
         div()
             .flex_none()
             .ml(px(7.5))

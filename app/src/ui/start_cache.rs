@@ -751,11 +751,12 @@ impl Root {
         let opening = std::time::Instant::now();
         self.after_ready();
         crate::start_trace::took("dur_cache_after_ready", opening);
-        self.request_group_images();
+        if self.guild.is_none() {
+            self.request_group_images();
+        }
         let wishing = std::time::Instant::now();
         if let Some(wishlists) = cached.wishlists {
             for product in wishlists.products {
-                self.shop_prefetch_product_art(&product, 78.);
                 self.shop
                     .products
                     .entry(product.sku_id.clone())
@@ -776,7 +777,6 @@ impl Root {
                             .map(str::to_owned)
                     })
                     .collect();
-                self.wishlist_prefetch_skus.extend(skus.iter().cloned());
                 if Some(user) == me && !skus.is_empty() {
                     if let Some(wid) = list["id"].as_str() {
                         self.shop.wishlist_id = Some(wid.to_owned());
@@ -824,10 +824,13 @@ impl Root {
             .count();
         tracing::debug!(target: "gravecord::start", pictures = pictures.len(), kept, "start pictures read");
         for (key, bytes) in pictures {
-            let format = super::image_format(&key, &bytes);
-            self.images
-                .entry(key)
-                .or_insert_with(|| std::sync::Arc::new(gpui::Image::from_bytes(format, bytes)));
+            if !self.images.contains_key(&key) {
+                let format = super::image_format(&key, &bytes);
+                self.images.insert(
+                    key,
+                    std::sync::Arc::new(gpui::Image::from_bytes(format, bytes)),
+                );
+            }
         }
     }
 

@@ -98,7 +98,13 @@ impl Root {
         let icon = record
             .as_ref()
             .and_then(|record| super::game_profile::asset(id, &record["media"]["icon"], 256))
-            .and_then(|url| self.images.get(&url).cloned());
+            .and_then(|url| {
+                let found = self.images.get(&url).cloned();
+                if found.is_none() {
+                    self.images.want(url.clone(), url);
+                }
+                found
+            });
         if let Some(icon) = icon {
             return div()
                 .size_full()
@@ -158,9 +164,13 @@ impl Root {
         let cards: Vec<AnyElement> = ids
             .iter()
             .map(|id| {
-                let picture = self
-                    .game_similar_cover(id)
-                    .and_then(|url| self.images.get(&url).cloned());
+                let picture = self.game_similar_cover(id).and_then(|url| {
+                    let found = self.images.get(&url).cloned();
+                    if found.is_none() {
+                        self.images.want(url.clone(), url);
+                    }
+                    found
+                });
                 let name = self.game_profile_name(id);
                 let open = id.clone();
                 let card = div()

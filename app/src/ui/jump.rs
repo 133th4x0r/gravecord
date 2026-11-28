@@ -317,7 +317,6 @@ impl Root {
             // What the arriving page would have done: the newest messages are on screen, so they are read.
             self.read_current_channel();
         }
-        self.warm_channel_pins(channel);
     }
 
     /// Whether any jump scroll is currently waiting to land.

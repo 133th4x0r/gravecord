@@ -181,11 +181,14 @@ impl Root {
                 .iter()
                 .take(2)
                 .map(|id| {
-                    self.stores
-                        .users
-                        .get(id)
-                        .and_then(|user| self.images.get(&avatar(user, 32).0))
-                        .cloned()
+                    self.stores.users.get(id).and_then(|user| {
+                        let (key, url) = avatar(user, 32);
+                        let found = self.images.get(&key).cloned();
+                        if found.is_none() {
+                            self.images.want(key, url);
+                        }
+                        found
+                    })
                 })
                 .collect();
             return div()
@@ -219,7 +222,11 @@ impl Root {
                 }))
                 .into_any_element();
         }
-        let image = self.images.get(&group_icon(channel).0).cloned();
+        let (key, url) = group_icon(channel);
+        let image = self.images.get(&key).cloned();
+        if image.is_none() {
+            self.images.want(key, url);
+        }
         div()
             .flex_none()
             .size(px(size))

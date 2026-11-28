@@ -1516,8 +1516,6 @@ pub struct Root {
     last_ready_cache_save: Option<Instant>,
     /// Cached first wishlist IDs keyed by user id, persisted across launches.
     wishlist_ids_cache: HashMap<u64, String>,
-    /// Wishlist SKU ids whose Shop preview art should prefetch as soon as products load.
-    wishlist_prefetch_skus: HashSet<String>,
 }
 
 impl Root {
@@ -2099,7 +2097,6 @@ impl Root {
             cached_ready: None,
             last_ready_cache_save: None,
             wishlist_ids_cache: HashMap::new(),
-            wishlist_prefetch_skus: HashSet::new(),
         }
     }
 
@@ -2590,7 +2587,9 @@ impl Root {
                         | "CHANNEL_RECIPIENT_ADD"
                 ) {
                     self.request_images();
-                    self.request_group_images();
+                    if self.guild.is_none() {
+                        self.request_group_images();
+                    }
                 }
                 if matches!(name.as_str(), "USER_UPDATE" | "READY_SUPPLEMENTAL")
                     || (name == "PRESENCE_UPDATE" && data["user"].get("avatar").is_some())
@@ -2630,17 +2629,21 @@ impl Root {
                     }
                 }
                 if name == "READY_SUPPLEMENTAL" {
-                    self.request_group_images();
-                    self.sync_ready_dm_cache(true);
-                    self.warm_top_dm_profiles();
-                    self.warm_gifs();
-                    self.warm_nitro_art();
-                    // As the Nitro art: the settings pictures are on disk before settings first open.
-                    if start_cache::enabled() {
-                        self.request_settings_art();
+                    if self.guild.is_none() {
+                        self.request_group_images();
                     }
-                    if let Some(ch) = self.channel {
-                        self.warm_channel_pins(ch);
+                    self.sync_ready_dm_cache(true);
+                    // Own profile JSON carries pronouns (UserMessagesPronouns) without pulling profile artwork.
+                    if let Some(me) = self.stores.current_user.as_ref().map(|user| user.id) {
+                        let key = format!("profile:{me}");
+                        if !self.fetched.contains_key(&key) && self.requested.insert(key.clone()) {
+                            let _ = self.requests.send(Request::Fetch {
+                                key,
+                                route: format!(
+                                    "/users/{me}/profile?with_mutual_guilds=false&with_mutual_friends=false"
+                                ),
+                            });
+                        }
                     }
                 }
                 if matches!(
@@ -3651,7 +3654,10 @@ impl Root {
                 if let Some(user) = profile {
                     let payload = self.fetched[&key]["user"].clone();
                     self.stores.merge_user(&payload);
-                    self.request_profile_images(user);
+                    let open = self.profile_surface_open_for(user);
+                    if open {
+                        self.request_profile_images(user);
+                    }
                     let wid_opt = shop::data::wishlist_ids(&self.fetched[&key])
                         .into_iter()
                         .next();
@@ -3661,12 +3667,14 @@ impl Root {
                         if changed {
                             self.persist_wishlist_cache();
                         }
-                        let wl_key = format!("profile-wishlist:{user}");
-                        if self.requested.insert(wl_key.clone()) {
-                            let _ = self.requests.send(Request::Fetch {
-                                key: wl_key,
-                                route: shop::data::wishlist_route(&wid),
-                            });
+                        if open {
+                            let wl_key = format!("profile-wishlist:{user}");
+                            if self.requested.insert(wl_key.clone()) {
+                                let _ = self.requests.send(Request::Fetch {
+                                    key: wl_key,
+                                    route: shop::data::wishlist_route(&wid),
+                                });
+                            }
                         }
                     }
                 }
@@ -3679,19 +3687,12 @@ impl Root {
                     for product in shop::data::parse_wishlist_products(&list) {
                         self.shop
                             .products
-                            .insert(product.sku_id.clone(), product.clone());
-                        self.shop_prefetch_product_art(&product, 78.);
+                            .insert(product.sku_id.clone(), product);
                     }
                     let all_skus: Vec<String> = dm_profile::wishlist_entries(&list)
                         .into_iter()
                         .map(|(sku, _)| sku)
                         .collect();
-                    for sku in &all_skus {
-                        self.wishlist_prefetch_skus.insert(sku.clone());
-                        if let Some(product) = self.shop.products.get(sku).cloned() {
-                            self.shop_prefetch_product_art(&product, 78.);
-                        }
-                    }
                     self.shop_need_products(&all_skus);
                     self.editor_wishlist_need(&all_skus);
                     if let Some(wid) = list["id"].as_str() {
@@ -3710,7 +3711,6 @@ impl Root {
                     for surrogates in wanted {
                         self.request_emoji_image(surrogates);
                     }
-                    self.warm_gifs();
                 }
                 cx.notify();
             }
@@ -3955,6 +3955,22 @@ impl Root {
         });
     }
 
+    /// Whether a surface displaying `user`'s profile artwork (banner, badges, wishlist) is open.
+    fn profile_surface_open_for(&self, user: Id) -> bool {
+        self.profile.as_ref().is_some_and(|p| p.user == user)
+            || self.full_profile.as_ref().is_some_and(|p| p.user == user)
+            || self
+                .current_dm()
+                .and_then(|dm| self.stores.dm_recipient(dm))
+                .is_some_and(|recipient| recipient.id == user)
+            || (self
+                .stores
+                .current_user
+                .as_ref()
+                .is_some_and(|me| me.id == user)
+                && (self.nitro_open || self.settings.is_some() || self.profile_editor.is_some()))
+    }
+
     pub(super) fn prefetch_known_wishlist(&mut self, user: Id) {
         if let Some(wid) = self.wishlist_ids_cache.get(&user).cloned() {
             let key = format!("profile-wishlist:{user}");
@@ -3975,61 +3991,8 @@ impl Root {
                 .into_iter()
                 .map(|(sku, _)| sku)
                 .collect();
-            self.wishlist_prefetch_skus.extend(all_skus.iter().cloned());
-            for sku in &all_skus {
-                if let Some(product) = self.shop.products.get(sku).cloned() {
-                    self.shop_prefetch_product_art(&product, 78.);
-                }
-            }
             self.shop_need_products(&all_skus);
             self.editor_wishlist_need(&all_skus);
-        }
-    }
-
-    fn warm_top_dm_profiles(&mut self) {
-        if !start_cache::enabled() {
-            return;
-        }
-        let mut targets: Vec<Id> = Vec::new();
-        if let Some(dm) = self.current_dm()
-            && let Some(recipient) = self.stores.dm_recipient(dm)
-        {
-            targets.push(recipient.id);
-        }
-        let mut dms: Vec<(u64, Id)> = self
-            .stores
-            .private_channels
-            .iter()
-            .filter_map(|dm| {
-                let uid = self.stores.dm_recipient(dm)?.id;
-                Some((dm.last_message_id.max(dm.id), uid))
-            })
-            .collect();
-        dms.sort_by_key(|b| std::cmp::Reverse(b.0));
-        for (_, uid) in dms {
-            if !targets.contains(&uid) {
-                targets.push(uid);
-            }
-            if targets.len() >= 8 {
-                break;
-            }
-        }
-        if let Some(me) = self.stores.current_user.as_ref().map(|u| u.id)
-            && !targets.contains(&me)
-        {
-            targets.push(me);
-        }
-        for (idx, uid) in targets.into_iter().enumerate() {
-            self.prefetch_known_wishlist(uid);
-            if idx < 4 && !self.fetched.contains_key(&format!("profile:{uid}")) {
-                let key = format!("profile:{uid}");
-                if self.requested.insert(key.clone()) {
-                    let _ = self.requests.send(Request::Fetch {
-                        key,
-                        route: self.dm_profile_route(uid),
-                    });
-                }
-            }
         }
     }
 
@@ -4101,6 +4064,7 @@ impl Root {
     }
 
     fn request_image(&mut self, key: String, url: String) {
+        self.images.remember_url(&key, &url);
         if self.requested.insert(key.clone()) {
             self.images.retries.sent(&key, &url);
             let _ = self.requests.send(Request::Image { key, url });
@@ -4176,12 +4140,27 @@ impl Root {
         }
     }
 
-    /// Once a frame: the resting pictures the last frame drew without having them are asked for again when their rest
-    /// is over, and a wake is set for the earliest one that is not, so a view that stays still still recovers.
+    /// Drains any on-demand image wants or resting/evicted misses recorded while building views.
+    pub(super) fn flush_image_demands(&mut self, cx: &mut Context<Self>) {
+        if self.images.has_pending_demands() || !self.avatar_wants.borrow().is_empty() {
+            self.prepare_live_avatars();
+            self.image_demands(cx);
+        }
+    }
+
+    /// Once a frame: the resting or evicted pictures the last frame drew without having them are asked for again,
+    /// and a wake is set for the earliest resting one that is not due yet, so a still view still recovers.
     fn image_demands(&mut self, cx: &mut Context<Self>) {
+        for (key, url) in self.images.take_wants() {
+            self.request_image(key, url);
+        }
         let now = image_retry::now_ms();
         for key in self.images.take_misses() {
             if self.images.contains_key(&key) {
+                continue;
+            }
+            if let Some(url) = self.images.take_evicted_url(&key) {
+                self.request_image(key, url);
                 continue;
             }
             match self.images.retries.demand(&key, None, now) {
@@ -4247,8 +4226,6 @@ impl Root {
     fn request_images(&mut self) {
         self.request_stored_app_icon();
         self.request_role_icon_images();
-        self.request_stage_art();
-        self.request_onboarding_splash();
         let guilds: Vec<(Id, String)> = self
             .stores
             .guilds
@@ -4261,14 +4238,25 @@ impl Root {
                 format!("https://cdn.discordapp.com/icons/{id}/{icon}.webp?size=96"),
             );
         }
+        if let Some(me) = self.stores.current_user.clone() {
+            let (key, url) = avatar_source(&me);
+            self.request_image(key, url);
+        }
         let mut users: Vec<User> = self.stores.current_user.iter().cloned().collect();
-        users.extend(
-            self.stores
-                .relationship_and_channel_users()
-                .into_iter()
-                .cloned(),
-        );
-        users.extend(self.stage_people());
+        if let Some(dm) = self.current_dm() {
+            if let Some(recipient) = self.stores.dm_recipient(dm) {
+                users.push(recipient.clone());
+            } else {
+                for id in &dm.recipients {
+                    if let Some(user) = self.stores.users.get(id) {
+                        users.push(user.clone());
+                    }
+                }
+            }
+        }
+        if self.stage_view_open() {
+            users.extend(self.stage_people());
+        }
         let mut media = Vec::new();
         let mut premium_skus = Vec::new();
         // The messages thread starters stand for are drawn in their place, so their people and media are needed too.
@@ -4345,8 +4333,6 @@ impl Root {
             self.request_premium_button(sku);
         }
         for user in users {
-            let (key, url) = avatar_source(&user);
-            self.request_image(key, url);
             let (key, url) = self.guild_avatar_source(&user);
             self.request_image(key, url);
             if let Some(url) = user.tag.as_ref().and_then(dc_state::ServerTag::badge_url) {
@@ -4362,9 +4348,11 @@ impl Root {
         else {
             return;
         };
+        // Pre-request only the initial viewport of rows; rows scrolled into view load on draw.
         let users: Vec<User> = list
             .rows
             .iter()
+            .take(30)
             .filter_map(|row| match row {
                 MemberRow::Member { user, .. } => Some(User::clone(user)),
                 _ => None,
@@ -13197,8 +13185,6 @@ impl Render for Root {
             self.pref_on("reduced_motion", false),
             motion::cached_system_preference(),
         ));
-        self.selection.borrow_mut().begin_frame();
-        hover_bar::begin_frame();
         motion::set_window_active(window.is_window_active());
         dc_http::set_focused(window.is_window_active());
         self.video_note_window(window, cx);
@@ -13210,6 +13196,13 @@ impl Render for Root {
         self.streamer_apply(window);
         motion::begin_view(cx.entity_id());
         self.regions.ensure(&cx.entity(), cx);
+        regions::begin_frame(window.window_handle().window_id().as_u64());
+        if !regions::is_reused(regions::Kind::Messages) {
+            self.selection.borrow_mut().begin_frame();
+        }
+        if !regions::is_cached(regions::Kind::Messages) || self.hovered.is_none() {
+            hover_bar::begin_frame();
+        }
         window.set_ui_zoom(self.zoom_factor(), cx);
         self.sync_client_theme();
         self.ui_scale.set(window.scale_factor());
@@ -13229,7 +13222,6 @@ impl Render for Root {
         self.pump_window(window);
         self.trace_start_frame(window, cx);
         self.request_rail_dm_images();
-        self.request_group_images();
         self.rail_folders_frame(cx);
         // Not in the pinned client: BetterFolders' folder rules (`plugin_hooks/better_folders.rs`).
         self.better_folders_frame(cx);
@@ -13347,6 +13339,10 @@ impl Render for Root {
         }
         // The regions reuse their frame until notified: a global they read that changed without a notify of this
         // view redraws them on the next frame.
+        let look_viewport = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
         regions::sync_look(
             motion::key(&(
                 (
@@ -13365,6 +13361,14 @@ impl Render for Root {
                     self.pref_index(settings::prefs::TIME_FORMAT, 0),
                     dc_intl::generation(),
                     self.combined_sidebar_width().to_bits(),
+                ),
+                (
+                    crate::plugins::revision(),
+                    self.pref_index("appearance_ui_density", 1),
+                    self.member_list_width().to_bits(),
+                    self.user_panel_height.map(|h| f32::from(h).to_bits()),
+                    self.dm_profile_region_width(look_viewport.0, look_viewport.1)
+                        .map(f32::to_bits),
                 ),
             )),
             window,
@@ -14919,7 +14923,10 @@ impl Render for Root {
                         } else if self.in_favorites() && self.channel.is_none() {
                             self.favorites_empty_state(cx)
                         } else if self.guild.is_none() && self.channel.is_none() {
-                            self.friends_panel(window, cx).into_any_element()
+                            self.regions.place(
+                                regions::Kind::Friends,
+                                regions::style_of(regions::Kind::Friends),
+                            )
                         } else if self
                             .member_view
                             .as_ref()
@@ -15087,11 +15094,24 @@ impl Render for Root {
                                                         )
                                                         .child(self.regions.place(
                                                             regions::Kind::Members,
-                                                            regions::style_of(regions::Kind::Members),
+                                                            regions::style_of_members(
+                                                                self.member_list_width(),
+                                                            ),
                                                         ))
                                                     },
                                                 )
-                                                .children(self.dm_profile(window, cx))
+                                                .when_some(
+                                                    self.dm_profile_region_width(
+                                                        self.viewport.0,
+                                                        self.viewport.1,
+                                                    ),
+                                                    |this, width| {
+                                                        this.child(self.regions.place(
+                                                            regions::Kind::DmProfile,
+                                                            regions::style_of_dm_profile(width),
+                                                        ))
+                                                    },
+                                                )
                                                 .children(self.group_members_panel(cx)),
                                         ),
                                 )
@@ -15442,6 +15462,7 @@ impl Render for Root {
             .children(self.capture_upload_card_layer(cx));
         self.focus_new_menu(window, cx);
         self.end_call_background_frame(cx);
+        self.flush_image_demands(cx);
         motion::leave_view();
         element
     }
