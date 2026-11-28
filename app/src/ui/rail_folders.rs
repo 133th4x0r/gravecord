@@ -586,11 +586,15 @@ impl Root {
             f32::from(listed),
             css(FOLDER_MS, Ease::Linear),
         );
-        let slide = motion::value(
-            motion::key(&("folder-slide", id)),
-            f32::from(expanded),
-            css(FOLDER_MS, Ease::EaseOut),
-        );
+        let slide = if super::plugin_hooks::plain_folder_icon::is_enabled() {
+            1.
+        } else {
+            motion::value(
+                motion::key(&("folder-slide", id)),
+                f32::from(expanded),
+                css(FOLDER_MS, Ease::EaseOut),
+            )
+        };
         let n = folder.guilds.len() as f32;
         let label = self.folder_label(folder);
         let over = self.rail_folders.over;

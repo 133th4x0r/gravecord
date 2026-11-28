@@ -22,8 +22,8 @@ pub mod experiments;
 pub mod folders;
 pub mod frecency;
 pub mod game_relationships;
-pub mod gift_codes;
 mod gateway_extra;
+pub mod gift_codes;
 pub mod grouping;
 pub mod guild_bans;
 pub mod guild_integrations;
@@ -1944,6 +1944,8 @@ pub struct Message {
     pub sticker_items: Vec<(Id, String, u64)>,
     /// Data only some message types carry: group targets, calls, polls, purchases (see `message_kinds`).
     pub extra: message_kinds::MessageExtra,
+    /// Client-generated send nonce snowflake, when present in the message payload.
+    pub nonce: Option<String>,
 }
 
 /// What a forward carries: the original's content, files and embeds, and its `message_reference`.
@@ -2158,6 +2160,7 @@ impl Message {
             reference_guild_id: id(&value["message_reference"]["guild_id"]),
             extra: message_kinds::MessageExtra::from_value(value),
             sticker_items: sticker_items(value),
+            nonce: value["nonce"].as_str().map(str::to_owned),
         })
     }
 
@@ -2467,6 +2470,8 @@ pub struct Stores {
     /// answers true for stays in its channel's list and the window's caches; the rest of `MESSAGE_DELETE` (mention
     /// counts, the latest message) happens as usual.
     pub keep_deleted: Option<fn(&Message) -> bool>,
+    /// Not in the pinned client: SilenceUsers hook silencing `@mention` pings and mention badge counts per author.
+    pub silenced_author: Option<fn(Id) -> bool>,
     /// This account's experiment assignments from READY (`ApexExperimentStore`).
     pub experiments: experiments::Assignments,
     /// READY's `guild_experiments` (module 343446), evaluated per guild by `guild_experiment_bucket`.
@@ -2626,6 +2631,11 @@ pub struct Stores {
 }
 
 impl Stores {
+    /// Whether `SilenceUsers` suppresses `@mention` pings and mention badge counts from `author`.
+    pub fn is_silenced_author(&self, author: Id) -> bool {
+        self.silenced_author.is_some_and(|check| check(author))
+    }
+
     pub fn dispatch(&mut self, name: &str, data: &Value) {
         // Only complete INITIAL_GUILD snapshots can use the replacement path (225123).
         // Partial payloads require cache hydration before they can become GUILD_CREATE.
@@ -5203,7 +5213,9 @@ mod tests {
             verification_level: Some(1),
             ..Guild::default()
         };
-        guild.apply_update(&json!({"id": "1", "verification_level": 3, "verification_role_id": "9"}));
+        guild.apply_update(
+            &json!({"id": "1", "verification_level": 3, "verification_role_id": "9"}),
+        );
         assert_eq!(guild.verification_level, Some(3));
         assert_eq!(guild.verification_role_id, Some(9));
         guild.apply_update(&json!({"id": "1", "verification_role_id": null}));

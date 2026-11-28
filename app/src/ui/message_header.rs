@@ -252,7 +252,16 @@ impl Root {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mark = div()
+        let custom = self
+            .guild
+            .and_then(|guild| self.stores.members.get(guild, message.author.id))
+            .and_then(|member| member.timeout_until.as_deref())
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .and_then(|until| {
+                super::plugin_hooks::show_timeout_duration::display_for(until, chrono::Utc::now())
+            });
+        let mut mark = div()
             .flex_none()
             .flex()
             .items_center()
@@ -265,9 +274,24 @@ impl Root {
                 12.,
                 "--icon-feedback-critical",
             ));
+        let tip_text: SharedString = match custom {
+            Some((inline, tooltip)) => {
+                if let Some(countdown) = inline {
+                    mark = mark.gap(px(4.)).child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-feedback-critical"))
+                            .child(countdown),
+                    );
+                }
+                tooltip.into()
+            }
+            None => dc_intl::t("AeYyL+").into(),
+        };
         self.with_tip(
             format!("message-timeout-{}", message.id),
-            Tip::body(Body::Text(dc_intl::t("AeYyL+").into()), Side::Top),
+            Tip::body(Body::Text(tip_text), Side::Top),
             mark,
             cx,
         )
@@ -439,26 +463,29 @@ impl Root {
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if message.flags & dc_state::SUPPRESS_NOTIFICATIONS_FLAG == 0 {
+        let silent = (message.flags & dc_state::SUPPRESS_NOTIFICATIONS_FLAG != 0).then(|| {
+            let key = format!("message-silent-{}", message.id);
+            // `vertical-align: top` plus `top: .1875rem` on the 22px line: 3px above and below, as the row centers it.
+            let bell = div()
+                .size(px(16.))
+                .child(icon("bell_z", 16., "--interactive-text-default"));
+            div().mx(px(4.)).flex().items_center().child(self.with_tip(
+                key,
+                Tip::body(Body::Text(dc_intl::t("RO/KYj").into()), Side::Top),
+                bell,
+                cx,
+            ))
+        });
+        let latency = self.message_latency_badge(message, cx);
+        if silent.is_none() && latency.is_none() {
             return None;
         }
-        let key = format!("message-silent-{}", message.id);
-        // `vertical-align: top` plus `top: .1875rem` on the 22px line: 3px above and below, as the row centers it.
-        let bell = div()
-            .size(px(16.))
-            .child(icon("bell_z", 16., "--interactive-text-default"));
-        let tipped = self.with_tip(
-            key,
-            Tip::body(Body::Text(dc_intl::t("RO/KYj").into()), Side::Top),
-            bell,
-            cx,
-        );
         Some(
             div()
-                .mx(px(4.))
                 .flex()
                 .items_center()
-                .child(tipped)
+                .children(silent)
+                .children(latency)
                 .into_any_element(),
         )
     }
@@ -1389,6 +1416,7 @@ mod tests {
             reference_guild_id: Some(5),
             sticker_items: Vec::new(),
             extra: Default::default(),
+            nonce: None,
         }
     }
 

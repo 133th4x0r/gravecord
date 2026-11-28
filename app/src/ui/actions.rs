@@ -200,11 +200,13 @@ impl Root {
                 log_effect("Copy", "clipboard text", text.len());
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
-            // Module 826308: the text goes into a Google search in the browser.
+            // Module 826308: the text goes into a Google search in the browser (or ReplaceGoogleSearch target engine).
             Action::SearchGoogle => {
-                let query = dc_http::percent_encode(&self.menu_extra.selection);
-                log_effect("Search with Google", "open browser", query.len());
-                cx.open_url(&format!("https://www.google.com/search?q={query}"));
+                let url = super::plugin_hooks::replace_google_search::direct_search_url(
+                    &self.menu_extra.selection,
+                );
+                log_effect("Search with Google", "open browser", url.len());
+                cx.open_url(&url);
             }
             Action::CopyUrl => {
                 if let Some(url) = self.menu_url() {

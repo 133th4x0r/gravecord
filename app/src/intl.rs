@@ -445,6 +445,12 @@ mod guard {
             "Translate",
             "a plugin's own label, not translated by the original",
         ),
+        // Not in the pinned client: MoreUserTags's BOT tag replacement, English in the original.
+        (
+            "ui/message_header.rs",
+            "BOT",
+            "a plugin's own label, not translated by the original",
+        ),
         // The Mute/Unmute pairs are looked up by their English text and shown through `tr`.
         (
             "ui/context_menu.rs",
