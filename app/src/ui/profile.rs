@@ -455,6 +455,8 @@ impl Root {
                                 "profile-name-styled",
                             )),
                     )
+                    // Not in the pinned client: MoreUserTags (`plugin_hooks/more_user_tags.rs`).
+                    .children(self.more_user_tags_profile_tag(&user, self.guild))
                     // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
                     .children(self.user_voice_indicator(
                         user.id,

@@ -25,19 +25,24 @@ pub(crate) mod gif_provider;
 pub(crate) mod keyword_notify;
 pub(crate) mod limitless_screenshare;
 pub(crate) mod message_logger_enhanced;
+pub(crate) mod more_user_tags;
 pub(crate) mod outgoing_text;
 pub(crate) mod quoter;
 mod registry;
 pub(crate) mod sed_enhanced;
 mod state;
 pub(crate) mod streaks;
+pub(crate) mod text_replace;
 pub(crate) mod translate_plus;
 pub(crate) mod voice_message_transcriber;
 pub(crate) mod zip;
 pub(crate) mod zip_preview;
 
 pub(crate) use backup::{Report, export, import};
-pub(crate) use registry::{DEFS, Def, IDLE_SETTINGS, Kind, SHOWN_WHEN, Setting, def};
+pub(crate) use registry::{
+    DEFS, Def, IDLE_SETTINGS, Kind, ListField, ListFieldKind, SHOWN_WHEN, Setting, def,
+    default_list_row,
+};
 pub(crate) use state::State;
 
 use std::cell::RefCell;
@@ -228,9 +233,10 @@ pub(crate) fn outgoing(content: &str) -> String {
 }
 
 /// The text sent for a new message: [`outgoing`], then the plugins that only listen before a send
-/// (`onBeforeMessageSend` alone), in their order: SendTimestamps, WriteUpperCase.
-pub(crate) fn outgoing_send(content: &str) -> String {
+/// (`onBeforeMessageSend` alone), in their order: TextReplace, SendTimestamps, WriteUpperCase.
+pub(crate) fn outgoing_send(content: &str, channel: Option<dc_state::Id>) -> String {
     let mut content = outgoing(content);
+    content = crate::ui::text_replace_send(&content, channel);
     if crate::ui::send_timestamps_on() {
         content = outgoing_text::send_timestamps(&content, chrono::Local::now());
     }
@@ -239,6 +245,9 @@ pub(crate) fn outgoing_send(content: &str) -> String {
         None => content,
     }
 }
+
+#[cfg(test)]
+pub(crate) use registry::Lit;
 
 #[cfg(test)]
 mod tests {

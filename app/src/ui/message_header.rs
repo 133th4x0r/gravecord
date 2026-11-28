@@ -398,9 +398,14 @@ impl Root {
             is_crosspost(message),
             app_tag(author.bot, author.flags | author.public_flags, forum_owner),
         );
-        if let Some(kind) = kind {
+        if let Some(kind) = kind
+            && !(matches!(kind, AppTag::App { .. })
+                && super::plugin_hooks::more_user_tags_hides_bot_tag())
+        {
             chips.push(self.app_tag_chip(kind, id, cx));
         }
+        // Not in the pinned client: MoreUserTags (`plugin_hooks/more_user_tags.rs`).
+        chips.extend(self.more_user_tags_message_tag(message));
         // Not in the pinned client: PlatformIndicators (`plugin_hooks/platform_indicators.rs`).
         chips.extend(self.platform_icons(
             author.id,
@@ -509,7 +514,13 @@ impl Root {
                     .child(match kind {
                         AppTag::OriginalPoster => dc_intl::tr("OP"),
                         AppTag::Server => dc_intl::tr("SERVER"),
-                        AppTag::App { .. } => dc_intl::tr("APP"),
+                        AppTag::App { .. } => {
+                            if super::plugin_hooks::more_user_tags_replaces_app() {
+                                "BOT"
+                            } else {
+                                dc_intl::tr("APP")
+                            }
+                        }
                         AppTag::Official => dc_intl::t("lKQ7Wt"),
                     }),
             );
@@ -580,7 +591,13 @@ impl Root {
                         AppTag::Official => dc_intl::t("lKQ7Wt"),
                         AppTag::OriginalPoster => dc_intl::tr("OP"),
                         AppTag::Server => dc_intl::tr("SERVER"),
-                        AppTag::App { .. } => dc_intl::tr("APP"),
+                        AppTag::App { .. } => {
+                            if super::plugin_hooks::more_user_tags_replaces_app() {
+                                "BOT"
+                            } else {
+                                dc_intl::tr("APP")
+                            }
+                        }
                     }),
             )
     }

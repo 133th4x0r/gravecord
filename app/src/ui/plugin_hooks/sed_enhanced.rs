@@ -11,7 +11,8 @@
 //! start. Not part of the pinned client.
 
 use super::super::Root;
-use super::super::send_rules::{Found, expand, replace_text, unescape};
+use super::super::send_rules::{replace_text, unescape};
+use crate::plugins::outgoing_text::replace_regex;
 use crate::plugins::sed_enhanced::{Sed, parse};
 use dc_state::Id;
 use gpui::Context;
@@ -50,50 +51,6 @@ fn compile(pattern: &str, flags: &str) -> Option<regex::Regex> {
         .crlf(true)
         .build()
         .ok()
-}
-
-/// `content.replace(find, replace)` / `replaceAll` with an expression.
-fn replace_regex(
-    text: &str,
-    find: &regex::Regex,
-    replacement: &str,
-    global: bool,
-    sticky: bool,
-) -> String {
-    let names: Vec<Option<&str>> = find.capture_names().skip(1).collect();
-    let named = names.iter().any(Option::is_some);
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for captures in find.captures_iter(text) {
-        let whole = captures.get(0).expect("a match has its whole text");
-        if sticky && whole.start() != last {
-            break;
-        }
-        out.push_str(&text[last..whole.start()]);
-        let groups: Vec<Option<&str>> = (1..captures.len())
-            .map(|index| captures.get(index).map(|group| group.as_str()))
-            .collect();
-        let found = Found {
-            matched: whole.as_str(),
-            before: &text[..whole.start()],
-            after: &text[whole.end()..],
-            named: named.then(|| {
-                names
-                    .iter()
-                    .zip(&groups)
-                    .filter_map(|(name, value)| name.map(|name| (name, *value)))
-                    .collect()
-            }),
-            groups,
-        };
-        out.push_str(&expand(replacement, &found));
-        last = whole.end();
-        if !global {
-            break;
-        }
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 /// The text after the rule, or `None` when the expression does not compile.

@@ -3045,6 +3045,8 @@ impl Root {
                         self.name_styles(&user, open_guild).as_ref(),
                         super::name_styles::Display::Animated,
                     ))
+                    // Not in the pinned client: MoreUserTags (`plugin_hooks/more_user_tags.rs`).
+                    .children(self.more_user_tags_profile_tag(&user, open_guild))
                     // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
                     .children(self.user_voice_indicator(
                         user.id,

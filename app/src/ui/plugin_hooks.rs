@@ -19,8 +19,10 @@ pub(in crate::ui) use better_forwards::{
 pub(in crate::ui) use better_plus_reacts::{better_plus_reacts_rule, better_plus_reacts_trigger};
 mod better_role_context;
 mod better_search;
-pub(in crate::ui) use better_search::{better_search_filter, better_search_key, better_search_keys};
 pub(in crate::ui) use better_role_context::role_icon_format_setting;
+pub(in crate::ui) use better_search::{
+    better_search_filter, better_search_key, better_search_keys,
+};
 mod better_role_dot;
 mod bigger_stream_preview;
 mod block_keywords;
@@ -40,8 +42,8 @@ mod experiments;
 pub(in crate::ui) use experiments::experiments_on;
 mod expression_manager;
 mod fake_nitro;
-pub(in crate::ui) use fake_nitro::fake_nitro_stream_quality;
 pub(crate) use expression_manager::sticker_url as expression_sticker_url;
+pub(in crate::ui) use fake_nitro::fake_nitro_stream_quality;
 mod fix_youtube_embeds;
 pub(in crate::ui) use fix_youtube_embeds::{
     VideoDescription, toggle_video_description, video_description,
@@ -88,6 +90,11 @@ pub(in crate::ui) use more_quick_reactions::{
 };
 mod more_commands;
 pub(crate) use more_commands::outgoing as more_commands_outgoing;
+mod more_user_tags;
+pub(in crate::ui) use more_user_tags::{
+    hides_bot_tag as more_user_tags_hides_bot_tag,
+    replaces_app_with_bot as more_user_tags_replaces_app,
+};
 mod mute_channel_mentions;
 mod new_guild_settings;
 mod no_blocked_messages;
@@ -139,6 +146,8 @@ mod streaks;
 mod streaming_codec_disabler;
 pub(in crate::ui) use streaming_codec_disabler::sync_streaming_codecs;
 mod super_reaction_tweaks;
+mod text_replace;
+pub(crate) use text_replace::text_replace_send;
 mod translate_plus;
 pub(in crate::ui) use translate_plus::translate_plus;
 mod typing_indicator;
@@ -977,7 +986,20 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "VoiceMessageTranscriber"
             | "KeywordNotify"
             | "MessageLoggerEnhanced"
+            | "TextReplace"
     )
+}
+
+/// Optional validation error shown inside a `Kind::List` row card.
+pub(in crate::ui) fn list_row_error(
+    id: &str,
+    key: &str,
+    row: &serde_json::Value,
+) -> Option<String> {
+    match (id, key) {
+        ("TextReplace", "regexRules") => text_replace::regex_rule_error(row),
+        _ => None,
+    }
 }
 
 impl super::Root {
@@ -1023,6 +1045,7 @@ impl super::Root {
             "VoiceMessageTranscriber" => Some(self.transcriber_settings(cx)),
             "KeywordNotify" => Some(self.keyword_notify_settings(cx)),
             "MessageLoggerEnhanced" => Some(self.message_logger_enhanced_settings(cx)),
+            "TextReplace" => Some(self.text_replace_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1145,6 +1168,17 @@ mod tests {
             assert!(!no_server_emojis_skip_in(&state, 1, Some(2)));
             assert_eq!(invite_defaults_in(&state), None);
             assert!(!state.is_on("WriteUpperCase"));
+            assert_eq!(
+                text_replace::text_replace_send_in(&state, "brb", Some(1)),
+                None
+            );
+            assert_eq!(
+                text_replace::text_replace_incoming_in(&state, "brb", 2, Some(1)),
+                None
+            );
+            assert!(more_user_tags::read(&state).is_none());
+            assert!(!more_user_tags::hides_bot_tag_in(&state));
+            assert_eq!(more_user_tags::app_tag_text_in(&state), "APP");
             assert!(!hide_count_in(&state, "hideMessageRequestsCount"));
             for def in crate::plugins::DEFS {
                 assert!(!state.is_on(def.id), "{} is off", def.id);

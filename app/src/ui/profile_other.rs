@@ -479,27 +479,34 @@ impl Root {
                 .flex_col()
                 .child(
                     div()
-                        .id("popout-display-name")
-                        .cursor_pointer()
-                        .hover(|style| style.underline())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.profile = None;
-                            this.open_full_profile(id, window, cx);
-                        }))
                         .h(px(24.))
-                        .text_size(px(20.))
-                        .line_height(px(24.))
-                        .font_weight(FontWeight(600.))
-                        .text_color(strong)
-                        .child(super::name_styles::probed(
-                            super::name_styles::name(
-                                format!("popout-name-{id}"),
-                                display_name.clone(),
-                                self.name_styles(&user, self.guild).as_ref(),
-                                super::name_styles::Display::Animated,
-                            ),
-                            "profile-name-styled",
-                        )),
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("popout-display-name")
+                                .cursor_pointer()
+                                .hover(|style| style.underline())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.profile = None;
+                                    this.open_full_profile(id, window, cx);
+                                }))
+                                .text_size(px(20.))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(strong)
+                                .child(super::name_styles::probed(
+                                    super::name_styles::name(
+                                        format!("popout-name-{id}"),
+                                        display_name.clone(),
+                                        self.name_styles(&user, self.guild).as_ref(),
+                                        super::name_styles::Display::Animated,
+                                    ),
+                                    "profile-name-styled",
+                                )),
+                        )
+                        // Not in the pinned client: MoreUserTags (`plugin_hooks/more_user_tags.rs`).
+                        .children(self.more_user_tags_profile_tag(&user, self.guild)),
                 )
                 .child(
                     div()

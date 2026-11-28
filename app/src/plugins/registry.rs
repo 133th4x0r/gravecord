@@ -31,6 +31,106 @@ impl Lit {
     }
 }
 
+/// One field of a record inside [`Kind::List`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ListFieldKind {
+    Text {
+        default: &'static str,
+        max_len: usize,
+        placeholder: &'static str,
+    },
+    Select {
+        options: &'static [(&'static str, Lit)],
+        default: usize,
+    },
+    Switch {
+        default: bool,
+    },
+}
+
+impl ListFieldKind {
+    pub(crate) fn default_value(self) -> Value {
+        match self {
+            ListFieldKind::Text { default, .. } => Value::from(default),
+            ListFieldKind::Select { options, default } => options[default].1.to_value(),
+            ListFieldKind::Switch { default } => Value::Bool(default),
+        }
+    }
+
+    #[cfg_attr(not(any(test, feature = "capture")), allow(dead_code))]
+    pub(crate) fn scrambled(self) -> Value {
+        match self {
+            ListFieldKind::Text { default, .. } => Value::from(format!("{default}x")),
+            ListFieldKind::Select { options, default } => {
+                let other = if default + 1 < options.len() {
+                    options.len() - 1
+                } else {
+                    0
+                };
+                options[other].1.to_value()
+            }
+            ListFieldKind::Switch { default } => Value::Bool(!default),
+        }
+    }
+
+    pub(crate) fn normalize(self, value: &Value) -> Option<Value> {
+        match self {
+            ListFieldKind::Text { max_len, .. } => value
+                .as_str()
+                .map(|text| Value::from(text.chars().take(max_len).collect::<String>())),
+            ListFieldKind::Select { options, .. } => options
+                .iter()
+                .find(|(_, lit)| lit.matches(value))
+                .map(|(_, lit)| lit.to_value()),
+            ListFieldKind::Switch { .. } => value.as_bool().map(Value::Bool),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ListField {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub kind: ListFieldKind,
+}
+
+/// Builds a record object from `fields`, taking overrides from `preset` where named.
+pub(crate) fn default_list_row(
+    fields: &[ListField],
+    preset: &[(&str, Lit)],
+) -> serde_json::Map<String, Value> {
+    fields
+        .iter()
+        .map(|field| {
+            let value = preset
+                .iter()
+                .find(|(key, _)| *key == field.key)
+                .map_or_else(|| field.kind.default_value(), |(_, lit)| lit.to_value());
+            (field.key.to_owned(), value)
+        })
+        .collect()
+}
+
+fn normalize_list_row(
+    fields: &[ListField],
+    object: &serde_json::Map<String, Value>,
+    preset: &[(&str, Lit)],
+) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for field in fields {
+        let value = match object.get(field.key) {
+            Some(value) if !value.is_null() => field.kind.normalize(value)?,
+            _ => preset
+                .iter()
+                .find(|(key, _)| *key == field.key)
+                .map_or_else(|| field.kind.default_value(), |(_, lit)| lit.to_value()),
+        };
+        out.insert(field.key.to_owned(), value);
+    }
+    Some(Value::Object(out))
+}
+
 #[derive(Debug)]
 pub(crate) enum Kind {
     Switch {
@@ -53,6 +153,16 @@ pub(crate) enum Kind {
         default: &'static str,
         max_len: usize,
     },
+    /// A JSON list of records, each following `fields`.
+    List {
+        fields: &'static [ListField],
+        /// Preset rows when the list starts populated (empty for user-authored lists).
+        defaults: &'static [&'static [(&'static str, Lit)]],
+        /// Whether the editor keeps an empty row last with a delete button per row.
+        trailing_empty: bool,
+        /// When set, an Equicord backup object `{ key: { ... } }` normalizes into a list with `key` under this field.
+        object_key: Option<&'static str>,
+    },
 }
 
 #[derive(Debug)]
@@ -71,6 +181,14 @@ impl Setting {
             Kind::Number { default, .. } => number_value(*default),
             Kind::Select { options, default } => options[*default].1.to_value(),
             Kind::Text { default, .. } => Value::from(*default),
+            Kind::List {
+                fields, defaults, ..
+            } => Value::Array(
+                defaults
+                    .iter()
+                    .map(|preset| Value::Object(default_list_row(fields, preset)))
+                    .collect(),
+            ),
         }
     }
 
@@ -92,6 +210,53 @@ impl Setting {
                 options[other].1.to_value()
             }
             Kind::Text { default, .. } => Value::from(format!("{default}x")),
+            Kind::List {
+                fields,
+                defaults,
+                object_key,
+                ..
+            } => {
+                if defaults.is_empty() {
+                    let row: serde_json::Map<String, Value> = fields
+                        .iter()
+                        .map(|field| (field.key.to_owned(), field.kind.scrambled()))
+                        .collect();
+                    return Value::Array(vec![Value::Object(row)]);
+                }
+                let rows = defaults
+                    .iter()
+                    .map(|preset| {
+                        let row: serde_json::Map<String, Value> = fields
+                            .iter()
+                            .map(|field| {
+                                let preset_lit = preset
+                                    .iter()
+                                    .find(|(key, _)| *key == field.key)
+                                    .map(|(_, lit)| *lit);
+                                let value = if Some(field.key) == *object_key {
+                                    preset_lit
+                                        .map_or_else(|| field.kind.default_value(), Lit::to_value)
+                                } else {
+                                    match (field.kind, preset_lit) {
+                                        (
+                                            ListFieldKind::Text { max_len, .. },
+                                            Some(Lit::Str(s)),
+                                        ) => {
+                                            let next: String =
+                                                format!("{s}x").chars().take(max_len).collect();
+                                            Value::from(next)
+                                        }
+                                        _ => field.kind.scrambled(),
+                                    }
+                                };
+                                (field.key.to_owned(), value)
+                            })
+                            .collect();
+                        Value::Object(row)
+                    })
+                    .collect();
+                Value::Array(rows)
+            }
         }
     }
 
@@ -116,6 +281,53 @@ impl Setting {
             Kind::Text { max_len, .. } => value
                 .as_str()
                 .map(|text| Value::from(text.chars().take(*max_len).collect::<String>())),
+            Kind::List {
+                fields,
+                defaults,
+                object_key,
+                ..
+            } => {
+                if let Some(items) = value.as_array() {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let object = item.as_object()?;
+                        out.push(normalize_list_row(fields, object, &[])?);
+                    }
+                    return Some(Value::Array(out));
+                }
+                if let (Some(key_name), Some(map)) = (*object_key, value.as_object()) {
+                    if !map.values().all(Value::is_object) {
+                        return None;
+                    }
+                    if defaults.is_empty() {
+                        let mut keys: Vec<&String> = map.keys().collect();
+                        keys.sort();
+                        let mut out = Vec::with_capacity(keys.len());
+                        for key in keys {
+                            let mut merged = map[key].as_object()?.clone();
+                            merged.insert(key_name.to_owned(), Value::from(key.as_str()));
+                            out.push(normalize_list_row(fields, &merged, &[])?);
+                        }
+                        return Some(Value::Array(out));
+                    }
+                    let mut out = Vec::with_capacity(defaults.len());
+                    for preset in *defaults {
+                        let preset_key = preset.iter().find(|(key, _)| *key == key_name).and_then(
+                            |(_, lit)| match lit {
+                                Lit::Str(s) => Some(*s),
+                                _ => None,
+                            },
+                        )?;
+                        let row = match map.get(preset_key).and_then(Value::as_object) {
+                            Some(entry) => normalize_list_row(fields, entry, preset)?,
+                            None => Value::Object(default_list_row(fields, preset)),
+                        };
+                        out.push(row);
+                    }
+                    return Some(Value::Array(out));
+                }
+                None
+            }
         }
     }
 }
@@ -470,6 +682,167 @@ pub(crate) const SHOWN_WHEN: &[(&str, &str, &str)] = &[
     ("Quoter", "grayscale", ""),
     ("Quoter", "showWatermark", ""),
     ("Quoter", "saveAsGif", ""),
+];
+
+/// MoreUserTags' `tagSettings` record fields and 7 default tags.
+const MORE_USER_TAG_OPTIONS: &[(&str, Lit)] = &[
+    ("Webhook — Messages sent by webhooks", Lit::Str("WEBHOOK")),
+    ("Owner — Owns the server", Lit::Str("OWNER")),
+    (
+        "Admin — Has the administrator permission",
+        Lit::Str("ADMINISTRATOR"),
+    ),
+    (
+        "Staff — Can manage the server, channels or roles",
+        Lit::Str("MODERATOR_STAFF"),
+    ),
+    (
+        "Mod — Can manage messages or kick/ban people",
+        Lit::Str("MODERATOR"),
+    ),
+    (
+        "VC Mod — Can manage voice chats",
+        Lit::Str("VOICE_MODERATOR"),
+    ),
+    ("Chat Mod — Can timeout people", Lit::Str("CHAT_MODERATOR")),
+];
+
+const MORE_USER_TAG_FIELDS: &[ListField] = &[
+    ListField {
+        key: "tag",
+        label: "Tag",
+        description: "",
+        kind: ListFieldKind::Select {
+            options: MORE_USER_TAG_OPTIONS,
+            default: 0,
+        },
+    },
+    ListField {
+        key: "text",
+        label: "Tag Text",
+        description: "",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 32,
+            placeholder: "Text on tag",
+        },
+    },
+    ListField {
+        key: "showInChat",
+        label: "Show in messages",
+        description: "",
+        kind: ListFieldKind::Switch { default: true },
+    },
+    ListField {
+        key: "showInNotChat",
+        label: "Show in member list and profiles",
+        description: "",
+        kind: ListFieldKind::Switch { default: true },
+    },
+];
+
+const MORE_USER_TAG_DEFAULTS: &[&[(&str, Lit)]] = &[
+    &[("tag", Lit::Str("WEBHOOK")), ("text", Lit::Str("Webhook"))],
+    &[("tag", Lit::Str("OWNER")), ("text", Lit::Str("Owner"))],
+    &[
+        ("tag", Lit::Str("ADMINISTRATOR")),
+        ("text", Lit::Str("Admin")),
+    ],
+    &[
+        ("tag", Lit::Str("MODERATOR_STAFF")),
+        ("text", Lit::Str("Staff")),
+    ],
+    &[("tag", Lit::Str("MODERATOR")), ("text", Lit::Str("Mod"))],
+    &[
+        ("tag", Lit::Str("VOICE_MODERATOR")),
+        ("text", Lit::Str("VC Mod")),
+    ],
+    &[
+        ("tag", Lit::Str("CHAT_MODERATOR")),
+        ("text", Lit::Str("Chat Mod")),
+    ],
+];
+
+/// TextReplace's `scope` select options.
+const TEXT_REPLACE_SCOPES: &[(&str, Lit)] = &[
+    (
+        "Apply to your messages (visible to everyone)",
+        Lit::Str("myMessages"),
+    ),
+    (
+        "Apply to others' messages (only visible to you)",
+        Lit::Str("othersMessages"),
+    ),
+    ("Apply to all messages", Lit::Str("allMessages")),
+];
+
+const TEXT_REPLACE_STRING_FIELDS: &[ListField] = &[
+    ListField {
+        key: "name",
+        label: "Name",
+        description: "An optional name to help you identify this rule.",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 200,
+            placeholder: "Rule name (optional)",
+        },
+    },
+    ListField {
+        key: "find",
+        label: "Find",
+        description: "The text to replace",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 10_000,
+            placeholder: "The text to replace",
+        },
+    },
+    ListField {
+        key: "replace",
+        label: "Replace",
+        description: "The text to replace the found text with",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 10_000,
+            placeholder: "The text to replace the found text with",
+        },
+    },
+    ListField {
+        key: "onlyIfIncludes",
+        label: "Only if includes",
+        description: "Optionally, only apply this rule if the message includes this text.",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 10_000,
+            placeholder: "Only if message includes...",
+        },
+    },
+    ListField {
+        key: "scope",
+        label: "Scope",
+        description: "",
+        kind: ListFieldKind::Select {
+            options: TEXT_REPLACE_SCOPES,
+            default: 0,
+        },
+    },
+];
+
+const TEXT_REPLACE_REGEX_FIELDS: &[ListField] = &[
+    TEXT_REPLACE_STRING_FIELDS[0],
+    ListField {
+        key: "find",
+        label: "Find",
+        description: "The regex pattern",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 10_000,
+            placeholder: "The regex pattern (e.g. /word/gi)",
+        },
+    },
+    TEXT_REPLACE_STRING_FIELDS[2],
+    TEXT_REPLACE_STRING_FIELDS[3],
+    TEXT_REPLACE_STRING_FIELDS[4],
 ];
 
 /// Every plugin, in the order the Plugins page lists them (by name).
@@ -3052,6 +3425,60 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "MoreUserTags",
+        name: "MoreUserTags",
+        description: "Adds tags for webhooks and moderative roles (owner, admin, etc.)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/moreUserTags/index.tsx",
+        authors: &[
+            "Cynosphere",
+            "sunnie",
+            "RyanCaoDev",
+            "LordElias",
+            "AutumnVN",
+            "Hen",
+            "meowabyte",
+        ],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "dontShowForBots",
+                label: "Don't show for bots",
+                description: "Don't show extra tags for bots (excluding webhooks)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "dontShowBotTag",
+                label: "Hide APP / BOT tag",
+                description: "Only show extra tags for bots / Hide [APP] text",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showWebhookTagFully",
+                label: "Show Webhook tag in followed channels",
+                description: "Show Webhook tag in followed channels like announcements",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "noAppsAllowed",
+                label: "Replace APP with BOT",
+                description: "Replaces app for bot",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "tagSettings",
+                label: "Tag settings",
+                description: "Text and visibility for each role or webhook tag.",
+                kind: Kind::List {
+                    fields: MORE_USER_TAG_FIELDS,
+                    defaults: MORE_USER_TAG_DEFAULTS,
+                    trailing_empty: false,
+                    object_key: Some("tag"),
+                },
+            },
+        ],
+    },
+    Def {
         id: "MuteChannelMentions",
         name: "MuteChannelMentions",
         description: "Hides mention badges from the channels you pick, both on the channel and on the server icon.                       Nothing is sent to Discord.",
@@ -4502,6 +4929,39 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "TextReplace",
+        name: "TextReplace",
+        description: "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server",
+        origin: Origin::Vencord,
+        source: "src/plugins/textReplace/index.tsx",
+        authors: &["AutumnVN", "TheKodeToad", "Etorix", "Ape", "rot"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "stringRules",
+                label: "Simple Replacements",
+                description: "Simple find and replace rules. For example, find 'brb' and replace it with 'be right back'",
+                kind: Kind::List {
+                    fields: TEXT_REPLACE_STRING_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+            Setting {
+                key: "regexRules",
+                label: "Regex Replacements",
+                description: "More powerful replacements using Regular Expressions. This section is for advanced users. If you don't understand it, just ignore it",
+                kind: Kind::List {
+                    fields: TEXT_REPLACE_REGEX_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+        ],
+    },
+    Def {
         id: "Translate+",
         name: "Translate+",
         description: "Vencord's translate plugin but with support for artistic languages!",
@@ -5106,5 +5566,128 @@ mod tests {
             Some(Value::from("REPLY"))
         );
         assert_eq!(select.normalize(&Value::from("SPIN")), None);
+    }
+
+    #[test]
+    fn list_settings_normalize_arrays_and_keyed_objects_and_scramble() {
+        const SCOPES: &[(&str, Lit)] = &[
+            ("Mine", Lit::Str("myMessages")),
+            ("All", Lit::Str("allMessages")),
+        ];
+        const RULE_FIELDS: &[ListField] = &[
+            ListField {
+                key: "find",
+                label: "Find",
+                description: "",
+                kind: ListFieldKind::Text {
+                    default: "",
+                    max_len: 100,
+                    placeholder: "Find",
+                },
+            },
+            ListField {
+                key: "scope",
+                label: "Scope",
+                description: "",
+                kind: ListFieldKind::Select {
+                    options: SCOPES,
+                    default: 0,
+                },
+            },
+            ListField {
+                key: "enabled",
+                label: "Enabled",
+                description: "",
+                kind: ListFieldKind::Switch { default: true },
+            },
+        ];
+        let list = Setting {
+            key: "rules",
+            label: "Rules",
+            description: "",
+            kind: Kind::List {
+                fields: RULE_FIELDS,
+                defaults: &[],
+                trailing_empty: true,
+                object_key: None,
+            },
+        };
+        assert_eq!(list.default_value(), serde_json::json!([]));
+        let imported = serde_json::json!([{"find": "brb", "id": "ignored"}]);
+        assert_eq!(
+            list.normalize(&imported),
+            Some(serde_json::json!([{"find": "brb", "scope": "myMessages", "enabled": true}]))
+        );
+        assert_eq!(
+            list.normalize(&serde_json::json!([{"find": "x", "scope": "bad"}])),
+            None
+        );
+        assert_eq!(list.normalize(&serde_json::json!("not a list")), None);
+        let scrambled = list.scrambled();
+        assert_ne!(scrambled, list.default_value());
+        assert_eq!(list.normalize(&scrambled).as_ref(), Some(&scrambled));
+
+        const TAGS: &[(&str, Lit)] = &[
+            ("Webhook", Lit::Str("WEBHOOK")),
+            ("Owner", Lit::Str("OWNER")),
+        ];
+        const TAG_FIELDS: &[ListField] = &[
+            ListField {
+                key: "tag",
+                label: "Tag",
+                description: "",
+                kind: ListFieldKind::Select {
+                    options: TAGS,
+                    default: 0,
+                },
+            },
+            ListField {
+                key: "text",
+                label: "Text",
+                description: "",
+                kind: ListFieldKind::Text {
+                    default: "",
+                    max_len: 32,
+                    placeholder: "Tag text",
+                },
+            },
+            ListField {
+                key: "showInChat",
+                label: "Show in messages",
+                description: "",
+                kind: ListFieldKind::Switch { default: true },
+            },
+        ];
+        const TAG_DEFAULTS: &[&[(&str, Lit)]] = &[
+            &[("tag", Lit::Str("WEBHOOK")), ("text", Lit::Str("Webhook"))],
+            &[("tag", Lit::Str("OWNER")), ("text", Lit::Str("Owner"))],
+        ];
+        let keyed = Setting {
+            key: "tagSettings",
+            label: "Tags",
+            description: "",
+            kind: Kind::List {
+                fields: TAG_FIELDS,
+                defaults: TAG_DEFAULTS,
+                trailing_empty: false,
+                object_key: Some("tag"),
+            },
+        };
+        let legacy = serde_json::json!({
+            "OWNER": {"text": "Boss", "showInChat": false}
+        });
+        assert_eq!(
+            keyed.normalize(&legacy),
+            Some(serde_json::json!([
+                {"tag": "WEBHOOK", "text": "Webhook", "showInChat": true},
+                {"tag": "OWNER", "text": "Boss", "showInChat": false},
+            ]))
+        );
+        let keyed_scrambled = keyed.scrambled();
+        assert_ne!(keyed_scrambled, keyed.default_value());
+        assert_eq!(
+            keyed.normalize(&keyed_scrambled).as_ref(),
+            Some(&keyed_scrambled)
+        );
     }
 }

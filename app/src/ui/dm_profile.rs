@@ -782,7 +782,7 @@ impl Root {
         // into the 24px line), and `isBot_C2XpHA` on the username row (8px above it, 6px between its items).
         let tag_kind = if user.system {
             Some(super::message_header::AppTag::Official)
-        } else if user.bot {
+        } else if user.bot && !super::plugin_hooks::more_user_tags_hides_bot_tag() {
             Some(super::message_header::AppTag::App {
                 verified: user.verified_bot(),
             })
@@ -822,7 +822,13 @@ impl Root {
                                     self.app_tag_px(kind, format!("{place}-app-tag-{user_id}"), cx)
                                         .mt(px(if large { 7. } else { 3. })),
                                 )
-                            }),
+                            })
+                            .children(self.more_user_tags_profile_tag(user, guild).map(|tag| {
+                                div()
+                                    .flex_none()
+                                    .mt(px(if large { 7. } else { 3. }))
+                                    .child(tag)
+                            })),
                     )
                     .when(!non_user_bot && note_visible.is_some(), |this| {
                         this.child(div().flex_none().self_start().child(note_button))

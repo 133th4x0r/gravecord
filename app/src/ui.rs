@@ -354,7 +354,9 @@ mod third_party_promos;
 mod video_pip;
 pub(crate) use gift_embed::GIFT_BOX_KEY;
 pub(crate) use plugin_hooks::expression_sticker_url;
-pub(crate) use plugin_hooks::{more_commands_outgoing, send_timestamps_on, write_upper_case_words};
+pub(crate) use plugin_hooks::{
+    more_commands_outgoing, send_timestamps_on, text_replace_send, write_upper_case_words,
+};
 pub(crate) use plugin_hooks::spotify_premium_forced;
 #[cfg(feature = "capture")]
 pub(crate) use server_discovery::FORCE_ELIGIBLE;
@@ -4806,6 +4808,9 @@ impl Root {
                                                 "--status-warning",
                                             )))
                                         })
+                                        // Not in the pinned client: MoreUserTags
+                                        // (`plugin_hooks/more_user_tags.rs`).
+                                        .children(self.more_user_tags_member_tag(user))
                                         // Not in the pinned client: PlatformIndicators
                                         // (`plugin_hooks/platform_indicators.rs`).
                                         .children(self.platform_icons(
@@ -5546,8 +5551,8 @@ impl Root {
         if self.screening_pending() {
             return;
         }
-        // Built-in plugins that rewrite outgoing text (ClearURLs, WriteUpperCase).
-        let content = crate::plugins::outgoing_send(&content);
+        // Built-in plugins that rewrite outgoing text (ClearURLs, TextReplace, WriteUpperCase).
+        let content = crate::plugins::outgoing_send(&content, self.channel);
         if self.intercept_content_warning(&content) {
             return;
         }
@@ -10448,7 +10453,8 @@ impl Root {
             .official_text
             .get()
             .unwrap_or_else(|| color("--text-default"));
-        let blocks = parse(&message.content);
+        let replaced = self.text_replace_incoming(message);
+        let blocks = parse(replaced.as_deref().unwrap_or(&message.content));
         let _sounds = soundmoji::enter(message);
         let gaps = block_gaps(&blocks);
         // The last item's bottom margin stays inside the message.
