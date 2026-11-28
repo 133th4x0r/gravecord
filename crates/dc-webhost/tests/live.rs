@@ -172,7 +172,7 @@ fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
         &sitekey,
         Some("test-rqdata"),
         false,
-        AGENT,
+        Some(AGENT),
     )
     .expect("captcha surface");
     note("captcha surface made");
@@ -272,7 +272,7 @@ fn a_runtime_that_cannot_start_reports_a_failure() {
         "10000000-ffff-ffff-ffff-000000000001",
         None,
         false,
-        AGENT,
+        Some(AGENT),
     )
     .expect("the surface thread starts");
     let start = Instant::now();
@@ -314,7 +314,7 @@ fn a_stuck_page_leaves_the_screen_when_dropped() {
         "a9b5fb07-92ff-493f-86fe-352a2803b3df",
         None,
         false,
-        AGENT,
+        Some(AGENT),
     )
     .expect("captcha surface");
     let start = Instant::now();
@@ -373,8 +373,8 @@ fn the_challenge_opens_in_a_surface_grown_to_hold_it() {
     ));
     let slot =
         dc_webhost::Placement::whole(dc_webhost::Area::logical((349., 528.5, 302., 78.), 1.));
-    let host =
-        WebHost::captcha(&owner, dir, slot, &sitekey, None, false, AGENT).expect("captcha surface");
+    let host = WebHost::captcha(&owner, dir, slot, &sitekey, None, false, Some(AGENT))
+        .expect("captcha surface");
     let picture = |host: &WebHost, suffix: &str| {
         let Some(path) = std::env::var_os("GRAVECORD_TEST_PNG") else {
             return;

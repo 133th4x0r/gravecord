@@ -154,6 +154,10 @@ pub struct LoginView {
     /// hCaptcha's script arrived on the page, and whether the page was loaded again for want of it.
     captcha_script: bool,
     captcha_reloaded: bool,
+    /// Where captchas are solved ([`CaptchaMode`]).
+    captcha_mode: CaptchaMode,
+    /// The browser page served for the web view (`loopback-webview`): its answers come over the loopback.
+    captcha_loopback: Option<BrowserCaptcha>,
     /// What the QR panel says in place of its description (`errorMessage`), after a refused captcha.
     qr_notice: Option<&'static str>,
     /// hCaptcha's image challenge is open: the surface grows to hold it.
@@ -256,6 +260,30 @@ const CAPTCHA_RENDER_WAIT: Duration = Duration::from_secs(30);
 /// How long an unsolved captcha waits before the dialog also offers the browser, for a widget that shows nothing
 /// although its page says it is there.
 const CAPTCHA_BROWSER_OFFER: Duration = Duration::from_secs(10);
+
+/// Where the captcha is solved, chosen by `GRAVECORD_CAPTCHA_MODE` for comparing them on one machine:
+/// - `default`: the app's page at discord.com in the web view, with the client's user agent;
+/// - `no-ua`: the same page with WebView2's own user agent;
+/// - `loopback-webview`: the browser page (127.0.0.1) shown in the web view, over the window;
+/// - `browser`: the browser page opened in the system browser at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptchaMode {
+    Default,
+    NoUserAgent,
+    LoopbackWebView,
+    Browser,
+}
+
+impl CaptchaMode {
+    fn from_env() -> Self {
+        match std::env::var("GRAVECORD_CAPTCHA_MODE").as_deref() {
+            Ok("no-ua") => Self::NoUserAgent,
+            Ok("loopback-webview") => Self::LoopbackWebView,
+            Ok("browser") => Self::Browser,
+            _ => Self::Default,
+        }
+    }
+}
 
 /// What the captcha slot offers in place of the widget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,6 +405,8 @@ impl LoginView {
             captcha_reloaded: false,
             captcha_challenge: false,
             qr_notice: None,
+            captcha_mode: CaptchaMode::from_env(),
+            captcha_loopback: None,
             captcha_offered: false,
             passkey_active: false,
             passkey_window: 0,
@@ -1133,7 +1163,10 @@ impl LoginView {
                 }
             }
             // A script request that hangs (no answer, no error) leaves the page waiting for good: one reload asks again.
-            if !self.captcha_script
+            // The loopback page reports over the loopback, not to the view: no deadline for it here.
+            let watched = self.captcha_loopback.is_none();
+            if watched
+                && !self.captcha_script
                 && !self.captcha_reloaded
                 && self
                     .captcha_opened
@@ -1149,7 +1182,7 @@ impl LoginView {
             let waited = self
                 .captcha_opened
                 .is_some_and(|opened| opened.elapsed() >= CAPTCHA_RENDER_WAIT);
-            if failure.is_none() && !self.captcha_rendered && waited {
+            if watched && failure.is_none() && !self.captcha_rendered && waited {
                 failure = Some(format!(
                     "the widget did not show within {}s",
                     CAPTCHA_RENDER_WAIT.as_secs()
@@ -1173,11 +1206,20 @@ impl LoginView {
         if let Some(browser) = &self.captcha_browser {
             events.extend(browser.poll());
         }
+        if let Some(loopback) = &self.captcha_loopback {
+            events.extend(
+                loopback
+                    .poll()
+                    .into_iter()
+                    .filter(|event| !matches!(event, CaptchaEvent::Failed)),
+            );
+        }
         if events
             .iter()
             .any(|event| matches!(event, CaptchaEvent::Solved(_)))
         {
             self.captcha_browser = None;
+            self.captcha_loopback = None;
         }
         // The browser page's own errors are shown there; the slot keeps saying where to look.
         if self.captcha_browser.is_some() {
@@ -1196,6 +1238,7 @@ impl LoginView {
         self.captcha_script = false;
         self.captcha_reloaded = false;
         self.captcha_challenge = false;
+        self.captcha_loopback = None;
         self.captcha_offered = false;
         self.captcha_poll = None;
     }
@@ -1285,6 +1328,10 @@ impl LoginView {
         if self.captcha_opened.is_none() {
             self.captcha_opened = Some(std::time::Instant::now());
             self.start_captcha_poll(cx);
+            tracing::debug!("captcha: solved in mode {:?}", self.captcha_mode);
+            if self.captcha_mode == CaptchaMode::Browser {
+                self.captcha_in_browser(cx);
+            }
             if let Runtime::Missing = dc_webhost::runtime() {
                 tracing::warn!("captcha: no WebView2 Runtime is installed");
                 self.captcha_no_runtime = true;
@@ -1298,7 +1345,8 @@ impl LoginView {
         // image challenge is open the surface covers the window, dimmed as under hCaptcha's overlay, with the checkbox
         // kept in its slot (`slotAt`) and the challenge centred.
         let slot = ((width - 400.) / 2. + 49., (height - 380.) / 2. + 268.5);
-        let bounds = if self.captcha_challenge {
+        let bounds = if self.captcha_challenge || self.captcha_mode == CaptchaMode::LoopbackWebView
+        {
             (0., 0., width, height)
         } else {
             (slot.0, slot.1, 302., 78.)
@@ -1323,15 +1371,36 @@ impl LoginView {
             self.captcha_failed = true;
             return;
         };
-        match WebHost::captcha(
-            window,
-            dir,
-            bounds,
-            &challenge.sitekey,
-            challenge.rqdata.as_deref(),
-            challenge.serve_invisible,
-            dc_proto::pin::USER_AGENT,
-        ) {
+        let made = match self.captcha_mode {
+            CaptchaMode::LoopbackWebView => {
+                match BrowserCaptcha::serve(
+                    &challenge.sitekey,
+                    challenge.rqdata.as_deref(),
+                    challenge.serve_invisible,
+                ) {
+                    Ok(loopback) => {
+                        let made = WebHost::site(window, dir, bounds, loopback.url());
+                        self.captcha_loopback = Some(loopback);
+                        made
+                    }
+                    Err(error) => {
+                        tracing::warn!("captcha: the loopback page could not start: {error}");
+                        self.captcha_failed = true;
+                        return;
+                    }
+                }
+            }
+            mode => WebHost::captcha(
+                window,
+                dir,
+                bounds,
+                &challenge.sitekey,
+                challenge.rqdata.as_deref(),
+                challenge.serve_invisible,
+                (mode == CaptchaMode::Default).then_some(dc_proto::pin::USER_AGENT),
+            ),
+        };
+        match made {
             Ok(host) => {
                 self.captcha_host = Some(host);
                 self.captcha_bounds = bounds;

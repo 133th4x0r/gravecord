@@ -233,7 +233,12 @@ enum Page {
     Html(String, Option<Rgb>),
     /// The captcha page, served at [`CAPTCHA_URL`] so its origin is discord.com, with the user agent of the client
     /// that sends the token back.
-    Captcha { html: String, user_agent: String },
+    Captcha {
+        html: String,
+        user_agent: Option<String>,
+    },
+    /// A page loaded from its address as it is, nothing injected but the IPC bridge every view has.
+    Site(String),
     Url {
         url: String,
         referer: Option<String>,
@@ -247,14 +252,14 @@ impl Page {
     fn opaque(&self) -> Option<Rgb> {
         match self {
             Self::Html(_, background) => *background,
-            Self::Captcha { .. } | Self::Url { .. } => None,
+            Self::Captcha { .. } | Self::Site(_) | Self::Url { .. } => None,
         }
     }
 }
 
 /// Reads the page's state for the debug log; names and counts only, never content.
 #[cfg(windows)]
-const PROBE_SCRIPT: &str = "JSON.stringify({bridge:typeof (window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage),hcaptcha:typeof window.hcaptcha,ready:document.readyState,frames:document.getElementsByTagName('iframe').length,origin:location.origin,scripts:[...document.scripts].map(s=>s.src?new URL(s.src).host:'inline'),loads:performance.getEntriesByType('resource').map(e=>new URL(e.name).host+' '+Math.round(e.duration)+'ms '+e.responseStatus)})";
+const PROBE_SCRIPT: &str = "JSON.stringify({bridge:typeof (window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage),hcaptcha:typeof window.hcaptcha,ready:document.readyState,frames:document.getElementsByTagName('iframe').length,origin:location.origin,webdriver:navigator.webdriver,agent:navigator.userAgent,brands:(navigator.userAgentData&&navigator.userAgentData.brands||[]).map(b=>b.brand+' '+b.version),plugins:navigator.plugins.length,languages:navigator.languages,chrome:Object.keys(window.chrome||{}),scripts:[...document.scripts].map(s=>s.src?new URL(s.src).host:'inline'),loads:performance.getEntriesByType('resource').map(e=>new URL(e.name).host+' '+Math.round(e.duration)+'ms '+e.responseStatus)})";
 
 /// Where the captcha page is served: a path of discord.com that answers nothing there, answered by the view itself
 /// and never sent to the network. The page's origin is the official login page's own, so the token hCaptcha issues is
@@ -1058,7 +1063,11 @@ fn run(
             };
             serve_page(builder, html)
         }
-        Page::Captcha { user_agent, .. } => builder.with_user_agent(user_agent),
+        Page::Captcha { user_agent, .. } => match user_agent {
+            Some(user_agent) => builder.with_user_agent(user_agent),
+            None => builder,
+        },
+        Page::Site(url) => builder.with_url(url),
         Page::Url { url, referer } => {
             let mut headers = wry::http::HeaderMap::new();
             if let Some(value) = referer.and_then(|r| wry::http::HeaderValue::from_str(&r).ok()) {
@@ -1241,7 +1250,7 @@ impl WebHost {
         sitekey: &str,
         rqdata: Option<&str>,
         invisible: bool,
-        user_agent: &str,
+        user_agent: Option<&str>,
     ) -> Result<Self, Error> {
         Self::with_page_kind(
             window,
@@ -1249,9 +1258,20 @@ impl WebHost {
             placement,
             Page::Captcha {
                 html: captcha_page(sitekey, rqdata, invisible),
-                user_agent: user_agent.to_owned(),
+                user_agent: user_agent.map(str::to_owned),
             },
         )
+    }
+
+    /// A surface loading `url` as its top page as it is, with WebView2's own user agent: the browser captcha page
+    /// ([`BrowserCaptcha`]) shown in the app.
+    pub fn site(
+        window: &impl HasWindowHandle,
+        data_dir: PathBuf,
+        placement: Placement,
+        url: &str,
+    ) -> Result<Self, Error> {
+        Self::with_page_kind(window, data_dir, placement, Page::Site(url.to_owned()))
     }
 
     /// A surface loading `url` as its top page, for a provider's embedded player (YouTube, TikTok, Twitch, Spotify).
