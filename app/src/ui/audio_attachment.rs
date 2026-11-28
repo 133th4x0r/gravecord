@@ -490,6 +490,41 @@ impl Root {
             volume_box = volume_box.child(self.voice_slider(key, salt, position, 36., 8.));
         }
 
+        let speed_btn = super::plugin_hooks::media_playback_speed::settings().map(|cfg| {
+            let rate = super::plugin_hooks::media_playback_speed::speed_for(key, cfg.audio);
+            let label = super::plugin_hooks::media_playback_speed::format_rate(rate);
+            let speed_key = key.to_owned();
+            div()
+                .id(("audio-speed", salt))
+                .flex_none()
+                .mr(px(4.))
+                .px(px(5.))
+                .h(px(20.))
+                .rounded(px(4.))
+                .bg(color("--background-mod-subtle"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(control_tint())
+                .hover(|style| {
+                    style
+                        .bg(color("--interactive-background-hover"))
+                        .text_color(color("--white"))
+                })
+                .on_click(move |_, window, _| {
+                    let next =
+                        super::plugin_hooks::media_playback_speed::cycle_for(&speed_key, cfg.audio);
+                    if voice_player::engine().status().key.as_deref() == Some(speed_key.as_str()) {
+                        voice_player::engine().set_speed(next);
+                    }
+                    window.refresh();
+                })
+                .child(label)
+        });
+
         let controls = div()
             .parity("audio-controls")
             .flex()
@@ -502,6 +537,7 @@ impl Root {
             .child(div().flex_none().mr(px(8.)).child(play))
             .child(time)
             .child(bar)
+            .children(speed_btn)
             .child(volume_box)
             .into_any_element();
         (controls, playable && view.slider_open)
@@ -616,7 +652,8 @@ impl Root {
                             // The anchor under a right press gives the message menu its link rows (module 761304
                             // walks up to the `<a>`: `href` and its text).
                             .on_mouse_up(MouseButton::Right, {
-                                let (url, label) = (attachment.url.clone(), attachment.filename.clone());
+                                let (url, label) =
+                                    (attachment.url.clone(), attachment.filename.clone());
                                 cx.listener(move |this, event: &gpui::MouseUpEvent, _, _| {
                                     this.menu_hit = Some((
                                         event.position,
@@ -947,7 +984,12 @@ impl Root {
             // The shared sound engine and any Play still waiting for a download, whichever channel is open.
             ["engine"] => {
                 let status = voice_player::engine().status();
-                let waiting = hub.borrow().pills.values().filter(|pill| pill.want_play).count();
+                let waiting = hub
+                    .borrow()
+                    .pills
+                    .values()
+                    .filter(|pill| pill.want_play)
+                    .count();
                 format!(
                     "au: engine key {} playing {} position {:.3}; plays waiting {waiting}",
                     status.key.as_deref().unwrap_or("none"),
@@ -959,8 +1001,10 @@ impl Root {
                 hub.borrow_mut().toggle_mute();
                 format!("au: muted {}", hub.borrow().muted)
             }
-            _ => "au: usage `au play|pause <name> | seek <s> <name> | state <name> | engine | mute`"
-                .to_owned(),
+            _ => {
+                "au: usage `au play|pause <name> | seek <s> <name> | state <name> | engine | mute`"
+                    .to_owned()
+            }
         };
         cx.notify();
         report

@@ -355,8 +355,9 @@ mod video_pip;
 pub(crate) use gift_embed::GIFT_BOX_KEY;
 pub(crate) use plugin_hooks::expression_sticker_url;
 pub(crate) use plugin_hooks::{
-    more_commands_outgoing, polish_wording_send, send_timestamps_on, signature_send,
-    talk_in_reverse_send, text_replace_send, write_upper_case_words,
+    ingtoninator_send, more_commands_outgoing, no_rpc_disabled, polish_wording_send,
+    send_timestamps_on, signature_send, talk_in_reverse_send, text_replace_send,
+    write_upper_case_words,
 };
 pub(crate) use plugin_hooks::spotify_premium_forced;
 #[cfg(feature = "capture")]
@@ -2554,6 +2555,9 @@ impl Root {
                 self.relationship_notifier_dispatch(&name, &data, cx);
                 // Not in the pinned client: BypassStatus' MESSAGE_CREATE (`plugin_hooks/bypass_status.rs`).
                 self.bypass_status_dispatch(&name, &data, cx);
+                self.hop_on_dispatch(&name, &data, cx);
+                self.message_notifier_dispatch(&name, &data, cx);
+                plugin_hooks::reaction_timestamps::observe_dispatch(&name, &data);
                 if name == "CHANNEL_PINS_UPDATE" {
                     self.ack_open_pins();
                 }
@@ -2710,6 +2714,9 @@ impl Root {
                     self.voice_after_dispatch(&name, cx);
                     self.sync_dm_call_idle_timer(cx);
                     self.maybe_connect_voice();
+                    if name == "VOICE_STATE_UPDATE" {
+                        self.wait_for_slot_voice_updated(cx);
+                    }
                 }
                 if matches!(
                     name.as_str(),
@@ -2742,6 +2749,7 @@ impl Root {
                 started_ms,
             } => {
                 // An initial latest-page request that raced behind a jump must not overwrite the jumped window.
+                plugin_hooks::message_fetch_timer::finish_fetch(channel);
                 if jump::should_ignore_initial_load(
                     &self.stores.window(channel),
                     self.jump_pending_for(channel),
@@ -2861,6 +2869,9 @@ impl Root {
                     return;
                 }
                 if self.handle_family_center_fetched(&key, &body, cx) {
+                    return;
+                }
+                if self.last_active_answered(&key, &body, cx) {
                     return;
                 }
                 if self.handle_squad_invite_cancel_fetched(&key, &body, cx) {
@@ -4699,16 +4710,23 @@ impl Root {
                             .then(|| self.tutorial_whos_online_tip(cx))
                             .flatten(),
                     )
-                    // Not in the pinned client: BetterRoleContext's role menu on a right click
-                    // (`plugin_hooks/better_role_context.rs`).
+                    // Not in the pinned client: BetterRoleContext's role menu on a right click and
+                    // ClickableRoles on a left click (`plugin_hooks/better_role_context.rs`, `clickable_roles.rs`).
                     .when_some(
                         id.parse::<Id>()
                             .ok()
                             .zip(self.current_guild().map(|guild| guild.id))
-                            .filter(|_| self.better_role_menu_on()),
+                            .filter(|_| {
+                                self.better_role_menu_on()
+                                    || plugin_hooks::in_role::is_enabled()
+                                    || plugin_hooks::clickable_roles::is_enabled()
+                            }),
                         |this, (role, guild)| {
                             let anchors = self.tip_anchors.clone();
                             let key = SharedString::from(format!("member-group-{role}"));
+                            let role_menu = self.better_role_menu_on()
+                                || plugin_hooks::in_role::is_enabled();
+                            let clickable = plugin_hooks::clickable_roles::is_enabled();
                             this.relative()
                                 .child(
                                     gpui::canvas(
@@ -4720,17 +4738,32 @@ impl Root {
                                     .absolute()
                                     .inset_0(),
                                 )
-                                .on_mouse_up(
-                                    gpui::MouseButton::Right,
-                                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-                                        this.open_context_menu(
-                                            context_menu::Target::Role { role, guild },
-                                            event.position,
-                                            cx,
-                                        );
-                                        cx.stop_propagation();
-                                    }),
-                                )
+                                .when(clickable, |this| {
+                                    this.cursor_pointer().on_mouse_up(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.clickable_role_open(
+                                                role,
+                                                &format!("member-group-{role}"),
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                })
+                                .when(role_menu, |this| {
+                                    this.on_mouse_up(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                                            this.open_context_menu(
+                                                context_menu::Target::Role { role, guild },
+                                                event.position,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                })
                         },
                     )
                     .into_any_element(),
@@ -5723,6 +5756,18 @@ impl Root {
         // Not in the pinned client: SilentMessageToggle's pre-send listener, for a message that goes out
         // (`plugin_hooks/silent_message_toggle.rs`).
         let content = self.silent_message_presend(content);
+        if let Some(channel) = self.channel
+            && self.scheduled_timestamp(channel).is_none()
+            && self.try_message_burst(
+                channel,
+                &content,
+                self.replying.is_some(),
+                !self.pending_files.is_empty() || staged.is_some(),
+            )
+        {
+            self.replying = None;
+            return;
+        }
         let ping = self.reply_ping;
         let reply = self
             .replying
@@ -9357,7 +9402,13 @@ impl Root {
                     .current_user
                     .as_ref()
                     .filter(|user| user.id == *id));
-                self.smyn_mention_label(user)
+                let mut label = self.smyn_mention_label(user);
+                if plugin_hooks::mention_avatars::setting() == Some(false)
+                    && let Some(stripped) = label.strip_prefix('@')
+                {
+                    label = stripped.to_owned();
+                }
+                label
             }
             Kind::Role(id) => {
                 let role = self.current_guild().and_then(|guild| guild.roles.get(id));
@@ -9417,12 +9468,21 @@ impl Root {
             || channel_pill.is_some()
             || (matches!(span.kind, Kind::Role(_)) && !deleted_role)
             || matches!(&span.kind, Kind::Command { name, id } if self.command_mention_usable(name, *id));
+        let url_hl = if let Kind::Link(url) = &span.kind {
+            plugin_hooks::url_highlighter::link_style(url, &span.text)
+        } else {
+            None
+        };
         let mut run_font: Font = font(if style.code { MONO } else { SANS });
         run_font.features = kerning();
-        run_font.weight = match (style.bold, mention) {
-            (true, _) => FontWeight(700.),
-            (false, true) => FontWeight(500.),
-            (false, false) => FontWeight(weight),
+        run_font.weight = match (
+            style.bold,
+            mention,
+            url_hl.is_some_and(|(_, bold)| bold),
+        ) {
+            (true, _, _) | (_, _, true) => FontWeight(700.),
+            (false, true, false) => FontWeight(500.),
+            (false, false, false) => FontWeight(weight),
         };
         // `k` of module 605275: the unknown channel's name is set in `italics`.
         run_font.style = if style.italic || channel_pill.is_some_and(|(_, italic)| italic) {
@@ -9460,7 +9520,8 @@ impl Root {
             Kind::Link(_) | Kind::AttachmentLink(_) if self.failed_tint.get() => {
                 hsla("--text-feedback-critical")
             }
-            Kind::Link(_) | Kind::AttachmentLink(_) => hsla("--text-link"),
+            Kind::Link(_) => url_hl.map_or_else(|| hsla("--text-link"), |(color, _)| color),
+            Kind::AttachmentLink(_) => hsla("--text-link"),
             Kind::Role(_) | Kind::User(_) if role_look.is_some() => {
                 Hsla::from(gpui::rgb(role_look.map_or(0, |(color, _)| color)))
             }
@@ -9493,6 +9554,64 @@ impl Root {
             let mut mention_box = pill(2., 3., "--mention-background");
             if let Some((color, _)) = role_look {
                 mention_box.background = role_tint(color, 0.1);
+            }
+            if plugin_hooks::mention_avatars::setting().is_some() {
+                let icon_sz = size.round();
+                let icon_h = (size + 3.).round();
+                match span.kind {
+                    Kind::User(id) => {
+                        let user = self.stores.users.get(&id).or(self
+                            .stores
+                            .current_user
+                            .as_ref()
+                            .filter(|user| user.id == id));
+                        if let Some(user) = user
+                            && let Some(image) = self.images.get(&avatar_source(user).0).cloned()
+                        {
+                            mention_box.icon = Some(("".into(), px(icon_sz), px(icon_h)));
+                            mention_box.icon_art = Some(crate::inline::IconArt::Image(
+                                image,
+                                px(icon_sz / 2.),
+                            ));
+                        }
+                    }
+                    Kind::Role(id) if !deleted_role => {
+                        let role_img = self.current_guild().and_then(|guild| {
+                            let picture = guild.role_icons.get(&id)?;
+                            let shown =
+                                guild.features.iter().any(|feature| feature == "ROLE_ICONS");
+                            if !shown && !picture.subscription {
+                                return None;
+                            }
+                            if let Some(url) = picture.icon_url(id, 40) {
+                                let key = message_header::role_icon_key(id, &url);
+                                if let Some(image) = self.images.get(&key).cloned() {
+                                    Some(image)
+                                } else {
+                                    self.images.want(key, url);
+                                    None
+                                }
+                            } else if let Some(emoji) = picture.unicode_emoji.as_deref() {
+                                let key = format!("emoji:{emoji}");
+                                self.images.get(&key).cloned()
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(image) = role_img {
+                            mention_box.icon = Some(("".into(), px(icon_sz), px(icon_h)));
+                            mention_box.icon_art =
+                                Some(crate::inline::IconArt::Image(image, px(2.)));
+                        } else {
+                            mention_box.icon = Some((
+                                "icons/roles_group.svg".into(),
+                                px(icon_sz),
+                                px(icon_h),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
             }
             Some(mention_box)
         } else if matches!(span.kind, Kind::AttachmentLink(_)) {
@@ -13036,6 +13155,7 @@ impl Root {
                                             .children(silent_typing_button)
                                             .children(signature_button)
                                             .children(talk_in_reverse_button)
+                                            .children(self.ingtoninator_button(cx))
                                             .when(
                                                 !docked
                                                     && !plugin_hooks::declutter::hides_gift_button(),
@@ -13047,6 +13167,7 @@ impl Root {
                                             .child(emoji_button)
                                             .child(apps_button)
                                     })
+                                    .children(self.message_fetch_timer_badge(cx))
                                     .children(hide_chat_button)
                                     .children(send_button),
                             )
@@ -14028,6 +14149,11 @@ impl Render for Root {
             ))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
+                if !event.is_held && plugin_hooks::toggle_video_bind::should_toggle_camera(keys) {
+                    this.voice_camera_toggle(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if !event.is_held && this.voice_key_down(keys, cx) {
                     cx.stop_propagation();
                     return;
@@ -14045,7 +14171,8 @@ impl Render for Root {
                         || plugin_hooks::view_raw::close()
                         || plugin_hooks::custom_user_colors::close()
                         || plugin_hooks::duplicate_category::close()
-                        || plugin_hooks::find_reply::close())
+                        || plugin_hooks::find_reply::close()
+                        || plugin_hooks::in_role::close())
                 {
                     cx.stop_propagation();
                     return;
@@ -15401,13 +15528,21 @@ impl Render for Root {
                 this.child(div().flex_1())
             })
             .when(!(self.vv.fullscreen && self.call.is_some()), |this| {
-                this.child(motion::layers::faded(
-                    self.regions.place(
-                        regions::Kind::Titlebar,
-                        regions::style_of(regions::Kind::Titlebar),
-                    ),
-                    base_opacity,
-                ))
+                this.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .children(self.discord_dev_banner())
+                        .child(motion::layers::faded(
+                            self.regions.place(
+                                regions::Kind::Titlebar,
+                                regions::style_of(regions::Kind::Titlebar),
+                            ),
+                            base_opacity,
+                        )),
+                )
                 .children(self.notice_bar(cx))
                 .child({
                     let rail = self
@@ -15718,6 +15853,7 @@ impl Render for Root {
             .children(self.command_palette_layer(cx))
             .children(self.decode_base64_dialog(cx))
             .children(self.view_raw_dialog(cx))
+            .children(self.in_role_modal(cx))
             .children(self.custom_user_colors_dialog(cx))
             .children(self.duplicate_category_dialog(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).

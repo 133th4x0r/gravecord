@@ -46,6 +46,7 @@ pub(crate) mod zip_preview;
 
 pub(crate) mod at_someone;
 pub(crate) mod auto_zipper;
+pub(crate) mod better_ban_reasons;
 pub(crate) mod channel_badges;
 pub(crate) mod clean_channel_name;
 pub(crate) mod command_palette;
@@ -54,6 +55,7 @@ pub(crate) mod custom_status_timeouts;
 pub(crate) mod custom_timestamps;
 pub(crate) mod custom_user_colors;
 pub(crate) mod decode_base64;
+pub(crate) mod discord_dev_banner;
 pub(crate) mod export_messages;
 pub(crate) mod fix_file_extensions;
 pub(crate) mod follow_voice_user;
@@ -62,10 +64,15 @@ pub(crate) mod friendship_ranks;
 pub(crate) mod google_that;
 pub(crate) mod hide_messages;
 pub(crate) mod hide_servers;
+pub(crate) mod hop_on;
+pub(crate) mod ingtoninator;
 pub(crate) mod irc_colors;
+pub(crate) mod loading_quotes;
+pub(crate) mod message_burst;
 pub(crate) mod message_colors;
 pub(crate) mod message_latency;
 pub(crate) mod polish_wording;
+pub(crate) mod reaction_timestamps;
 pub(crate) mod recent_dm_switcher;
 pub(crate) mod replace_google_search;
 pub(crate) mod scheduled_messages;
@@ -78,12 +85,14 @@ pub(crate) mod sort_friends;
 pub(crate) mod status_presets;
 pub(crate) mod sticker_blocker;
 pub(crate) mod talk_in_reverse;
+pub(crate) mod toggle_video_bind;
 pub(crate) mod tone_indicators;
 pub(crate) mod unit_converter;
 pub(crate) mod unread_count_badge;
+pub(crate) mod url_highlighter;
+pub(crate) mod view_raw;
 pub(crate) mod voice_join_messages;
 pub(crate) mod voice_rejoin;
-pub(crate) mod view_raw;
 
 pub(crate) use backup::{Report, export, import};
 pub(crate) use registry::{
@@ -291,6 +300,7 @@ pub(crate) fn outgoing_send(content: &str, channel: Option<dc_state::Id>) -> Str
         content = outgoing_text::write_upper_case(&content, &blocked);
     }
     content = crate::ui::polish_wording_send(&content);
+    content = crate::ui::ingtoninator_send(&content);
     content = crate::ui::signature_send(&content);
     crate::ui::talk_in_reverse_send(&content)
 }

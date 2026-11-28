@@ -222,6 +222,9 @@ impl Root {
             .is_none_or(|call| call.channel != channel)
             && self.voice_channel_is_full(guild, channel)
         {
+            if self.wait_for_slot_prompt(guild, channel, cx) {
+                return;
+            }
             self.open_voice_alert(super::voice_alerts::VoiceAlert::ChannelFull, cx);
             return;
         }
@@ -1443,100 +1446,118 @@ impl Root {
             .into_any_element()
         };
         // Module 483364 chooses the game card before stream metadata; they are one panel.
-        let stream_row =
-            own_stream
-                .as_ref()
-                .filter(|_| self.panel_running_game().is_none())
-                .map(|info| {
-                    let name = info.name.clone().unwrap_or_default();
-                    let stop = self.with_tip(
-                        "voice-stream-stop-tip",
-                        Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
-                        div()
-                            .id("voice-stream-stop")
-                            .size(px(32.))
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(color("--interactive-background-hover")))
-                            .on_click(cx.listener(|this, _, _, cx| this.stream_stop(cx)))
-                            .child(super::icon(
-                                "voice_stream_stop",
-                                20.,
-                                "--interactive-text-default",
-                            )),
-                        cx,
-                    );
+        let stream_row = own_stream
+            .as_ref()
+            .filter(|_| self.panel_running_game().is_none())
+            .map(|info| {
+                let name = info.name.clone().unwrap_or_default();
+                let stop = self.with_tip(
+                    "voice-stream-stop-tip",
+                    Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
                     div()
-                        .ml(px(-1.))
-                        .h(px(57.))
-                        .px(px(12.))
-                        .py(px(12.))
+                        .id("voice-stream-stop")
+                        .size(px(32.))
+                        .rounded(px(8.))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .bg(color("--background-surface-high"))
-                        .border_b_1()
-                        .border_color(color("--background-mod-subtle"))
-                        .child(
-                            div()
-                                .relative()
-                                .size(px(32.))
-                                .flex_none()
-                                // `icon_Yjv1d0`: the source's icon, or its first letter on a colour taken from the name.
-                                .child(match info.icon.clone() {
-                                    Some(image) => {
-                                        img(image).size(px(32.)).rounded(px(4.)).into_any_element()
-                                    }
-                                    None => div()
-                                        .size(px(32.))
-                                        .rounded(px(4.))
-                                        .flex()
-                                        .items_start()
-                                        .justify_center()
-                                        .bg(gpui::rgb(source_color(&name)))
-                                        .text_size(px(16.))
-                                        .line_height(px(34.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(color("--white"))
-                                        .child(source_letter(&name))
-                                        .into_any_element(),
-                                })
-                                // `svg-mask-status-screenshare`: the badge's corner is cut out of the icon.
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(16.))
-                                        .top(px(19.))
-                                        .w(px(16.))
-                                        .h(px(13.))
-                                        .rounded_tl(px(4.))
-                                        .bg(color("--background-surface-high")),
-                                )
-                                .child(div().absolute().left(px(19.)).top(px(20.)).child(
-                                    super::icon("voice_member_camera", 14., "--text-strong"),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_size(px(16.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-strong"))
-                                .child(name),
-                        )
-                        .child(stop)
-                });
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color("--interactive-background-hover")))
+                        .on_click(cx.listener(|this, _, _, cx| this.stream_stop(cx)))
+                        .child(super::icon(
+                            "voice_stream_stop",
+                            20.,
+                            "--interactive-text-default",
+                        )),
+                    cx,
+                );
+                let icon_box = div()
+                    .relative()
+                    .size(px(32.))
+                    .flex_none()
+                    // `icon_Yjv1d0`: the source's icon, or its first letter on a colour taken from the name.
+                    .child(match info.icon.clone() {
+                        Some(image) => img(image).size(px(32.)).rounded(px(4.)).into_any_element(),
+                        None => div()
+                            .size(px(32.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_start()
+                            .justify_center()
+                            .bg(gpui::rgb(source_color(&name)))
+                            .text_size(px(16.))
+                            .line_height(px(34.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color("--white"))
+                            .child(source_letter(&name))
+                            .into_any_element(),
+                    })
+                    // `svg-mask-status-screenshare`: the badge's corner is cut out of the icon.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(16.))
+                            .top(px(19.))
+                            .w(px(16.))
+                            .h(px(13.))
+                            .rounded_tl(px(4.))
+                            .bg(color("--background-surface-high")),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(19.))
+                            .top(px(20.))
+                            .child(super::icon("voice_member_camera", 14., "--text-strong")),
+                    );
+                let icon_cell = if let Some(tip_text) =
+                    super::plugin_hooks::whos_watching::tooltip_text(&self.stores, &info.viewer_ids)
+                {
+                    self.with_tip(
+                        "whos-watching-icon-tip",
+                        Tip::body(Body::Text(tip_text.into()), Side::Top),
+                        icon_box,
+                        cx,
+                    )
+                    .into_any_element()
+                } else {
+                    icon_box.into_any_element()
+                };
+                div()
+                    .ml(px(-1.))
+                    .h(px(57.))
+                    .px(px(12.))
+                    .py(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .bg(color("--background-surface-high"))
+                    .border_b_1()
+                    .border_color(color("--background-mod-subtle"))
+                    .child(icon_cell)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(16.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--text-strong"))
+                            .child(name),
+                    )
+                    .child(stop)
+            });
+        let whos_watching = own_stream
+            .as_ref()
+            .filter(|_| self.panel_running_game().is_none())
+            .and_then(|info| self.whos_watching_panel(&info.viewer_ids, cx));
         Some(
             div()
                 .flex()
                 .flex_col()
                 .children(stream_row)
+                .children(whos_watching)
                 .child(
                     div()
                         // `wrapper_9U6LUN`: a pixel into the panel's border on the left.

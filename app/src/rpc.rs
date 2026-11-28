@@ -85,6 +85,9 @@ impl Directory for Rest {
 /// Starts the pipe server unless this is a harness run. The returned handle keeps it alive: dropping it (logging
 /// out) closes every client and frees the pipe.
 pub fn start(client: Arc<Client>, updates: mpsc::UnboundedSender<Update>) -> Option<Server> {
+    if crate::ui::no_rpc_disabled() {
+        return None;
+    }
     if crate::storage::is_capture_run() && !crate::games::live_presence_allowed() {
         return None;
     }

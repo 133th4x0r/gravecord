@@ -151,8 +151,13 @@ impl Root {
                                 .into_any_element(),
                         )
                     });
-                    let weak = self.weak.clone();
+                    let weak_right = self.weak.clone();
+                    let weak_left = self.weak.clone();
+                    let clickable = super::plugin_hooks::clickable_roles::is_enabled();
+                    let probe_key = format!("profile-role-{id}");
                     div()
+                        .id(gpui::SharedString::from(probe_key.clone()))
+                        .relative()
                         .min_h(px(24.))
                         .max_w_full()
                         .pl(px(2.))
@@ -162,12 +167,24 @@ impl Root {
                         .rounded(px(8.))
                         .flex()
                         .items_center()
+                        .when(clickable, |this| {
+                            let key = probe_key.clone();
+                            this.cursor_pointer().on_mouse_up(
+                                gpui::MouseButton::Left,
+                                move |_, _, app: &mut gpui::App| {
+                                    let _ = weak_left.update(app, |this, cx| {
+                                        this.clickable_role_open(id, &key, cx);
+                                    });
+                                },
+                            )
+                        })
+                        .child(self.anchor_probe(&probe_key))
                         // Module 166005 `K`: the chip's `dev-context` menu (Copy Role ID) in developer mode, in the
                         // popout and the full profile alike.
                         .on_mouse_up(
                             gpui::MouseButton::Right,
                             move |event: &gpui::MouseUpEvent, _, app: &mut gpui::App| {
-                                let _ = weak.update(app, |this, cx| {
+                                let _ = weak_right.update(app, |this, cx| {
                                     if this.open_role_chip_menu(id, event.position, cx) {
                                         cx.stop_propagation();
                                     }

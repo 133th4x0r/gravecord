@@ -36,6 +36,10 @@ pub(in crate::ui) enum NoticeAction {
     Dismiss,
     /// CustomIdle's "Exit idle": `dispatch({type: "IDLE", idle: false})`.
     ExitIdle,
+    /// WaitForSlot's "Wait" prompt response: `(guild, channel)`.
+    WaitForSlotWait(Id, Id),
+    /// WaitForSlot's "Join" ready alert response: `(guild, channel)`.
+    WaitForSlotJoin(Id, Id),
 }
 
 /// What a click on a notification does.
@@ -192,7 +196,12 @@ impl Root {
         match action {
             Action::OpenProfile(user) => self.open_full_profile(user, window, cx),
             Action::JumpTo(channel, message) => {
-                self.jump_to_message_id(channel, message, true, None);
+                if self.channel != Some(channel) {
+                    self.open_notification_channel(channel, cx);
+                }
+                if message != 0 {
+                    self.jump_to_message_id(channel, message, true, None);
+                }
                 cx.notify();
             }
             Action::None => {}
@@ -454,8 +463,16 @@ impl Root {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             dismiss(this, cx);
-                            if action == NoticeAction::ExitIdle {
-                                this.custom_idle_exit(cx);
+                            match action {
+                                NoticeAction::ExitIdle => this.custom_idle_exit(cx),
+                                NoticeAction::WaitForSlotWait(guild, channel) => {
+                                    super::wait_for_slot::set_waiting(Some((guild, channel)));
+                                    cx.notify();
+                                }
+                                NoticeAction::WaitForSlotJoin(guild, channel) => {
+                                    this.join_voice_now(guild, channel, cx);
+                                }
+                                NoticeAction::Dismiss => {}
                             }
                         }))
                         .child(button),

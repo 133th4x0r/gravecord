@@ -463,13 +463,21 @@ impl Root {
                 };
                 let block_key = (key.0, key.1 + index as u32);
                 let spoilers = Self::spoiler_run_starts(&spans);
-                let pieces = spans
-                    .iter()
-                    .zip(&spoilers)
-                    .map(|(span, start)| {
-                        self.piece_with_spoiler(span, *start, block_key, base, (size, 400., line))
-                    })
-                    .collect();
+                let pieces = super::plugin_hooks::url_highlighter::with_embed(|| {
+                    spans
+                        .iter()
+                        .zip(&spoilers)
+                        .map(|(span, start)| {
+                            self.piece_with_spoiler(
+                                span,
+                                *start,
+                                block_key,
+                                base,
+                                (size, 400., line),
+                            )
+                        })
+                        .collect()
+                });
                 let element = crate::inline::inline(pieces, px(line)).selectable(
                     block_key,
                     self.selection.clone(),
@@ -736,33 +744,35 @@ impl Root {
                 } else {
                     vec![None; spans.len()]
                 };
-                let pieces = spans
-                    .iter()
-                    .zip(&spoilers)
-                    .map(|(span, start)| {
-                        let rendered = if interactive {
-                            span.clone()
-                        } else {
-                            let mut inert = span.clone();
-                            inert.style.spoiler = false;
-                            if matches!(inert.kind, Kind::Link(_) | Kind::Channel(_)) {
-                                inert.kind = Kind::Text;
-                            }
-                            inert
-                        };
-                        let mut piece = self.piece_with_spoiler(
-                            &rendered,
-                            *start,
-                            row_key,
-                            base,
-                            (size, 600., line),
-                        );
-                        // A title that is a link is an `anchorUnderlineOnHover_R6ReNl`; the pieces draw their own
-                        // decoration, so the wrapper's hover style cannot reach them.
-                        piece.hover_underline |= hover_underline;
-                        piece
-                    })
-                    .collect();
+                let pieces = super::plugin_hooks::url_highlighter::with_embed(|| {
+                    spans
+                        .iter()
+                        .zip(&spoilers)
+                        .map(|(span, start)| {
+                            let rendered = if interactive {
+                                span.clone()
+                            } else {
+                                let mut inert = span.clone();
+                                inert.style.spoiler = false;
+                                if matches!(inert.kind, Kind::Link(_) | Kind::Channel(_)) {
+                                    inert.kind = Kind::Text;
+                                }
+                                inert
+                            };
+                            let mut piece = self.piece_with_spoiler(
+                                &rendered,
+                                *start,
+                                row_key,
+                                base,
+                                (size, 600., line),
+                            );
+                            // A title that is a link is an `anchorUnderlineOnHover_R6ReNl`; the pieces draw their own
+                            // decoration, so the wrapper's hover style cannot reach them.
+                            piece.hover_underline |= hover_underline;
+                            piece
+                        })
+                        .collect()
+                });
                 let element = crate::inline::inline(pieces, px(line)).selectable(
                     row_key,
                     self.selection.clone(),

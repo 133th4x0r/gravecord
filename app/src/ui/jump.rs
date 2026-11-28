@@ -312,6 +312,7 @@ impl Root {
             .get(&channel)
             .is_some_and(|window| window.loading_more || window.ready)
         {
+            super::plugin_hooks::message_fetch_timer::begin_fetch(channel);
             let _ = self.requests.send(Request::LoadMessages { channel });
         } else if self.channel == Some(channel) {
             // What the arriving page would have done: the newest messages are on screen, so they are read.
