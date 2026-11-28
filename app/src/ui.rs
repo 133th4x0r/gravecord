@@ -12856,6 +12856,14 @@ impl Render for Root {
             {
                 self.rebuild_rows();
             }
+            // Not in the pinned client: a plugin setting can change which rows there are (NoBlockedMessages,
+            // BlockKeywords, BetterBlockedUsers' merge), so a change of the plugins' state rebuilds them too.
+            static PLUGINS_REVISION: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let revision = crate::plugins::revision();
+            if PLUGINS_REVISION.swap(revision, std::sync::atomic::Ordering::Relaxed) != revision {
+                self.rebuild_rows();
+            }
         }
         // The regions reuse their frame until notified: a global they read that changed without a notify of this
         // view redraws them on the next frame.
