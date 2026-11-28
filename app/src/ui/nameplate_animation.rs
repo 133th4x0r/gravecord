@@ -32,6 +32,16 @@ impl Clip {
             .partition_point(|end| *end <= elapsed)
             .min(self.frames.len() - 1)
     }
+    /// The shortest time a frame of the clip is shown.
+    pub fn shortest_delay(&self) -> Duration {
+        let mut previous = Duration::ZERO;
+        let mut shortest = self.duration;
+        for end in &self.ends {
+            shortest = shortest.min(end.saturating_sub(previous));
+            previous = *end;
+        }
+        shortest
+    }
     pub fn next_delay(&self, elapsed: Duration) -> Duration {
         self.ends[self.frame_at(elapsed)].saturating_sub(elapsed)
     }

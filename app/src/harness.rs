@@ -24,6 +24,7 @@ use std::time::Duration;
 mod crawl;
 mod grab;
 mod hitch;
+mod pace;
 pub(crate) mod native;
 mod settle;
 mod ticks;
@@ -2789,6 +2790,18 @@ pub async fn run(
                 );
             }
             // `perf ticks <ms> <label>`: what the window does by itself for `ms` (see `ticks.rs`).
+            // `perf pace <ms> <view> <label>`: frames the window paces itself, against its monitor's rate (see `pace.rs`).
+            ["perf", "pace", ms, view, label @ ..] => {
+                let line = pace::run(
+                    ms.parse().unwrap_or(3000),
+                    view,
+                    &label.join(" "),
+                    window,
+                    cx,
+                )
+                .await;
+                let _ = writeln!(output, "{line}");
+            }
             ["perf", "ticks", ms, label @ ..] => {
                 let line = ticks::run(ms.parse().unwrap_or(5000), &label.join(" "), cx).await;
                 let _ = writeln!(output, "{line}");

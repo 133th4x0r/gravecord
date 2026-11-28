@@ -229,13 +229,27 @@ impl Controller {
                 self.login(None).await;
             }
             Command::CaptchaSolved(answer) => {
-                // Resends whichever request the challenge interrupted, as the official HTTP layer does.
+                // Resends whichever request the challenge interrupted, as the official HTTP layer does: the QR
+                // ticket exchange when it is the one waiting.
+                if let Some(remote) = &self.remote
+                    && remote.awaits_captcha()
+                {
+                    remote.answer_captcha(Some(answer));
+                    return;
+                }
                 match self.interrupted_mfa.take() {
                     Some((kind, code)) => self.mfa(kind, &code, Some(&answer)).await,
                     None => self.login(Some(answer)).await,
                 }
             }
-            Command::CaptchaDismissed => self.interrupted_mfa = None,
+            Command::CaptchaDismissed => {
+                if let Some(remote) = &self.remote
+                    && remote.answer_captcha(None)
+                {
+                    return;
+                }
+                self.interrupted_mfa = None;
+            }
             Command::Mfa { kind, code } => self.mfa(kind, &code, None).await,
             Command::SendSms => self.sms().await,
             Command::Forgot { login } => self.forgot(login).await,

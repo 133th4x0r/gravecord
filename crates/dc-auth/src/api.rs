@@ -12,6 +12,7 @@ use reqwest::Method;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use tracing::debug;
 use zeroize::Zeroizing;
 
 /// What the form holds. The password is wiped when this is dropped.
@@ -209,14 +210,29 @@ impl AuthApi {
     async fn fingerprint(&self) -> Option<String> {
         let mut cached = self.fingerprint.lock().await;
         if cached.is_none() {
+            let asked = std::time::Instant::now();
             let answer = self
                 .request(
                     Method::GET,
                     format!("{}/experiments?with_guild_experiments=true", self.base),
                 )
                 .send()
-                .await
-                .ok()?;
+                .await;
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(error) => {
+                    debug!(
+                        "experiments: no answer after {}ms: {error}",
+                        asked.elapsed().as_millis()
+                    );
+                    return None;
+                }
+            };
+            debug!(
+                "experiments: {} after {}ms",
+                answer.status().as_u16(),
+                asked.elapsed().as_millis()
+            );
             let body: Value = answer.json().await.ok()?;
             if let Some(id) = body["installation"].as_str() {
                 dc_http::set_installation_id(id);
@@ -389,13 +405,18 @@ impl AuthApi {
         Err(classify(status, &answer))
     }
 
-    /// `POST /users/@me/remote-auth/login`: the encrypted token the scanned QR code was approved with.
-    pub async fn remote_auth_login(&self, ticket: &str) -> Result<String, Failure> {
+    /// `POST /users/@me/remote-auth/login`: the encrypted token the scanned QR code was approved with, sent again
+    /// with the answer when it asked for a captcha.
+    pub async fn remote_auth_login(
+        &self,
+        ticket: &str,
+        captcha: Option<&CaptchaAnswer>,
+    ) -> Result<String, Failure> {
         let (status, answer) = self
             .post(
                 "/users/@me/remote-auth/login",
                 &json!({"ticket": ticket}),
-                None,
+                captcha,
                 None,
             )
             .await?;

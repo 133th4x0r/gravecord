@@ -36,4 +36,5 @@ aes-gcm.workspace = true
 
 [dev-dependencies]
 dc-webauthn.workspace = true
+tracing-subscriber.workspace = true
 uuid.workspace = true

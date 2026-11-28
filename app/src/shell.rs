@@ -400,6 +400,7 @@ impl Shell {
     }
 
     fn signed_in(&mut self, token: Token, window: &mut Window, cx: &mut Context<Self>) {
+        debug!("signed in from the login screen, starting the session");
         if self.persist {
             let store = self.store.clone();
             let saved = token.clone();

@@ -1826,6 +1826,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
  "wreq",
@@ -1986,6 +1987,7 @@ name = "dc-release"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "sha2",
 ]
 
 [[package]]
@@ -11350,15 +11352,18 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "dc-proto",
  "dc-release",
  "dc-setup",
  "ed25519-dalek",
+ "flate2",
  "image",
  "rand 0.9.5",
  "serde_json",
  "sha2",
  "tungstenite",
+ "url",
  "windows-sys 0.61.2",
  "zstd 0.13.4",
 ]

@@ -992,6 +992,35 @@ fn only_a_setup_signed_with_the_release_key_for_the_offered_version_passes() {
     assert!(ed25519_dalek::VerifyingKey::from_bytes(&crate::release_key::PUBLIC_KEY).is_ok());
 }
 
+/// A setup signed with Authenticode after packaging (`dc_release::authenticode`): the certificate table after the
+/// manifest and the header fields signtool rewrites do not break the manifest; any other change still does.
+#[test]
+fn a_setup_signed_with_authenticode_after_packaging_still_passes() {
+    let dir = Scratch::new("authenticode");
+    let path = dir.0.join("setup.exe");
+    let key = test_key();
+    let public = key.verifying_key().to_bytes();
+    let offered = version("0.3.1");
+    let mut body = dc_release::authenticode::test_image(8192);
+    body.extend_from_slice(b"payload");
+    let unsigned = signed_setup(&body, "0.3.1", &key);
+    let mut signed = unsigned.clone();
+    dc_release::authenticode::attach(&mut signed, &[0x30; 2048]);
+    let check = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        verify_signed(&path, &offered, &public)
+    };
+    assert!(check(&unsigned).is_ok());
+    assert!(check(&signed).is_ok(), "{:?}", check(&signed));
+    let mut changed = signed.clone();
+    changed[5000] ^= 1;
+    assert!(check(&changed).is_err());
+    // A table the security directory does not describe is not cut off: the trailer is not at the end.
+    let mut longer = signed.clone();
+    longer.push(0);
+    assert!(check(&longer).is_err());
+}
+
 #[tokio::test]
 async fn a_truncated_download_keeps_its_part_and_the_next_try_resumes_it() {
     let data: Vec<u8> = (0..120_000u32).map(|n| (n % 239) as u8).collect();

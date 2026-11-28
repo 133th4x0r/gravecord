@@ -17,6 +17,14 @@ use std::collections::{HashMap, HashSet};
 /// The credential store's service name for the plugins' tokens.
 const STORE: &str = "gravecord-plugins";
 
+/// The plugin tokens' credential service, a profile's own under `GRAVECORD_PROFILE`.
+fn store() -> dc_auth::credentials::Store {
+    dc_auth::credentials::Store::new(match dc_auth::credentials::profile() {
+        Some(profile) => format!("{STORE}-{profile}"),
+        None => STORE.to_owned(),
+    })
+}
+
 thread_local! {
     /// `(service, account)`: the token, `None` once read and absent.
     static TOKENS: RefCell<HashMap<(&'static str, Id), Option<String>>> = RefCell::default();
@@ -91,7 +99,7 @@ impl Root {
         }
         let name = entry(service, user);
         let read = cx.background_executor().spawn(async move {
-            dc_auth::credentials::Store::new(STORE)
+            store()
                 .load(&name)
                 .ok()
                 .flatten()
@@ -127,10 +135,7 @@ impl Root {
         let name = entry(service, user);
         std::thread::spawn(move || {
             let token = dc_proto::secrets::Token::new(token);
-            if dc_auth::credentials::Store::new(STORE)
-                .save(&name, &token)
-                .is_err()
-            {
+            if store().save(&name, &token).is_err() {
                 tracing::warn!("a plugin service token was not stored");
             }
         });
@@ -144,7 +149,7 @@ impl Root {
         }
         let name = entry(service, user);
         std::thread::spawn(move || {
-            let _ = dc_auth::credentials::Store::new(STORE).forget(&name);
+            let _ = store().forget(&name);
         });
     }
 

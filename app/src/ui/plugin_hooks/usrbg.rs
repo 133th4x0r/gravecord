@@ -40,13 +40,25 @@ fn current() -> Option<Settings> {
     crate::plugins::with(settings_of)
 }
 
-/// `UsrbgApiReturn`.
+/// `UsrbgApiReturn`. The list names every user with a banner (about a hundred thousand), so it is kept packed: the
+/// ids sorted, and each one's etag a slice of one string (a map of owned strings took about 9.5 MB).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Data {
     endpoint: String,
     bucket: String,
     prefix: String,
-    users: std::collections::HashMap<Id, String>,
+    users: Vec<Id>,
+    /// Where each user's etag ends in `etags`, in the order of `users`.
+    ends: Vec<u32>,
+    etags: String,
+}
+
+impl Data {
+    fn etag(&self, user: Id) -> Option<&str> {
+        let index = self.users.binary_search(&user).ok()?;
+        let start = index.checked_sub(1).map_or(0, |before| self.ends[before]) as usize;
+        self.etags.get(start..self.ends[index] as usize)
+    }
 }
 
 thread_local! {
@@ -55,21 +67,32 @@ thread_local! {
 }
 
 fn parse(body: &Value) -> Option<Data> {
-    Some(Data {
+    let mut pairs: Vec<(Id, &str)> = body["users"]
+        .as_object()?
+        .iter()
+        .filter_map(|(id, etag)| Some((id.parse().ok()?, etag.as_str()?)))
+        .collect();
+    pairs.sort_unstable_by_key(|(id, _)| *id);
+    pairs.dedup_by_key(|(id, _)| *id);
+    let mut data = Data {
         endpoint: body["endpoint"].as_str()?.to_owned(),
         bucket: body["bucket"].as_str()?.to_owned(),
         prefix: body["prefix"].as_str()?.to_owned(),
-        users: body["users"]
-            .as_object()?
-            .iter()
-            .filter_map(|(id, etag)| Some((id.parse().ok()?, etag.as_str()?.to_owned())))
-            .collect(),
-    })
+        users: Vec::with_capacity(pairs.len()),
+        ends: Vec::with_capacity(pairs.len()),
+        etags: String::with_capacity(pairs.iter().map(|(_, etag)| etag.len()).sum()),
+    };
+    for (id, etag) in pairs {
+        data.etags.push_str(etag);
+        data.users.push(id);
+        data.ends.push(u32::try_from(data.etags.len()).ok()?);
+    }
+    Some(data)
 }
 
 /// `getImageUrl`.
 fn image_url(data: &Data, user: Id) -> Option<String> {
-    let etag = data.users.get(&user)?;
+    let etag = data.etag(user)?;
     Some(format!(
         "{}/{}/{}{user}?{etag}",
         data.endpoint, data.bucket, data.prefix
@@ -185,10 +208,12 @@ mod tests {
     fn banners_follow_the_list_and_nitro_first() {
         let data = parse(&json!({
             "endpoint": "https://e", "bucket": "b", "prefix": "p/",
-            "users": {"5": "tag"}
+            "users": {"9": "nine", "5": "tag", "7": ""}
         }))
         .unwrap();
         assert_eq!(image_url(&data, 5).as_deref(), Some("https://e/b/p/5?tag"));
+        assert_eq!(image_url(&data, 9).as_deref(), Some("https://e/b/p/9?nine"));
+        assert_eq!(image_url(&data, 7).as_deref(), Some("https://e/b/p/7?"));
         assert_eq!(image_url(&data, 6), None);
         let mut state = State::default();
         assert_eq!(settings_of(&state), None);
