@@ -11,6 +11,8 @@
 
 use anyhow::{Result, ensure};
 
+pub mod version_info;
+
 pub const MAGIC: &[u8; 8] = b"GRVCSIG1";
 pub const VERSION: u32 = 1;
 pub const FOOTER_LEN: usize = 48;
