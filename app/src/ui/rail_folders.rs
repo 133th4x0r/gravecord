@@ -794,8 +794,13 @@ impl Root {
                 .h(px(AVATAR))
                 .child(motion::rail::pill(row_key, selected, unread))
         });
-        let badge = (!expanded && mentions > 0)
-            .then(|| unread_badges::rail_number(mentions, high == 0, None).right(px(10.)));
+        let badge = unread_badges::animated_rail_number(
+            motion::key(&("folder-badge", id)),
+            if expanded { 0 } else { mentions },
+            high == 0,
+            None,
+        )
+        .map(|badge| badge.right(px(10.)));
         div()
             .relative()
             .w(px(WIDTH))

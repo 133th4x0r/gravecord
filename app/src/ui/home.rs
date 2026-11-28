@@ -84,6 +84,10 @@ impl Root {
         self.nitro_open = false;
         self.guild_guide_open = false;
         self.channel_browser_open = false;
+        if channel != self.channel {
+            super::motion::arrival::clear();
+            super::motion::reactions::clear();
+        }
         self.guild = None;
         self.channel = channel;
         // A message menu and the delete question act on the channel that was open when they were asked.
@@ -202,13 +206,12 @@ impl Root {
                     cx,
                 ),
             )
-            .when(requests > 0, |tile| {
-                tile.child(super::unread_badges::rail_number(
-                    requests,
-                    false,
-                    Some("home-request-badge"),
-                ))
-            })
+            .children(super::unread_badges::animated_rail_number(
+                super::motion::key("home-request-badge"),
+                requests,
+                false,
+                Some("home-request-badge"),
+            ))
             .children(self.tutorial_friends_list_tip(cx))
     }
 
@@ -268,33 +271,35 @@ impl Root {
                             .text_color(color(tint))
                             .child(label.to_owned()),
                     )
-                    .when(id == "friends" && self.friend_request_count() > 0, |row| {
-                        row.child(
-                            super::unread_badges::number(
-                                self.friend_request_count(),
-                                "--badge-notification-background",
-                                Some("friends-request-badge"),
-                            )
-                            .mr(px(16.)),
+                    .children(if id == "friends" {
+                        super::unread_badges::animated_number(
+                            super::motion::key("friends-request-badge"),
+                            self.friend_request_count(),
+                            "--badge-notification-background",
+                            Some("friends-request-badge"),
                         )
+                        .map(|badge| badge.mr(px(16.)))
+                    } else {
+                        None
                     })
                     // `IL`: the badge counts message requests, not spam, and only above zero.
                     // NoPendingCount hides the badge, not the row (`getRealMessageRequestCount` keeps it listed).
-                    .when(
-                        id == "message-requests"
-                            && self.stores.message_requests_count() > 0
-                            && !super::plugin_hooks::hide_message_request_count(),
-                        |row| {
-                            row.child(
-                                super::unread_badges::number(
-                                    self.stores.message_requests_count() as u64,
-                                    "--badge-notification-background",
-                                    Some("message-requests-badge"),
-                                )
-                                .mr(px(16.)),
-                            )
-                        },
-                    ),
+                    .children(if id == "message-requests" {
+                        let count = if super::plugin_hooks::hide_message_request_count() {
+                            0
+                        } else {
+                            self.stores.message_requests_count() as u64
+                        };
+                        super::unread_badges::animated_number(
+                            super::motion::key("message-requests-badge"),
+                            count,
+                            "--badge-notification-background",
+                            Some("message-requests-badge"),
+                        )
+                        .map(|badge| badge.mr(px(16.)))
+                    } else {
+                        None
+                    }),
             )
     }
 

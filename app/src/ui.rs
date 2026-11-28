@@ -2359,6 +2359,9 @@ impl Root {
                 if name == "MESSAGE_CREATE" {
                     self.send_echo(&data);
                 }
+                let incoming_arrival = (name == "MESSAGE_CREATE")
+                    .then(|| self.incoming_arrival_before(&data))
+                    .flatten();
                 if name == "GUILD_MEMBER_LIST_UPDATE" {
                     self.member_list_arriving(&data);
                 }
@@ -2366,6 +2369,7 @@ impl Root {
                 // Not in the pinned client: MessageLogger keeps deletes and edits (`plugin_hooks/message_logger.rs`).
                 self.message_logger_before(&name, &data);
                 self.stores.dispatch(&name, &data);
+                self.incoming_arrival_after(incoming_arrival);
                 self.persist_drafts();
                 self.message_logger_after(&name, &data);
                 // Not in the pinned client: Streaks reports a DM message's day (`plugin_hooks/streaks.rs`).
@@ -4033,6 +4037,8 @@ impl Root {
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         if channel != self.channel {
             self.thread_side = None;
+            motion::arrival::clear();
+            motion::reactions::clear();
         }
         let from = self.route();
         self.history.visit(
@@ -5436,32 +5442,50 @@ impl Root {
         }
     }
 
-    /// A reaction's count, which rolls when it changes (`NumberTicker`, module 114166): the old number slides out
-    /// and the new one in over a clipped, fixed-height box, as wide as the wider of the two.
-    fn rolling_count(&self, message: Id, index: usize, count: u64) -> AnyElement {
-        let roll = motion::number_roll(motion::key(&("reaction-count", message, index)), count);
-        let Some((previous, previous_y)) = roll.previous else {
+    /// A reaction's count, driven by Phoenix's per-digit spring odometer (`motion/reactions.rs`).
+    fn rolling_count(&self, pill_key: u64, count: u64) -> AnyElement {
+        let Some(slots) = motion::reactions::odometer_digits(pill_key, count) else {
             return div().child(count.to_string()).into_any_element();
         };
-        let widest = previous.max(roll.current).to_string();
-        let line = |text: String, y: f32| {
-            div()
-                .absolute()
-                .left(px(0.))
-                .right(px(0.))
-                .top(px(16. * y))
-                .h(px(16.))
-                .flex()
-                .justify_center()
-                .child(text)
-        };
-        div()
-            .relative()
-            .overflow_hidden()
-            .child(div().opacity(0.).child(widest))
-            .child(line(previous.to_string(), previous_y))
-            .child(line(roll.current.to_string(), roll.current_y))
-            .into_any_element()
+        let mut row = div().flex().items_center().justify_center();
+        for slot in slots {
+            let mut col = div().relative().h(px(16.)).overflow_hidden();
+            let measure = slot
+                .current
+                .or_else(|| slot.previous.map(|(ch, _, _)| ch))
+                .unwrap_or('0');
+            col = col.child(div().opacity(0.).child(measure.to_string()));
+            if let Some((prev, y, opacity)) = slot.previous {
+                col = col.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .right(px(0.))
+                        .top(px(16. * y))
+                        .h(px(16.))
+                        .opacity(opacity)
+                        .flex()
+                        .justify_center()
+                        .child(prev.to_string()),
+                );
+            }
+            if let Some(curr) = slot.current {
+                col = col.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .right(px(0.))
+                        .top(px(16. * slot.current_y))
+                        .h(px(16.))
+                        .opacity(slot.current_opacity)
+                        .flex()
+                        .justify_center()
+                        .child(curr.to_string()),
+                );
+            }
+            row = row.child(col);
+        }
+        row.into_any_element()
     }
 
     fn typing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -6474,13 +6498,12 @@ impl Root {
             .child(motion::rail::pill(&row_key, selected, counts.unread))
             .child(motion::hover_probe(motion::rail::hover_key(&row_key)))
             .child(self.with_tip(format!("guild-{id}"), Tip::rail(Body::Guild(id)), tile, cx))
-            .when(counts.mentions > 0, |row| {
-                row.child(unread_badges::rail_number(
-                    counts.mentions,
-                    counts.high_mentions == 0,
-                    selected.then_some("rail-mention-badge"),
-                ))
-            })
+            .children(unread_badges::animated_rail_number(
+                motion::key(&("rail-badge", id)),
+                counts.mentions,
+                counts.high_mentions == 0,
+                selected.then_some("rail-mention-badge"),
+            ))
             // The server this client is in a call in carries a green speaker at the icon's top right.
             .when(
                 self.call.as_ref().is_some_and(|call| call.guild == id),
@@ -7017,24 +7040,26 @@ impl Root {
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
                         // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
-                        .when(mentions > 0, |row| {
-                            row.child(
+                        .children(
+                            unread_badges::animated_number(
+                                motion::key(&("channel-badge", channel.id)),
+                                mentions,
+                                "--background-feedback-notification",
+                                None,
+                            )
+                            .map(|badge| {
                                 div()
                                     .absolute()
                                     .right(px(0.))
-                                    .when(!selected, |badge| {
-                                        badge.group_hover(pill_group.clone(), |style| {
+                                    .when(!selected, |wrap| {
+                                        wrap.group_hover(pill_group.clone(), |style| {
                                             style.opacity(0.)
                                         })
                                     })
-                                    .when(selected, |badge| badge.right(px(40.)))
-                                    .child(unread_badges::number(
-                                        mentions,
-                                        "--background-feedback-notification",
-                                        None,
-                                    )),
-                            )
-                        })
+                                    .when(selected, |wrap| wrap.right(px(40.)))
+                                    .child(badge)
+                            }),
+                        )
                         .when(mentions == 0 && self.is_new_channel(channel), |row| {
                             row.child(
                                 div()
@@ -7494,6 +7519,7 @@ impl Root {
                     .flex_1()
                     .min_h(px(0.))
                     .relative()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(
@@ -7528,18 +7554,26 @@ impl Root {
                             .children(rows)
                             .child(div().flex_none().h(px(16.))),
                     )
-                    .children(top_bar.map(|(mentions, target)| {
-                        self.sidebar_unread_pill("sidebar-unread-top", mentions, target, true, cx)
-                    }))
-                    .children(bottom_bar.map(|(mentions, target)| {
-                        self.sidebar_unread_pill(
-                            "sidebar-unread-bottom",
+                    .children(self.sidebar_unread_pill(
+                        "sidebar-unread-top",
+                        self.guild.unwrap_or(0),
+                        top_bar.map(|(mentions, target)| motion::unread_bar::PillData {
                             mentions,
                             target,
-                            false,
-                            cx,
-                        )
-                    })),
+                        }),
+                        true,
+                        cx,
+                    ))
+                    .children(self.sidebar_unread_pill(
+                        "sidebar-unread-bottom",
+                        self.guild.unwrap_or(0),
+                        bottom_bar.map(|(mentions, target)| motion::unread_bar::PillData {
+                            mentions,
+                            target,
+                        }),
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -7562,53 +7596,58 @@ impl Root {
     fn sidebar_unread_pill(
         &self,
         id: &'static str,
-        mentions: bool,
-        target: f32,
+        scope: Id,
+        current: Option<motion::unread_bar::PillData>,
         top: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .absolute()
-            .when(top, |d| d.top(px(8.)))
-            .when(!top, |d| d.bottom(px(8.)))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id(id)
-                    .h(px(24.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(color(if mentions {
-                        "--background-feedback-notification"
-                    } else {
-                        "--background-surface-highest"
-                    }))
-                    .when(!mentions, |pill| {
-                        pill.border_1().border_color(color("--border-subtle"))
-                    })
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(color(if mentions { "--white" } else { "--text-strong" }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar_scroll
-                            .set_offset(gpui::point(px(0.), px(-target)));
-                        cx.notify();
-                    }))
-                    .child(if mentions {
-                        dc_intl::tr("New Mentions")
-                    } else {
-                        dc_intl::tr("New Unreads")
-                    }),
-            )
-            .into_any_element()
+    ) -> Option<AnyElement> {
+        let frame = motion::unread_bar::frame(id, scope, top, current)?;
+        let mentions = frame.data.mentions;
+        let target = frame.data.target;
+        Some(
+            div()
+                .absolute()
+                .when(top, |d| d.top(px(8. + frame.offset_y)))
+                .when(!top, |d| d.bottom(px(8. - frame.offset_y)))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id(id)
+                        .h(px(24.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .bg(color(if mentions {
+                            "--background-feedback-notification"
+                        } else {
+                            "--background-surface-highest"
+                        }))
+                        .when(!mentions, |pill| {
+                            pill.border_1().border_color(color("--border-subtle"))
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color(if mentions { "--white" } else { "--text-strong" }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sidebar_scroll
+                                .set_offset(gpui::point(px(0.), px(-target)));
+                            cx.notify();
+                        }))
+                        .child(if mentions {
+                            dc_intl::tr("New Mentions")
+                        } else {
+                            dc_intl::tr("New Unreads")
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn user_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -9881,15 +9920,21 @@ impl Root {
             })
             .flatten()
             .collect();
+        let bar = motion::reactions::step_bar(message.id, &combined)?;
         let premium = self
             .stores
             .account
             .premium_type
             .is_some_and(|tier| tier > 0);
-        let pills: Vec<AnyElement> = combined
+        let pills: Vec<AnyElement> = bar
+            .pills
             .into_iter()
             .enumerate()
-            .map(|(index, (reaction, burst))| {
+            .map(|(index, frame)| {
+                let reaction = &frame.reaction;
+                let burst = frame.burst;
+                let leaving = frame.leaving;
+                let pill_key = frame.pill_key;
                 // Module 815807 `IN`: the pill is the account's when it reacted in the pill's own kind.
                 let mine = if burst {
                     reaction.me_burst
@@ -9920,7 +9965,7 @@ impl Root {
                     reaction_route_name(reaction),
                     !mine,
                 );
-                let group = SharedString::from(format!("reaction-{}-{index}", message.id));
+                let group = SharedString::from(format!("reaction-{}-{pill_key}", message.id));
                 // Who reacted: the first three of the pill's kind, fetched once when the pointer first reaches it.
                 let kind = u8::from(burst);
                 let fetch_key = format!(
@@ -9956,6 +10001,32 @@ impl Root {
                     reaction_tip::DELAY_MS
                 })
                 .spaced(8.);
+                let emoji_el = {
+                    let base = self.reaction_emoji(reaction, image);
+                    if (frame.emoji_scale - 1.).abs() > 1e-4 || frame.emoji_opacity < 0.999 {
+                        div()
+                            .flex_none()
+                            .opacity(frame.emoji_opacity)
+                            .paint_scale(frame.emoji_scale, gpui::point(0.5, 0.5))
+                            .child(base)
+                            .into_any_element()
+                    } else {
+                        base
+                    }
+                };
+                let count_el = {
+                    let base = self.rolling_count(pill_key, count);
+                    if frame.count_rise_y.abs() > 1e-4 || frame.count_rise_opacity < 0.999 {
+                        div()
+                            .relative()
+                            .top(px(16. * frame.count_rise_y))
+                            .opacity(frame.count_rise_opacity)
+                            .child(base)
+                            .into_any_element()
+                    } else {
+                        base
+                    }
+                };
                 let pill = div()
                     .id(group.clone())
                     .group(group.clone())
@@ -9966,14 +10037,14 @@ impl Root {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .cursor_pointer()
+                    .when(!leaving, |this| this.cursor_pointer())
                     .border_1()
                     // The burst pill's inline style: the fill at its opacity, the border in the fill's colour while
                     // it is the account's, and the glow (`burstGlow`: `0 0 16px` of the accent at .35).
                     .when_some(look, |this, look| {
                         this.bg(rgba_of(look.background, look.opacity))
                             .border_color(rgba_of(look.background, if mine { 1. } else { 0. }))
-                            .when(!mine, |this| {
+                            .when(!mine && !leaving, |this| {
                                 this.hover(|this| {
                                     this.border_color(color("--reaction-border-hover"))
                                 })
@@ -9994,53 +10065,57 @@ impl Root {
                     .when(look.is_none() && !mine, |this| {
                         this.bg(color("--reaction-background-default"))
                             .border_color(gpui::transparent_black())
-                            .hover(|this| {
-                                this.bg(color("--reaction-background-hover"))
-                                    .border_color(color("--reaction-border-hover"))
-                            })
-                            // `.reaction_MmKct8:active` (17256); a reacted pill keeps its own look.
-                            .active(|this| {
-                                this.bg(color("--reaction-background-active"))
-                                    .border_color(color("--reaction-border-active"))
+                            .when(!leaving, |this| {
+                                this.hover(|this| {
+                                    this.bg(color("--reaction-background-hover"))
+                                        .border_color(color("--reaction-border-hover"))
+                                })
+                                // `.reaction_MmKct8:active` (17256); a reacted pill keeps its own look.
+                                .active(|this| {
+                                    this.bg(color("--reaction-background-active"))
+                                        .border_color(color("--reaction-border-active"))
+                                })
                             })
                     })
                     .rule(motion::Rule::Reaction)
-                    .on_hover(cx.listener(move |this, inside: &bool, _, _| {
-                        if *inside && this.requested.insert(fetch_key.clone()) {
-                            let _ = this.requests.send(Request::Fetch {
-                                key: fetch_key.clone(),
-                                route: fetch_route.clone(),
-                            });
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        // Module 30492 `eS`: a lurker's press reacts with nothing (it only focuses the call to
-                        // action of module 698405's popout, which no click opens: the reaction's `onClick` replaces
-                        // the popout's own).
-                        if this.lurked_guild_of(channel).is_some() {
-                            return;
-                        }
-                        // `B&&!ei`: a super reaction pill opens the Nitro upsell for an account without Nitro (not
-                        // drawn here), and does nothing more.
-                        if burst && !premium {
-                            return;
-                        }
-                        if add {
-                            this.track_reaction(&emoji);
-                        }
-                        this.send_and_apply_reaction(
-                            channel,
-                            id,
-                            menu::ReactionOp {
-                                emoji: emoji.clone(),
-                                add,
-                                location: "Message",
-                                burst,
-                            },
-                            cx,
-                        );
-                    }))
-                    .child(self.reaction_emoji(reaction, image))
+                    .when(!leaving, |this| {
+                        this.on_hover(cx.listener(move |this, inside: &bool, _, _| {
+                            if *inside && this.requested.insert(fetch_key.clone()) {
+                                let _ = this.requests.send(Request::Fetch {
+                                    key: fetch_key.clone(),
+                                    route: fetch_route.clone(),
+                                });
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // Module 30492 `eS`: a lurker's press reacts with nothing (it only focuses the call to
+                            // action of module 698405's popout, which no click opens: the reaction's `onClick` replaces
+                            // the popout's own).
+                            if this.lurked_guild_of(channel).is_some() {
+                                return;
+                            }
+                            // `B&&!ei`: a super reaction pill opens the Nitro upsell for an account without Nitro (not
+                            // drawn here), and does nothing more.
+                            if burst && !premium {
+                                return;
+                            }
+                            if add {
+                                this.track_reaction(&emoji);
+                            }
+                            this.send_and_apply_reaction(
+                                channel,
+                                id,
+                                menu::ReactionOp {
+                                    emoji: emoji.clone(),
+                                    add,
+                                    location: "Message",
+                                    burst,
+                                },
+                                cx,
+                            );
+                        }))
+                    })
+                    .child(emoji_el)
                     .child(
                         div()
                             .id(SharedString::from(format!("{group}-count")))
@@ -10056,26 +10131,64 @@ impl Root {
                             } else {
                                 color("--text-subtle")
                             })
-                            .when(!mine && look.is_none(), |this| {
+                            .when(!mine && look.is_none() && !leaving, |this| {
                                 this.group_hover(group.clone(), |this| {
                                     this.text_color(color("--reaction-text-hover"))
                                 })
                             })
                             // The burst count is drawn in the accent (`color: t`).
                             .when_some(look, |this, look| this.text_color(rgba_of(look.accent, 1.)))
-                            .child(self.rolling_count(message.id, index, count)),
+                            .child(count_el),
                     )
                     // Not in the pinned client: WhoReacted (`plugin_hooks/who_reacted.rs`).
-                    .children(self.who_reacted(message, &reaction_route_name(reaction), cx));
-                self.with_tip(
-                    format!("reaction-tip-{}-{index}", message.id),
-                    tip,
-                    pill,
-                    cx,
-                )
-                .mr(px(4.))
-                .mb(px(4.))
-                .into_any_element()
+                    .children(self.who_reacted(message, &reaction_route_name(reaction), cx))
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| {
+                                motion::reactions::record_pill_width(
+                                    pill_key,
+                                    f32::from(bounds.size.width),
+                                );
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                let pill_el = if leaving {
+                    pill.into_any_element()
+                } else {
+                    self.with_tip(
+                        format!("reaction-tip-{}-{index}", message.id),
+                        tip,
+                        pill,
+                        cx,
+                    )
+                    .into_any_element()
+                };
+                let styled = if (frame.pill_scale - 1.).abs() > 1e-4 || frame.pill_opacity < 0.999
+                {
+                    div()
+                        .flex_none()
+                        .opacity(frame.pill_opacity)
+                        .paint_scale(frame.pill_scale, gpui::point(0.5, 0.5))
+                        .child(pill_el)
+                } else {
+                    div().flex_none().child(pill_el)
+                };
+                if frame.width < 0.999 {
+                    let w = frame.measured_width.unwrap_or(48.) * frame.width;
+                    div()
+                        .flex_none()
+                        .overflow_hidden()
+                        .w(px(w))
+                        .mr(px(4. * frame.width))
+                        .mb(px(4.))
+                        .child(styled)
+                        .into_any_element()
+                } else {
+                    styled.mr(px(4.)).mb(px(4.)).into_any_element()
+                }
             })
             .collect();
         (!pills.is_empty()).then(|| {
@@ -10138,15 +10251,24 @@ impl Root {
                             this.text_color(color("--reaction-text-hover"))
                         }),
                 );
-            div()
+            let row = div()
                 .pt(px(2.))
                 .pb(px(2.))
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .children(pills)
-                .child(add)
-                .into_any_element()
+                .child(add);
+            if bar.open < 0.999 {
+                div()
+                    .overflow_hidden()
+                    .h(px(38. * bar.open))
+                    .opacity(bar.open)
+                    .child(row)
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            }
         })
     }
 

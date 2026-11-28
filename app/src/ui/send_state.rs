@@ -869,13 +869,57 @@ impl Root {
     /// the rows were last built, or scrolled to the end by a send or a jump), or measured to be at the end. A list
     /// whose position is unknown counts as away from it. A send made while reading history does not arrive with
     /// motion.
-    fn shows_present(&self) -> bool {
+    pub(super) fn shows_present(&self) -> bool {
         let latest_loaded = self
             .channel
             .and_then(|channel| self.stores.windows.get(&channel))
             .is_none_or(|window| !window.has_more_after);
         let held_at_end = self.list.logical_scroll_top().item_ix >= self.list.item_count();
         latest_loaded && (held_at_end || self.list.is_scrolled_to_end() == Some(true))
+    }
+
+    /// Snapshots gating state before dispatching `MESSAGE_CREATE` so newly appended incoming messages in the open
+    /// channel can animate with Phoenix's `MessageArrival` (`motion/arrival.rs`).
+    pub(super) fn incoming_arrival_before(&self, data: &Value) -> Option<(Id, Id, bool, bool)> {
+        let channel = json_id(&data["channel_id"])?;
+        let message = json_id(&data["id"])?;
+        if self.channel != Some(channel) || motion::arrival::is_arriving(message) {
+            return None;
+        }
+        if self
+            .stores
+            .messages
+            .get(&channel)
+            .is_some_and(|list| list.iter().any(|known| known.id == message))
+        {
+            return None;
+        }
+        let at_present = self.shows_present();
+        let channel_ready = self
+            .stores
+            .windows
+            .get(&channel)
+            .is_none_or(|window| window.ready && !window.loading_more);
+        Some((channel, message, at_present, channel_ready))
+    }
+
+    /// Starts the arrival run if the `MESSAGE_CREATE` was appended to the end of the open channel.
+    pub(super) fn incoming_arrival_after(&self, candidate: Option<(Id, Id, bool, bool)>) {
+        let Some((channel, message, at_present, channel_ready)) = candidate else {
+            return;
+        };
+        if self.channel != Some(channel) || motion::arrival::is_arriving(message) {
+            return;
+        }
+        let appended = self
+            .stores
+            .messages
+            .get(&channel)
+            .and_then(|list| list.last())
+            .is_some_and(|last| last.id == message);
+        if appended {
+            motion::arrival::begin_incoming(channel, &[message], at_present, channel_ready);
+        }
     }
 
     /// The row at `index`, drawn as Phoenix's `MessageArrival` while its message arrives (`motion/arrival.rs`).
