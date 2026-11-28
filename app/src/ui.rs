@@ -435,6 +435,7 @@ mod suspended_safety_hub;
 mod tag_badges;
 mod tag_badges_extra;
 mod thread_embed;
+mod thread_side;
 mod threads;
 mod tooltip;
 mod transfer_ownership;
@@ -1391,6 +1392,10 @@ pub struct Root {
     upload_scroll: gpui::ScrollHandle,
     /// The composer's text row (`scrollableContainer_2x8-Qn`) and the caret it last followed.
     composer_scroll: gpui::ScrollHandle,
+    /// A thread open beside the channel (`thread_side.rs`).
+    thread_side: Option<thread_side::ThreadSide>,
+    /// The header title's text end, its clipping box's end, and whether the text is clipped (`title_clip_probe`).
+    header_title_clip: Rc<std::cell::Cell<(f32, f32, bool)>>,
     composer_caret_seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
     /// The same for the inline edit box of a message.
     edit_scroll: gpui::ScrollHandle,
@@ -1998,6 +2003,8 @@ impl Root {
             pending_files: Vec::new(),
             upload_scroll: gpui::ScrollHandle::new(),
             composer_scroll: gpui::ScrollHandle::new(),
+            thread_side: None,
+            header_title_clip: Rc::default(),
             composer_caret_seen: Rc::default(),
             edit_scroll: gpui::ScrollHandle::new(),
             edit_caret_seen: Rc::default(),
@@ -3955,6 +3962,10 @@ impl Root {
     }
 
     fn select(&mut self, guild: Id, channel: Option<Id>) {
+        // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
+        if channel != self.channel {
+            self.thread_side = None;
+        }
         let from = self.route();
         self.history.visit(
             from,
@@ -4856,6 +4867,12 @@ impl Root {
     }
 
     fn rebuild_rows(&mut self) {
+        self.rebuild_rows_only();
+        self.list.reset(self.rows.len());
+    }
+
+    /// Builds `rows` for `channel` without touching the chat's list (the thread panel builds its own rows with it).
+    fn rebuild_rows_only(&mut self) {
         // Other rows: a link the pointer was last found over may be gone (`inline::middle_press_on_link`).
         crate::inline::forget_link_under_pointer();
         self.request_invites();
@@ -4919,9 +4936,10 @@ impl Root {
         });
         let in_post = self.open_post_forum().is_some();
         let text_start = !in_post
-            && self.current_channel().is_some_and(|channel| {
-                matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
-            });
+            && (self.current_thread().is_some()
+                || self.current_channel().is_some_and(|channel| {
+                    matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
+                }));
         if complete && (self.current_dm().is_some() || self.voice_view_open() || text_start) {
             self.rows.push(Row::Welcome);
         }
@@ -5055,7 +5073,6 @@ impl Root {
                 .extend((0..skeleton_lines).map(Row::SkeletonAfter));
         }
         self.rows.push(Row::Spacer);
-        self.list.reset(self.rows.len());
     }
 
     /// The open channel when it is one of the guild's threads.
@@ -8180,6 +8197,7 @@ impl Root {
                             // The toolbar's own 8px of padding stays when this box has shrunk (chat-200 dump).
                             .mr(px(8.))
                             .min_w(px(0.))
+                            .relative()
                             .overflow_hidden()
                             .flex()
                             .items_center()
@@ -8191,6 +8209,7 @@ impl Root {
                             .child(
                                 div()
                                     .flex_none()
+                                    .relative()
                                     .ml(px(9.))
                                     .whitespace_nowrap()
                                     .text_size(px(16.))
@@ -8205,8 +8224,27 @@ impl Root {
                                             name_styles::Display::FontOnHover,
                                         )
                                         .bold_opacity(0.9),
+                                    )
+                                    .child(title_clip_probe(self.header_title_clip.clone(), false)),
+                            )
+                            .child(title_clip_probe(self.header_title_clip.clone(), true))
+                            // `.children_ybUK7Z:after`: 8px at the clipped end fading from transparent to the bar's
+                            // background (`--__header-bar-background`), seen once the title runs past the box.
+                            .when(self.header_title_clip.get().2, |boxed| {
+                                let bar = color("--background-base-lower");
+                                boxed.child(
+                                    div().absolute().top_0().right_0().h_full().w(px(8.)).bg(
+                                        gpui::linear_gradient(
+                                            90.,
+                                            gpui::linear_color_stop(
+                                                gpui::Rgba { a: 0., ..bar },
+                                                0.,
+                                            ),
+                                            gpui::linear_color_stop(bar, 1.),
+                                        ),
                                     ),
-                            ),
+                                )
+                            }),
                     );
                 }
                 this.child(lead)
@@ -8692,8 +8730,9 @@ impl Root {
                 div()
                     .ml(px(12.))
                     .parity_with_border("search", 1.)
-                    // Narrowed by the New Thread panel, the search keeps 72px (`Se…` in the capture).
-                    .w(px(if self.new_thread.is_some() {
+                    // Narrowed by the New Thread panel or an open thread, the search keeps 72px (`Se…` in the
+                    // captures new-thread and thread-view).
+                    .w(px(if self.side_panel_open() {
                         72.
                     } else if self.mod_view.is_some() {
                         // The Mod View panel leaves 80px (menus2/mod-view-self: the box at x 711 to 791).
@@ -10373,6 +10412,8 @@ impl Root {
             Row::Blocked { first, count, kind } => self.blocked_row(*first, *count, *kind, cx),
             Row::Welcome => if self.voice_view_open() {
                 self.voice_welcome()
+            } else if let Some(thread) = self.current_thread() {
+                Some(self.thread_welcome(&thread))
             } else if self.current_dm().is_none() {
                 self.new_server_welcome(cx)
                     .or_else(|| self.channel_welcome(cx))
@@ -12138,6 +12179,37 @@ fn caret_follow(
     .size_0()
 }
 
+/// Records where the header title's text ends (`boxed: false`, inside the text) and where its clipping box ends
+/// (`boxed: true`, painted after it); when the text runs past the box the title is clipped, which the fade shows.
+fn title_clip_probe(clip: Rc<std::cell::Cell<(f32, f32, bool)>>, boxed: bool) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let (text, mut boxed_right, clipped) = clip.get();
+            let right = f32::from(bounds.right());
+            if boxed {
+                boxed_right = right;
+                let now = title_clipped(text, boxed_right);
+                clip.set((text, boxed_right, now));
+                if now != clipped {
+                    window.refresh();
+                }
+            } else {
+                clip.set((right, boxed_right, clipped));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Whether a title ending at `text_right` is cut by a box ending at `box_right`.
+fn title_clipped(text_right: f32, box_right: f32) -> bool {
+    text_right > box_right + 0.5
+}
+
 /// How much faster than the toolbar the header's title, status and topic give up width: they sit in
 /// `children_ybUK7Z` (`flex: 1 1 0`), so the toolbar keeps its width until they are gone.
 const TITLE_SHRINK: f32 = 10_000.;
@@ -12860,9 +12932,9 @@ impl Render for Root {
             } else {
                 0.
             }
-        } else if self.new_thread.is_some() {
-            // The New Thread panel replaces the member list: 480 wide after the 8px resize handle and the chat
-            // column's own 1px right border.
+        } else if self.new_thread.is_some() || self.thread_side_docked() {
+            // The New Thread panel and an open thread replace the member list: 480 wide after the 8px resize handle
+            // and the chat column's own 1px right border.
             480. + 8. + 1.
         } else if self.current_dm().is_some() {
             self.dm_profile_width(self.viewport.0)
@@ -14418,9 +14490,10 @@ impl Render for Root {
                                         // `.chat_z_gUBg.threadSidebarOpen_z_gUBg`: a 1px right border with a 12px
                                         // top-right corner, then the thread sidebar's 8px resize handle
                                         // (`resizeHandle_FrbQJp`) before the panel.
-                                        .when(self.new_thread.is_some(), |chat| {
-                                            chat.border_r_1().rounded_tr(px(12.)).mr(px(8.))
-                                        })
+                                        .when(
+                                            self.new_thread.is_some() || self.thread_side_docked(),
+                                            |chat| chat.border_r_1().rounded_tr(px(12.)).mr(px(8.)),
+                                        )
                                         .overflow_hidden()
                                         .child(match self.dm_call_area(window, cx) {
                                             // The header moves into the call area while a call shows (module 540462
@@ -14519,6 +14592,7 @@ impl Render for Root {
                                                     self.show_members
                                                         && self.guild.is_some()
                                                         && self.new_thread.is_none()
+                                                        && self.thread_side.is_none()
                                                         && self.search.as_ref().is_none_or(|search| {
                                                             search.shown.is_none()
                                                         }),
@@ -14541,6 +14615,7 @@ impl Render for Root {
                                         ),
                                 )
                                 .children(self.new_thread_panel(cx))
+                                .children(self.thread_side_panel(cx))
                                 .children(self.mod_view_panel(cx))
                                 .into_any_element()
                         };
@@ -15552,6 +15627,14 @@ mod tests {
         // A DM with a bot condenses at any width.
         assert!(composer_buttons_condensed(true, Some(874.)));
         assert!(composer_buttons_condensed(true, None));
+    }
+
+    #[test]
+    fn a_header_title_fades_only_when_its_text_is_cut() {
+        use super::title_clipped;
+        assert!(title_clipped(640., 600.));
+        assert!(!title_clipped(600., 600.));
+        assert!(!title_clipped(600.4, 600.));
     }
 
     #[test]

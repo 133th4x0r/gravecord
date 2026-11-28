@@ -889,6 +889,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = thread.id;
+        let parent = thread.parent_id;
         let guild = self.guild;
         let has_faces = self
             .stores
@@ -1085,6 +1086,13 @@ impl Root {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.thread_browser = None;
                 this.thread_modal = false;
+                // From the Threads popout a thread of the channel in view opens beside it (`openThreadAsSidebar`);
+                // from All Active Threads it opens as the channel.
+                // With Open threads in split view off it opens as the channel too.
+                if !show_channel_name && this.channel == Some(parent) && this.threads_split_view() {
+                    this.open_thread_side(id, cx);
+                    return;
+                }
                 if let Some(guild) = guild {
                     this.select(guild, Some(id));
                 }
