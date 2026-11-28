@@ -220,6 +220,7 @@ fn file(name: &str) -> Option<PathBuf> {
 
 /// READY cut down to what the first screen reads. `last_guild` is the server the app opens on: it keeps its
 /// channels, roles and emoji; the others keep what the rail and the unread dots need.
+#[cfg(test)]
 pub(crate) fn trim_ready_value(ready: &Value, last_guild: Option<&str>) -> Option<Value> {
     let source = ready.as_object()?;
     let mut out = Map::new();
@@ -246,6 +247,38 @@ pub(crate) fn trim_ready_value(ready: &Value, last_guild: Option<&str>) -> Optio
     Some(Value::Object(out))
 }
 
+/// Owned equivalent of [`trim_ready_value`] that moves fields out of the incoming READY payload without deep cloning.
+pub(crate) fn trim_ready_owned(ready: Value, last_guild: Option<&str>) -> Option<Value> {
+    let Value::Object(mut source) = ready else {
+        return None;
+    };
+    let mut out = Map::new();
+    for key in READY_KEYS {
+        if key == "user" || key == "guilds" {
+            continue;
+        }
+        if let Some(value) = source.remove(key) {
+            out.insert(key.to_owned(), value);
+        }
+    }
+    if let Some(Value::Object(mut user)) = source.remove("user") {
+        let kept: Map<String, Value> = USER_KEYS
+            .iter()
+            .filter_map(|key| Some(((*key).to_owned(), user.remove(*key)?)))
+            .collect();
+        out.insert("user".to_owned(), Value::Object(kept));
+    }
+    let guilds: Vec<Value> = match source.remove("guilds") {
+        Some(Value::Array(guilds)) => guilds
+            .into_iter()
+            .map(|guild| trim_guild_owned(guild, last_guild))
+            .collect(),
+        _ => Vec::new(),
+    };
+    out.insert("guilds".to_owned(), Value::Array(guilds));
+    Some(Value::Object(out))
+}
+
 #[cfg(test)]
 pub(crate) fn trim_ready(ready: &Value, last_guild: Option<&str>) -> Option<Value> {
     let value = trim_ready_value(ready, last_guild)?;
@@ -254,6 +287,7 @@ pub(crate) fn trim_ready(ready: &Value, last_guild: Option<&str>) -> Option<Valu
 
 /// One guild of READY without what is large and not needed to draw it: its members and presences, its threads,
 /// its voice states, and (for a server that is not open) its emoji and stickers.
+#[cfg(test)]
 fn trim_guild(guild: &Value, last_guild: Option<&str>) -> Value {
     let Some(object) = guild.as_object() else {
         return guild.clone();
@@ -277,6 +311,27 @@ fn trim_guild(guild: &Value, last_guild: Option<&str>) -> Value {
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     Value::Object(kept)
+}
+
+fn trim_guild_owned(guild: Value, last_guild: Option<&str>) -> Value {
+    let Value::Object(mut object) = guild else {
+        return guild;
+    };
+    let open = last_guild.is_some_and(|id| object.get("id").and_then(Value::as_str) == Some(id));
+    let always_dropped = [
+        "members",
+        "presences",
+        "voice_states",
+        "stage_instances",
+        "guild_scheduled_events",
+        "activity_instances",
+    ];
+    let dropped_when_closed = ["emojis", "stickers", "threads"];
+    object.retain(|key, _| {
+        !always_dropped.contains(&key.as_str())
+            && (open || !dropped_when_closed.contains(&key.as_str()))
+    });
+    Value::Object(object)
 }
 
 /// Writes `bytes` to a sibling temp file and renames it over `path`, so a crash mid-write never leaves a half file.
@@ -418,11 +473,20 @@ fn apply_dm_patch(ready: &mut Value, patch: DmCachePatch) {
 
 /// Syncs `private_channels` (from `READY_SUPPLEMENTAL.lazy_private_channels` and live DM events) and their
 /// recipient/relationship `User` records into a trimmed READY snapshot so instant cold starts show the DM list immediately.
+#[cfg(test)]
 pub(crate) fn sync_private_channels(ready: &mut Value, stores: &dc_state::Stores) {
     apply_dm_patch(ready, DmCachePatch::from_stores(stores));
 }
 
 enum ReadyJob {
+    TrimAndStore {
+        ready: Value,
+        last_guild: Option<String>,
+        dm_patch: Option<DmCachePatch>,
+        path: Option<PathBuf>,
+        legacy: Option<PathBuf>,
+    },
+    #[cfg(test)]
     Store {
         trimmed: Value,
         path: Option<PathBuf>,
@@ -471,16 +535,26 @@ impl ReadyStore {
         }
     }
 
-    pub(crate) fn store_and_save(&mut self, trimmed: Value) {
+    pub(crate) fn trim_and_save(
+        &mut self,
+        ready: Value,
+        last_guild: Option<String>,
+        dm_patch: Option<DmCachePatch>,
+    ) {
+        if !ready.is_object() {
+            return;
+        }
         self.has_ready = true;
-        self.settings_proto = trimmed["user_settings_proto"].as_str().map(str::to_owned);
+        self.settings_proto = ready["user_settings_proto"].as_str().map(str::to_owned);
         let (path, legacy) = if enabled() {
             (file(READY_FILE), file(LEGACY_READY_FILE))
         } else {
             (None, None)
         };
-        self.enqueue(ReadyJob::Store {
-            trimmed,
+        self.enqueue(ReadyJob::TrimAndStore {
+            ready,
+            last_guild,
+            dm_patch,
             path,
             legacy,
         });
@@ -529,6 +603,32 @@ impl ReadyStore {
 
 fn process_ready_job(compressed: &mut Option<Vec<u8>>, job: ReadyJob) {
     match job {
+        ReadyJob::TrimAndStore {
+            ready,
+            last_guild,
+            dm_patch,
+            path,
+            legacy,
+        } => {
+            let Some(mut trimmed) = trim_ready_owned(ready, last_guild.as_deref()) else {
+                return;
+            };
+            if let Some(patch) = dm_patch {
+                apply_dm_patch(&mut trimmed, patch);
+            }
+            let encoded = encode_trimmed_ready(&trimmed);
+            drop(trimmed);
+            if let Some(bytes) = encoded {
+                if let Some(path) = path {
+                    write_atomic_bytes(&path, &bytes);
+                }
+                if let Some(legacy) = legacy {
+                    let _ = std::fs::remove_file(legacy);
+                }
+                *compressed = Some(bytes);
+            }
+        }
+        #[cfg(test)]
         ReadyJob::Store {
             trimmed,
             path,
@@ -1784,5 +1884,28 @@ mod tests {
         assert_eq!(loaded["ready"]["private_channels"][0]["id"], "555");
         assert_eq!(loaded["ready"]["users"][0]["avatar"], "av2");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trim_ready_owned_matches_trim_ready_value_and_stores() {
+        let raw = ready();
+        let expected = trim_ready_value(&raw, Some("10")).unwrap();
+        let owned = trim_ready_owned(raw.clone(), Some("10")).unwrap();
+        assert_eq!(owned, expected);
+
+        let mut compressed = None;
+        process_ready_job(
+            &mut compressed,
+            ReadyJob::TrimAndStore {
+                ready: raw,
+                last_guild: Some("10".to_owned()),
+                dm_patch: None,
+                path: None,
+                legacy: None,
+            },
+        );
+        let bytes = compressed.expect("compressed ready bytes");
+        let decoded = decode_zstd_json_bytes(&bytes, MAX_READY_BYTES + 1024).unwrap();
+        assert_eq!(decoded["ready"], expected);
     }
 }

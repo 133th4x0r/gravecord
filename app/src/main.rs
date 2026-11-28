@@ -447,12 +447,17 @@ fn run() -> Result<()> {
     let restore_requests = instance
         .as_mut()
         .and_then(instance::Instance::take_requests);
+    // Start reading cached core fonts immediately so disk I/O overlaps with startup and GPUI platform init.
+    let font_read_task = std::thread::Builder::new()
+        .name("fonts-read".to_owned())
+        .spawn(fonts::load_cached_core)
+        .ok();
     record_panics();
     record_log();
     // A tester build always keeps a log for bug reports (Settings > Report a Bug), other builds when it is switched on
     // there; a capture run never writes one.
-    if logging::keep_log()
-        && !storage::is_capture_run()
+    if !storage::is_capture_run()
+        && logging::keep_log()
         && let Some(dir) = storage::data_dir()
     {
         logging::start_tester_file(&dir.join("logs"));
@@ -490,7 +495,6 @@ fn run() -> Result<()> {
         shell::Start::Token(token) => Some(net::Session::start(runtime.handle(), token.clone())),
         _ => None,
     };
-    let saved_channel = ui::start_cache::saved_channel();
     let cache_task = match &start {
         shell::Start::Token(token) => {
             let account = ui::start_cache::token_account(token.expose());
@@ -502,7 +506,7 @@ fn run() -> Result<()> {
                 let channel = cached
                     .as_ref()
                     .and_then(|cached| cached.messages.as_ref().map(|(channel, _)| *channel))
-                    .or(saved_channel);
+                    .or_else(ui::start_cache::saved_channel);
                 if let (Some(channel), Some(requests)) = (channel, requests) {
                     let _ = requests.send(net::Request::PrefetchMessages { channel });
                 }
@@ -511,19 +515,6 @@ fn run() -> Result<()> {
         }
         _ => None,
     };
-    let faces = match fonts::load_cached() {
-        Some(faces) => faces,
-        None => {
-            // The fonts are public files: no login is needed (or known) yet.
-            let font_client = dc_http::Client::new(Token::new(""), Identity::new())?;
-            runtime.block_on(fonts::load(&font_client))?
-        }
-    };
-    start_trace::mark("fonts_read");
-    #[cfg(feature = "capture")]
-    perf::mark(&perf::FONTS_MS);
-    #[cfg(feature = "capture")]
-    perf::checkpoint("fonts_read");
     let handle = runtime.handle().clone();
     // The Run value's arguments (`--start-minimized`, `--start-inactive`). Minimized only means anything with a signed
     // in session: the tray icon that brings the window back exists from then on, and the login screen has none.
@@ -532,7 +523,6 @@ fn run() -> Result<()> {
         && tray::AVAILABLE
         && !storage::is_capture_run()
         && matches!(start, shell::Start::Token(_));
-    autostart::refresh_at_launch();
 
     application()
         .with_assets(Assets { root: assets_root })
@@ -541,16 +531,37 @@ fn run() -> Result<()> {
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             // Keeps the decoded pictures within their budget (`ui/image_cache.rs`).
             ui::image_cache::start(cx);
-            // Registering the faces takes about 170 ms. It runs beside the window and the shell's start (the gateway
-            // connection begins in `Shell::new`), and is finished before this closure returns, so before any frame.
+            // Core faces (`gg sans` and `gg mono`) finish reading and register beside window creation and shell build,
+            // and are joined before the initial paint so the first frame always shapes with the real faces.
             let text_system = cx.text_system().clone();
-            let fonts_added = std::thread::spawn(move || {
+            let font_handle = handle.clone();
+            let fonts_added = std::thread::spawn(move || -> Result<()> {
+                let cached = font_read_task
+                    .and_then(|task| task.join().ok())
+                    .flatten()
+                    .or_else(fonts::load_cached_core);
+                let faces = match cached {
+                    Some(faces) => faces,
+                    None => {
+                        // The fonts are public files: no login is needed (or known) yet.
+                        let font_client = dc_http::Client::new(Token::new(""), Identity::new())?;
+                        font_handle.block_on(fonts::load_core(&font_client))?
+                    }
+                };
+                start_trace::mark("fonts_read");
+                #[cfg(feature = "capture")]
+                perf::mark(&perf::FONTS_MS);
+                #[cfg(feature = "capture")]
+                perf::checkpoint("fonts_read");
                 text_system
                     .add_fonts(faces.into_iter().map(Cow::Owned).collect())
-                    .expect("gg sans must load");
+                    .context("gg sans must load")?;
                 #[cfg(feature = "capture")]
                 perf::checkpoint("fonts_added");
+                Ok(())
             });
+            let deferred_text_system = cx.text_system().clone();
+            let deferred_handle = handle.clone();
             let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
             let window = cx
                 .open_window(
@@ -576,7 +587,17 @@ fn run() -> Result<()> {
                         start_trace::mark("window_created");
                         let cached = cache_task.and_then(|task| task.join().ok()).flatten();
                         start_trace::mark("cache_joined");
-                        cx.new(|cx| shell::Shell::new(handle, start, cached, session, window, cx))
+                        let shell = cx.new(|cx| {
+                            shell::Shell::new(handle, start, cached, session, window, cx)
+                        });
+                        // Ensure core fonts are registered before GPUI's initial paint runs.
+                        match fonts_added.join() {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => panic!("gg sans must load: {error:#}"),
+                            Err(_) => panic!("gg sans must load"),
+                        }
+                        start_trace::mark("fonts_added");
+                        shell
                     },
                 )
                 .expect("the window must open");
@@ -597,10 +618,25 @@ fn run() -> Result<()> {
             perf::mark(&perf::WINDOW_MS);
             #[cfg(feature = "capture")]
             perf::checkpoint("window");
-            if fonts_added.join().is_err() {
-                panic!("gg sans must load");
-            }
-            start_trace::mark("fonts_added");
+            // Secondary display faces (Nitro / Discover headings) and Run-key refresh run off the startup critical path.
+            let _ = std::thread::Builder::new()
+                .name("post-start".to_owned())
+                .spawn(move || {
+                    let deferred = fonts::load_cached_deferred().or_else(|| {
+                        let font_client =
+                            dc_http::Client::new(Token::new(""), Identity::new()).ok()?;
+                        deferred_handle
+                            .block_on(fonts::load_deferred(&font_client))
+                            .ok()
+                    });
+                    if let Some(faces) = deferred
+                        && let Err(error) = deferred_text_system
+                            .add_fonts(faces.into_iter().map(Cow::Owned).collect())
+                    {
+                        tracing::warn!(%error, "deferred display fonts could not be registered");
+                    }
+                    autostart::refresh_at_launch();
+                });
             // Capture runs only: `GRAVECORD_START_FRAMES=<folder>` saves the window at fixed moments after the
             // process started (`start-<ms>.png`), to see what the first seconds show.
             #[cfg(feature = "capture")]
