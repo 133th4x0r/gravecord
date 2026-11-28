@@ -251,6 +251,7 @@ impl Root {
             call.controls.disconnect();
             // Nothing of the call that is left goes on in the next one: the streams watched and sent there end.
             self.streams_stop_all(cx);
+            self.instant_screenshare_on_voice_end();
         }
         self.soundboard_stop();
         self.soundboard_echo.set_channel(Some(channel));
@@ -575,6 +576,7 @@ impl Root {
         self.soundboard_stop();
         self.soundboard_echo.set_channel(None);
         self.streams_stop_all(cx);
+        self.instant_screenshare_on_voice_end();
         self.leave_activity_on_call_end(cx);
         // Out of voice, Voice Activity is allowed again (`wA` with no channel).
         self.vad = super::vad_permission::VadState::default();
@@ -766,6 +768,7 @@ impl Root {
                 // Voice always establishes before Go Live streams start (`921747.js` / `225123.js`).
                 self.stream_pending_watch(cx);
                 self.dm_auto_watch(cx);
+                self.instant_screenshare_on_voice_connect(first_connect, cx);
             }
             dc_voice::Event::SpeakingChanged { user_id, speaking } => {
                 // `SPEAKING` of the account itself is activity to `IdleStore` (module 885576).

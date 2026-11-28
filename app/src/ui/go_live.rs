@@ -186,9 +186,12 @@ pub(super) fn can_stream(
     resolution: Resolution,
     fps: u32,
 ) -> bool {
-    // Not in the pinned client: LimitlessScreenshare opens every choice (`plugin_hooks/limitless_screenshare.rs`).
+    // Not in the pinned client: LimitlessScreenshare and EquibopStreamFixes open quality options.
     if super::plugin_hooks::limitless_unlocked() {
         return true;
+    }
+    if let Some(allowed) = super::plugin_hooks::equibop_can_stream(resolution, fps) {
+        return allowed;
     }
     RULES.iter().any(|row| {
         row.preset.is_none_or(|own| own == preset)
@@ -355,14 +358,11 @@ impl Prefs {
         if let Some(preset) = value["preset"].as_u64().and_then(Preset::from_number) {
             prefs.preset = preset;
         }
-        if let Some(resolution) = value["resolution"]
-            .as_u64()
-            .and_then(|h| {
-                Resolution::from_height(h as u32)
-                    // Not in the pinned client: LimitlessScreenshare (`plugin_hooks/limitless_screenshare.rs`).
-                    .or_else(|| super::plugin_hooks::limitless_stored_resolution(h as u32))
-            })
-        {
+        if let Some(resolution) = value["resolution"].as_u64().and_then(|h| {
+            Resolution::from_height(h as u32)
+                // Not in the pinned client: LimitlessScreenshare (`plugin_hooks/limitless_screenshare.rs`).
+                .or_else(|| super::plugin_hooks::limitless_stored_resolution(h as u32))
+        }) {
             prefs.resolution = resolution;
         }
         if let Some(fps) = value["fps"].as_u64().map(|f| f as u32)
@@ -445,6 +445,12 @@ pub(super) fn settings_for(
     fps: u32,
     audio: bool,
 ) -> Option<(Settings, Resolution, u32)> {
+    // Not in the pinned client: EquibopStreamFixes overrides bitrates, GOP, and forced dimensions.
+    if let Some(settings) =
+        super::plugin_hooks::equibop_screen_settings(source, resolution, fps, audio)
+    {
+        return Some((settings, resolution, fps));
+    }
     // Not in the pinned client: LimitlessScreenshare sends any pair (`plugin_hooks/limitless_screenshare.rs`).
     if let Some(settings) = super::plugin_hooks::limitless_settings(source, resolution, fps, audio)
         .or_else(|| Settings::new(source, resolution, fps, true, audio))
@@ -2030,8 +2036,8 @@ impl Root {
                 Sub::FrameRate => {
                     // Not in the pinned client: LimitlessScreenshare (`plugin_hooks/limitless_screenshare.rs`).
                     items.extend(self.limitless_picker_slider(false, cx));
-                    let list =
-                        super::plugin_hooks::limitless_fpss().unwrap_or_else(|| vec![15u32, 30, 60]);
+                    let list = super::plugin_hooks::limitless_fpss()
+                        .unwrap_or_else(|| vec![15u32, 30, 60]);
                     for fps in list {
                         let label = format!("{fps}fps");
                         let resolution = state.prefs.resolution;

@@ -487,7 +487,18 @@ fn run(
         if encoder.is_none() {
             // Opened at the rate asked for now, not the top: the first keyframe is sized for it.
             let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
-            encoder = Some(Encoder::new(Config { bitrate, ..config })?);
+            let gop_override = settings.overrides.keyframe_interval_ms.map(|ms| {
+                if ms == 0 {
+                    0
+                } else {
+                    ((u64::from(settings.fps) * ms + 500) / 1000).clamp(1, u64::from(u32::MAX))
+                        as u32
+                }
+            });
+            encoder = Some(Encoder::new_with_gop(
+                Config { bitrate, ..config },
+                gop_override,
+            )?);
         }
         let Some(encoder) = encoder.as_mut() else {
             continue;

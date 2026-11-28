@@ -132,12 +132,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 137 plugins are ported. 13 more are things gravecord already does without a plugin, and 197 are
+**Coverage:** 140 plugins are ported. 13 more are things gravecord already does without a plugin, and 194 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 137 ported plugins</b></summary>
+<summary><b>The 140 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -182,6 +182,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | DisableCallIdle | Vencord | Nuckyz | Stops a DM call from disconnecting you after three minutes alone. |
 | DontRoundMyTimestamps | Vencord | Lexi | Rounds relative times down, so 7.6 years reads 7 years. |
 | DownloadAllAttachments | Equicord | dhopcs, sprxsheep | A hover bar button that saves every attachment of a message at once. |
+| EquibopStreamFixes | Equicord | creations | Unlocks Go Live quality and resolution caps, forces configured encoder sizes/fps, and raises bitrates and keyframe intervals. |
 | Experiments | Vencord | Megumin, V, Nickyux, BanTheNons, Nuckyz | Adds a Staff Only Experiments page where you can override experiment buckets and variants. |
 | ExpressionManager | Vencord | V, Nuckyz, Amelia, sadan | Clone stickers into your servers, and edit, delete or copy stickers and emoji from their menus. |
 | FakeNitro | Vencord | ArjixWasTaken, D3SOX, V, fawn, Captain, Nuckyz, AutumnVN, sadan | Stream quality part only: every Go Live resolution and frame rate, 1440p 60 and Source included, without Nitro or server boosts. |
@@ -199,6 +200,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | GreetStickerPicker | Vencord | V | Choose which greet sticker to send instead of a random one. |
 | IgnoreActivities | Vencord | Nuckyz, Cookie | Hides chosen activities from your status. |
 | ImageZoom | Vencord | Syncxv | A magnifying lens on pictures in the viewer, sized with the wheel. |
+| InstantScreenshare | Equicord | HAHALOSAH, thororen, mart | Automatically starts a Go Live screen share (or call camera) on joining voice, with optional auto mute/deafen and keybind toggle. |
 | InviteDefaults | Equicord | VillainsRule | Sets the expiry, use limit and temporary membership new invites start with. |
 | KeywordNotify | Equicord | camila314, x3rt, benjas333 | Notifies you when a message matches your keywords or regexes. |
 | LimitlessScreenshare | Equicord | KawaiianPizza | Sliders for any screen share resolution and frame rate. |
@@ -239,6 +241,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | RevealAllSpoilers | Vencord | whqwert | Ctrl-click a spoiler to open every spoiler of the message, Ctrl+Shift-click for the whole chat. |
 | ReverseImageSearch † | Vencord | V, Nuckyz | Search a picture with an image search engine, opened in your browser. |
 | RoleColorEverywhere | Vencord | King Fish, lewisakura, AutumnVN, Kyuuhachi, jamesbt365 | Uses role colours on mentions, role headers, voice channels and reaction lists. |
+| ScreenRecorder | Equicord | AutumnVN | Adds Start/Stop Recording to the composer "+" menu, captures screen + audio to MP4, and attaches it to chat. |
 | SearchFix | Equicord | Jaxx | Lets search go past Discord's 5,000-result limit by flipping the sort order. |
 | SedEnhanced | Equicord | dawn, Willow, kat | Lets `s/find/replace` edits use more separators, regular expressions and replace-all. |
 | SendTimestamps | Vencord | V, \\GGTyler\\, Grzesiek11 | Turns a time in backticks, like `17:59`, into a timestamp when you send it. |

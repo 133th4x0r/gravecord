@@ -38,6 +38,8 @@ mod custom_rpc;
 mod decor;
 pub(in crate::ui) use decor::{decor_decoration, decor_tag};
 mod download_all;
+mod equibop_stream_fixes;
+pub(in crate::ui) use equibop_stream_fixes::{equibop_can_stream, equibop_screen_settings};
 mod experiments;
 pub(in crate::ui) use experiments::experiments_on;
 mod expression_manager;
@@ -62,6 +64,8 @@ mod global_badges;
 mod greet_sticker_picker;
 mod ignore_activities;
 mod image_zoom;
+mod instant_screenshare;
+pub(in crate::ui) use instant_screenshare::instant_screenshare_keybind_on;
 mod keyword_notify;
 pub(in crate::ui) use keyword_notify::TAB_LABEL as KEYWORD_TAB_LABEL;
 mod limitless_screenshare;
@@ -118,6 +122,7 @@ mod reply_timestamp;
 pub(in crate::ui) use relationship_notifier::relationship_removed_by_you;
 pub(in crate::ui) use reply_timestamp::reply_timestamp;
 mod role_color_everywhere;
+mod screen_recorder;
 mod search_fix;
 mod sed_enhanced;
 mod send_timestamps;
@@ -987,6 +992,7 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "KeywordNotify"
             | "MessageLoggerEnhanced"
             | "TextReplace"
+            | "InstantScreenshare"
     )
 }
 
@@ -1046,6 +1052,7 @@ impl super::Root {
             "KeywordNotify" => Some(self.keyword_notify_settings(cx)),
             "MessageLoggerEnhanced" => Some(self.message_logger_enhanced_settings(cx)),
             "TextReplace" => Some(self.text_replace_settings(cx)),
+            "InstantScreenshare" => Some(self.instant_screenshare_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1179,6 +1186,17 @@ mod tests {
             assert!(more_user_tags::read(&state).is_none());
             assert!(!more_user_tags::hides_bot_tag_in(&state));
             assert_eq!(more_user_tags::app_tag_text_in(&state), "APP");
+            assert_eq!(
+                equibop_stream_fixes::equibop_can_stream_in(
+                    &state,
+                    dc_media::screen::Resolution::P1440,
+                    60
+                ),
+                None
+            );
+            assert!(instant_screenshare::read(&state).is_none());
+            assert!(!instant_screenshare::keybind_on_in(&state));
+            assert_eq!(screen_recorder::plus_label_in(&state, false), None);
             assert!(!hide_count_in(&state, "hideMessageRequestsCount"));
             for def in crate::plugins::DEFS {
                 assert!(!state.is_on(def.id), "{} is off", def.id);

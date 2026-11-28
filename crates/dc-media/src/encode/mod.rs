@@ -147,6 +147,8 @@ pub(crate) struct Encoder {
     live_refused: bool,
     /// An oversized picture was dropped; the next accepted picture forces a keyframe.
     oversized_keyframe: bool,
+    /// Optional GOP length override (`Some(0)` = encoder default, `Some(n)` = n frames).
+    gop_override: Option<u32>,
 }
 
 /// A live rate change smaller than this share of the current rate (one twentieth) waits for a larger one. libwebrtc
@@ -165,10 +167,15 @@ pub(crate) fn live_rate_change(current: u32, want: u32, target_dropped: bool) ->
 impl Encoder {
     /// Hardware when the machine offers it, openh264 otherwise.
     pub(crate) fn new(config: Config) -> Result<Self> {
+        Self::new_with_gop(config, None)
+    }
+
+    /// [`Self::new`] with an explicit GOP interval in frames (`Some(0)` keeps encoder default).
+    pub(crate) fn new_with_gop(config: Config, gop_override: Option<u32>) -> Result<Self> {
         config.validate()?;
         #[cfg(windows)]
         {
-            match mf::Encoder::new(config) {
+            match mf::Encoder::new_with_gop(config, gop_override) {
                 Ok(hardware) => {
                     return Ok(Self {
                         config,
@@ -187,16 +194,21 @@ impl Encoder {
                         origin: std::time::Instant::now(),
                         live_refused: false,
                         oversized_keyframe: false,
+                        gop_override,
                     });
                 }
                 Err(error) => tracing::debug!("hardware H.264 encoder unavailable: {error}"),
             }
         }
-        Self::software(config)
+        Self::software_with_gop(config, gop_override)
     }
 
     /// openh264 only, whatever the machine offers.
     pub(crate) fn software(config: Config) -> Result<Self> {
+        Self::software_with_gop(config, None)
+    }
+
+    fn software_with_gop(config: Config, gop_override: Option<u32>) -> Result<Self> {
         config.validate()?;
         Ok(Self {
             config,
@@ -205,7 +217,7 @@ impl Encoder {
             inputs: std::collections::VecDeque::new(),
             #[cfg(windows)]
             hardware: None,
-            software: Some(software_encoder(config, config.bitrate)?),
+            software: Some(software_encoder(config, config.bitrate, gop_override)?),
             empty_run: 0,
             last_output: std::time::Instant::now(),
             reopened_at: None,
@@ -216,6 +228,7 @@ impl Encoder {
             origin: std::time::Instant::now(),
             live_refused: false,
             oversized_keyframe: false,
+            gop_override,
         })
     }
 
@@ -302,7 +315,7 @@ impl Encoder {
             // be beyond what it opens at; pacing is off from now on); release the scarce session first.
             self.hardware = None;
             let config = self.current_config();
-            match mf::Encoder::new(config) {
+            match mf::Encoder::new_with_gop(config, self.gop_override) {
                 Ok(hardware) => self.hardware = Some(hardware),
                 Err(_) => self.fall_back()?,
             }
@@ -312,7 +325,7 @@ impl Encoder {
         if !crate::screen::software_rate_change(self.bitrate, bitrate) {
             return Ok(false);
         }
-        self.software = Some(software_encoder(self.config, bitrate)?);
+        self.software = Some(software_encoder(self.config, bitrate, self.gop_override)?);
         self.bitrate = bitrate;
         Ok(true)
     }
@@ -391,7 +404,10 @@ impl Encoder {
                             self.hardware = None;
                             self.empty_run = 0;
                             self.reopened_at = Some(now);
-                            match mf::Encoder::new(self.current_config()) {
+                            match mf::Encoder::new_with_gop(
+                                self.current_config(),
+                                self.gop_override,
+                            ) {
                                 Ok(hardware) => {
                                     self.hardware = Some(hardware);
                                     self.last_output = std::time::Instant::now();
@@ -441,7 +457,11 @@ impl Encoder {
         self.retry_at = Some(std::time::Instant::now() + self.retry_interval);
         self.retry_interval = next_retry(self.retry_interval);
         self.bitrate = self.target;
-        self.software = Some(software_encoder(self.config, self.bitrate)?);
+        self.software = Some(software_encoder(
+            self.config,
+            self.bitrate,
+            self.gop_override,
+        )?);
         Ok(())
     }
 
@@ -451,7 +471,7 @@ impl Encoder {
         if !retry_due(self.fell_back, self.retry_at, now) {
             return;
         }
-        match mf::Encoder::new(self.current_config()) {
+        match mf::Encoder::new_with_gop(self.current_config(), self.gop_override) {
             Ok(hardware) => {
                 tracing::debug!("hardware H.264 encoder reopened; leaving openh264");
                 self.hardware = Some(hardware);
@@ -641,7 +661,11 @@ fn retry_due(
     fell_back && retry_at.is_some_and(|at| now >= at)
 }
 
-fn software_encoder(config: Config, bitrate: u32) -> Result<SoftwareEncoder> {
+fn software_encoder(
+    config: Config,
+    bitrate: u32,
+    gop_override: Option<u32>,
+) -> Result<SoftwareEncoder> {
     // The colour of the pictures (`convert.rs`), written into the SPS as the hardware encoder writes it: BT.601 limited
     // range, BT.709 (sRGB) primaries and transfer, so a viewer that reads the VUI converts back with the same matrix.
     let colour = VuiConfig::new()
@@ -649,12 +673,13 @@ fn software_encoder(config: Config, bitrate: u32) -> Result<SoftwareEncoder> {
         .transfer_characteristics(TransferCharacteristics::Bt709)
         .matrix_coefficients(MatrixCoefficients::Smpte170M)
         .full_range(false);
+    let gop = gop_override.unwrap_or_else(|| config.gop());
     let settings = EncoderConfig::new()
         .vui(colour)
         .bitrate(BitRate::from_bps(bitrate))
         .max_frame_rate(FrameRate::from_hz(config.fps as f32))
         .rate_control_mode(RateControlMode::Bitrate)
-        .intra_frame_period(IntraFramePeriod::from_num_frames(config.gop()))
+        .intra_frame_period(IntraFramePeriod::from_num_frames(gop))
         .profile(match config.profile {
             Profile::Baseline => SoftwareProfile::Baseline,
             Profile::Main => SoftwareProfile::Main,
@@ -701,7 +726,7 @@ pub(crate) mod tests {
     fn the_hardware_encoder_opens_and_produces_keyframes() {
         for (w, h) in [(640, 480), (1280, 720), (1920, 1080)] {
             let started = std::time::Instant::now();
-            match mf::Encoder::new(config(w, h)) {
+            match mf::Encoder::new_with_gop(config(w, h), None) {
                 Ok(mut encoder) => {
                     let nv12 = vec![128u8; (w * h * 3 / 2) as usize];
                     let mut keyframes = 0;

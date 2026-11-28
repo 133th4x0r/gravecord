@@ -13979,6 +13979,10 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                if keys.key == "escape" && this.screen_recorder_escape(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if keys.key == "escape" && this.overlay_survey.take().is_some() {
                     cx.notify();
                     cx.stop_propagation();
@@ -15019,6 +15023,8 @@ impl Render for Root {
             .children(self.voice_messages_dialog(cx))
             // Not in the pinned client: ClipUpload's dialog (`plugin_hooks/clip_upload.rs`).
             .children(self.clip_upload_dialog(cx))
+            // Not in the pinned client: ScreenRecorder's source picker (`plugin_hooks/screen_recorder.rs`).
+            .children(self.screen_recorder_dialog(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
             .children(self.quoter_dialog(window, cx))
             // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).

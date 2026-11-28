@@ -294,6 +294,13 @@ impl Video {
         self.watched_owners.clear();
     }
 
+    pub(super) fn sending_stream_key(&self) -> Option<StreamKey> {
+        self.streams
+            .iter()
+            .find(|(_, live)| live.last.role == Role::Send)
+            .map(|(key, _)| *key)
+    }
+
     /// `describe` for capture logs: pictures received so far and the streams with their status.
     #[cfg(feature = "capture")]
     pub(super) fn describe(&self) -> String {
@@ -1254,7 +1261,7 @@ impl Root {
         }
     }
 
-    fn stream_stop_key(&mut self, key: StreamKey, cx: &mut Context<Self>) {
+    pub(super) fn stream_stop_key(&mut self, key: StreamKey, cx: &mut Context<Self>) {
         self.video.watched_owners.remove(&key.owner());
         let Some(mut live) = self.video.streams.remove(&key) else {
             return;
