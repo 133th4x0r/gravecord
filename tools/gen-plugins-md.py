@@ -144,14 +144,27 @@ for dp, dn, fn in os.walk(ROOT):
             settings = []
             holder = text
             s = re.search(r'definePluginSettings\(\s*\{', holder)
-            # Some plugins keep their settings in a file of their own beside the index (`settings.ts`).
+            # Some plugins keep their settings in a sibling or subfolder file (`settings.ts`, `components/consts.ts`).
             if not s:
-                for other in sorted(fn):
-                    if other != f and other.endswith(('.ts', '.tsx')):
-                        holder = open(os.path.join(dp, other), encoding='utf-8', errors='replace').read()
-                        s = re.search(r'definePluginSettings\(\s*\{', holder)
+                if os.path.basename(dp) not in ('plugins', 'equicordplugins'):
+                    for root_sub, dirs_sub, files_sub in os.walk(dp):
+                        dirs_sub.sort()
+                        for other in sorted(files_sub):
+                            full = os.path.join(root_sub, other)
+                            if full != path and other.endswith(('.ts', '.tsx')):
+                                holder = open(full, encoding='utf-8', errors='replace').read()
+                                s = re.search(r'definePluginSettings\(\s*\{', holder)
+                                if s:
+                                    break
                         if s:
                             break
+                else:
+                    for other in sorted(fn):
+                        if other != f and other.endswith(('.ts', '.tsx')):
+                            holder = open(os.path.join(dp, other), encoding='utf-8', errors='replace').read()
+                            s = re.search(r'definePluginSettings\(\s*\{', holder)
+                            if s:
+                                break
             # Settings made from a table of switches (`definePluginSettings(Object.entries(Rules).reduce(...))`,
             # OpenInApp): one BOOLEAN per key of the table, default true.
             computed = re.search(r'definePluginSettings\(\s*Object\.entries\((\w+)\)', text)
@@ -455,6 +468,28 @@ PORTED = {
     'VoiceButtons': 'plugin_hooks/voice_buttons.rs + voice.rs: renders quick DM chat, local or server mute, and deafen buttons on voice channel participant rows with configurable placement, naming, and self-button modes.',
     'VoiceJoinMessages': 'plugins/voice_join_messages.rs + plugin_hooks/voice_join_messages.rs + ui.rs: emits local ephemeral DM notices when filtered friends join voice channels with optional channel member lists and counts.',
     'VoiceRejoin': 'plugins/voice_rejoin.rs + plugin_hooks/voice_rejoin.rs + voice.rs + ui.rs: persists active voice channel state across abrupt disconnects or restarts (`rejoinDelay`, `rejoinTimeout`, `applyOnlyToDms`, `preventReconnectIfCallEnded`) and automatically rejoins when eligible.',
+    'AutoJumpToMessage': 'plugin_hooks/auto_jump_to_message.rs + notifications.rs: opens the channel from desktop notifications on unmuted channels when `onlyWhenUnfocused` allows.',
+    'BetterBanReasons': 'plugins/better_ban_reasons.rs + plugin_hooks/better_ban_reasons.rs + member_actions.rs: adds custom ban `reasons` presets, per-reason history deletion defaults, and `isTextInputDefault` in the ban dialog.',
+    'ClickableRoles': 'plugin_hooks/clickable_roles.rs + profile_other.rs + ui.rs: clicking role pills in profile popouts or role headers in the member list opens the role members popout.',
+    'DiscordDevBanner': 'plugins/discord_dev_banner.rs + plugin_hooks/discord_dev_banner.rs + ui.rs: draws a slim developer banner across the top of the window formatted from `format`.',
+    'HopOn': 'plugins/hop_on.rs + plugin_hooks/hop_on.rs + ui.rs: matches incoming messages in the active channel against `regex` and opens `url`.',
+    'Ingtoninator': 'plugins/ingtoninator.rs + plugins.rs `outgoing_send` + plugin_hooks/ingtoninator.rs + ui.rs: suffixes `-ington` to one eligible outgoing word and adds a composer toggle button (`showIcon`, `isEnabled`).',
+    'InRole': 'plugin_hooks/in_role.rs + plugin_commands.rs + context_menu.rs + menu.rs + ui.rs: lists loaded guild members holding a role via `/inrole`, role context menus, or message role mentions.',
+    'LastActive': 'plugin_hooks/last_active.rs + context_menu.rs + menu.rs + ui.rs: adds "Your Last Message" and "User\'s Last Message" menu actions using channel message search to jump to the latest message.',
+    'LoadingQuotes': 'plugins/loading_quotes.rs + plugin_hooks/loading_quotes.rs + splash.rs: replaces startup loading quotes from preset, custom `additionalQuotes` (`additionalQuotesDelimiter`), and seasonal sets (`enableDiscordPresetQuotes`, `enablePluginPresetQuotes`).',
+    'MediaPlaybackSpeed': 'plugin_hooks/media_playback_speed.rs + video_player.rs + video_vod.rs + voice_message.rs + audio_attachment.rs + dc-voice `voice_player.rs`: applies default speeds (`defaultVoiceMessageSpeed`, `defaultVideoSpeed`, `defaultAudioSpeed`) and cycles 0.25x-3.5x on inline players.',
+    'MentionAvatars': 'plugin_hooks/mention_avatars.rs + ui.rs: draws user avatars and role icons inside inline mention chips and optionally hides `@` (`showAtSymbol`).',
+    'MessageBurst': 'plugins/message_burst.rs + plugin_hooks/message_burst.rs + ui.rs: edits your previous message to merge consecutive sends within `timePeriod` (`shouldMergeWithAttachment`, `useSpace`).',
+    'MessageFetchTimer': 'plugin_hooks/message_fetch_timer.rs + jump.rs + ui.rs: times channel message loads and renders the elapsed badge and tooltip in the composer (`showIcon`, `showMs`, `iconColor`).',
+    'MessageNotifier': 'plugin_hooks/message_notifier.rs + ui.rs: raises clickable desktop notifications when tracked `users` send messages outside the current channel.',
+    'NoRPC': 'plugin_hooks/no_rpc.rs + rpc.rs: keeps the local Discord RPC server from starting while enabled.',
+    'ReactionTimestamps': 'plugins/reaction_timestamps.rs + plugin_hooks/reaction_timestamps.rs + reactions_modal.rs + ui.rs: records live reaction timestamps from gateway dispatches and displays them in the reactions modal.',
+    'StreamerModeOn': 'plugin_hooks/streamer_mode_on.rs + voice_video.rs: enables Streamer Mode when starting a Go Live stream and restores it when the stream ends.',
+    'ToggleVideoBind': 'plugins/toggle_video_bind.rs + plugin_hooks/toggle_video_bind.rs + ui.rs: toggles your call camera when `keyBind` is pressed with `reqCtrl`, `reqShift`, and `reqAlt`.',
+    'UrlHighlighter': 'plugins/url_highlighter.rs + plugin_hooks/url_highlighter.rs + embed.rs + ui.rs: highlights URLs matching glob `patterns` (`boldUrls`, `highlightEmbeds`).',
+    'VoiceChatUtilities': 'plugin_hooks/voice_chat_utilities.rs + context_menu.rs: adds a "Voice Tools" submenu on populated voice and stage channels to mention, mute, deafen, disconnect, or move members (`waitAfter`, `waitSeconds`).',
+    'WaitForSlot': 'plugin_hooks/wait_for_slot.rs + context_menu.rs + voice.rs + plugin_notifications.rs + ui.rs: queues on full limited voice channels, notifies with optional sound (`notificationSound`), and joins when a slot opens (`autoJoin`).',
+    'WhosWatching': 'plugin_hooks/whos_watching.rs + voice.rs: shows active stream spectators on hover over the stream icon and in a clickable avatar row below the stream panel (`showPanel`).',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -686,6 +721,28 @@ TESTS = {
     'VoiceButtons': '`plugin_hooks::voice_buttons::tests` (1)',
     'VoiceJoinMessages': '`plugins::voice_join_messages::tests` (1), `plugin_hooks::voice_join_messages::tests` (1)',
     'VoiceRejoin': '`plugins::voice_rejoin::tests` (1), `plugin_hooks::voice_rejoin::tests` (1)',
+    'AutoJumpToMessage': '`plugin_hooks::auto_jump_to_message::tests` (1)',
+    'BetterBanReasons': '`plugins::better_ban_reasons::tests` (1), `plugin_hooks::better_ban_reasons::tests` (1)',
+    'ClickableRoles': '`plugin_hooks::clickable_roles::tests` (1)',
+    'DiscordDevBanner': '`plugins::discord_dev_banner::tests` (1), `plugin_hooks::discord_dev_banner::tests` (1)',
+    'HopOn': '`plugins::hop_on::tests` (1), `plugin_hooks::hop_on::tests` (1)',
+    'Ingtoninator': '`plugins::ingtoninator::tests` (1), `plugin_hooks::ingtoninator::tests` (1)',
+    'InRole': '`plugin_hooks::in_role::tests` (1)',
+    'LastActive': '`plugin_hooks::last_active::tests` (1)',
+    'LoadingQuotes': '`plugins::loading_quotes::tests` (1), `plugin_hooks::loading_quotes::tests` (1)',
+    'MediaPlaybackSpeed': '`plugin_hooks::media_playback_speed::tests` (1)',
+    'MentionAvatars': '`plugin_hooks::mention_avatars::tests` (1)',
+    'MessageBurst': '`plugins::message_burst::tests` (1), `plugin_hooks::message_burst::tests` (1)',
+    'MessageFetchTimer': '`plugin_hooks::message_fetch_timer::tests` (1)',
+    'MessageNotifier': '`plugin_hooks::message_notifier::tests` (1)',
+    'NoRPC': '`plugin_hooks::no_rpc::tests` (1)',
+    'ReactionTimestamps': '`plugins::reaction_timestamps::tests` (1), `plugin_hooks::reaction_timestamps::tests` (1)',
+    'StreamerModeOn': '`plugin_hooks::streamer_mode_on::tests` (1)',
+    'ToggleVideoBind': '`plugins::toggle_video_bind::tests` (1), `plugin_hooks::toggle_video_bind::tests` (1)',
+    'UrlHighlighter': '`plugins::url_highlighter::tests` (1), `plugin_hooks::url_highlighter::tests` (1)',
+    'VoiceChatUtilities': '`plugin_hooks::voice_chat_utilities::tests` (1)',
+    'WaitForSlot': '`plugin_hooks::wait_for_slot::tests` (1)',
+    'WhosWatching': '`plugin_hooks::whos_watching::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -829,6 +886,8 @@ NATIVE = {
                          'role list to expand; if role collapsing is added later, `hideArrow` needs its hook there.',
     'NoOnboardingDelay': 'the server onboarding questionnaire modal (`member_onboarding.rs`) enables Next immediately '
                          'with no 3-second countdown lock (GAP: main app).',
+    'ShowResourceChannels': "gravecord's channel list and `dc-state` never hide resource channels or check channel "
+                            'flag `1 << 7` (`IS_GUILD_RESOURCE_CHANNEL`), so resource channels always appear directly.',
 }
 
 # Plumbing of the client mod itself: nothing to port.

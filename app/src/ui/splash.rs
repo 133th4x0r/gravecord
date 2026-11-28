@@ -305,6 +305,8 @@ pub(super) struct Splash {
     #[cfg_attr(not(feature = "capture"), allow(dead_code))]
     hold: bool,
     tip: usize,
+    /// Optional replacement tip string supplied by `LoadingQuotes`.
+    custom_tip: Option<String>,
     /// The spinner's loop, as alpha planes, and the one frame turned into a picture right now.
     clip: Option<Arc<Clip>>,
     shown: Option<(usize, Arc<RenderImage>)>,
@@ -320,12 +322,18 @@ impl Splash {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.subsec_nanos() as usize);
+        let (tip, custom_tip) =
+            match super::plugin_hooks::loading_quotes::select_tip(TIPS.len(), nanos) {
+                Ok(idx) => (idx, None),
+                Err(custom) => (0, Some(custom)),
+            };
         Self {
             started: Instant::now(),
             loaded_at: None,
             done: true,
             hold: false,
-            tip: nanos % TIPS.len(),
+            tip,
+            custom_tip,
             clip: None,
             shown: None,
             space: None,
@@ -801,7 +809,21 @@ impl Root {
                             .text_center()
                             .child("Did you know"),
                     )
-                    .child(div().parity("loading-tip").child(tip_body(tip, space))),
+                    .child(
+                        div()
+                            .parity("loading-tip")
+                            .child(match self.splash.custom_tip.as_ref() {
+                                Some(text) => div()
+                                    .max_w(px(300.))
+                                    .text_size(px(16.))
+                                    .line_height(px(20.))
+                                    .text_color(color("--text-default"))
+                                    .text_center()
+                                    .child(text.clone())
+                                    .into_any_element(),
+                                None => tip_body(tip, space),
+                            }),
+                    ),
             );
         // `problems_oDjP9R`: 71.23px tall (39.23 of content, 32 below), pushed below the window until it slides in.
         let problems = div()

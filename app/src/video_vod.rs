@@ -213,6 +213,7 @@ pub(crate) struct VodPlayer {
     position_secs: f64,
     volume: f32,
     muted: bool,
+    playback_rate: f32,
     clock_anchor: Option<Instant>,
     clock_base_secs: f64,
     /// The number and time of the last play this video asked of the shared audio engine, until the engine's status
@@ -254,6 +255,7 @@ impl VodPlayer {
             position_secs: 0.0,
             volume: 1.0,
             muted: false,
+            playback_rate: 1.0,
             clock_anchor: None,
             clock_base_secs: 0.0,
             engine_asked: None,
@@ -277,8 +279,9 @@ impl VodPlayer {
             self.last_applied_output = Some((volume, muted));
         }
         let key = self.key.clone();
+        let rate = self.playback_rate;
         let engine = self.audio_engine();
-        engine.set_speed(1.0);
+        engine.set_speed(rate);
         engine.set_volume(volume);
         engine.set_muted(muted);
         let seq = engine.play(&key, clip, from);
@@ -478,6 +481,25 @@ impl VodPlayer {
         self.sync.wake.notify_all();
     }
 
+    pub(crate) fn set_playback_rate(&mut self, rate: f32) {
+        let clamped = rate.clamp(0.25, 3.5);
+        if (self.playback_rate - clamped).abs() < 0.005 {
+            return;
+        }
+        self.sync_clock_before_stop();
+        self.clock_base_secs = self.position_secs;
+        self.clock_anchor = self.playing.then(Instant::now);
+        self.playback_rate = clamped;
+        let has_audio = self
+            .sync
+            .shared
+            .lock()
+            .is_ok_and(|shared| shared.audio.is_some());
+        if has_audio && self.audio_engine().status().key.as_deref() == Some(&self.key) {
+            self.audio_engine().set_speed(clamped);
+        }
+    }
+
     pub(crate) fn set_audio_output(&mut self, volume: f32, muted: bool) {
         self.volume = volume.clamp(0.0, 1.0);
         self.muted = muted;
@@ -594,7 +616,8 @@ impl VodPlayer {
             }
         }
         if let Some(anchor) = self.clock_anchor {
-            self.position_secs = self.clock_base_secs + anchor.elapsed().as_secs_f64();
+            self.position_secs = self.clock_base_secs
+                + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
             if let Some(dur) = duration {
                 self.position_secs = self.position_secs.min(dur);
             }
@@ -678,8 +701,8 @@ impl VodPlayer {
                 if !engine_status.playing && !engine_status.ended {
                     if engine_status.error.is_some() {
                         if let Some(anchor) = self.clock_anchor {
-                            self.position_secs =
-                                self.clock_base_secs + anchor.elapsed().as_secs_f64();
+                            self.position_secs = self.clock_base_secs
+                                + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
                         } else {
                             self.clock_anchor = Some(Instant::now());
                         }
@@ -698,7 +721,8 @@ impl VodPlayer {
                         self.clock_base_secs = clip_end;
                         self.clock_anchor = Some(Instant::now());
                     } else if let Some(anchor) = self.clock_anchor {
-                        self.position_secs = self.clock_base_secs + anchor.elapsed().as_secs_f64();
+                        self.position_secs = self.clock_base_secs
+                            + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
                     }
                 } else {
                     // The sound is the master clock; the picture eases toward its reports.
@@ -722,7 +746,8 @@ impl VodPlayer {
                 self.clock_base_secs = self.position_secs;
                 self.clock_anchor = Some(Instant::now());
             } else if let Some(anchor) = self.clock_anchor {
-                self.position_secs = self.clock_base_secs + anchor.elapsed().as_secs_f64();
+                self.position_secs = self.clock_base_secs
+                    + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
             } else {
                 self.clock_anchor = Some(Instant::now());
             }

@@ -71,6 +71,8 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginBlockSticker
             | Action::PluginJumpToUserFirst
             | Action::PluginJumpToUserLast
+            | Action::PluginLastActive
+            | Action::PluginInRole
     ) {
         label
     } else {
@@ -255,6 +257,10 @@ pub(super) enum Action {
     /// Not in the pinned client: JumpTo (`plugin_hooks/jump_to.rs`).
     PluginJumpToUserFirst,
     PluginJumpToUserLast,
+    /// Not in the pinned client: LastActive's "User's Last Message" (`plugin_hooks/last_active.rs`).
+    PluginLastActive,
+    /// Not in the pinned client: InRole's "View Members in Role" (`plugin_hooks/in_role.rs`).
+    PluginInRole,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -343,6 +349,10 @@ pub(super) struct SavedState {
     pub block_sticker: Option<bool>,
     /// Not in the pinned client: JumpTo (`plugin_hooks/jump_to.rs`).
     pub jump_to: bool,
+    /// Not in the pinned client: LastActive (`plugin_hooks/last_active.rs`).
+    pub last_active: bool,
+    /// Not in the pinned client: InRole (`plugin_hooks/in_role.rs`).
+    pub in_role: Option<Id>,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -1079,6 +1089,28 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             ],
         );
     }
+    if saved.last_active {
+        push_menu_group(
+            &mut items,
+            vec![Item::Entry(
+                "User's Last Message",
+                "plugin_history",
+                Action::PluginLastActive,
+                false,
+            )],
+        );
+    }
+    if saved.in_role.is_some() {
+        push_menu_group(
+            &mut items,
+            vec![Item::Entry(
+                "View Members in Role",
+                "plugin_role_members",
+                Action::PluginInRole,
+                false,
+            )],
+        );
+    }
     // Not in the pinned client: MessageLogger (`plugin_hooks/message_logger.rs`). A deleted message loses the rows it
     // cannot use (`buttonsToRemove`), and a message with history ends with the plugin's rows.
     if let Some((deleted, diff_off)) = saved.logged {
@@ -1330,6 +1362,16 @@ impl Root {
             jump_to: found.is_some()
                 && self.guild.is_some()
                 && super::plugin_hooks::jump_to::is_enabled(),
+            last_active: found.is_some() && super::plugin_hooks::last_active::is_enabled(),
+            in_role: if self.guild.is_some() && super::plugin_hooks::in_role::is_enabled() {
+                found.and_then(|known| {
+                    super::plugin_hooks::in_role::role_mentions_in(&known.content)
+                        .into_iter()
+                        .next()
+                })
+            } else {
+                None
+            },
             pinned,
             reacted,
             manage_reactions: reacted
@@ -1562,6 +1604,19 @@ impl Root {
                         action == Action::PluginJumpToUserFirst,
                         cx,
                     );
+                }
+            }
+            Action::PluginLastActive => {
+                self.jump_to_last_active(found.channel_id, Some(found.author.id), cx);
+            }
+            Action::PluginInRole => {
+                if let (Some(guild), Some(role_id)) = (
+                    self.guild,
+                    super::plugin_hooks::in_role::role_mentions_in(&found.content)
+                        .into_iter()
+                        .next(),
+                ) {
+                    self.open_in_role_modal(guild, role_id, cx);
                 }
             }
             Action::CopyText => {

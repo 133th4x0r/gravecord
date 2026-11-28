@@ -41,6 +41,8 @@ enum Does {
     GoogleThat,
     /// Signature's `/signature [value]`.
     Signature,
+    /// InRole's `/inrole <role>`.
+    InRole,
 }
 
 struct Command {
@@ -92,6 +94,12 @@ const COMMANDS: &[Command] = &[
         name: "signature",
         description: "Toggle appending your signature to outgoing messages.",
         does: Does::Signature,
+    },
+    Command {
+        plugin: "InRole",
+        name: "inrole",
+        description: "Know who is in a role",
+        does: Does::InRole,
     },
     Command {
         plugin: "MessageTags",
@@ -251,6 +259,12 @@ impl Root {
                         "Enable or disable signature (omit to toggle)",
                         false,
                     )],
+                    Does::InRole => vec![super::super::slash::Opt::new(
+                        "role",
+                        super::super::slash::ROLE,
+                        "The role",
+                        true,
+                    )],
                     _ => Vec::new(),
                 };
                 built_in(
@@ -389,6 +403,15 @@ impl Root {
                 };
                 let status = if next { "enabled" } else { "disabled" };
                 self.clyde_says(channel, &format!("Signature {status}."), "Clyde");
+            }
+            Does::InRole => {
+                let Some(guild_id) = self.guild_of_channel(channel) else {
+                    self.clyde_says(channel, "Make sure that you are in a server.", "Clyde");
+                    return;
+                };
+                if let Ok(role_id) = string_value(filled, "role").parse::<Id>() {
+                    self.open_in_role_modal(guild_id, role_id, cx);
+                }
             }
             Does::Refresh => {
                 // `APPLICATION_COMMAND_INDEX_FETCH_REQUEST` for the channel's (or server's) index, fetched again.

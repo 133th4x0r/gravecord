@@ -662,7 +662,7 @@ impl Root {
         }
     }
 
-    fn voice_camera_toggle(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn voice_camera_toggle(&mut self, cx: &mut Context<Self>) {
         // The Test Video camera and the call's camera never share the device.
         self.camera_test_stop(cx);
         // The stored Video Background is on the engine before the camera opens.
@@ -820,6 +820,7 @@ impl Root {
             data: streams::create(guild, channel, None),
         });
         self.stream_watchdog(key, generation, cx);
+        self.streamer_mode_on_stream(true);
         cx.notify();
     }
 
@@ -1268,6 +1269,9 @@ impl Root {
         };
         info!("stream: stop");
         live.controls.stop();
+        if live.last.role == Role::Send {
+            self.streamer_mode_on_stream(false);
+        }
         let _ = live.tracker.stopped();
         let _ = self.requests.send(Request::StreamOp {
             op: Op::StreamDelete,
@@ -1799,6 +1803,9 @@ impl Root {
                 self.stream_was_full(key.to_string(), cx);
             }
             if let Some(live) = self.video.streams.remove(&key) {
+                if live.last.role == Role::Send {
+                    self.streamer_mode_on_stream(false);
+                }
                 // `STREAM_DELETE` (module 616356): ENDED unless unavailable or unauthorized; kept only for the
                 // stream on screen (`b !== r && w(r)`), and never in a Stage (module 566331 closes it there).
                 let focused =

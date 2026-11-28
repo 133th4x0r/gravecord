@@ -544,7 +544,7 @@ impl Worker {
                 }
             }
             Command::Speed(speed) => {
-                self.speed = speed.clamp(0.5, 2.);
+                self.speed = speed.clamp(0.25, 3.5);
                 self.stretch.tail.clear();
                 self.stretch.last = None;
             }

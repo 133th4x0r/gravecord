@@ -208,6 +208,20 @@ impl Hub {
         match self.load(key) {
             Some(Load::Ready(clip)) => {
                 self.apply_output();
+                let effective_speed =
+                    if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
+                        let default_rate = if key.starts_with(super::audio_attachment::KEY) {
+                            cfg.audio
+                        } else {
+                            cfg.voice
+                        };
+                        super::plugin_hooks::media_playback_speed::speed_for(key, default_rate)
+                    } else if key.starts_with(super::audio_attachment::KEY) {
+                        1.0
+                    } else {
+                        self.speed
+                    };
+                voice_player::engine().set_speed(effective_speed);
                 let pill = self.pill(key);
                 pill.want_play = false;
                 pill.ended_at = None;
@@ -521,9 +535,14 @@ impl Root {
             .as_deref()
             .and_then(voice_wave::decode_waveform);
         let wave_width = voice_wave::pill_wave_width(span);
-        let (speed, volume, muted) = {
+        let (hub_speed, volume, muted) = {
             let hub = hub.borrow();
             (hub.speed, hub.volume, hub.muted)
+        };
+        let speed_cfg = super::plugin_hooks::media_playback_speed::settings();
+        let speed = match speed_cfg {
+            Some(cfg) => super::plugin_hooks::media_playback_speed::speed_for(&key, cfg.voice),
+            None => hub_speed,
         };
         let playing = view.playing;
         let time = voice_wave::pill_time(duration, view.played, view.current);
@@ -631,14 +650,30 @@ impl Root {
 
         let speed_button = {
             let hub = hub.clone();
-            let label = voice_wave::speed_label(speed);
+            let speed_key = key.clone();
+            let label = if speed_cfg.is_some() {
+                super::plugin_hooks::media_playback_speed::format_rate(speed)
+            } else {
+                voice_wave::speed_label(speed)
+            };
             div()
                 .id(("voice-speed", salt))
                 .parity("voice-speed")
                 .py(px(4.))
                 .cursor_pointer()
                 .on_click(move |_, window, _| {
-                    hub.borrow_mut().cycle_speed();
+                    if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
+                        let next = super::plugin_hooks::media_playback_speed::cycle_for(
+                            &speed_key, cfg.voice,
+                        );
+                        if voice_player::engine().status().key.as_deref()
+                            == Some(speed_key.as_str())
+                        {
+                            voice_player::engine().set_speed(next);
+                        }
+                    } else {
+                        hub.borrow_mut().cycle_speed();
+                    }
                     window.refresh();
                 })
                 .child(

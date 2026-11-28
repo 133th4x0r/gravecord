@@ -116,6 +116,11 @@ impl Entry {
         muted: bool,
     ) -> Self {
         let mut player = VodPlayer::new(format!("{KEY_PREFIX}{key}"), src, preloaded);
+        if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
+            player.set_playback_rate(super::plugin_hooks::media_playback_speed::speed_for(
+                key, cfg.video,
+            ));
+        }
         if auto_play {
             player.play(volume, muted);
         }
@@ -366,6 +371,11 @@ impl VideoHub {
                 entry.aspect_size = aspect_size;
                 entry.has_clicked_play = auto_play;
                 entry.player = VodPlayer::new(format!("{KEY_PREFIX}{key}"), src, preloaded);
+                if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
+                    entry.player.set_playback_rate(
+                        super::plugin_hooks::media_playback_speed::speed_for(key, cfg.video),
+                    );
+                }
                 if auto_play {
                     entry.player.play(volume, muted);
                 }
@@ -408,6 +418,11 @@ impl VideoHub {
                 entry.player.pause();
                 entry.center_flash = Some(("clips_pause", now));
             } else {
+                if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
+                    entry.player.set_playback_rate(
+                        super::plugin_hooks::media_playback_speed::speed_for(key, cfg.video),
+                    );
+                }
                 entry.player.play(volume, muted);
                 entry.center_flash = Some((if ended { "media_replay" } else { "clips_play" }, now));
             }
@@ -1865,6 +1880,42 @@ impl Root {
                         .into_any_element()
                 });
 
+                let speed_btn = super::plugin_hooks::media_playback_speed::settings().map(|cfg| {
+                    let rate =
+                        super::plugin_hooks::media_playback_speed::speed_for(&key, cfg.video);
+                    let label = super::plugin_hooks::media_playback_speed::format_rate(rate);
+                    let (spd_hub, spd_key) = (hub.clone(), key.clone());
+                    div()
+                        .id(("vp-speed", key_hash))
+                        .flex_none()
+                        .mr(px(4.0))
+                        .px(px(5.0))
+                        .h(px(20.0))
+                        .rounded(px(4.0))
+                        .bg(rgba(0xffffff1a))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight(600.))
+                        .text_color(control_tint())
+                        .hover(|s| s.bg(rgba(0xffffff2a)).text_color(gpui::white()))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let next = super::plugin_hooks::media_playback_speed::cycle_for(
+                                &spd_key, cfg.video,
+                            );
+                            let mut hub = spd_hub.borrow_mut();
+                            if let Some(entry) = hub.entries.get_mut(&spd_key) {
+                                entry.player.set_playback_rate(next);
+                                entry.last_interaction = Instant::now();
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .child(label)
+                });
+
                 let bar = div()
                     .id(("vp-bar", key_hash))
                     .parity("video-controls")
@@ -1882,6 +1933,7 @@ impl Root {
                     .child(div().flex_none().mr(px(8.0)).child(play_btn))
                     .children(clock_el)
                     .child(scrubber)
+                    .children(speed_btn)
                     .child(vol_btn)
                     .children(fs_btn)
                     .into_any_element();
@@ -2190,6 +2242,8 @@ impl DvpControlState {
             current_secs: watch_secs.min(duration_secs),
             max_watched_secs: watch_secs.min(duration_secs),
             duration_secs,
+            playback_rate: super::plugin_hooks::media_playback_speed::settings()
+                .map_or(1.0, |cfg| cfg.video),
             ..Self::default()
         }
     }

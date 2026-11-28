@@ -567,13 +567,23 @@ pub(super) enum Act {
     CopyContact,
     /// Module 945896 / 777933 (`native-send-sms`): "Send Text Message" (`+wbjMW`).
     SendSms,
+    /// Not in the pinned client: LastActive's "Your Last Message" (`plugin_hooks/last_active.rs`).
+    PluginLastActiveSelf,
+    /// Not in the pinned client: LastActive's "User's Last Message" (`plugin_hooks/last_active.rs`).
+    PluginLastActiveUser,
+    /// Not in the pinned client: InRole's "View Members in Role" (`plugin_hooks/in_role.rs`).
+    PluginInRole,
+    /// Not in the pinned client: VoiceChatUtilities' "Voice Tools" submenu (`plugin_hooks/voice_chat_utilities.rs`).
+    PluginVoiceTools,
+    /// Not in the pinned client: WaitForSlot's "Join Queue" / "Leave Queue" (`plugin_hooks/wait_for_slot.rs`).
+    PluginWaitForSlot,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 226] = [
+    pub(super) const ALL: [Act; 231] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -800,6 +810,11 @@ impl Act {
         Act::DevicePermissions,
         Act::CopyContact,
         Act::SendSms,
+        Act::PluginLastActiveSelf,
+        Act::PluginLastActiveUser,
+        Act::PluginInRole,
+        Act::PluginVoiceTools,
+        Act::PluginWaitForSlot,
     ];
 
     #[cfg(test)]
@@ -1031,6 +1046,11 @@ impl Act {
             Act::PluginJumpToLast => 223,
             Act::PluginToggleChatRole => 224,
             Act::PluginUnhideChatRoles => 225,
+            Act::PluginLastActiveSelf => 226,
+            Act::PluginLastActiveUser => 227,
+            Act::PluginInRole => 228,
+            Act::PluginVoiceTools => 229,
+            Act::PluginWaitForSlot => 230,
         }
     }
 }
@@ -1149,7 +1169,12 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginJumpToLast
         | Act::PluginToggleChatRole
         | Act::PluginUnhideChatRoles
-        | Act::PluginMakeGif => Wired,
+        | Act::PluginMakeGif
+        | Act::PluginLastActiveSelf
+        | Act::PluginLastActiveUser
+        | Act::PluginInRole
+        | Act::PluginVoiceTools
+        | Act::PluginWaitForSlot => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::ViewAllActivity
@@ -6204,6 +6229,10 @@ impl Root {
         let items = self.with_friend_tags_row(items, target);
         let items = self.with_jump_to_rows(items, target);
         let items = self.with_chat_role_row(items, target);
+        let items = self.with_in_role_row(items, target);
+        let items = self.with_last_active_rows(items, target);
+        let items = self.with_voice_chat_utilities_row(items, target);
+        let items = self.with_wait_for_slot_row(items, target);
         self.close_all_context_menus();
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let at = flip_above(at, menu_height(&items), self.viewport.1);
@@ -6548,6 +6577,36 @@ impl Root {
             }
             // Not in the pinned client: GifMaker (`plugin_hooks/gif_maker.rs`).
             (Act::PluginMakeGif, target) => self.gif_maker_open_target(target, cx),
+            (
+                Act::PluginLastActiveSelf,
+                Target::Channel(channel) | Target::Thread(channel) | Target::Dm(channel),
+            ) => self.jump_to_last_active(channel, None, cx),
+            (
+                Act::PluginLastActiveUser,
+                Target::User { user, .. } | Target::OverlayUser { user, .. },
+            ) => {
+                if let Some(channel) = self.channel {
+                    self.jump_to_last_active(channel, Some(user), cx);
+                }
+            }
+            (Act::PluginLastActiveUser, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    self.jump_to_last_active(channel, Some(user), cx);
+                }
+            }
+            (
+                Act::PluginInRole,
+                Target::Role { role, guild } | Target::PluginPermissionRole { role, guild },
+            ) => self.open_in_role_modal(guild, role, cx),
+            (Act::PluginInRole, Target::RoleChip(role)) => {
+                if let Some(guild) = self.guild {
+                    self.open_in_role_modal(guild, role, cx);
+                }
+            }
+            (Act::PluginVoiceTools, _) => {}
+            (Act::PluginWaitForSlot, Target::Channel(channel)) => {
+                self.wait_for_slot_toggle(channel, cx);
+            }
             // Not in the pinned client: IgnoreCalls (`plugin_hooks/ignore_calls.rs`).
             (Act::PluginIgnoreCalls, target) => self.ignore_calls_toggle(target, cx),
             // Not in the pinned client: HideServers (`plugin_hooks/hide_servers.rs`).
@@ -8723,6 +8782,7 @@ impl Root {
             // Not in the pinned client: MessageLoggerEnhanced (`plugin_hooks/message_logger_enhanced.rs`).
             Act::PluginMessageLogger => self.message_logger_enhanced_sub_rows(target),
             Act::PluginFriendTags => self.friend_tags_sub_rows(target),
+            Act::PluginVoiceTools => self.voice_tools_sub_rows(target),
             Act::PluginUnhideChatRoles => {
                 if let Target::PluginChatRole { guild, user, .. } = target {
                     self.show_roles_unhide_sub_rows(guild, user)
@@ -8954,13 +9014,16 @@ impl Root {
             }
             Act::PluginUnhideChatRoles => {
                 if let Target::PluginChatRole { guild, user, .. } = target
-                    && let Some((role_id, _)) =
-                        self.show_roles_hidden_list(guild, user).into_iter().nth(index)
+                    && let Some((role_id, _)) = self
+                        .show_roles_hidden_list(guild, user)
+                        .into_iter()
+                        .nth(index)
                 {
                     super::plugin_hooks::show_roles_in_chat::toggle_excluded_role(role_id);
                     cx.notify();
                 }
             }
+            Act::PluginVoiceTools => self.voice_tools_run(target, index, cx),
             Act::PluginReplaceGoogleSearch => {
                 if let Some(crate::plugins::replace_google_search::SearchMenuMode::Submenu(engines)) =
                     super::plugin_hooks::replace_google_search::menu_mode()

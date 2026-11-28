@@ -826,6 +826,62 @@ const FRIEND_TAG_FIELDS: &[ListField] = &[
     },
 ];
 
+const BAN_REASON_DELETE_OPTIONS: &[(&str, Lit)] = &[
+    ("Discord default", Lit::Str("default")),
+    ("Don't delete any", Lit::Int(0)),
+    ("Previous hour", Lit::Int(3600)),
+    ("Previous 6 hours", Lit::Int(21600)),
+    ("Previous 12 hours", Lit::Int(43200)),
+    ("Previous 24 hours", Lit::Int(86400)),
+    ("Previous 3 days", Lit::Int(259200)),
+    ("Previous 7 days", Lit::Int(604800)),
+];
+
+const BAN_REASON_FIELDS: &[ListField] = &[
+    ListField {
+        key: "text",
+        label: "Reason",
+        description: "Custom ban reason shown in the ban dialog.",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 512,
+            placeholder: "Reason",
+        },
+    },
+    ListField {
+        key: "deleteSeconds",
+        label: "Auto-delete Duration",
+        description: "Message history auto-delete duration when selecting this reason.",
+        kind: ListFieldKind::Select {
+            options: BAN_REASON_DELETE_OPTIONS,
+            default: 0,
+        },
+    },
+];
+
+const URL_PATTERN_FIELDS: &[ListField] = &[
+    ListField {
+        key: "pattern",
+        label: "Pattern",
+        description: "Glob pattern to match URLs (* and ? wildcards).",
+        kind: ListFieldKind::Text {
+            default: "",
+            max_len: 512,
+            placeholder: "*.example.com/*",
+        },
+    },
+    ListField {
+        key: "color",
+        label: "Color",
+        description: "Hex highlight color (#RRGGBB).",
+        kind: ListFieldKind::Text {
+            default: "#eb7396",
+            max_len: 16,
+            placeholder: "#eb7396",
+        },
+    },
+];
+
 /// TextReplace's `scope` select options.
 const TEXT_REPLACE_SCOPES: &[(&str, Lit)] = &[
     (
@@ -1132,6 +1188,21 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "AutoJumpToMessage",
+        name: "AutoJumpToMessage",
+        description: "Automatically opens the channel from new messages.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/autoJumpToMessage/index.ts",
+        authors: &["k304"],
+        default_on: false,
+        settings: &[Setting {
+            key: "onlyWhenUnfocused",
+            label: "Only When Unfocused",
+            description: "Only automatically jump to messages when Discord's window is unfocused.",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
         id: "AutoZipper",
         name: "AutoZipper",
         description: "Automatically zips specified file types and folders before uploading to Discord",
@@ -1269,6 +1340,34 @@ pub(crate) const DEFS: &[Def] = &[
                     default: "33, 150, 243",
                     max_len: 32,
                 },
+            },
+        ],
+    },
+    Def {
+        id: "BetterBanReasons",
+        name: "BetterBanReasons",
+        description: "Create custom reasons to use in the Discord ban modal, and/or show a text input by default instead of the options.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/betterBanReasons/index.tsx",
+        authors: &["Inbestigator", "yonn2222"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "reasons",
+                label: "Reasons",
+                description: "Your custom reasons",
+                kind: Kind::List {
+                    fields: BAN_REASON_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+            Setting {
+                key: "isTextInputDefault",
+                label: "Text Input Default",
+                description: "Shows a text input instead of a select menu by default. (Equivalent to clicking the \"Other\" option)",
+                kind: Kind::Switch { default: false },
             },
         ],
     },
@@ -2259,6 +2358,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "ClickableRoles",
+        name: "ClickableRoles",
+        description: "Click on roles in user profiles and the member list to see which members have them.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/clickableRoles/index.tsx",
+        authors: &["prism"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "ClientSideBlock",
         name: "ClientSideBlock",
         description: "Allows you to locally hide almost all content from any user",
@@ -3038,6 +3147,24 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["Joona"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "DiscordDevBanner",
+        name: "DiscordDevBanner",
+        description: "Enables the Discord developer banner, in which displays the build-ID",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/discordDevBanner/index.tsx",
+        authors: &["krystalskullofficial", "thororen"],
+        default_on: false,
+        settings: &[Setting {
+            key: "format",
+            label: "Banner Format",
+            description: "Format string supporting {buildChannel}, {buildNumber}, {buildHash}, {equicordVersion}, {equicordHash}, {equicordPlatform}, {clientName}, {clientVersion}, {newline}.",
+            kind: Kind::Text {
+                default: "{equicordIcon} Equicord {equicordVersion} ({equicordHash})",
+                max_len: 512,
+            },
+        }],
     },
     Def {
         id: "DontRoundMyTimestamps",
@@ -3916,6 +4043,35 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "HopOn",
+        name: "HopOn",
+        description: "Hop on! Opens a configurable URL when a message matches a custom regex in the current channel.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/hopOn/index.tsx",
+        authors: &["lillith <3"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "regex",
+                label: "Regex",
+                description: "Regex to trigger on",
+                kind: Kind::Text {
+                    default: "hop on (?:fortnite|fn)",
+                    max_len: 512,
+                },
+            },
+            Setting {
+                key: "url",
+                label: "URL",
+                description: "URL to open",
+                kind: Kind::Text {
+                    default: "com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true",
+                    max_len: 1024,
+                },
+            },
+        ],
+    },
+    Def {
         id: "IgnoreActivities",
         name: "IgnoreActivities",
         description: "Ignore activities from showing up on your status ONLY. You can configure which ones are specifically ignored from the Registered Games and Activities tabs, or use the general settings below",
@@ -4084,6 +4240,39 @@ pub(crate) const DEFS: &[Def] = &[
                 },
             },
         ],
+    },
+    Def {
+        id: "Ingtoninator",
+        name: "Ingtoninator",
+        description: "Suffixes 'ington' to a random word in your message",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/ingtoninator/index.tsx",
+        authors: &["zyqunix", "BioTomateDE"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showIcon",
+                label: "Show Icon",
+                description: "Show a button to toggle the Ingtoninator plugin",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "isEnabled",
+                label: "Enabled",
+                description: "Enable or disable the Ingtoninator",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "InRole",
+        name: "InRole",
+        description: "Know who is in a role with the role context menu or /inrole command (read plugin info!)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/inRole/index.tsx",
+        authors: &["nin0dev"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "InstantScreenshare",
@@ -4308,6 +4497,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "LastActive",
+        name: "LastActive",
+        description: "A plugin to jump to last active message from yourself or another user in a channel/server.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/lastActive/index.tsx",
+        authors: &["Crxa"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "LimitlessScreenshare",
         name: "LimitlessScreenshare",
         description: "Adds a slider for screenshare resolution and fps.",
@@ -4347,6 +4546,97 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "LoadingQuotes",
+        name: "LoadingQuotes",
+        description: "Replace Discords loading quotes",
+        origin: Origin::Vencord,
+        source: "src/plugins/loadingQuotes/index.ts",
+        authors: &["V", "KraXen72", "UlyssesZhan"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "replaceEvents",
+                label: "Replace Events",
+                description: "Should this plugin also apply during events with special event themed quotes? (e.g. Halloween)",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "enablePluginPresetQuotes",
+                label: "Enable Plugin Preset Quotes",
+                description: "Enable the quotes preset by this plugin",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "enableDiscordPresetQuotes",
+                label: "Enable Discord Preset Quotes",
+                description: "Enable Discord's preset quotes (including event quotes, during events)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "additionalQuotes",
+                label: "Additional Quotes",
+                description: "Additional custom quotes to possibly appear, separated by the below delimiter",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 4000,
+                },
+            },
+            Setting {
+                key: "additionalQuotesDelimiter",
+                label: "Additional Quotes Delimiter",
+                description: "Delimiter for additional quotes",
+                kind: Kind::Text {
+                    default: "|",
+                    max_len: 32,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "MediaPlaybackSpeed",
+        name: "MediaPlaybackSpeed",
+        description: "Allows changing the (default) playback speed of media embeds",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/mediaPlaybackSpeed/index.tsx",
+        authors: &["D3SOX"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "defaultVoiceMessageSpeed",
+                label: "Voice messages",
+                description: "Default playback speed for voice messages",
+                kind: Kind::Number {
+                    default: 1.,
+                    min: 0.25,
+                    max: 3.5,
+                    step: 0.25,
+                },
+            },
+            Setting {
+                key: "defaultVideoSpeed",
+                label: "Videos",
+                description: "Default playback speed for videos",
+                kind: Kind::Number {
+                    default: 1.,
+                    min: 0.25,
+                    max: 3.5,
+                    step: 0.25,
+                },
+            },
+            Setting {
+                key: "defaultAudioSpeed",
+                label: "Audios",
+                description: "Default playback speed for audio attachments",
+                kind: Kind::Number {
+                    default: 1.,
+                    min: 0.25,
+                    max: 3.5,
+                    step: 0.25,
+                },
+            },
+        ],
+    },
+    Def {
         id: "MemberCount",
         name: "MemberCount",
         description: "Shows the number of online members, total members, and users in voice channels on the server - in the member list and tooltip.",
@@ -4372,6 +4662,55 @@ pub(crate) const DEFS: &[Def] = &[
                 label: "Voice activity",
                 description: "Show voice activity with member count in the member list.",
                 kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "MentionAvatars",
+        name: "MentionAvatars",
+        description: "Shows user avatars and role icons inside mentions",
+        origin: Origin::Vencord,
+        source: "src/plugins/mentionAvatars/index.tsx",
+        authors: &["V", "SerStars"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showAtSymbol",
+            label: "Show @ Symbol",
+            description: "Whether the the @ symbol should be displayed on user mentions",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
+        id: "MessageBurst",
+        name: "MessageBurst",
+        description: "Merges messages sent within a time period with your previous sent message if no one else sends a message before you.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/messageBurst/index.ts",
+        authors: &["port22exposed"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "timePeriod",
+                label: "Time Period",
+                description: "The duration of bursts (in seconds).",
+                kind: Kind::Number {
+                    default: 3.,
+                    min: 1.,
+                    max: 60.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "shouldMergeWithAttachment",
+                label: "Merge With Attachment",
+                description: "Should the message be merged if the last message has an attachment?",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "useSpace",
+                label: "Use Space",
+                description: "Whether to add a space between messages when merging instead of new lines.",
+                kind: Kind::Switch { default: false },
             },
         ],
     },
@@ -4579,6 +4918,38 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Both sides", Lit::Int(2)),
                     ],
                     default: 1,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "MessageFetchTimer",
+        name: "MessageFetchTimer",
+        description: "Shows how long it took to fetch messages for the current channel",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/messageFetchTimer/index.tsx",
+        authors: &["GroupXyz"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showIcon",
+                label: "Show Icon",
+                description: "Show fetch time icon in message bar",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showMs",
+                label: "Show Milliseconds",
+                description: "Show milliseconds in timing",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "iconColor",
+                label: "Icon Color",
+                description: "Icon color (hex or CSS color value)",
+                kind: Kind::Text {
+                    default: "#00d166",
+                    max_len: 32,
                 },
             },
         ],
@@ -4954,6 +5325,24 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
         ],
+    },
+    Def {
+        id: "MessageNotifier",
+        name: "MessageNotifier",
+        description: "Get toasts for when chosen users send a message",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/messageNotifier/index.ts",
+        authors: &["cassie", "mochie"],
+        default_on: false,
+        settings: &[Setting {
+            key: "users",
+            label: "Users",
+            description: "Comma separated list of user ids to get message toasts for",
+            kind: Kind::Text {
+                default: "",
+                max_len: 4000,
+            },
+        }],
     },
     Def {
         id: "MessagePeek",
@@ -5364,6 +5753,16 @@ pub(crate) const DEFS: &[Def] = &[
         origin: Origin::Equicord,
         source: "src/equicordplugins/noRoleHeaders/index.ts",
         authors: &["Samwich"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "NoRPC",
+        name: "NoRPC",
+        description: "Disables Discord's RPC server.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/noRPC.discordDesktop/index.ts",
+        authors: &["Cynosphere"],
         default_on: false,
         settings: &[],
     },
@@ -5913,6 +6312,16 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
         ],
+    },
+    Def {
+        id: "ReactionTimestamps",
+        name: "ReactionTimestamps",
+        description: "Shows each reaction time in the reaction popout.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/reactionTimestamps/index.tsx",
+        authors: &["Kurt"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "ReadAllNotificationsButton",
@@ -7471,6 +7880,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "StreamerModeOn",
+        name: "StreamerModeOn",
+        description: "Automatically enables streamer mode when you start streaming in Discord",
+        origin: Origin::Vencord,
+        source: "src/plugins/streamerModeOnStream/index.ts",
+        authors: &["icedmarina"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "StreamingCodecDisabler",
         name: "StreamingCodecDisabler",
         description: "Disable video codecs of your choice for streaming and cameras.",
@@ -7627,6 +8046,44 @@ pub(crate) const DEFS: &[Def] = &[
                 max_len: 120,
             },
         }],
+    },
+    Def {
+        id: "ToggleVideoBind",
+        name: "ToggleVideoBind",
+        description: "Adds a customizable bind to toggle webcam.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/toggleVideoBind/index.ts",
+        authors: &["mochie"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "keyBind",
+                label: "Key Bind",
+                description: "The key to toggle webcam when pressed.",
+                kind: Kind::Text {
+                    default: "KeyX",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "reqCtrl",
+                label: "Require Ctrl",
+                description: "Require control to be held.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "reqShift",
+                label: "Require Shift",
+                description: "Require shift to be held.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "reqAlt",
+                label: "Require Alt",
+                description: "Require alt to be held.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
     },
     Def {
         id: "ToneIndicators",
@@ -7904,6 +8361,40 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["rad", "HypedDomi"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "UrlHighlighter",
+        name: "UrlHighlighter",
+        description: "Highlights URLs in messages that match your patterns.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/urlHighlighter/index.tsx",
+        authors: &["prism"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "patterns",
+                label: "URL Patterns",
+                description: "URL patterns to highlight using glob patterns.",
+                kind: Kind::List {
+                    fields: URL_PATTERN_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+            Setting {
+                key: "boldUrls",
+                label: "Bold URLs",
+                description: "Make highlighted URLs bold.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "highlightEmbeds",
+                label: "Highlight Embeds",
+                description: "Also highlight URLs in embed content.",
+                kind: Kind::Switch { default: false },
+            },
+        ],
     },
     Def {
         id: "UserMessagesPronouns",
@@ -8304,6 +8795,39 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "VoiceChatUtilities",
+        name: "VoiceChatUtilities",
+        description: "This plugin allows you to perform multiple actions on an entire channel (move, mute, disconnect, etc.) (originally by dutake)",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/voiceChatUtils/index.tsx",
+        authors: &["D3SOX", "nickwoah"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "waitAfter",
+                label: "Actions Before Wait",
+                description: "Amount of API actions to perform before waiting (to avoid rate limits)",
+                kind: Kind::Number {
+                    default: 5.,
+                    min: 1.,
+                    max: 20.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "waitSeconds",
+                label: "Wait Seconds",
+                description: "Time to wait between each action (in seconds)",
+                kind: Kind::Number {
+                    default: 2.,
+                    min: 1.,
+                    max: 10.,
+                    step: 0.5,
+                },
+            },
+        ],
+    },
+    Def {
         id: "VoiceDownload",
         name: "VoiceDownload",
         description: "Adds a download to voice messages. (Opens a new browser tab)",
@@ -8543,6 +9067,29 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "WaitForSlot",
+        name: "WaitForSlot",
+        description: "Automatically join a full voice channel when a slot opens.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/waitForSlot/index.tsx",
+        authors: &["omaw", "prism"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "autoJoin",
+                label: "Auto Join",
+                description: "Join the channel immediately instead of showing a notice.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "notificationSound",
+                label: "Notification Sound",
+                description: "Play a sound when a slot becomes available.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "WhoReacted",
         name: "WhoReacted",
         description: "Renders the avatars of users who reacted to a message",
@@ -8554,6 +9101,21 @@ pub(crate) const DEFS: &[Def] = &[
             key: "clickableAvatars",
             label: "Clickable avatars",
             description: "While this is enabled, clicking a reacting user's avatar will open their profile instead of adding the reaction",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
+        id: "WhosWatching",
+        name: "WhosWatching",
+        description: "Hover over the screenshare icon to view what users are watching your stream",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/whosWatching/index.tsx",
+        authors: &["fres", "thororen"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showPanel",
+            label: "Show Panel",
+            description: "Show spectators under screenshare panel",
             kind: Kind::Switch { default: true },
         }],
     },
