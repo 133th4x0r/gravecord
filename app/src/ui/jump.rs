@@ -209,6 +209,22 @@ impl Root {
         }
     }
 
+    /// Scrolls to the earliest message of `channel`, fetching the oldest page when `has_more_before`.
+    pub(super) fn jump_to_top(&mut self, channel: Id) {
+        if let Some(first) = self
+            .stores
+            .messages
+            .get(&channel)
+            .and_then(|list| list.first())
+            .filter(|_| !self.stores.window(channel).has_more_before)
+            .map(|msg| msg.id)
+        {
+            self.jump_to_message_id(channel, first, false, None);
+        } else {
+            self.jump_to_message_id(channel, channel, false, None);
+        }
+    }
+
     /// `jumpToPresent(channel, limit)`: drops the window and shows the newest page.
     pub(super) fn jump_to_present_with(&mut self, limit: u32) {
         let Some(channel) = self.channel else {
@@ -341,6 +357,13 @@ impl Root {
             .position(|row| matches!(row, Row::Message { index: at, .. } if *at == index))
     }
 
+    /// The row of the earliest loaded message in the open channel (fallback when jumping to a channel ID).
+    fn first_message_row(&self) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| matches!(row, Row::Message { .. }))
+    }
+
     /// Called every frame, before the rows are built: moves a jump along, starts the loads the scroll position
     /// asks for, and tells the store whether the view is at the bottom.
     pub(super) fn pump_window(&mut self, window: &mut Window) {
@@ -375,7 +398,11 @@ impl Root {
         {
             return;
         }
-        let Some(row) = self.row_of(pending.message) else {
+        let Some(row) = self.row_of(pending.message).or_else(|| {
+            (pending.message == pending.channel)
+                .then(|| self.first_message_row())
+                .flatten()
+        }) else {
             return;
         };
         if !pending.anchored {

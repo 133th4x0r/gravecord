@@ -63,9 +63,15 @@ pub(in crate::ui) use gif_provider_switcher::{
 mod global_badges;
 mod greet_sticker_picker;
 mod ignore_activities;
+mod image_filename;
+pub(in crate::ui) use image_filename::image_filename_tip;
+mod image_link;
+pub(in crate::ui) use image_link::image_link_keeps_url;
 mod image_zoom;
 mod instant_screenshare;
 pub(in crate::ui) use instant_screenshare::instant_screenshare_keybind_on;
+mod jump_to_top;
+mod keep_current_channel;
 mod keyword_notify;
 pub(in crate::ui) use keyword_notify::TAB_LABEL as KEYWORD_TAB_LABEL;
 mod limitless_screenshare;
@@ -105,6 +111,8 @@ mod no_blocked_messages;
 pub(in crate::ui) use no_blocked_messages::on as no_blocked_messages_on;
 mod no_reply_mention;
 mod notification_title;
+mod notification_volume;
+pub(crate) use notification_volume::notification_volume_factor;
 mod open_in_app;
 mod permissions_viewer;
 pub(in crate::ui) use permissions_viewer::{permissions_viewer, permissions_viewer_popout_open};
@@ -130,6 +138,7 @@ mod server_info;
 pub(in crate::ui) use search_fix::search_fix;
 pub(in crate::ui) use server_info::server_info_on;
 mod server_list_indicators;
+mod server_search;
 mod service_auth;
 mod show_all_message_buttons;
 mod show_connections;
@@ -143,6 +152,7 @@ pub(in crate::ui) use show_hidden_things::{
 mod silent_message_toggle;
 mod silent_typing;
 pub(in crate::ui) use silent_typing::{silent_typing_hides_chat_bar, silent_typing_hides_dm_list};
+mod split_large_messages;
 mod spotify_crack;
 pub(in crate::ui) use spotify_crack::spotify_no_auto_pause;
 pub(crate) use spotify_crack::spotify_premium_forced;
@@ -1197,6 +1207,16 @@ mod tests {
             assert!(instant_screenshare::read(&state).is_none());
             assert!(!instant_screenshare::keybind_on_in(&state));
             assert_eq!(screen_recorder::plus_label_in(&state, false), None);
+            assert_eq!(notification_volume::factor_in(&state), None);
+            assert!(!keep_current_channel::on_in(&state));
+            assert!(!server_search::on_in(&state));
+            assert!(!jump_to_top::on_in(&state));
+            assert!(!image_link::keeps_in(&state));
+            assert_eq!(
+                image_filename::tip_in(&state, "https://cdn.discordapp.com/attachments/1/2/a.png"),
+                None
+            );
+            assert!(split_large_messages::read(&state).is_none());
             assert!(!hide_count_in(&state, "hideMessageRequestsCount"));
             for def in crate::plugins::DEFS {
                 assert!(!state.is_on(def.id), "{} is off", def.id);

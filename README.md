@@ -132,12 +132,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 140 plugins are ported. 13 more are things gravecord already does without a plugin, and 194 are
+**Coverage:** 147 plugins are ported. 13 more are things gravecord already does without a plugin, and 187 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 140 ported plugins</b></summary>
+<summary><b>The 147 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -199,9 +199,13 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | GlobalBadges † | Equicord | HypedDomi, wolfieeeeeeee, thororen, August (auggeeo) | Shows badges from other client mods on profiles. |
 | GreetStickerPicker | Vencord | V | Choose which greet sticker to send instead of a random one. |
 | IgnoreActivities | Vencord | Nuckyz, Cookie | Hides chosen activities from your status. |
+| ImageFilename | Vencord | V | Shows image and GIF filenames or URLs in a hover tooltip. |
+| ImageLink | Vencord | Kyuuhachi, Sqaaakoi | Keeps image URLs visible even when they are the only message content. |
 | ImageZoom | Vencord | Syncxv | A magnifying lens on pictures in the viewer, sized with the wheel. |
 | InstantScreenshare | Equicord | HAHALOSAH, thororen, mart | Automatically starts a Go Live screen share (or call camera) on joining voice, with optional auto mute/deafen and keybind toggle. |
 | InviteDefaults | Equicord | VillainsRule | Sets the expiry, use limit and temporary membership new invites start with. |
+| JumpToTop | Vencord | Kaerion | Adds a header toolbar button to jump to the first message in a channel. |
+| KeepCurrentChannel | Vencord | Nuckyz | Reopens your last active channel, DM, or favorite after launch or account switch. |
 | KeywordNotify | Equicord | camila314, x3rt, benjas333 | Notifies you when a message matches your keywords or regexes. |
 | LimitlessScreenshare | Equicord | KawaiianPizza | Sliders for any screen share resolution and frame rate. |
 | MemberCount | Vencord | V, Commandtechno, Apexo | Shows online, total and in-voice member counts in the member list and server tooltip. |
@@ -223,6 +227,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | NoServerEmojis | Vencord | UlyssesZhan | Keeps server emojis out of the emoji autocomplete. |
 | NoSystemBadge | Vencord | rushii | No unread count on the taskbar icon and no changing tray icon. |
 | NotificationTitle | Equicord | Kyuuhachi | Desktop notifications say who replied to whom and in which channel and server. |
+| NotificationVolume | Vencord | philipbry | Scales notification and in-app sound volume independently from voice output. |
 | NoTypingAnimation | Vencord | AutumnVN | Draws still typing dots. |
 | OnePingPerDM | Vencord | ProffDea | Plays one sound per DM until you read it, not one per message. |
 | OpenInApp † | Vencord | V, Chloe | Opens Spotify, Steam, Epic, Tidal, Apple Music, VRChat and Telegram links in their apps. |
@@ -247,11 +252,13 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | SendTimestamps | Vencord | V, \\GGTyler\\, Grzesiek11 | Turns a time in backticks, like `17:59`, into a timestamp when you send it. |
 | ServerInfo | Vencord | V, Nuckyz, Z1xus | A Server Info dialog with friends, mutual, blocked and ignored members. |
 | ServerListIndicators | Vencord | rini, Panniku | Shows how many friends are online or how many servers you are in, under Home. |
+| ServerSearch | Equicord | camila314 | Adds a Search tile above the server list separator to open Quick Switcher. |
 | ShowAllMessageButtons | Vencord | Nuckyz | Shows every message button without holding Shift. |
 | ShowConnections | Vencord | TheKodeToad | Shows people's connected accounts as icons in profiles. |
 | ShowHiddenThings | Vencord | Dolfies | Shows timeout clocks, paused invites and Open in Mod View without moderator permissions. |
 | SilentMessageToggle | Vencord | Nuckyz, CatNoir, Z1xus | A chat bar button that sends messages as @silent. |
 | SilentTyping | Vencord | V, rini, Im_Banana, Etorix | Stops sending your typing indicator, per channel or server, and can hide other people's. |
+| SplitLargeMessages | Equicord | Reycko, justjxke | Splits oversized messages into chunks with configurable boundaries and slowmode delay. |
 | SpotifyCrack | Vencord | Cynosphere, Nuckyz | Lets Listen Along work without Spotify Premium and keeps Spotify playing while you talk. |
 | SpotifyShareCommands | Vencord | katlyn | /track, /album and /artist share what you are listening to. |
 | SteamStatusSync | Equicord | niko | Mirrors your Discord status to Steam through the Steam client. |

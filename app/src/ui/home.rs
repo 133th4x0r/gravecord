@@ -58,6 +58,7 @@ impl Root {
         // `CHANNEL_SELECT` of module 578818: opening the system DM clears the urgent message flag.
         self.urgent_message_channel_selected(channel);
         super::last_channel::remember_home();
+        self.keep_current_channel_record_home(channel);
         let from = self.route();
         self.history.visit(
             from,

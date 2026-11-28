@@ -782,7 +782,7 @@ impl Root {
                     )
             }));
 
-        div()
+        let tile = div()
             .id(SharedString::from(format!("{id_prefix}-{}", attachment.id)))
             // The `<img>`'s or `<video>`'s `alt` (module 548146 `k` and `w`: the attachment's description) is its
             // accessible name.
@@ -842,8 +842,21 @@ impl Root {
                         }),
                     )
             })
-            .children(wrapper.and_then(|wrapper| self.attachment_obscure_overlay(wrapper, cx)))
-            .into_any_element()
+            .children(wrapper.and_then(|wrapper| self.attachment_obscure_overlay(wrapper, cx)));
+        if !hidden
+            && attachment.is_image()
+            && let Some(tip) = super::plugin_hooks::image_filename_tip(&attachment.url)
+        {
+            return self
+                .with_tip(
+                    format!("img-fn-att-{}", attachment.id),
+                    super::tooltip::Tip::body(super::tooltip::Body::Text(tip.into()), Side::Top),
+                    tile,
+                    cx,
+                )
+                .into_any_element();
+        }
+        tile.into_any_element()
     }
 }
 

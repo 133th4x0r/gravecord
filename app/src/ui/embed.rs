@@ -524,6 +524,9 @@ impl Root {
     }
 
     pub(super) fn hides_inline_media_content(&self, message: &Message) -> bool {
+        if super::plugin_hooks::image_link_keeps_url() {
+            return false;
+        }
         self.pref_on("chat_embeds_render_embeds", true)
             && self.pref_on("chat_inline_media_links", true)
             && content_is_inline_media(message)
@@ -784,24 +787,28 @@ impl Root {
     ) -> gpui::Stateful<gpui::Div> {
         let picture = self.images.get(&key).cloned();
         let (clicked, open, hovered) = (message.clone(), key.clone(), key.clone());
-        let media_hit = super::lightbox::items_of(message)
+        let item = super::lightbox::items_of(message)
             .into_iter()
-            .find(|item| item.key == key)
-            .map(|item| {
-                if item.is_video || !super::menu::can_save_image(&item.url) {
-                    super::menu::Hit::Video {
-                        url: item.url.clone(),
-                        src: item.url,
-                    }
-                } else {
-                    super::menu::Hit::Media {
-                        url: item.url,
-                        key: item.key,
-                    }
+            .find(|item| item.key == key);
+        let filename_tip = item
+            .as_ref()
+            .filter(|item| !item.is_video && playable)
+            .and_then(|item| super::plugin_hooks::image_filename_tip(&item.url));
+        let media_hit = item.map(|item| {
+            if item.is_video || !super::menu::can_save_image(&item.url) {
+                super::menu::Hit::Video {
+                    url: item.url.clone(),
+                    src: item.url,
                 }
-            });
+            } else {
+                super::menu::Hit::Media {
+                    url: item.url,
+                    key: item.key,
+                }
+            }
+        });
         let (width, height) = (px(size.0), px(size.1));
-        div()
+        let picture_box = div()
             .id(SharedString::from(format!("picture-{key}")))
             .flex_none()
             .relative()
@@ -850,7 +857,19 @@ impl Root {
             .when(
                 self.images.get(&key).is_none() && self.image_has_failed(&key),
                 |this| this.child(self.image_failed(cx)),
-            )
+            );
+        match filename_tip {
+            Some(tip) => self.with_tip(
+                format!("img-fn-embed-{key}"),
+                super::tooltip::Tip::body(
+                    super::tooltip::Body::Text(tip.into()),
+                    super::tooltip::Side::Top,
+                ),
+                picture_box,
+                cx,
+            ),
+            None => picture_box,
+        }
     }
 
     /// `ed` and module 153440's player before it plays: the poster at the video's size with the round play button

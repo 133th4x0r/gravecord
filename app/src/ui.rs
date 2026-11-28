@@ -284,7 +284,7 @@ mod picker;
 mod pins;
 mod plaintext_extensions;
 mod play_time;
-mod plugin_hooks;
+pub(crate) mod plugin_hooks;
 mod poll;
 mod popout_roles;
 mod profile;
@@ -1563,7 +1563,10 @@ impl Root {
                 this.submit_pending(cx);
             }
             EditorEvent::Submit(content) => {
-                if this.hold_too_long(content, cx) || this.hold_slowmode(content, cx) {
+                if this.split_large_messages_submit(content, cx)
+                    || this.hold_too_long(content, cx)
+                    || this.hold_slowmode(content, cx)
+                {
                     return;
                 }
                 this.last_typing_sent = None;
@@ -3794,24 +3797,26 @@ impl Root {
         // The app starts where it was closed: the server last shown on the channel it was left on, or Home. A first
         // start, and a server that is gone, open Home as the official client does: opening a server marks its
         // channel read, and nobody chose that server.
-        let saved = last_channel::last();
-        let guild = saved
-            .flatten()
-            .filter(|guild| self.stores.guild(*guild).is_some());
-        // Harness scripts written before this rule expect a profile with no saved place to open the first server.
-        #[cfg(feature = "capture")]
-        let guild = guild.or_else(|| {
-            saved
-                .is_none()
-                .then(|| self.stores.guilds.first().map(|guild| guild.id))
+        if !self.keep_current_channel_restore_on_ready() {
+            let saved = last_channel::last();
+            let guild = saved
                 .flatten()
-        });
-        match guild {
-            Some(guild_id) => {
-                let channel = self.last_channel_of(guild_id);
-                self.select(guild_id, channel);
+                .filter(|guild| self.stores.guild(*guild).is_some());
+            // Harness scripts written before this rule expect a profile with no saved place to open the first server.
+            #[cfg(feature = "capture")]
+            let guild = guild.or_else(|| {
+                saved
+                    .is_none()
+                    .then(|| self.stores.guilds.first().map(|guild| guild.id))
+                    .flatten()
+            });
+            match guild {
+                Some(guild_id) => {
+                    let channel = self.last_channel_of(guild_id);
+                    self.select(guild_id, channel);
+                }
+                None => self.select_home(None),
             }
-            None => self.select_home(None),
         }
         // Opening on the last place is not a step back can return from.
         self.history = history::History::default();
@@ -4059,6 +4064,7 @@ impl Root {
         // `CHANNEL_SELECT` is activity to `IdleStore` (module 885576).
         self.note_activity();
         last_channel::remember(guild, channel);
+        self.keep_current_channel_record_guild(guild, channel);
         self.member_view = None;
         self.unread_from = None;
         self.data_revision += 1;
@@ -6548,6 +6554,8 @@ impl Root {
                 .children(self.read_all_button(cx))
                 // Not in the pinned client: ServerListIndicators (`plugin_hooks/server_list_indicators.rs`).
                 .children(self.server_list_indicators(cx))
+                // Not in the pinned client: ServerSearch (`plugin_hooks/server_search.rs`).
+                .children(self.server_search_button(cx))
                 .children(self.favorites_tile(cx))
                 .children(self.unread_dm_rail(cx))
                 .child(
@@ -8621,6 +8629,7 @@ impl Root {
                                 .into_iter()
                                 .flatten(),
                         )
+                        .children(self.jump_to_top_toolbar(cx))
                         .child(
                             self.header_stop(
                                 self.with_tip(
@@ -8716,6 +8725,7 @@ impl Root {
                                 .into_iter()
                                 .flatten(),
                         )
+                        .children(self.jump_to_top_toolbar(cx))
                         .child(
                             self.header_stop(
                                 self.with_tip(
@@ -8783,6 +8793,7 @@ impl Root {
                     div()
                         .flex()
                         .gap(px(8.))
+                        .children(self.jump_to_top_toolbar(cx))
                         .child(
                             self.header_stop(
                                 self.with_tip(
