@@ -30,9 +30,11 @@ pub(crate) enum Kind {
     Messages,
     Members,
     Composer,
+    DmProfile,
+    Friends,
 }
 
-pub(crate) const KINDS: usize = 7;
+pub(crate) const KINDS: usize = 9;
 const ALL: [Kind; KINDS] = [
     Kind::Titlebar,
     Kind::Rail,
@@ -41,10 +43,20 @@ const ALL: [Kind; KINDS] = [
     Kind::Messages,
     Kind::Members,
     Kind::Composer,
+    Kind::DmProfile,
+    Kind::Friends,
 ];
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub(crate) const NAMES: [&str; KINDS] = [
-    "titlebar", "rail", "sidebar", "header", "messages", "members", "composer",
+    "titlebar",
+    "rail",
+    "sidebar",
+    "header",
+    "messages",
+    "members",
+    "composer",
+    "dm_profile",
+    "friends",
 ];
 
 static COUNT: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
@@ -80,23 +92,104 @@ impl Drop for RenderTimer {
 thread_local! {
     /// The regions' view ids, and the main view's, for the wakes that name no view.
     static IDS: RefCell<(Option<EntityId>, Vec<EntityId>)> = const { RefCell::new((None, Vec::new())) };
+    /// The window hosting the main view's cached regions.
+    static MAIN_WINDOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// The views animated things were drawn in since the last wake (`None`: drawn where no view was known).
     static DRAWN: RefCell<HashSet<Option<EntityId>>> = RefCell::new(HashSet::new());
-    /// The region views built since the last `take_reused`.
+    /// The region views built during the current frame.
     static RENDERED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
+    /// Cached region views mounted during the current frame.
+    static MOUNTED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
+    /// Cached region views that were mounted in the previous frame and reused their frame without rendering.
+    static REUSED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
+    /// Region views built since the last `image_cache::sweep` consumed painted images for the main window.
+    static SWEPT_RENDERED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
 }
 
-/// The region views not built since the last call: each reused its previous frame.
-pub(crate) fn take_reused() -> HashSet<EntityId> {
+/// Starts a render of the main view: computes which cached regions mounted in the previous frame reused their
+/// cached output (did not render), and resets the current frame's mounted/rendered tracking.
+pub(crate) fn begin_frame(window_id: u64) {
+    MAIN_WINDOW.set(Some(window_id));
     let rendered = RENDERED.with(|rendered| std::mem::take(&mut *rendered.borrow_mut()));
-    IDS.with(|ids| {
-        ids.borrow()
-            .1
-            .iter()
-            .filter(|id| !rendered.contains(id))
-            .copied()
-            .collect()
+    let last_mounted = MOUNTED.with(|mounted| std::mem::take(&mut *mounted.borrow_mut()));
+    let reused = compute_reused(&last_mounted, &rendered);
+    REUSED.with(|cell| *cell.borrow_mut() = reused);
+}
+
+fn compute_reused(mounted: &HashSet<EntityId>, rendered: &HashSet<EntityId>) -> HashSet<EntityId> {
+    mounted.difference(rendered).copied().collect()
+}
+
+/// The cached region views that were mounted in the previous frame and reused their cached frame.
+pub(crate) fn reused() -> HashSet<EntityId> {
+    REUSED.with(|reused| reused.borrow().clone())
+}
+
+/// Whether `kind` was mounted in the previous frame and reused its cached frame without rendering.
+pub(crate) fn is_reused(kind: Kind) -> bool {
+    if !enabled(kind) {
+        return false;
+    }
+    let Some(id) = id_of(kind) else {
+        return false;
+    };
+    REUSED.with(|reused| reused.borrow().contains(&id))
+}
+
+/// Whether `kind` is configured as a cached region view.
+pub(crate) fn is_cached(kind: Kind) -> bool {
+    enabled(kind)
+}
+
+/// Cached region views mounted in the current frame that reused their cached output during prepaint.
+/// Valid during paint (after all views' prepaint has run).
+pub(crate) fn reused_views_this_frame() -> HashSet<EntityId> {
+    MOUNTED.with(|mounted| {
+        RENDERED.with(|rendered| compute_reused(&mounted.borrow(), &rendered.borrow()))
     })
+}
+
+/// Whether `view` is one of the region views (as opposed to the main view or an overlay).
+pub(crate) fn is_region_view(view: EntityId) -> bool {
+    IDS.with(|ids| ids.borrow().1.contains(&view))
+}
+
+/// Called by `image_cache::sweep` when `window_id` produced newly painted images. Returns `true` if every
+/// currently mounted cached region rendered since the last call (so `gpui::take_painted_images` saw every
+/// on-screen image), or `false` if any mounted cached region reused its cached paint output.
+pub(crate) fn take_full_paint(window_id: u64) -> bool {
+    if MAIN_WINDOW.get() != Some(window_id) {
+        return true;
+    }
+    let rendered = SWEPT_RENDERED.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    MOUNTED.with(|mounted| {
+        let mounted = mounted.borrow();
+        mounted.is_empty() || mounted.iter().all(|id| rendered.contains(id))
+    })
+}
+
+fn id_of(kind: Kind) -> Option<EntityId> {
+    IDS.with(|ids| ids.borrow().1.get(kind as usize).copied())
+}
+
+/// Redraws only the listed region kinds when all of them are cached and created; returns `false` if the caller
+/// should fall back to notifying the main view.
+pub(crate) fn wake_kinds(cx: &mut App, kinds: &[Kind]) -> bool {
+    if kinds.is_empty() {
+        return false;
+    }
+    let mut views = Vec::with_capacity(kinds.len());
+    for &kind in kinds {
+        if !enabled(kind) {
+            return false;
+        }
+        let Some(id) = id_of(kind) else {
+            return false;
+        };
+        views.push(id);
+    }
+    wake_views(cx, &views);
+    true
 }
 
 /// The view of the region named in `NAMES`, or the main view for `root`.
@@ -184,9 +277,11 @@ impl Render for Region {
             started: std::time::Instant::now(),
         };
         let cached = enabled(self.kind);
-        RENDERED.with(|rendered| rendered.borrow_mut().insert(cx.entity_id()));
+        let entity_id = cx.entity_id();
+        RENDERED.with(|rendered| rendered.borrow_mut().insert(entity_id));
+        SWEPT_RENDERED.with(|rendered| rendered.borrow_mut().insert(entity_id));
         if cached {
-            motion::begin_view(cx.entity_id());
+            motion::begin_view(entity_id);
         } else {
             motion::leave_view();
         }
@@ -249,7 +344,11 @@ impl Regions {
     pub(crate) fn place(&self, kind: Kind, style: StyleRefinement) -> AnyElement {
         match self.views.get(kind as usize) {
             Some(view) if !enabled(kind) => AnyView::from(view.clone()).into_any_element(),
-            Some(view) => AnyView::from(view.clone()).cached(style).into_any_element(),
+            Some(view) => {
+                let id = view.entity_id();
+                MOUNTED.with(|mounted| mounted.borrow_mut().insert(id));
+                AnyView::from(view.clone()).cached(style).into_any_element()
+            }
             None => div().into_any_element(),
         }
     }
@@ -268,10 +367,14 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
         // `.title_f75fb0`: 48 plus its 1px bottom border.
         Kind::Header => style.flex_none().w_full().h(px(49.)),
         Kind::Messages => style.flex_1().min_h(px(0.)).w_full(),
-        // The member list, 264 wide.
-        Kind::Members => style.flex_none().w(px(264.)).h_full(),
+        // The member list, density-dependent width (256 / 264 / 268).
+        Kind::Members => style_of_members(264.),
         // The height is measured, see `Regions::place_composer`.
         Kind::Composer => style.flex_none().w_full(),
+        // The DM profile sidebar, width depends on redesign / frame margins.
+        Kind::DmProfile => style_of_dm_profile(320.),
+        // The Home / Friends panel filling the main column.
+        Kind::Friends => style.flex_1().min_w(px(0.)).h_full(),
     }
 }
 
@@ -280,6 +383,22 @@ pub(crate) fn style_of_sidebar(sidebar_width: f32) -> StyleRefinement {
     StyleRefinement::default()
         .flex_none()
         .w(px(sidebar_width))
+        .h_full()
+}
+
+/// Width-aware layout style for the member list region (varies with UI density).
+pub(crate) fn style_of_members(member_width: f32) -> StyleRefinement {
+    StyleRefinement::default()
+        .flex_none()
+        .w(px(member_width))
+        .h_full()
+}
+
+/// Width-aware layout style for the DM profile sidebar region.
+pub(crate) fn style_of_dm_profile(profile_width: f32) -> StyleRefinement {
+    StyleRefinement::default()
+        .flex_none()
+        .w(px(profile_width))
         .h_full()
 }
 
@@ -308,8 +427,15 @@ impl Root {
             Kind::Header => self.header(cx).into_any_element(),
             Kind::Members => self.member_panel(cx).into_any_element(),
             Kind::Composer => self.composer_bar(cx).into_any_element(),
+            Kind::DmProfile => self
+                .dm_profile(window, cx)
+                .unwrap_or_else(|| div().into_any_element()),
+            Kind::Friends => self.friends_panel(window, cx),
             Kind::Messages if hidden("messages") => div().into_any_element(),
             Kind::Messages => {
+                if enabled(Kind::Messages) {
+                    super::hover_bar::begin_frame();
+                }
                 let rows = list(
                     self.list.clone(),
                     cx.processor(|this, index, window, cx| {
@@ -347,11 +473,10 @@ impl Root {
     }
 }
 
-/// Which regions are cached views. All are off by default: each still needs its own run of the use checks (typing,
-/// hover, switching, popouts, dialogs, settings, incoming messages, scrolling, resize). The capture build can turn them
-/// on (`GRAVECORD_REGIONS=all`, or a list such as `rail,sidebar`; `0` turns all off) to measure, and to compare a run
-/// against the same areas drawn as part of the main view.
-const CACHED: [bool; KINDS] = [false; KINDS];
+/// Which regions are cached views. All regions are cached by default so animations inside one area (such as
+/// sidebar nameplates or composer cursor blinks) reuse the other areas' previous frames. The capture build can
+/// override them (`GRAVECORD_REGIONS=0` turns all off, `all` or a comma-separated list enables specific regions).
+const CACHED: [bool; KINDS] = [true; KINDS];
 
 fn enabled(kind: Kind) -> bool {
     #[cfg(feature = "capture")]
@@ -409,6 +534,8 @@ impl Regions {
         };
         self.composer.used.set(height);
         let style = style_of(Kind::Composer).h(px(height - 16.));
+        let id = view.entity_id();
+        MOUNTED.with(|mounted| mounted.borrow_mut().insert(id));
         Some(AnyView::from(view.clone()).cached(style).into_any_element())
     }
 
@@ -484,5 +611,43 @@ pub(crate) fn prepare_hand_draw(window: &mut Window, cx: &mut App) {
     }
     if everywhere {
         invalidate_all(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_reused_includes_only_mounted_regions_that_did_not_render() {
+        let a: EntityId = 1u64.into();
+        let b: EntityId = 2u64.into();
+        let c: EntityId = 3u64.into();
+        let mounted: HashSet<EntityId> = [a, b].into_iter().collect();
+        let rendered: HashSet<EntityId> = [a, c].into_iter().collect();
+        let reused = compute_reused(&mounted, &rendered);
+        assert!(reused.contains(&b));
+        assert!(!reused.contains(&a));
+        assert!(!reused.contains(&c));
+    }
+
+    #[test]
+    fn take_full_paint_tracks_partial_vs_full_region_renders() {
+        let a: EntityId = 10u64.into();
+        let b: EntityId = 20u64.into();
+        MAIN_WINDOW.set(Some(7));
+        MOUNTED.with(|m| *m.borrow_mut() = [a, b].into_iter().collect());
+        // Only region `a` rendered: partial paint.
+        SWEPT_RENDERED.with(|r| *r.borrow_mut() = [a].into_iter().collect());
+        assert!(!take_full_paint(7));
+        // Unrelated popout window always counts as full paint.
+        assert!(take_full_paint(99));
+        // Both mounted regions rendered: full paint.
+        SWEPT_RENDERED.with(|r| *r.borrow_mut() = [a, b].into_iter().collect());
+        assert!(take_full_paint(7));
+        // Clean up thread-local state.
+        MAIN_WINDOW.set(None);
+        MOUNTED.with(|m| m.borrow_mut().clear());
+        SWEPT_RENDERED.with(|r| r.borrow_mut().clear());
     }
 }

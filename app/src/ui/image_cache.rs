@@ -72,6 +72,36 @@ impl<V> Tracker<V> {
         pictures: impl IntoIterator<Item = (u64, V, usize)>,
         now: Instant,
     ) {
+        let ids = self.record_pictures(pictures, now);
+        if !ids.is_empty() {
+            self.on_screen.insert(window, ids);
+        }
+    }
+
+    /// Partial paint of `window` when one or more cached regions reused their previous paint output without running
+    /// `Img::paint`: merges newly painted pictures into `on_screen[window]` and refreshes timestamps on already
+    /// protected pictures so cached regions never lose their decoded textures while still displayed.
+    pub(super) fn painted_merged(
+        &mut self,
+        window: u64,
+        pictures: impl IntoIterator<Item = (u64, V, usize)>,
+        now: Instant,
+    ) {
+        let ids = self.record_pictures(pictures, now);
+        let kept = self.on_screen.entry(window).or_default();
+        for id in kept.iter() {
+            if let Some(entry) = self.entries.get_mut(id) {
+                entry.painted = now;
+            }
+        }
+        kept.extend(ids);
+    }
+
+    fn record_pictures(
+        &mut self,
+        pictures: impl IntoIterator<Item = (u64, V, usize)>,
+        now: Instant,
+    ) -> HashSet<u64> {
         let mut ids = HashSet::new();
         for (id, value, bytes) in pictures {
             ids.insert(id);
@@ -97,9 +127,7 @@ impl<V> Tracker<V> {
                 }
             }
         }
-        if !ids.is_empty() {
-            self.on_screen.insert(window, ids);
-        }
+        ids
     }
 
     /// Removes and returns the pictures to drop at `now`: those unpainted for the idle time, then the longest
@@ -168,14 +196,15 @@ pub(super) fn sweep(cx: &mut App) -> bool {
     let (dropped, more) = CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         for (window, pictures) in gpui::take_painted_images() {
-            cache.painted(
-                window,
-                pictures.into_iter().map(|(image, render)| {
-                    let bytes = render_bytes(&render);
-                    (image.id, (image, render), bytes)
-                }),
-                now,
-            );
+            let items = pictures.into_iter().map(|(image, render)| {
+                let bytes = render_bytes(&render);
+                (image.id, (image, render), bytes)
+            });
+            if super::regions::take_full_paint(window) {
+                cache.painted(window, items, now);
+            } else {
+                cache.painted_merged(window, items, now);
+            }
         }
         let dropped = cache.evict(now);
         (dropped, cache.has_unprotected())
@@ -349,5 +378,22 @@ mod tests {
             // Everything but the picture on screen fits in the budget.
             assert!(cache.used() <= 100 || cache.len() == 1);
         }
+    }
+
+    #[test]
+    fn partial_paint_keeps_reused_region_pictures_protected_and_fresh() {
+        let (mut cache, base) = tracker();
+        // Full paint draws images 1 (messages) and 2 (sidebar), 60 bytes each (over 100 budget).
+        cache.painted(1, [(1, 1, 60), (2, 2, 60)], at(base, 0));
+        // Partial paint redraws only sidebar (image 2) while messages (image 1) is reused.
+        cache.painted_merged(1, [(2, 2, 60)], at(base, 30));
+        assert!(cache.evict(at(base, 120)).is_empty());
+        assert_eq!(cache.len(), 2);
+        // Full paint after switching channels sees only image 3; now 1 and 2 can be evicted.
+        cache.painted(1, [(3, 3, 60)], at(base, 121));
+        let mut dropped = cache.evict(at(base, 122));
+        dropped.sort();
+        assert_eq!(dropped, vec![1, 2]);
+        assert_eq!(cache.len(), 1);
     }
 }

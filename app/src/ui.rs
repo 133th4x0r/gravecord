@@ -13041,8 +13041,6 @@ impl Render for Root {
             self.pref_on("reduced_motion", false),
             motion::cached_system_preference(),
         ));
-        self.selection.borrow_mut().begin_frame();
-        hover_bar::begin_frame();
         motion::set_window_active(window.is_window_active());
         dc_http::set_focused(window.is_window_active());
         self.video_note_window(window, cx);
@@ -13054,6 +13052,13 @@ impl Render for Root {
         self.streamer_apply(window);
         motion::begin_view(cx.entity_id());
         self.regions.ensure(&cx.entity(), cx);
+        regions::begin_frame(window.window_handle().window_id().as_u64());
+        if !regions::is_reused(regions::Kind::Messages) {
+            self.selection.borrow_mut().begin_frame();
+        }
+        if !regions::is_cached(regions::Kind::Messages) || self.hovered.is_none() {
+            hover_bar::begin_frame();
+        }
         window.set_ui_zoom(self.zoom_factor(), cx);
         self.sync_client_theme();
         self.ui_scale.set(window.scale_factor());
@@ -13182,6 +13187,10 @@ impl Render for Root {
         }
         // The regions reuse their frame until notified: a global they read that changed without a notify of this
         // view redraws them on the next frame.
+        let look_viewport = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
         regions::sync_look(
             motion::key(&(
                 (
@@ -13200,6 +13209,14 @@ impl Render for Root {
                     self.pref_index(settings::prefs::TIME_FORMAT, 0),
                     dc_intl::generation(),
                     self.combined_sidebar_width().to_bits(),
+                ),
+                (
+                    crate::plugins::revision(),
+                    self.pref_index("appearance_ui_density", 1),
+                    self.member_list_width().to_bits(),
+                    self.user_panel_height.map(|h| f32::from(h).to_bits()),
+                    self.dm_profile_region_width(look_viewport.0, look_viewport.1)
+                        .map(f32::to_bits),
                 ),
             )),
             window,
@@ -14754,7 +14771,10 @@ impl Render for Root {
                         } else if self.in_favorites() && self.channel.is_none() {
                             self.favorites_empty_state(cx)
                         } else if self.guild.is_none() && self.channel.is_none() {
-                            self.friends_panel(window, cx).into_any_element()
+                            self.regions.place(
+                                regions::Kind::Friends,
+                                regions::style_of(regions::Kind::Friends),
+                            )
                         } else if self
                             .member_view
                             .as_ref()
@@ -14922,11 +14942,24 @@ impl Render for Root {
                                                         )
                                                         .child(self.regions.place(
                                                             regions::Kind::Members,
-                                                            regions::style_of(regions::Kind::Members),
+                                                            regions::style_of_members(
+                                                                self.member_list_width(),
+                                                            ),
                                                         ))
                                                     },
                                                 )
-                                                .children(self.dm_profile(window, cx))
+                                                .when_some(
+                                                    self.dm_profile_region_width(
+                                                        self.viewport.0,
+                                                        self.viewport.1,
+                                                    ),
+                                                    |this, width| {
+                                                        this.child(self.regions.place(
+                                                            regions::Kind::DmProfile,
+                                                            regions::style_of_dm_profile(width),
+                                                        ))
+                                                    },
+                                                )
                                                 .children(self.group_members_panel(cx)),
                                         ),
                                 )

@@ -15,11 +15,12 @@
 //!   next frame is due, on a 60 Hz grid, never by a timer that can be lost: every render looks again.
 use super::nameplate_animation::Playback;
 use gpui::{
-    AnyElement, Context, Corners, IntoElement, RenderImage, Window, canvas, div, prelude::*, px,
+    AnyElement, Context, Corners, EntityId, IntoElement, RenderImage, Window, canvas, div,
+    prelude::*, px,
 };
 use image::{AnimationDecoder, RgbaImage, imageops::FilterType};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Cursor,
     sync::{
         Arc,
@@ -194,6 +195,8 @@ struct Tile {
     ended: bool,
     /// The frame drawn now, when it is not the poster.
     frame: Option<Arc<RenderImage>>,
+    /// The region view that last registered this tile (used to keep reused regions' tiles alive).
+    view: Option<EntityId>,
     /// Kept for the harness's report.
     clock: Playback,
 }
@@ -301,6 +304,7 @@ impl Cache {
         wanted: bool,
     ) {
         let epoch = self.epoch;
+        let view = super::motion::current_view();
         let tile = self.entries.entry(key.to_owned()).or_insert_with(|| Tile {
             post: post.clone(),
             image: image.clone(),
@@ -315,11 +319,13 @@ impl Cache {
             stream: None,
             ended: false,
             frame: None,
+            view,
             clock: Playback::default(),
         });
         tile.epoch = epoch;
         tile.wanted = wanted;
         tile.post = post;
+        tile.view = view;
         if tile.size != size || tile.cover != cover || !Arc::ptr_eq(&tile.image, image) {
             // Drawn at another size, fit, or picture bytes: decoded again cleanly.
             tile.size = size;
@@ -344,11 +350,32 @@ impl Cache {
 
     /// Once per render: retires what is no longer drawn, starts poster decodes and decoder threads, moves every
     /// playing tile on to the frame due now, and says when the next one is due.
+    #[cfg(test)]
     fn prepare(&mut self, focused: bool, now: Instant, spawn: &mut dyn FnMut(StreamJob)) -> Work {
+        self.prepare_with_reused(focused, now, &HashSet::new(), spawn)
+    }
+
+    fn prepare_with_reused(
+        &mut self,
+        focused: bool,
+        now: Instant,
+        reused: &HashSet<EntityId>,
+        spawn: &mut dyn FnMut(StreamJob),
+    ) -> Work {
         let mut work = Work {
             retired: std::mem::take(&mut self.retired),
             ..Work::default()
         };
+        if !reused.is_empty() {
+            for (key, tile) in &mut self.entries {
+                if tile.view.is_some_and(|view| reused.contains(&view)) {
+                    tile.epoch = self.epoch;
+                    if let Some(&was_visible) = self.visible.get(key) {
+                        self.seen.entry(key.clone()).or_insert(was_visible);
+                    }
+                }
+            }
+        }
         self.epoch += 1;
         self.visible = std::mem::take(&mut self.seen);
         let epoch = self.epoch;
@@ -694,10 +721,13 @@ impl super::Root {
         // (and the harness's `dmcall fake-unfocused` draws the client as unfocused).
         // The harness's `gifs still` holds every tile on its first frame, as an unfocused client does.
         let focused = !super::voice_video::client_unfocused(cx) && !held_still();
-        let work = self
-            .gif_tiles
-            .borrow_mut()
-            .prepare(focused, Instant::now(), &mut |job| jobs.push(job));
+        let reused = super::regions::reused();
+        let work = self.gif_tiles.borrow_mut().prepare_with_reused(
+            focused,
+            Instant::now(),
+            &reused,
+            &mut |job| jobs.push(job),
+        );
         for job in jobs {
             // A plain thread: the decoder blocks while its frames wait to be shown, which would hold a worker of
             // the shared pool.

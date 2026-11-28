@@ -583,7 +583,7 @@ impl Root {
                 ))
             })
             .collect();
-        let reused = super::regions::take_reused();
+        let reused = super::regions::reused();
         let preparation = self
             .nameplates
             .borrow_mut()

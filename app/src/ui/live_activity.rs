@@ -455,7 +455,27 @@ impl Root {
                         .update(cx, |this, cx| {
                             let next = this.live_clock_delay();
                             this.presence_ticking = next.is_some();
-                            cx.notify();
+                            let has_overlay = this.profile.is_some()
+                                || this.full_profile.is_some()
+                                || this.profile_editor.is_some()
+                                || this.voice_popout_user().is_some();
+                            if has_overlay {
+                                cx.notify();
+                            } else {
+                                let mut kinds = Vec::new();
+                                if this.show_dm_profile && this.current_dm().is_some() {
+                                    kinds.push(super::regions::Kind::DmProfile);
+                                }
+                                if this.show_members
+                                    && this.guild.is_some()
+                                    && this.inventory_has_live_card()
+                                {
+                                    kinds.push(super::regions::Kind::Members);
+                                }
+                                if !super::regions::wake_kinds(cx, &kinds) {
+                                    cx.notify();
+                                }
+                            }
                             next
                         })
                         .ok()
