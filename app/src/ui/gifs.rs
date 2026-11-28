@@ -245,6 +245,9 @@ impl Root {
         if self.gifs.is_none() {
             let search = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
+                // `GIF_PICKER_QUERY` follows every change of the field, deleting included: a shortened query searches
+                // again, and an emptied one returns to the front page.
+                editor.set_reports_all_edits(true);
                 // Not in the pinned client: GifProviderSwitcher's provider (`plugin_hooks/gif_provider_switcher.rs`).
                 editor.set_placeholder(
                     super::plugin_hooks::gif_provider_placeholder()
