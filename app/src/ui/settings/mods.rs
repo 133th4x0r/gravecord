@@ -411,6 +411,21 @@ impl Root {
                                     .line_height(px(16.))
                                     .text_color(color("--text-muted"))
                                     .child(def.origin.name()),
+                            )
+                            .when(
+                                super::super::plugin_hooks::new_plugins_manager::is_plugin_new(id),
+                                |hdr| {
+                                    hdr.child(
+                                        div()
+                                            .px(px(6.))
+                                            .rounded(px(4.))
+                                            .bg(color("--status-positive"))
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight(700.))
+                                            .text_color(color("--white"))
+                                            .child("NEW"),
+                                    )
+                                },
                             ),
                     )
                     .child(subtle(def.description))

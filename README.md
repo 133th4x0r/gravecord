@@ -91,6 +91,7 @@ analytics service, so there is nothing of yours that we receive, keep or could s
 | Tenor or Giphy | GifProviderSwitcher plugin | No, plugin only |
 | The Dog API, The Cat API, nekos.best, Reddit | MoreCommands plugin, when you run its commands | No, plugin only |
 | `spotify.link`, `s.team` | OpenInApp plugin, to expand a short link you click | No, plugin only |
+| `github.com/Equicord/Equibored` | Animalese, Equissant, KeyboardSounds, and Moyai audio assets | No, plugin only |
 
 **Verifying what you run:**
 
@@ -132,12 +133,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 265 plugins are ported. 16 more are things gravecord already does without a plugin, and 66 are
+**Coverage:** 281 plugins are ported. 17 more are things gravecord already does without a plugin, and 49 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 265 ported plugins</b></summary>
+<summary><b>The 281 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -146,6 +147,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | AlwaysAnimate | Vencord | Fiery | Plays animated avatars, server icons, nameplates and gradient role names without hovering. |
 | AlwaysExpandProfiles | Equicord | thororen | Opens the full profile wherever a profile popout would open. |
 | AlwaysTrust | Vencord | zt, trey | Opens links without the "Leaving Discord" prompt; deleting a server asks a simple confirmation instead of its typed name. |
+| Animalese † | Equicord | ryanamay, Mocha | Plays Animal Crossing style babble when incoming messages arrive. |
 | AnonymiseFileNames | Vencord | fawn | Renames uploaded files as they are sent, with a per-file switch. |
 | AtSomeone | Equicord | Joona | Offers `@someone` in autocomplete and replaces it with a random member mention on send. |
 | AutoDNDWhilePlaying | Vencord | thororen | Switches your status (Do Not Disturb by default) while a game runs, and back after. |
@@ -168,6 +170,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BetterRoleContext | Vencord | V, goodbee, NightmareSan | Right-click a role header to edit the role, copy its colour, view its icon or members, or copy its id. |
 | BetterRoleDot | Vencord | V, AutumnVN | Click a role dot to copy its colour; show role dots and coloured names together. |
 | BetterSearch | Vencord | theo | Search filters the API knows but the search bar hides: replies, role mentions, embed type, NSFW and more. |
+| BetterSessions | Vencord | amia | Adds custom session names, NEW badges, OS tinting, hover timestamps, and background login alerts. |
 | BetterUploadButton | Vencord | fawn, V | Click the upload button to pick a file at once; right-click for its menu. |
 | BiggerStreamPreview | Vencord | phil | View a stream's preview picture at full size from the streamer's menu. |
 | BlockKeywords | Equicord | catcraft, secp192k1 | Folds messages with your keywords as if their author were blocked. |
@@ -196,7 +199,9 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | CopyUserMention | Equicord | Cortex, castdrian | Adds Copy User Mention to user menus. |
 | CopyUserURLs | Vencord | castdrian | Adds Copy User URL to user menus. |
 | CustomIdle | Vencord | newwares | Sets how long until you go idle, or turns auto-idle off, and keeps you idle until you confirm. |
+| CustomFolderIcons | Equicord | sadan | Customizes closed server folder icons in the rail with local or HTTPS images. |
 | CustomRPC | Vencord | Captain, AutumnVN, nin0dev, c0nnorgg | Sets a fully custom Rich Presence activity on your profile. |
+| CustomSounds | Equicord | ScattrdBlade, TheKodeToad | Overrides Discord UI soundpacks and individual UI sounds with custom audio files. |
 | CustomStatusTimeouts | Equicord | Kiri, thororen | Adds configurable seconds, minutes, hours, and days presets to the status clear-after menus. |
 | CustomTimestamps | Equicord | Rini, nvhhr, Suffocate, Obsidian | Formats message and tooltip timestamps using customizable Moment.js, `[calendar]`, and `[relative]` templates. |
 | CustomUserColors | Equicord | mochienya | Gives chosen users and DM groups custom name colours across chat, member lists, replies, and DM sidebars. |
@@ -211,12 +216,15 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | DraftNavigator | Equicord | rot | Search unsent channel and DM drafts, preview text, and jump directly to them. |
 | DuplicateCategory | Equicord | lethied | Duplicates a channel category along with optional permission overwrites from its context menu. |
 | EquibopStreamFixes | Equicord | creations | Unlocks Go Live quality and resolution caps, forces configured encoder sizes/fps, and raises bitrates and keyframe intervals. |
+| EquicordToolbox | Equicord | V, AutumnVN | Adds a header toolbox button with quick actions and live plugin toggles. |
+| Equissant † | Equicord | SomeAspy, thororen | Plays a croissant sound every N clicks inside the window. |
 | ExitSounds | Equicord | prism | Plays a soundboard sound when disconnecting from voice unless deafened. |
 | Experiments | Vencord | Megumin, V, Nickyux, BanTheNons, Nuckyz | Adds a Staff Only Experiments page where you can override experiment buckets and variants. |
 | ExportMessages | Equicord | veygax, dat_insanity | Saves messages to Downloads as text files and can export your friends list from the Friends header. |
 | ExpressionManager | Vencord | V, Nuckyz, Amelia, sadan | Clone stickers into your servers, and edit, delete or copy stickers and emoji from their menus. |
 | FakeNitro | Vencord | ArjixWasTaken, D3SOX, V, fawn, Captain, Nuckyz, AutumnVN, sadan | Stream quality part only: every Go Live resolution and frame rate, 1440p 60 and Source included, without Nitro or server boosts. |
 | FakeProfileThemes | Vencord | Alyxia Sother, Remty | Encodes and decodes 3y3 profile theme colors hidden in user bios. |
+| FastDeleteChannels | Equicord | thororen | Displays quick trash icons on channel rows while holding the configured hotkey. |
 | FavoriteEmojiFirst | Vencord | Syncxv, V, justjxke | Puts your favourite emoji first in emoji autocomplete. |
 | FindReply | Equicord | newwares | Adds a hover button and menu action to jump to and step through replies to a message. |
 | FixCodeblockGap | Vencord | Grzesiek11 | Removes extra blank line gaps immediately after fenced code blocks. |
@@ -225,6 +233,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | FixYoutubeEmbeds | Vencord | coolelectronics, lillith <3, V, arHSM | Shows a YouTube embed's description, folded until clicked. |
 | FollowVoiceUser | Equicord | TheArmagan | Right-click a friend to follow their voice channel joins and moves automatically. |
 | FrequentQuickSwitcher | Equicord | Samwich | Sorts Quick Switcher results by descending channel usage frequency. |
+| FriendCodes | Equicord | HypedDomi | Lists, generates, copies, and revokes friend codes inside the Add Friend tab. |
 | FriendInvites | Vencord | afn, Dziurwa | Slash commands to create, view and revoke friend invite links. |
 | FriendshipRanks | Equicord | Samwich, luca.beyer | Adds clickable friendship milestone badges to profiles and optionally chat headers. |
 | FriendTags | Equicord | Samwich | Organizes friends into named tag groups and filters them with `&` in Quick Switcher. |
@@ -261,6 +270,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | JumpTo | Equicord | Samwich, thororen | Adds Jump To First Message and Jump To Last Message actions to channel, thread, and DM context menus. |
 | JumpToTop | Vencord | Kaerion | Adds a header toolbar button to jump to the first message in a channel. |
 | KeepCurrentChannel | Vencord | Nuckyz | Reopens your last active channel, DM, or favorite after launch or account switch. |
+| KeyboardSounds † | Equicord | HypedDomi, Etorix | Plays OperaGX or osu! keypress sound effects while typing. |
 | KeywordNotify | Equicord | camila314, x3rt, benjas333 | Notifies you when a message matches your keywords or regexes. |
 | LastActive | Equicord | Crxa | Jumps to your own or another user's most recent message in a channel or server. |
 | LimitlessScreenshare | Equicord | KawaiianPizza | Sliders for any screen share resolution and frame rate. |
@@ -281,9 +291,11 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | MoreCommands † | Equicord | ArjixWasTaken, Amy, Samu, zyqunix, Shady Goat, thororen, Korbo, verticalsync., Amy, Samwich, Fafa, Jacob.Tm, voidbbg | Fifty extra slash commands: dice, coin flip, text transforms, random pictures and more. |
 | MoreQuickReactions | Vencord | V, Sqaaakoi, i am me | Shows more quick reactions in the hover bar and as a scrolling grid in the message menu. |
 | MoreUserTags | Equicord | Cynosphere, sunnie, RyanCaoDev, LordElias, AutumnVN, Hen, meowabyte | Adds tags beside names for webhooks and moderation roles (Owner, Admin, Staff, Mod, VC Mod, Chat Mod). |
+| Moyai † | Equicord | Megumin, Nuckyz | Plays a Moyai sound when moyai emoji is sent, reacted, or played via voice effect. |
 | MuteChannelMentions | User plugin | ShaggyLorean | Hides mention badges of channels you pick. |
 | MutualGroupDMs | Vencord | amia | Lists mutual group DMs in user profiles and DM sidebars. |
 | NewGuildSettings | Vencord | Glitchy, Nuckyz, carince, Mopi, GabiRP | Applies your chosen notification settings to servers you join. |
+| NewPluginsManager | Equicord | Sqaaakoi | Highlights newly added plugins and settings on startup and in Plugins settings. |
 | NoBlockedMessages | Vencord | rushii, Samu, jamesbt365, Elvyra, Etorix | Removes blocked and ignored people's messages from chat instead of folding them. |
 | NoF1 | Vencord | Cynosphere | F1 no longer opens help. |
 | NoMosaic | Vencord | AutumnVN | Displays multiple attached images individually instead of in a mosaic grid, with optional click-to-open videos. |
@@ -301,6 +313,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | OnePingPerDM | Vencord | ProffDea | Plays one sound per DM until you read it, not one per message. |
 | OpenInApp † | Vencord | V, Chloe | Opens Spotify, Steam, Epic, Tidal, Apple Music, VRChat and Telegram links in their apps. |
 | OverrideForumDefaults | Vencord | Inbestigator | Applies configured default layout and sort order to forum channels without a saved override. |
+| PartyMode | Equicord | UwU | Displays combo counters and confetti/shake effects while typing in chat. |
 | PauseInvitesForever | Vencord | Dolfies, amia | Restores the option to pause server invites indefinitely in Security Actions. |
 | PermissionsViewer | Vencord | Nuckyz, V | Shows the permissions of a member, a channel or a server's roles. |
 | PinDMs | Vencord | V, Syncxv | Pin DMs into categories at the top of the DM list. |
@@ -310,9 +323,12 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | PlatformIndicators | Equicord | kemo, sunnie, Nuckyz, V, neoarz | Shows which clients people are on: desktop, mobile, web and others. |
 | PolishWording | Equicord | Samwich, WKoA | Cleans up outgoing messages with apostrophes, contraction expansion, capitalization, and punctuation. |
 | PreviewMessage | Vencord | Syncxv | Shows your message as it will look before you send it. |
+| ProfileSets | Equicord | omaw, justjxke | Saves and loads local profile presets inside Edit Profiles. |
 | QuickMention | Vencord | kemo | A hover bar button that mentions the message's author. |
 | QuickReply | Vencord | fawn, V, pylix | Reply and edit with Ctrl+Up and Ctrl+Down. |
+| QuickThemeSwitcher | Equicord | prism | Cycles through built-in, preset, and local custom themes via keyboard shortcuts. |
 | Quoter | Equicord | Samwich, thororen, neoarz, prism | Turns a message into a quote picture you can save or send. |
+| RandomVoice | Equicord | xijexo, omaw, thororen | Adds a button and keybind to join a random matching voice channel. |
 | ReactionTimestamps | Equicord | Kurt | Records reaction timestamps over the gateway and shows them in the reactions modal. |
 | ReadAllNotificationsButton | Vencord | kemo, krystalskullofficial | A button that marks every server as read. |
 | RecentDMSwitcher | Equicord | mmeta | Cycles recently opened DMs and group DMs on Ctrl+Tab / Ctrl+Shift+Tab with an Alt+Tab style overlay or toast. |
@@ -353,6 +369,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | SplitLargeMessages | Equicord | Reycko, justjxke | Splits oversized messages into chunks with configurable boundaries and slowmode delay. |
 | SpotifyCrack | Vencord | Cynosphere, Nuckyz | Lets Listen Along work without Spotify Premium and keeps Spotify playing while you talk. |
 | SpotifyShareCommands | Vencord | katlyn | /track, /album and /artist share what you are listening to. |
+| StartupTimings | Vencord | Megumin | Displays client startup phase timings in plugin settings. |
 | StatusPresets | Equicord | iamme | Saves custom status presets to keep and apply from the status menu or plugin card. |
 | StatusWhileActive | Equicord | smuki | Switches your online status to a configured preset while in a voice call and restores it afterward. |
 | SteamStatusSync | Equicord | niko | Mirrors your Discord status to Steam through the Steam client. |
@@ -409,7 +426,9 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 
 </details>
 
-**Already native, so no plugin is needed (five of the 16):**
+**Already native, so no plugin is needed (six of the 17):**
+
+- **AdvancedPermissions:** the channel and role permission editors always show full permissions without a collapsed simplified card.
 
 - **ForceOwnerCrown:** the owner crown shows at any server size.
 - **NoOnboardingDelay:** the server onboarding questionnaire enables Next immediately without a 3-second wait.

@@ -3,7 +3,8 @@
 mod account_panel;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
-mod always_animate;
+pub(in crate::ui) mod always_animate;
+pub(in crate::ui) mod animalese;
 pub(in crate::ui) mod at_someone;
 mod auto_dnd_while_playing;
 pub(in crate::ui) mod auto_jump_to_message;
@@ -16,6 +17,7 @@ mod better_forwards;
 mod better_gif_alt_text;
 pub(in crate::ui) mod better_invites;
 pub(in crate::ui) mod better_mutual_servers;
+pub(in crate::ui) mod better_sessions;
 mod blur_nsfw;
 pub(in crate::ui) mod clean_channel_name;
 pub(in crate::ui) mod clickable_roles;
@@ -25,6 +27,8 @@ mod content_warning;
 pub(in crate::ui) mod copy_file_contents;
 pub(in crate::ui) mod copy_profile_colors;
 pub(in crate::ui) mod copy_status_urls;
+pub(in crate::ui) mod custom_folder_icons;
+pub(crate) mod custom_sounds;
 pub(in crate::ui) mod custom_status_timeouts;
 mod custom_timestamps;
 pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_time};
@@ -36,11 +40,15 @@ pub(in crate::ui) mod decode_base64;
 pub(in crate::ui) mod discord_dev_banner;
 pub(in crate::ui) mod draft_navigator;
 pub(in crate::ui) mod duplicate_category;
+pub(in crate::ui) mod equicord_toolbox;
+pub(in crate::ui) mod equissant;
 pub(in crate::ui) mod exit_sounds;
 pub(in crate::ui) mod export_messages;
 pub(in crate::ui) mod fake_profile_themes;
+pub(in crate::ui) mod fast_delete_channels;
 pub(in crate::ui) mod find_reply;
 pub(in crate::ui) mod follow_voice_user;
+pub(in crate::ui) mod friend_codes;
 pub(in crate::ui) mod ghosted;
 pub(in crate::ui) mod guild_picker_dumper;
 pub(in crate::ui) mod hide_chat_buttons;
@@ -56,6 +64,7 @@ pub(in crate::ui) mod in_role;
 pub(in crate::ui) mod ingtoninator;
 pub(crate) use ingtoninator::ingtoninator_send;
 mod irc_colors;
+pub(in crate::ui) mod keyboard_sounds;
 pub(in crate::ui) mod last_active;
 pub(in crate::ui) mod loading_quotes;
 pub(in crate::ui) mod media_playback_speed;
@@ -64,17 +73,23 @@ pub(in crate::ui) mod message_burst;
 pub(in crate::ui) mod message_fetch_timer;
 pub(in crate::ui) mod message_latency;
 pub(in crate::ui) mod message_notifier;
+pub(in crate::ui) mod moyai;
 pub(in crate::ui) mod mutual_group_dms;
+pub(in crate::ui) mod new_plugins_manager;
 pub(in crate::ui) mod no_mosaic;
 pub(in crate::ui) mod no_profile_themes;
 pub(in crate::ui) mod no_role_headers;
 pub(in crate::ui) mod no_rpc;
 pub(crate) use no_rpc::disabled as no_rpc_disabled;
 pub(in crate::ui) mod override_forum_defaults;
+pub(in crate::ui) mod party_mode;
 mod ping_notifications;
 pub(in crate::ui) mod plain_folder_icon;
 mod polish_wording;
 pub(crate) use polish_wording::polish_wording_send;
+pub(in crate::ui) mod profile_sets;
+pub(in crate::ui) mod quick_theme_switcher;
+pub(in crate::ui) mod random_voice;
 pub(in crate::ui) mod reaction_timestamps;
 mod recent_dm_switcher;
 pub(in crate::ui) mod repeat_messages;
@@ -90,6 +105,7 @@ pub(in crate::ui) mod show_timeout_duration;
 pub(in crate::ui) mod signature;
 pub(crate) use signature::signature_send;
 pub(in crate::ui) mod silence_users;
+pub(in crate::ui) mod startup_timings;
 mod status_presets;
 pub(in crate::ui) use status_presets::status_presets_on;
 pub(in crate::ui) mod sticker_blocker;
@@ -1174,6 +1190,11 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "MessageLoggerEnhanced"
             | "TextReplace"
             | "InstantScreenshare"
+            | "CustomSounds"
+            | "NewPluginsManager"
+            | "ProfileSets"
+            | "QuickThemeSwitcher"
+            | "StartupTimings"
     )
 }
 
@@ -1249,6 +1270,11 @@ impl super::Root {
             "ShowBadgesInChat" => Some(self.show_badges_in_chat_settings(cx)),
             "ShowMeYourName" => Some(self.show_me_your_name_settings(cx)),
             "StatusPresets" => Some(self.status_presets_settings(cx)),
+            "CustomSounds" => Some(self.custom_sounds_settings(cx)),
+            "NewPluginsManager" => Some(self.new_plugins_settings(cx)),
+            "ProfileSets" => Some(self.profile_sets_settings(cx)),
+            "QuickThemeSwitcher" => Some(self.quick_theme_switcher_settings(cx)),
+            "StartupTimings" => Some(self.startup_timings_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1333,6 +1359,169 @@ pub(super) fn action_chip(
         .font_weight(FontWeight(600.))
         .text_color(super::color(fg))
         .child(label.into())
+}
+
+pub(super) mod plugin_modal {
+    use gpui::{
+        AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+        SharedString, Stateful, StatefulInteractiveElement, Styled, deferred, div,
+        prelude::FluentBuilder as _, px, rgba,
+    };
+
+    pub(in crate::ui) fn shell(id: &'static str, width: f32) -> Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .occlude()
+            .w(px(width))
+            .max_w_full()
+            .rounded(px(12.))
+            .bg(super::super::color("--background-surface-high"))
+            .border_1()
+            .border_color(super::super::color("--border-subtle"))
+            .shadow(vec![super::super::shadow_high()])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+    }
+
+    pub(in crate::ui) fn header(
+        title: impl Into<SharedString>,
+        subtitle: Option<String>,
+        on_close: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> gpui::Div {
+        div()
+            .p(px(20.))
+            .pb(px(14.))
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(super::super::color("--text-strong"))
+                            .child(title.into()),
+                    )
+                    .when_some(subtitle, |col, sub| {
+                        col.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(super::super::color("--text-muted"))
+                                .child(sub),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("plugin-modal-close")
+                    .size(px(28.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(super::super::color("--background-mod-subtle")))
+                    .child(super::super::icon("modal_close", 16., "--icon-subtle"))
+                    .on_click(on_close),
+            )
+    }
+
+    pub(in crate::ui) fn footer(buttons: Vec<AnyElement>) -> gpui::Div {
+        div()
+            .px(px(20.))
+            .py(px(14.))
+            .bg(super::super::color("--background-base-lower"))
+            .rounded_b(px(12.))
+            .border_t_1()
+            .border_color(super::super::color("--border-subtle"))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .children(buttons)
+    }
+
+    pub(in crate::ui) fn primary_button(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .h(px(34.))
+            .px(px(16.))
+            .rounded(px(6.))
+            .bg(super::super::color("--control-primary-background-default"))
+            .hover(|s| s.bg(super::super::color("--control-primary-background-hover")))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(13.))
+            .font_weight(FontWeight(600.))
+            .text_color(super::super::color("--white"))
+            .child(label.into())
+            .on_click(on_click)
+            .into_any_element()
+    }
+
+    pub(in crate::ui) fn secondary_button(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .h(px(34.))
+            .px(px(14.))
+            .rounded(px(6.))
+            .bg(super::super::color(
+                "--control-secondary-background-default",
+            ))
+            .border_1()
+            .border_color(super::super::color("--control-secondary-border-default"))
+            .hover(|s| s.bg(super::super::color("--control-secondary-background-hover")))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(13.))
+            .font_weight(FontWeight(500.))
+            .text_color(super::super::color("--control-secondary-text-default"))
+            .child(label.into())
+            .on_click(on_click)
+            .into_any_element()
+    }
+
+    pub(in crate::ui) fn backdrop(
+        id: &'static str,
+        card: impl IntoElement,
+        on_close: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> AnyElement {
+        deferred(
+            div()
+                .id(id)
+                .occlude()
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x0000_0099))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, on_close)
+                .child(card),
+        )
+        .with_priority(6)
+        .into_any_element()
+    }
 }
 
 #[cfg(test)]

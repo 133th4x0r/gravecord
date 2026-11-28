@@ -97,6 +97,10 @@ pub(in crate::ui) fn is_modal_open() -> bool {
     GHOST.with(|c| c.borrow().modal_open)
 }
 
+pub(in crate::ui) fn open_modal() {
+    GHOST.with(|c| c.borrow_mut().modal_open = true);
+}
+
 pub(in crate::ui) fn close_modal() -> bool {
     GHOST.with(|c| {
         let mut st = c.borrow_mut();

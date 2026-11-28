@@ -37,7 +37,7 @@ static SAVED_THEME: AtomicU8 = AtomicU8::new(2);
 static SAVED_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// `BackgroundGradientPresetId` (module 873298) of each colour swatch, by the name the page shows.
-const PRESET_IDS: &[(&str, u64)] = &[
+pub(in crate::ui) const PRESET_IDS: &[(&str, u64)] = &[
     ("Mint Apple", 0),
     ("Citrus Sherbert", 1),
     ("Retro Raincloud", 2),

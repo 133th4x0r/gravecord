@@ -271,6 +271,7 @@ impl Root {
 
     fn profile_editor_main_panel(&mut self, user: &User, cx: &mut Context<Self>) -> AnyElement {
         let open = self.profile_editor.as_ref().expect("editor is open");
+        let open_guild = open.guild;
         let avatar_image = self.profile_editor_avatar_image(user);
         let decoration_image = user
             .avatar_decoration
@@ -710,15 +711,17 @@ impl Root {
         } else {
             groups = groups.child(group("Banner Color").child(banner_tile));
         }
-        groups = groups.child(section(
-            servers::group_label(dc_intl::tr("Profile Effect & Frame"), locked),
-            div()
-                .flex()
-                .gap(px(8.))
-                .child(effect_tile)
-                .child(frame_tile),
-            locked,
-        ));
+        groups = groups
+            .child(section(
+                servers::group_label(dc_intl::tr("Profile Effect & Frame"), locked),
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(effect_tile)
+                    .child(frame_tile),
+                locked,
+            ))
+            .children(self.profile_sets_panel_section(open_guild, cx));
 
         let scroller = div()
             .id("profile-editor-panel-scroll")

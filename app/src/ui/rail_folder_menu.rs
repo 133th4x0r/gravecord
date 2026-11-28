@@ -310,6 +310,17 @@ impl Root {
                     .into_any_element(),
             );
         }
+        // Not in the pinned client: CustomFolderIcons' Custom Folder Icon row.
+        if super::plugin_hooks::custom_folder_icons::on() {
+            rows.push(
+                row("folder-menu-custom-icon", "Custom Folder Icon", false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.rail_folders.menu = None;
+                        this.open_custom_folder_icon_modal(folder, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         let frame = div()
             .id("folder-menu")
             .occlude()
