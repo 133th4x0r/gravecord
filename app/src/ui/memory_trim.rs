@@ -43,6 +43,7 @@ impl Root {
         let now = Instant::now();
         self.sticker_ui.player.borrow_mut().trim_idle(now);
         self.profile_effects.borrow_mut().trim_idle(now);
+        super::lottie_icon::trim_idle(now);
         let protected = super::image_cache::protected_ids();
         for key in self.images.evict(super::image_retry::now_ms(), &protected) {
             self.requested.remove(&key);

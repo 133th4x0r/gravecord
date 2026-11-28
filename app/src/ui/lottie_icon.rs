@@ -314,7 +314,9 @@ struct Art {
     prepared: PreparedAnimation,
     width: u32,
     height: u32,
+    #[cfg(test)]
     in_point: u32,
+    #[cfg(test)]
     fps: f64,
 }
 
@@ -473,7 +475,9 @@ fn load(anim: Anim) -> Option<Art> {
         prepared,
         width: animation.width,
         height: animation.height,
+        #[cfg(test)]
         in_point: animation.in_point.max(0.) as u32,
+        #[cfg(test)]
         fps: f64::from(animation.frame_rate),
     })
 }
@@ -554,10 +558,22 @@ const IMAGE_LIMIT: usize = 96;
 type MaskKey = (Anim, u32, u32);
 type ImageKey = (Anim, u32, u32, [u8; 4], bool);
 
+/// All seven bundled call Lottie files share `ip = 0` and `fr = 60` (verified in unit tests), so mounting a player
+/// never needs to parse and retain the multi-hundred-KiB prepared animation AST until an uncached frame renders.
+const IN_POINT: u32 = 0;
+const FPS: f64 = 60.;
+/// Idle prepared animation ASTs are released after this window once playback finishes.
+const ART_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+struct CachedArt {
+    art: Option<Art>,
+    last_used: std::time::Instant,
+}
+
 #[derive(Default)]
 struct Store {
     players: HashMap<u64, Player>,
-    arts: HashMap<Anim, Option<Art>>,
+    arts: HashMap<Anim, CachedArt>,
     masks: HashMap<MaskKey, Mask>,
     images: HashMap<ImageKey, (Arc<RenderImage>, u64)>,
     /// Evicted images, released from the atlas at the next draw.
@@ -578,19 +594,42 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
 }
 
 impl Store {
-    fn art(&mut self, anim: Anim) -> Option<&Art> {
-        self.arts.entry(anim).or_insert_with(|| load(anim)).as_ref()
+    fn art(&mut self, anim: Anim, now: std::time::Instant) -> Option<&Art> {
+        let entry = self.arts.entry(anim).or_insert_with(|| CachedArt {
+            art: load(anim),
+            last_used: now,
+        });
+        entry.last_used = now;
+        entry.art.as_ref()
+    }
+
+    fn is_playing(&self, anim: Anim) -> bool {
+        self.players
+            .values()
+            .any(|player| player.anim == anim && matches!(player.run, Run::Playing { .. }))
+    }
+
+    /// Releases prepared Lottie ASTs for animations that are no longer playing and have been idle past `ART_IDLE`.
+    fn trim_idle(&mut self, now: std::time::Instant) {
+        let playing: Vec<Anim> = self
+            .players
+            .values()
+            .filter(|player| matches!(player.run, Run::Playing { .. }))
+            .map(|player| player.anim)
+            .collect();
+        self.arts.retain(|anim, cached| {
+            playing.contains(anim) || now.saturating_duration_since(cached.last_used) < ART_IDLE
+        });
     }
 
     /// The player of `id`, mounted on first use.
     fn player(&mut self, id: u64, anim: Anim, state: Option<&'static str>) -> Option<&mut Player> {
-        let (in_point, fps) = self.art(anim).map(|art| (art.in_point, art.fps))?;
         let player = self
             .players
             .entry(id)
-            .or_insert_with(|| Player::mount(anim, state, in_point, fps));
+            .or_insert_with(|| Player::mount(anim, state, IN_POINT, FPS));
         if player.anim != anim {
-            *player = Player::mount(anim, state, in_point, fps);
+            *player = Player::mount(anim, state, IN_POINT, FPS);
         }
         Some(player)
     }
@@ -617,10 +656,15 @@ impl Store {
         let mask_key = (anim, side, frame);
         if !self.masks.contains_key(&mask_key) {
             let started = std::time::Instant::now();
-            let mask = render_mask(self.art(anim)?, frame, side)?;
+            let mask = render_mask(self.art(anim, started)?, frame, side)?;
             self.render_us += started.elapsed().as_micros() as u64;
             self.rendered += 1;
             self.masks.insert(mask_key, mask);
+            // Once a static resting frame is cached as a tiny alpha mask (~2.3 KiB), release the prepared AST
+            // immediately if no player for this animation is actively playing.
+            if !self.is_playing(anim) {
+                self.arts.remove(&anim);
+            }
             while self.mask_bytes() > MASK_BUDGET && self.masks.len() > 1 {
                 let oldest = self
                     .masks
@@ -654,6 +698,11 @@ impl Store {
         }
         Some(image)
     }
+}
+
+/// Releases prepared Lottie ASTs for animations that have finished playing and gone idle (`memory_trim.rs`).
+pub(crate) fn trim_idle(now: std::time::Instant) {
+    with(|store| store.trim_idle(now));
 }
 
 fn tint_bytes(tint: Rgba) -> [u8; 4] {
@@ -1103,7 +1152,8 @@ mod tests {
     fn every_file_renders_and_every_rest_frame_draws_something() {
         for anim in Anim::ALL {
             let art = load(anim).unwrap_or_else(|| panic!("{} loads", anim.name()));
-            assert_eq!(art.fps, 60.);
+            assert_eq!(art.in_point, IN_POINT, "{}", anim.name());
+            assert_eq!(art.fps, FPS, "{}", anim.name());
             let mut frames = vec![art.in_point];
             for marker in anim.markers() {
                 frames.extend([marker.start, marker.end() - 1, marker.end()]);
@@ -1233,5 +1283,44 @@ mod tests {
         }
         assert!(store.images.len() <= IMAGE_LIMIT);
         assert!(!store.retired.is_empty());
+    }
+
+    #[test]
+    fn resting_renders_drop_prepared_ast_while_playing_keeps_it_until_idle() {
+        let mut store = Store::default();
+        // Resting draw caches mask and immediately drops the heavy prepared AST.
+        assert!(
+            store
+                .image(Anim::Microphone, 0, 20, [255; 4], false)
+                .is_some()
+        );
+        assert!(store.arts.is_empty());
+        assert_eq!(store.rendered, 1);
+        // Subsequent draws reuse the cached mask without reloading.
+        assert!(
+            store
+                .image(Anim::Microphone, 0, 20, [0, 0, 0, 255], false)
+                .is_some()
+        );
+        assert!(store.arts.is_empty());
+        assert_eq!(store.rendered, 1);
+
+        // Playing player retains the prepared AST across frames until settled and trimmed.
+        let player = store.player(1, Anim::Microphone, Some("mute")).unwrap();
+        player.play("mute", 0., false);
+        assert!(
+            store
+                .image(Anim::Microphone, 5, 20, [255; 4], false)
+                .is_some()
+        );
+        assert!(store.arts.contains_key(&Anim::Microphone));
+        let now = std::time::Instant::now();
+        store.trim_idle(now + ART_IDLE + std::time::Duration::from_secs(1));
+        assert!(store.arts.contains_key(&Anim::Microphone));
+
+        // Once settled, trim_idle drops the AST past ART_IDLE.
+        store.players.get_mut(&1).unwrap().run = Run::Rest(69);
+        store.trim_idle(now + ART_IDLE + std::time::Duration::from_secs(1));
+        assert!(store.arts.is_empty());
     }
 }
