@@ -845,6 +845,17 @@ const TEXT_REPLACE_REGEX_FIELDS: &[ListField] = &[
     TEXT_REPLACE_STRING_FIELDS[4],
 ];
 
+const CONTENT_WARNING_FIELDS: &[ListField] = &[ListField {
+    key: "word",
+    label: "",
+    description: "",
+    kind: ListFieldKind::Text {
+        default: "",
+        max_len: 200,
+        placeholder: "Word",
+    },
+}];
+
 /// Every plugin, in the order the Plugins page lists them (by name).
 pub(crate) const DEFS: &[Def] = &[
     Def {
@@ -1023,6 +1034,16 @@ pub(crate) const DEFS: &[Def] = &[
                 },
             },
         ],
+    },
+    Def {
+        id: "AtSomeone",
+        name: "AtSomeone",
+        description: "Mention someone randomly",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/atSomeone/index.ts",
+        authors: &["Joona"],
+        default_on: false,
+        settings: &[],
     },
     Def {
         id: "AutoDNDWhilePlaying",
@@ -1521,6 +1542,43 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "BlurNSFW",
+        name: "BlurNSFW",
+        description: "Blur attachments in NSFW channels until hovered",
+        origin: Origin::Vencord,
+        source: "src/plugins/blurNsfw/index.ts",
+        authors: &["V"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "blurAmount",
+                label: "Blur Amount",
+                description: "Blur Amount (in pixels)",
+                kind: Kind::Number {
+                    default: 10.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "blurAllChannels",
+                label: "Blur All Channels",
+                description: "Blur attachments in all channels (not just NSFW)",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "ignoredChannels",
+                label: "Ignored Channels",
+                description: "List of channel IDs to not blur attachments in, separated by a space or comma",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2000,
+                },
+            },
+        ],
+    },
+    Def {
         id: "BypassPinPrompt",
         name: "BypassPinPrompt",
         description: "Bypass the pin prompt when using the pin functions",
@@ -1738,6 +1796,34 @@ pub(crate) const DEFS: &[Def] = &[
         authors: &["lewisakura"],
         default_on: false,
         settings: &[],
+    },
+    Def {
+        id: "ContentWarning",
+        name: "ContentWarning",
+        description: "Allows you to specify certain trigger words that will be blurred by default. Hovering/Clicking on the blurred content will reveal it.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/contentWarning/index.tsx",
+        authors: &["camila314"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "flagged",
+                label: "Flagged Words",
+                description: "Trigger words whose matching messages are blurred until hovered or clicked.",
+                kind: Kind::List {
+                    fields: CONTENT_WARNING_FIELDS,
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+            Setting {
+                key: "onClick",
+                label: "Reveal On Click",
+                description: "Only show trigger content on click instead of hover",
+                kind: Kind::Switch { default: false },
+            },
+        ],
     },
     Def {
         id: "CopyEmojiMarkdown",
@@ -2666,6 +2752,21 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "HideServers",
+        name: "HideServers",
+        description: "Allows you to hide servers from the guild list and quick switcher by right clicking them",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/hideServers/index.tsx",
+        authors: &["bep", "Panniku"],
+        default_on: false,
+        settings: &[Setting {
+            key: "showIndicator",
+            label: "Show Indicator",
+            description: "Show menu to unhide servers at the bottom of the list",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
         id: "IgnoreActivities",
         name: "IgnoreActivities",
         description: "Ignore activities from showing up on your status ONLY. You can configure which ones are specifically ignored from the Registered Games and Activities tabs, or use the general settings below",
@@ -2723,6 +2824,24 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
         ],
+    },
+    Def {
+        id: "IgnoreCalls",
+        name: "IgnoreCalls",
+        description: "Allows you to ignore calls from specific users or dm groups.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/ignoreCalls/index.tsx",
+        authors: &["TheArmagan", "thororen"],
+        default_on: false,
+        settings: &[Setting {
+            key: "permanentlyIgnoredUsers",
+            label: "Permanently Ignored Users",
+            description: "User IDs (comma + space) who should be permanetly ignored",
+            kind: Kind::Text {
+                default: "",
+                max_len: 4000,
+            },
+        }],
     },
     Def {
         id: "ImageFilename",
@@ -2917,6 +3036,66 @@ pub(crate) const DEFS: &[Def] = &[
                 key: "temporaryMembership",
                 label: "Temporary Membership",
                 description: "Temporary Membership",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
+        id: "IrcColors",
+        name: "IrcColors",
+        description: "Makes username colors in chat unique, like in IRC clients",
+        origin: Origin::Vencord,
+        source: "src/plugins/ircColors/index.ts",
+        authors: &["Grzesiek11", "jamesbt365"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "lightness",
+                label: "Lightness",
+                description: "Lightness, in %. Change if the colors are too light or too dark",
+                kind: Kind::Number {
+                    default: 70.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "saturation",
+                label: "Saturation",
+                description: "Saturation, in %. Change if the colors are too vibrant or dull",
+                kind: Kind::Number {
+                    default: 100.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "seed",
+                label: "Seed",
+                description: "Changing this will shuffle everyone's username color to a new color",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 200,
+                },
+            },
+            Setting {
+                key: "memberListColors",
+                label: "Member List Colors",
+                description: "Replace role colors in the member list",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "applyColorOnlyToUsersWithoutColor",
+                label: "Apply Color Only To Users Without Color",
+                description: "Apply colors only to users who don't have a predefined color",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "applyColorOnlyInDms",
+                label: "Apply Color Only In DMs",
+                description: "Apply colors only in direct messages; do not apply colors in servers.",
                 kind: Kind::Switch { default: false },
             },
         ],
@@ -4138,6 +4317,47 @@ pub(crate) const DEFS: &[Def] = &[
                 key: "friendsSidebarGroupDms",
                 label: "Friends Sidebar Group Dms",
                 description: "Show pinned group DMs in the friends sidebar.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "PingNotifications",
+        name: "PingNotifications",
+        description: "Customizable notifications with improved mention formatting",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/pingNotifications/index.tsx",
+        authors: &["smuki"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "friends",
+                label: "Friends",
+                description: "Notify when friends send messages in servers",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "mentions",
+                label: "Mentions",
+                description: "Notify when someone @mentions you directly",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "dms",
+                label: "Direct Messages",
+                description: "Notify for direct messages (DMs)",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showInActive",
+                label: "Show In Active Channel",
+                description: "Show notifications even for currently active channel",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "ignoreMuted",
+                label: "Ignore Muted",
+                description: "Skip notifications from muted servers, channels, or users",
                 kind: Kind::Switch { default: true },
             },
         ],

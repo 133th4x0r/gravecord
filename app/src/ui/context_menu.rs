@@ -466,6 +466,10 @@ pub(super) enum Act {
     PluginCopyStickerLink,
     PluginOpenStickerLink,
     PluginRemoveFromRecents,
+    /// Not in the pinned client: IgnoreCalls' "Ignore Calls" / "Unignore Calls" (`plugin_hooks/ignore_calls.rs`).
+    PluginIgnoreCalls,
+    /// Not in the pinned client: HideServers' "Hide Server" (`plugin_hooks/hide_servers.rs`).
+    PluginHideServer,
     /// "Edit Tags" of a forum post (module 565846): a submenu of the forum's tags, five at most.
     EditTags,
     /// "Copy Link" of a GIF picker result (`gif-picker`, module 400017).
@@ -528,7 +532,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 206] = [
+    pub(super) const ALL: [Act; 208] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -702,6 +706,8 @@ impl Act {
         Act::PluginCopyStickerLink,
         Act::PluginOpenStickerLink,
         Act::PluginRemoveFromRecents,
+        Act::PluginIgnoreCalls,
+        Act::PluginHideServer,
         Act::PluginMakeGif,
         Act::ViewAsRole,
         Act::ConnectSpotify,
@@ -946,6 +952,8 @@ impl Act {
             Act::PluginSilentTyping => 203,
             Act::PluginCopyUserMention => 204,
             Act::PluginCopyEmojiMarkdown => 205,
+            Act::PluginIgnoreCalls => 206,
+            Act::PluginHideServer => 207,
         }
     }
 }
@@ -1044,6 +1052,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginCopyStickerLink
         | Act::PluginOpenStickerLink
         | Act::PluginRemoveFromRecents
+        | Act::PluginIgnoreCalls
+        | Act::PluginHideServer
         | Act::PluginMakeGif => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
@@ -5962,6 +5972,10 @@ impl Root {
         let items = self.with_expression_manager_rows(items, target);
         // Not in the pinned client: GifMaker's row (`plugin_hooks/gif_maker.rs`).
         let items = self.with_gif_maker_row(items, target);
+        // Not in the pinned client: IgnoreCalls' row (`plugin_hooks/ignore_calls.rs`).
+        let items = self.with_ignore_calls_row(items, target);
+        // Not in the pinned client: HideServers' row (`plugin_hooks/hide_servers.rs`).
+        let items = self.with_hide_server_row(items, target);
         self.close_all_context_menus();
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let at = flip_above(at, menu_height(&items), self.viewport.1);
@@ -6305,6 +6319,12 @@ impl Root {
             }
             // Not in the pinned client: GifMaker (`plugin_hooks/gif_maker.rs`).
             (Act::PluginMakeGif, target) => self.gif_maker_open_target(target, cx),
+            // Not in the pinned client: IgnoreCalls (`plugin_hooks/ignore_calls.rs`).
+            (Act::PluginIgnoreCalls, target) => self.ignore_calls_toggle(target, cx),
+            // Not in the pinned client: HideServers (`plugin_hooks/hide_servers.rs`).
+            (Act::PluginHideServer, Target::Guild(guild)) => {
+                self.hide_server_action(guild, cx);
+            }
             // Not in the pinned client: MessageLogger (`plugin_hooks/message_logger.rs`).
             (Act::PluginClearMessageLog, target) => {
                 if let Some(channel) = self.message_logger_menu_channel(target) {

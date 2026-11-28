@@ -1411,7 +1411,16 @@ impl Root {
         let hide_media = self.embed_media_hidden();
         let reason = self.embed_obscure_reason(message, embed);
         if embed_layout::is_inline(embed, hide_media) {
-            return self.inline_media(message, index, embed, reason, cx);
+            return self
+                .inline_media(message, index, embed, reason, cx)
+                .map(|el| {
+                    self.with_blur_nsfw(
+                        el,
+                        message.channel_id,
+                        format!("embed-inline-{message_id}-{index}"),
+                        8.,
+                    )
+                });
         }
         let visible = reason.is_none_or(|_| is_embed_revealed(message_id, index));
         let animate_icons = visible
@@ -1661,18 +1670,22 @@ impl Root {
             .flatten()
             .map(|size| {
                 let size = (size.0 as f32, size.1 as f32);
-                div()
-                    .flex_none()
-                    .ml(px(16.))
-                    .mt(px(8.))
-                    .child(self.embed_picture(
-                        message,
-                        image_key(message_id, index, "thumbnail"),
-                        size,
-                        false,
-                        visible,
-                        cx,
-                    ))
+                div().flex_none().ml(px(16.)).mt(px(8.)).child(
+                    self.with_blur_nsfw(
+                        self.embed_picture(
+                            message,
+                            image_key(message_id, index, "thumbnail"),
+                            size,
+                            false,
+                            visible,
+                            cx,
+                        )
+                        .into_any_element(),
+                        message.channel_id,
+                        format!("embed-thumb-{message_id}-{index}"),
+                        4.,
+                    ),
+                )
             });
         let footer = self.embed_footer(message_id, index, embed, animate_icons, cx);
         if !has_content && thumbnail.is_none() && media.is_none() && footer.is_none() {

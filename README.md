@@ -132,12 +132,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 147 plugins are ported. 13 more are things gravecord already does without a plugin, and 187 are
+**Coverage:** 154 plugins are ported. 13 more are things gravecord already does without a plugin, and 180 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 147 ported plugins</b></summary>
+<summary><b>The 154 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -147,6 +147,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | AlwaysExpandProfiles | Equicord | thororen | Opens the full profile wherever a profile popout would open. |
 | AlwaysTrust | Vencord | zt, trey | Opens links without the "Leaving Discord" prompt; deleting a server asks a simple confirmation instead of its typed name. |
 | AnonymiseFileNames | Vencord | fawn | Renames uploaded files as they are sent, with a per-file switch. |
+| AtSomeone | Equicord | Joona | Offers `@someone` in autocomplete and replaces it with a random member mention on send. |
 | AutoDNDWhilePlaying | Vencord | thororen | Switches your status (Do Not Disturb by default) while a game runs, and back after. |
 | BetterActivities † | Equicord | D3SOX, ArjixWasTaken, AutumnVN, thororen | Shows activity icons in the member and DM lists, and every activity in profiles. |
 | BetterAudioPlayer | Equicord | creations | Draws a waveform and frequency bars over audio players while they play. |
@@ -164,6 +165,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BetterUploadButton | Vencord | fawn, V | Click the upload button to pick a file at once; right-click for its menu. |
 | BiggerStreamPreview | Vencord | phil | View a stream's preview picture at full size from the streamer's menu. |
 | BlockKeywords | Equicord | catcraft, secp192k1 | Folds messages with your keywords as if their author were blocked. |
+| BlurNSFW | Vencord | V | Blurs attachment and embed media in NSFW channels (or all channels) until hovered. |
 | BypassPinPrompt | Equicord | thororen | Pins and unpins messages without the confirmation. |
 | BypassStatus | Equicord | Inbestigator | Still get notifications from chosen people, channels and servers while on Do Not Disturb. |
 | CallTimer | Vencord | V, MaxHerbold, D3SOX | Shows how long you, and optionally everyone, have been in the call. |
@@ -173,6 +175,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ClipsEnhancements | Equicord | niko, Joona, Key | Adds more clip lengths, resolutions and frame rates, and tags clips with your game. |
 | ClipUpload | Equicord | qdnx, BachLe2000, pandaptable, zeyno36, jahsohsani | Uploads a local MP4 file as a Discord clip, with its metadata. |
 | ColorSighted | Vencord | lewisakura | Draws status dots as plain coloured circles, without the colourblind shapes. |
+| ContentWarning | Equicord | camila314 | Blurs messages matching trigger words until hovered or clicked. |
 | CopyEmojiMarkdown | Vencord | Happy enderman, Vishnya | Copy a server emoji as <:name:id> from the emoji picker's menu. |
 | CopyUserMention | Equicord | Cortex, castdrian | Adds Copy User Mention to user menus. |
 | CopyUserURLs | Vencord | castdrian | Adds Copy User URL to user menus. |
@@ -198,12 +201,15 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | GifProviderSwitcher † | Vencord | Lunascape, V | Uses Tenor or Giphy for GIF search instead of Discord's provider. |
 | GlobalBadges † | Equicord | HypedDomi, wolfieeeeeeee, thororen, August (auggeeo) | Shows badges from other client mods on profiles. |
 | GreetStickerPicker | Vencord | V | Choose which greet sticker to send instead of a random one. |
+| HideServers | Equicord | bep, Panniku | Hides servers and folders from the rail and quick switcher, with a panel to restore them. |
 | IgnoreActivities | Vencord | Nuckyz, Cookie | Hides chosen activities from your status. |
+| IgnoreCalls | Equicord | TheArmagan, thororen | Ignores incoming calls from chosen users or DM groups, skipping ringtones and popups. |
 | ImageFilename | Vencord | V | Shows image and GIF filenames or URLs in a hover tooltip. |
 | ImageLink | Vencord | Kyuuhachi, Sqaaakoi | Keeps image URLs visible even when they are the only message content. |
 | ImageZoom | Vencord | Syncxv | A magnifying lens on pictures in the viewer, sized with the wheel. |
 | InstantScreenshare | Equicord | HAHALOSAH, thororen, mart | Automatically starts a Go Live screen share (or call camera) on joining voice, with optional auto mute/deafen and keybind toggle. |
 | InviteDefaults | Equicord | VillainsRule | Sets the expiry, use limit and temporary membership new invites start with. |
+| IrcColors | Vencord | Grzesiek11, jamesbt365 | Gives usernames deterministic hash-based colours in chat and the member list. |
 | JumpToTop | Vencord | Kaerion | Adds a header toolbar button to jump to the first message in a channel. |
 | KeepCurrentChannel | Vencord | Nuckyz | Reopens your last active channel, DM, or favorite after launch or account switch. |
 | KeywordNotify | Equicord | camila314, x3rt, benjas333 | Notifies you when a message matches your keywords or regexes. |
@@ -232,6 +238,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | OnePingPerDM | Vencord | ProffDea | Plays one sound per DM until you read it, not one per message. |
 | OpenInApp † | Vencord | V, Chloe | Opens Spotify, Steam, Epic, Tidal, Apple Music, VRChat and Telegram links in their apps. |
 | PermissionsViewer | Vencord | Nuckyz, V | Shows the permissions of a member, a channel or a server's roles. |
+| PingNotifications | Equicord | smuki | Shows customizable notifications for DMs, mentions, and friends talking in servers. |
 | PinDMs | Vencord | V, Syncxv | Pin DMs into categories at the top of the DM list. |
 | PinIcon | Equicord | i am me | Shows a pin on pinned messages. |
 | PlatformIndicators | Equicord | kemo, sunnie, Nuckyz, V, neoarz | Shows which clients people are on: desktop, mobile, web and others. |

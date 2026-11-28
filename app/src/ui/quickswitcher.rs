@@ -627,6 +627,9 @@ fn build_empty_query_rows(ctx: &SwitcherContext<'_>) -> Vec<SwitcherRow> {
         }
     }
     for guild in &ctx.stores.guilds {
+        if crate::ui::plugin_hooks::hide_servers::quickswitcher_guild_hidden(ctx.stores, guild.id) {
+            continue;
+        }
         for ch in guild.sidebar_rows() {
             if is_text_searchable_kind(ch.kind)
                 && ctx.stores.read_states.mentions(ch.id) > 0
@@ -817,6 +820,11 @@ fn build_prefix_default_rows(ctx: &SwitcherContext<'_>, mode: QueryMode) -> Vec<
             }
             let mut count = 0;
             for guild in ordered_guilds {
+                if crate::ui::plugin_hooks::hide_servers::quickswitcher_guild_hidden(
+                    ctx.stores, guild.id,
+                ) {
+                    continue;
+                }
                 for ch in guild.sidebar_rows() {
                     if count >= PREFIX_DEFAULT_LIMIT {
                         return rows;
@@ -872,6 +880,11 @@ fn build_prefix_default_rows(ctx: &SwitcherContext<'_>, mode: QueryMode) -> Vec<
             }
             let mut count = 0;
             for guild in ordered_guilds {
+                if crate::ui::plugin_hooks::hide_servers::quickswitcher_guild_hidden(
+                    ctx.stores, guild.id,
+                ) {
+                    continue;
+                }
                 for ch in guild.sidebar_rows() {
                     if count >= PREFIX_DEFAULT_LIMIT {
                         return rows;
@@ -1124,7 +1137,11 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
     if matches!(mode, None | Some(QueryMode::Guild)) {
         let q_folded = fold_text(query);
         for guild in &ctx.stores.guilds {
-            if Some(guild.id) == ctx.current_guild {
+            if Some(guild.id) == ctx.current_guild
+                || crate::ui::plugin_hooks::hide_servers::quickswitcher_guild_hidden(
+                    ctx.stores, guild.id,
+                )
+            {
                 continue;
             }
             let name_tier = score_string(query, &guild.name);

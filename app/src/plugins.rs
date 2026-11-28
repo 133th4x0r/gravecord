@@ -44,6 +44,11 @@ pub(crate) mod voice_message_transcriber;
 pub(crate) mod zip;
 pub(crate) mod zip_preview;
 
+pub(crate) mod at_someone;
+pub(crate) mod content_warning;
+pub(crate) mod hide_servers;
+pub(crate) mod irc_colors;
+
 pub(crate) use backup::{Report, export, import};
 pub(crate) use registry::{
     DEFS, Def, IDLE_SETTINGS, Kind, ListField, ListFieldKind, SHOWN_WHEN, Setting, def,

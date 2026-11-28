@@ -364,10 +364,11 @@ impl Root {
         entries.extend(found.globals.into_iter().map(Entry::Global));
         // `@game` (while the games setting is on) and `@time` follow `@everyone` and `@here`.
         entries.extend(
-            ac::extra_globals(
+            ac::extra_globals_with(
                 query,
                 listed,
                 self.pref_on("chat_game_mentions_autocomplete", true),
+                super::plugin_hooks::at_someone::at_someone_on(),
             )
             .into_iter()
             .map(Entry::Global),

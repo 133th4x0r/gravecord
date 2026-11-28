@@ -346,6 +346,13 @@ PORTED = {
                       '`roleList` one of their roles (text searched as the original\'s `includes`); '
                       '`shouldPingListed` pings only the listed or everyone else, and `inverseShiftReply` makes '
                       'Shift add the mention instead of removing it. Off, a Shift click replies without the mention.',
+    'AtSomeone': 'crates/dc-state/autocomplete.rs + plugins/at_someone.rs + plugin_hooks/at_someone.rs: adds `@someone` to composer autocomplete (`Global::Someone`) and replaces standalone `@someone` tokens on send with `<@id>` picked from viewable channel or DM participants.',
+    'BlurNSFW': 'plugin_hooks/blur_nsfw.rs + ui.rs + embed.rs: blurs attachments, videos, inline media embeds, and rich embed thumbnails in NSFW channels (or all channels with `blurAllChannels`) by `blurAmount` px until hovered, skipping `ignoredChannels`.',
+    'ContentWarning': 'plugins/content_warning.rs + plugin_hooks/content_warning.rs + ui.rs: blurs message content matching `flagged` trigger words until hovered or clicked (`onClick`).',
+    'HideServers': 'plugins/hide_servers.rs + plugin_hooks/hide_servers.rs + rail_folders.rs + rail_folder_menu.rs + quickswitcher.rs: right-click a server or folder to hide it from the server rail and Quick Switcher (`plugin-hide-servers`), with a rail Hidden Servers modal and card management (`showIndicator`).',
+    'IgnoreCalls': 'plugin_hooks/ignore_calls.rs + context_menu.rs + incoming_call.rs: adds Ignore Calls / Unignore Calls to user and DM context menus (`permanentlyIgnoredUsers`) and suppresses incoming call cards and ringtones.',
+    'IrcColors': 'plugins/irc_colors.rs + plugin_hooks/irc_colors.rs + ui.rs: xxHash64-based deterministic HSL username colors across chat and optionally the member list (`memberListColors`), with `lightness`, `saturation`, `seed`, `applyColorOnlyToUsersWithoutColor`, `applyColorOnlyInDms`, and DM hue-distance separation.',
+    'PingNotifications': 'plugin_hooks/ping_notifications.rs + notifications.rs: customizable in-app and desktop notifications for DMs, @mentions, and friends in servers with formatted mentions, `showInActive`, and `ignoreMuted`.',
     'ShowAllMessageButtons': 'plugin_hooks/show_all_message_buttons.rs, hover_bar.rs: the hover bar is the expanded '
                              'one without Shift (`isExpanded` keeps its other conditions: no keyboard mode, no '
                              'picker or menu of the bar open); `noShiftDelete` and `noShiftPin` make its Delete and '
@@ -528,9 +535,20 @@ TESTS = {
     'UnlimitedAccounts': '`unlimited_accounts_lifts_the_five_account_limit`; frames ua-off/ua-on; plugins-off accounts',
     'VoiceStats': '`plugin_hooks::voice_stats::tests` (5), backup import test; frames vs-dm-on/off, vs-full-on',
     'VolumeBooster': '`volume_booster_raises_the_slider_top_by_its_multiplier`; frames vb-off/vb-on; plugins-off user-volume',
+    'AtSomeone': '`replaces_standalone_tokens_only`, `empty_candidates_leaves_message_unchanged`, `off_state_disables_at_someone`, `dc-state` `game_and_time_rows_follow_the_query_and_the_setting`',
+    'BlurNSFW': '`off_state_and_channel_filters_behave_as_expected`',
+    'ContentWarning': '`extracts_and_matches_trigger_words`, `off_state_and_words_follow_settings`',
+    'HideServers': '`hides_and_restores_guilds_and_folders`, `off_state_and_indicator_default_follow_settings`',
+    'IgnoreCalls': '`off_state_and_id_parsing`',
+    'IrcColors': '`xxhash64_matches_reference_vectors`, `hsl_conversion_maps_primaries_and_grays`, `off_state_and_filters_follow_irc_colors_rules`',
+    'PingNotifications': '`off_state_defaults_and_mention_formatting`',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
+    'HideServers': {
+        'guildsList': "ported as the plugin card's own section (`hide_servers_settings`) and the rail Hidden Servers modal.",
+        'resetHidden': "ported as the Clear/Reset Hidden Servers button in the card section and modal.",
+    },
     'TextReplace': {
         'replace': "ported as the plugin card's own section (Rule Tester and Import/Export JSON) alongside `stringRules` and `regexRules`, not a setting.",
     },

@@ -4,12 +4,19 @@ mod account_panel;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
 mod always_animate;
+pub(in crate::ui) mod at_someone;
 mod auto_dnd_while_playing;
 mod better_activities;
 mod better_audio_player;
 mod better_folders;
 mod better_forwards;
 mod better_gif_alt_text;
+mod blur_nsfw;
+mod content_warning;
+pub(in crate::ui) mod hide_servers;
+mod ignore_calls;
+mod irc_colors;
+mod ping_notifications;
 pub(in crate::ui) use better_gif_alt_text::better_gif_alt_text;
 mod better_plus_reacts;
 pub(in crate::ui) use better_forwards::{
@@ -1063,6 +1070,7 @@ impl super::Root {
             "MessageLoggerEnhanced" => Some(self.message_logger_enhanced_settings(cx)),
             "TextReplace" => Some(self.text_replace_settings(cx)),
             "InstantScreenshare" => Some(self.instant_screenshare_settings(cx)),
+            "HideServers" => Some(self.hide_servers_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1164,6 +1172,17 @@ mod tests {
             assert!(!send_timestamps_on_in(&state));
             assert!(custom_idle::Settings::read(&state).is_none());
             assert!(silent_typing::Settings::read(&state).is_none());
+            assert!(blur_nsfw::read_in(&state).is_none());
+            assert!(content_warning::read_in(&state).is_none());
+            assert!(hide_servers::read_show_indicator(&state).is_none());
+            assert!(ignore_calls::read_in(&state).is_none());
+            assert!(irc_colors::read_in(&state).is_none());
+            assert!(ping_notifications::read_in(&state).is_none());
+            assert!(!hide_servers::guild_hidden_in_folder(
+                !crate::plugins::bypassed() && state.is_on("HideServers"),
+                1,
+                None,
+            ));
             assert!(reply_ping_control::Settings::read(&state).is_none());
             assert!(!user_voice_show::shown_in(
                 &state,

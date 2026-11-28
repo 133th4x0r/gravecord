@@ -341,6 +341,9 @@ impl Root {
         for item in roots {
             match item {
                 Item::Guild(id) => {
+                    if self.is_rail_guild_hidden(*id) {
+                        continue;
+                    }
                     if let Some(guild) = self.stores.guild(*id) {
                         out.push(
                             self.rail_draggable(*id, false, None, AVATAR, cx, |this, cx| {
@@ -349,7 +352,12 @@ impl Root {
                         );
                     }
                 }
-                Item::Folder(folder) => out.push(self.rail_folder(folder, cx)),
+                Item::Folder(folder) => {
+                    if self.is_rail_folder_hidden(folder) {
+                        continue;
+                    }
+                    out.push(self.rail_folder(folder, cx));
+                }
             }
         }
         // The target over Add a Server: it sits in the rail's flow with no height, so the tile after it keeps its place.
@@ -648,7 +656,12 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(8.));
-            for (index, guild_id) in folder.guilds.iter().enumerate() {
+            for (index, guild_id) in folder
+                .guilds
+                .iter()
+                .filter(|guild_id| !self.is_rail_guild_hidden(**guild_id))
+                .enumerate()
+            {
                 let Some(guild) = self.stores.guild(*guild_id) else {
                     continue;
                 };

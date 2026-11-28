@@ -334,6 +334,8 @@ pub enum Global {
     Game,
     /// `MENTION_TIMESTAMP` (module 966382), always offered.
     Time,
+    /// `AtSomeone` plugin (`@someone`).
+    Someone,
 }
 
 impl Global {
@@ -343,6 +345,7 @@ impl Global {
             Self::Here => "@here",
             Self::Game => "@game",
             Self::Time => "@time",
+            Self::Someone => "@someone",
         }
     }
 
@@ -353,6 +356,7 @@ impl Global {
             Self::Here => "here",
             Self::Game => "game",
             Self::Time => "time",
+            Self::Someone => "someone",
         }
     }
 
@@ -363,6 +367,7 @@ impl Global {
             Self::Here => "Notify everyone online who has permission to view this channel.",
             Self::Game => "Mention a game",
             Self::Time => "Refer to a time dynamically in the viewer's time zone",
+            Self::Someone => "Mention someone randomly.",
         }
     }
 }
@@ -371,11 +376,24 @@ impl Global {
 /// helper `S`): each shows when the query matches its word and the list is not full (an empty query always shows
 /// them), and `@game` only while the games setting is on. `total` is how many rows the list already holds.
 pub fn extra_globals(query: &str, total: usize, games_enabled: bool) -> Vec<Global> {
+    extra_globals_with(query, total, games_enabled, false)
+}
+
+/// Variant of [`extra_globals`] that also appends `@someone` when `AtSomeone` is enabled.
+pub fn extra_globals_with(
+    query: &str,
+    total: usize,
+    games_enabled: bool,
+    at_someone_enabled: bool,
+) -> Vec<Global> {
     let lower = query.to_lowercase();
     let mut out = Vec::new();
     let mut total = total;
-    for global in [Global::Game, Global::Time] {
+    for global in [Global::Game, Global::Time, Global::Someone] {
         if global == Global::Game && !games_enabled {
+            continue;
+        }
+        if global == Global::Someone && !at_someone_enabled {
             continue;
         }
         if ((total < LIMIT || lower.is_empty()) && fuzzy(&lower, global.word()))
@@ -713,6 +731,11 @@ mod tests {
         // A full list only takes an exact word.
         assert!(extra_globals("gam", LIMIT, true).is_empty());
         assert_eq!(extra_globals("game", LIMIT, true), [Global::Game]);
+        assert_eq!(
+            extra_globals_with("some", 0, false, true),
+            [Global::Someone]
+        );
+        assert!(extra_globals_with("some", 0, false, false).is_empty());
     }
 
     use super::*;

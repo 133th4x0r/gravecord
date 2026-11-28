@@ -4408,33 +4408,42 @@ impl Root {
     }
 
     fn guild_author_color(&self, user: Id, fallback: &str) -> Rgba {
+        self.guild_author_color_in(user, fallback, false)
+    }
+
+    fn guild_author_color_in(&self, user: Id, fallback: &str, member_list: bool) -> Rgba {
+        let role_color = self.current_guild().and_then(|guild| {
+            let member = self.stores.members.get(guild.id, user)?;
+            guild.role_color(&member.roles)
+        });
+        if let Some(irc) = self.irc_color_for(user, role_color, member_list) {
+            return gpui::rgb(irc);
+        }
         // Not in the pinned client: BetterRoleDot's `bothStyles` (`plugin_hooks/better_role_dot.rs`).
         if !self.role_names_colored() {
             return color(fallback);
         }
-        self.current_guild()
-            .and_then(|guild| {
-                let member = self.stores.members.get(guild.id, user)?;
-                guild.role_color(&member.roles)
-            })
-            .map_or_else(
-                || color(fallback),
-                |role| {
-                    let colour = gpui::rgb(role);
-                    // "Apply saturation setting to custom colors" (`desaturateUserColors`).
-                    if self.pref_on("desaturate_custom_colors", false) && saturation() < 1. {
-                        desaturated(colour, saturation())
-                    } else {
-                        colour
-                    }
-                },
-            )
+        role_color.map_or_else(
+            || color(fallback),
+            |role| {
+                let colour = gpui::rgb(role);
+                // "Apply saturation setting to custom colors" (`desaturateUserColors`).
+                if self.pref_on("desaturate_custom_colors", false) && saturation() < 1. {
+                    desaturated(colour, saturation())
+                } else {
+                    colour
+                }
+            },
+        )
     }
 
     /// A message author's name with their display name style (315934): in a server the font alone; in a DM or group
     /// DM the effect too when the pointer is on the name.
     fn author_name(&self, key: String, user: &User) -> AnyElement {
-        if let Some(colors) = self.role_gradient_of(user)
+        if self
+            .irc_color_for(user.id, self.role_color_of(user.id), false)
+            .is_none()
+            && let Some(colors) = self.role_gradient_of(user)
             && self.name_styles(user, self.guild).is_none()
         {
             // Not in the pinned client: AlwaysAnimate slides it (`plugin_hooks/always_animate.rs`).
@@ -4760,14 +4769,25 @@ impl Root {
                                                 .truncate()
                                                 .line_height(px(20.))
                                                 .font_weight(FontWeight(500.))
-                                                .text_color(self.guild_author_color(
+                                                .text_color(self.guild_author_color_in(
                                                     user.id,
                                                     "--channels-default",
+                                                    true,
                                                 ))
                                                 .child(
-                                                    match self.role_gradient_of(user).filter(|_| {
-                                                        self.name_styles(user, self.guild).is_none()
-                                                    }) {
+                                                    match self
+                                                        .role_gradient_of(user)
+                                                        .filter(|_| {
+                                                            self.irc_color_for(
+                                                                user.id,
+                                                                self.role_color_of(user.id),
+                                                                true,
+                                                            )
+                                                            .is_none()
+                                                                && self
+                                                                    .name_styles(user, self.guild)
+                                                                    .is_none()
+                                                        }) {
                                                         // 463930: the gradient slides while the
                                                         // pointer is on the row.
                                                         Some(colors) => role_gradient::name(
@@ -5557,8 +5577,9 @@ impl Root {
         if self.screening_pending() {
             return;
         }
-        // Built-in plugins that rewrite outgoing text (ClearURLs, TextReplace, WriteUpperCase).
+        // Built-in plugins that rewrite outgoing text (ClearURLs, TextReplace, WriteUpperCase, AtSomeone).
         let content = crate::plugins::outgoing_send(&content, self.channel);
+        let content = self.at_someone_rewrite(&content);
         if self.intercept_content_warning(&content) {
             return;
         }
@@ -6597,6 +6618,7 @@ impl Root {
                     .children(self.tutorial_rail_tip(cx)),
                 )
                 .child(self.discover_tile(cx))
+                .children(self.hidden_servers_rail_button(cx))
                 // `scroller_5dqHTG` carries `padding-bottom: 24px` (8px flex gap + 16px spacer) so the
                 // Discover button clears the floating `user_panel` by 8px when scrolled to the bottom.
                 .child(div().flex_none().h(px(16.)));
@@ -10171,14 +10193,21 @@ impl Root {
                 let shown = width.min(self.content_width.max(1.));
                 let (width, height) = (px(shown), px(height * shown / width));
                 if attachment.is_video() {
-                    return self.attachment_video_obscured(
+                    let video = self.attachment_video_obscured(
                         message,
                         attachment,
                         (width, height),
                         cx,
                     );
+                    return self.with_blur_nsfw(
+                        video,
+                        message.channel_id,
+                        format!("att-video-{}", attachment.id),
+                        8.,
+                    );
                 }
-                self.attachment_tile_obscured(message, attachment, (width, height), false, cx)
+                let tile = self.attachment_tile_obscured(message, attachment, (width, height), false, cx);
+                self.with_blur_nsfw(tile, message.channel_id, format!("att-{}", attachment.id), 8.)
             })
             .collect();
         (!images.is_empty()).then(|| {
@@ -10206,12 +10235,19 @@ impl Root {
             .collect();
         let width = self.content_width.max(1.);
         let cell = |index: usize, size: (f32, f32), cx: &mut Context<Self>| {
-            self.attachment_tile_obscured(
+            let attachment = pictures[index];
+            let tile = self.attachment_tile_obscured(
                 message,
-                pictures[index],
+                attachment,
                 (px(size.0), px(size.1)),
                 true,
                 cx,
+            );
+            self.with_blur_nsfw(
+                tile,
+                message.channel_id,
+                format!("att-mosaic-{}", attachment.id),
+                8.,
             )
         };
         let mut next = 0;
@@ -10932,6 +10968,7 @@ impl Root {
                                     Some(content) => content,
                                     None => self.content(message).into_any_element(),
                                 };
+                                let content = self.wrap_content_warning(message, content, cx);
                                 self.compact_lead.set(None);
                                 self.failed_tint.set(false);
                                 self.official_text.set(None);
@@ -15036,6 +15073,8 @@ impl Render for Root {
             .children(self.clip_upload_dialog(cx))
             // Not in the pinned client: ScreenRecorder's source picker (`plugin_hooks/screen_recorder.rs`).
             .children(self.screen_recorder_dialog(cx))
+            // Not in the pinned client: HideServers' modal (`plugin_hooks/hide_servers.rs`).
+            .children(self.hidden_servers_dialog(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
             .children(self.quoter_dialog(window, cx))
             // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).
