@@ -97,9 +97,9 @@ pub(super) fn animated_rail_number(
     low_importance: bool,
     probe: Option<&'static str>,
 ) -> Option<Div> {
-    let frame = super::motion::badges::frame(badge_key, count)?;
+    let frame = super::motion::badges::frame_with_tone(badge_key, count, low_importance)?;
     Some(apply_badge_pose(
-        rail_number(frame.count, low_importance, probe),
+        rail_number(frame.count, frame.low_importance, probe),
         frame,
     ))
 }

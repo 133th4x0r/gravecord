@@ -32,6 +32,7 @@ pub const HIDE_EPSILON: f32 = 0.001;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BadgeFrame {
     pub count: u64,
+    pub low_importance: bool,
     pub scale: f32,
     pub opacity: f32,
 }
@@ -80,6 +81,7 @@ impl ReducedFade {
 struct BadgeState {
     count: u64,
     shown_count: u64,
+    shown_low_importance: bool,
     presence: Spring,
     bump: Spring,
     reduced_fade: ReducedFade,
@@ -100,6 +102,12 @@ thread_local! {
 /// Steps the mention badge under `badge_key` toward `count`.
 /// Returns `None` once the badge is at `0` and its exit animation has settled.
 pub fn frame(badge_key: u64, count: u64) -> Option<BadgeFrame> {
+    frame_with_tone(badge_key, count, false)
+}
+
+/// Steps the mention badge under `badge_key` toward `count` while retaining its last non-zero `low_importance`
+/// styling across the exit animation.
+pub fn frame_with_tone(badge_key: u64, count: u64, low_importance: bool) -> Option<BadgeFrame> {
     let now = super::now();
     let reduced = super::reduced();
     let focused = super::window_active();
@@ -132,6 +140,7 @@ pub fn frame(badge_key: u64, count: u64) -> Option<BadgeFrame> {
                 BadgeState {
                     count,
                     shown_count: count,
+                    shown_low_importance: low_importance,
                     presence,
                     bump: Spring::new(ENTER, 0., now),
                     reduced_fade,
@@ -141,12 +150,17 @@ pub fn frame(badge_key: u64, count: u64) -> Option<BadgeFrame> {
                 BadgeState {
                     count,
                     shown_count: count,
+                    shown_low_importance: low_importance,
                     presence: Spring::new(ENTER, 1., now),
                     bump: Spring::new(ENTER, 0., now),
                     reduced_fade: ReducedFade::done_at(1.),
                 }
             }
         });
+
+        if count > 0 {
+            state.shown_low_importance = low_importance;
+        }
 
         let prev = state.count;
         if count != prev {
@@ -192,6 +206,7 @@ pub fn frame(badge_key: u64, count: u64) -> Option<BadgeFrame> {
             }
             return Some(BadgeFrame {
                 count: state.shown_count,
+                low_importance: state.shown_low_importance,
                 scale: 1.,
                 opacity: 1.,
             });
@@ -210,6 +225,7 @@ pub fn frame(badge_key: u64, count: u64) -> Option<BadgeFrame> {
             }
             return Some(BadgeFrame {
                 count: state.shown_count,
+                low_importance: state.shown_low_importance,
                 scale: 1.,
                 opacity: op.clamp(0., 1.),
             });
@@ -233,6 +249,7 @@ pub fn frame(badge_key: u64, count: u64) -> Option<BadgeFrame> {
 
         Some(BadgeFrame {
             count: state.shown_count,
+            low_importance: state.shown_low_importance,
             scale: (p + b).max(0.),
             opacity: (OPACITY_GAIN * p).clamp(0., 1.),
         })
@@ -269,6 +286,7 @@ mod tests {
             existing,
             BadgeFrame {
                 count: 5,
+                low_importance: false,
                 scale: 1.,
                 opacity: 1.
             }
@@ -298,6 +316,7 @@ mod tests {
             done,
             BadgeFrame {
                 count: 1,
+                low_importance: false,
                 scale: 1.,
                 opacity: 1.
             }
@@ -380,6 +399,7 @@ mod tests {
             frame(uk, 4),
             Some(BadgeFrame {
                 count: 4,
+                low_importance: false,
                 scale: 1.,
                 opacity: 1.
             })
@@ -388,5 +408,32 @@ mod tests {
         at(332., false);
         assert_eq!(frame(uk, 0), None);
         set_window_active(true);
+    }
+
+    #[test]
+    fn exiting_badge_retains_last_non_zero_importance_tone() {
+        reset_motion();
+        reset_for_tests();
+        set_window_active(true);
+        let k = key("rail-tone");
+        at(0., false);
+        let settled = frame_with_tone(k, 2, false).expect("shown");
+        assert!(!settled.low_importance);
+
+        // Clearing mentions makes the caller pass `low_importance = true` (`high_mentions == 0`); the exiting badge
+        // must keep its red high-importance color while shrinking out.
+        at(100., false);
+        let leave_start = frame_with_tone(k, 0, true).expect("leaving");
+        assert_eq!(leave_start.count, 2);
+        assert!(!leave_start.low_importance);
+
+        at(135., false);
+        let leave_mid = frame_with_tone(k, 0, true).expect("mid-leave");
+        assert_eq!(leave_mid.count, 2);
+        assert!(!leave_mid.low_importance);
+        assert!(leave_mid.scale < 0.9);
+
+        at(1000., false);
+        assert_eq!(frame_with_tone(k, 0, true), None);
     }
 }
