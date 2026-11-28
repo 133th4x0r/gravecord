@@ -113,7 +113,7 @@ fn decode_data_render_image(data_url: &str) -> Option<Arc<RenderImage>> {
 }
 
 /// Decodes a `data:image/...;base64,...` URI into an `Arc<gpui::Image>` for `Root::images`.
-fn decode_data_image(data_url: &str) -> Option<Arc<Image>> {
+pub(super) fn decode_data_image(data_url: &str) -> Option<Arc<Image>> {
     let (mime, bytes) = decode_data_url_bytes(data_url)?;
     if mime.eq_ignore_ascii_case("image/svg+xml") {
         return Some(Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)));

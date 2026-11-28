@@ -408,6 +408,78 @@ impl Root {
         }
     }
 
+    pub(in crate::ui) fn profile_editor_snapshot_preset(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<crate::plugins::profile_sets::ProfilePreset> {
+        let open = self.profile_editor.as_ref()?;
+        Some(crate::plugins::profile_sets::ProfilePreset {
+            name: String::new(),
+            global_name: open.name.read(cx).text().trim().to_owned(),
+            pronouns: open.pronouns.read(cx).text().trim().to_owned(),
+            bio: open.bio.read(cx).text().to_owned(),
+            accent_color: open
+                .pending
+                .accent_color
+                .flatten()
+                .or(open.saved.accent_color),
+            theme_colors: open
+                .pending
+                .theme_colors
+                .flatten()
+                .or(open.saved.theme_colors),
+            avatar_uri: open
+                .pending
+                .avatar
+                .as_ref()
+                .and_then(|o| o.as_ref().map(|p| p.image_uri.clone())),
+            banner_uri: open
+                .pending
+                .banner
+                .as_ref()
+                .and_then(|o| o.as_ref().map(|p| p.image_uri.clone())),
+        })
+    }
+
+    pub(in crate::ui) fn profile_editor_apply_preset(
+        &mut self,
+        preset: &crate::plugins::profile_sets::ProfilePreset,
+        cx: &mut Context<Self>,
+    ) {
+        let (name_ed, bio_ed, pro_ed) = {
+            let Some(open) = self.profile_editor.as_mut() else {
+                return;
+            };
+            open.pending.bio = (preset.bio != open.saved.bio).then(|| preset.bio.clone());
+            open.pending.pronouns =
+                (preset.pronouns != open.saved.pronouns).then(|| preset.pronouns.clone());
+            open.pending.accent_color =
+                (preset.accent_color != open.saved.accent_color).then_some(preset.accent_color);
+            open.pending.theme_colors =
+                (preset.theme_colors != open.saved.theme_colors).then_some(preset.theme_colors);
+            if let Some(uri) = &preset.avatar_uri {
+                open.pending.avatar = Some(Some(save::Picked {
+                    image_uri: uri.clone(),
+                    description: None,
+                }));
+                open.avatar_image = super::unread_dms::decode_data_image(uri);
+            }
+            if let Some(uri) = &preset.banner_uri {
+                open.pending.banner = Some(Some(save::Picked {
+                    image_uri: uri.clone(),
+                    description: None,
+                }));
+                open.banner_image = super::unread_dms::decode_data_image(uri);
+            }
+            (open.name.clone(), open.bio.clone(), open.pronouns.clone())
+        };
+        name_ed.update(cx, |editor, _| editor.set_text(&preset.global_name));
+        bio_ed.update(cx, |editor, _| editor.set_text(&preset.bio));
+        pro_ed.update(cx, |editor, _| editor.set_text(&preset.pronouns));
+        self.profile_editor_set_name(preset.global_name.clone());
+        cx.notify();
+    }
+
     /// The answer to a request of this editor.
     pub(super) fn profile_editor_fetched(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(body) = self.fetched.get(key).cloned() else {

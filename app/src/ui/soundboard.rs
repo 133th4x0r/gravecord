@@ -924,6 +924,7 @@ impl Root {
             }
             "VOICE_CHANNEL_EFFECT_SEND" => {
                 self.voice_channel_log_on_effect(data);
+                self.moyai_on_voice_effect(data["emoji_name"].as_str(), self.notification_focused);
                 self.soundboard_echo_event(data, cx);
                 let effect = Effect::from_value(data);
                 let me = self.stores.current_user.as_ref().map(|user| user.id);

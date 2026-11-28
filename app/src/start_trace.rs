@@ -82,6 +82,14 @@ pub fn reached(stage: &'static str) -> bool {
         .is_ok_and(|stages| stages.iter().any(|(name, _)| *name == stage))
 }
 
+/// Every recorded `(stage, ms)` pair in arrival order.
+pub fn snapshot() -> Vec<(&'static str, u64)> {
+    STAGES
+        .lock()
+        .map(|stages| stages.clone())
+        .unwrap_or_default()
+}
+
 /// Every stage so far as `cp_st_<stage>_ms=<ms>` fields, in the order they were reached.
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub fn fields() -> String {

@@ -750,16 +750,32 @@ impl Root {
         for (index, guild_id) in folder.guilds.iter().take(4).enumerate() {
             preview = preview.child(self.mini(*guild_id, 19., index, 13.));
         }
-        let preview_half = div()
-            .flex_none()
-            .size(px(FOLDER))
-            .p(px(4.))
-            .rounded(px(16.))
-            // `color-mix(in srgb, var(--custom-folder-color), transparent 60%)`.
-            .bg(tint.map_or(color("--background-mod-subtle"), |tint| {
-                with_alpha(tint, 0.4)
-            }))
-            .child(preview);
+        let preview_half = if let Some((image, size_pct, solid)) = self.custom_folder_icon(id, cx) {
+            let icon_px = AVATAR * (size_pct as f32 / 100.0);
+            div()
+                .flex_none()
+                .size(px(FOLDER))
+                .p(px(4.))
+                .rounded(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(tint.map_or(color("--background-mod-subtle"), |tint| {
+                    if solid { tint } else { with_alpha(tint, 0.4) }
+                }))
+                .child(img(image).size(px(icon_px)).rounded(px(8.)))
+        } else {
+            div()
+                .flex_none()
+                .size(px(FOLDER))
+                .p(px(4.))
+                .rounded(px(16.))
+                // `color-mix(in srgb, var(--custom-folder-color), transparent 60%)`.
+                .bg(tint.map_or(color("--background-mod-subtle"), |tint| {
+                    with_alpha(tint, 0.4)
+                }))
+                .child(preview)
+        };
         let content = div()
             .absolute()
             .left(px(0.))

@@ -1584,6 +1584,7 @@ impl Root {
                 this.send_typed(content.clone(), cx);
             }
             EditorEvent::Edited => {
+                this.party_mode_on_type();
                 if this.pref_on("chat_emoji_convert_emoticons", true)
                     && let Some(converted) = emoticons::convert(composer.read(cx).text())
                 {
@@ -2566,6 +2567,17 @@ impl Root {
                 self.hop_on_dispatch(&name, &data, cx);
                 self.message_notifier_dispatch(&name, &data, cx);
                 plugin_hooks::reaction_timestamps::observe_dispatch(&name, &data);
+                if name == "MESSAGE_REACTION_ADD"
+                    && let Some(cid) = data["channel_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                    && let Some(uid) = data["user_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                    && let Some(emoji_name) = data["emoji"]["name"].as_str()
+                {
+                    self.moyai_on_reaction(cid, uid, emoji_name, self.notification_focused);
+                }
                 if name == "CHANNEL_PINS_UPDATE" {
                     self.ack_open_pins();
                 }
@@ -2620,6 +2632,7 @@ impl Root {
                     self.dm_auto_watch(cx);
                     let vcl_guild = data["guild_id"].as_str().and_then(|id| id.parse::<Id>().ok());
                     self.voice_channel_log_on_voice_state(vcl_guild, &data, vcl_prev);
+                    self.random_voice_on_voice_state(&data, cx);
                 }
                 if name.starts_with("RELATIONSHIP_") {
                     let anchor = self.scroll_anchor();
@@ -2649,6 +2662,7 @@ impl Root {
                 }
                 if name == "READY" {
                     self.i_remember_you_sync_all();
+                    self.new_plugins_manager_on_ready(cx);
                     // The account's saved theme is read again by the theme rules at the next frame.
                     self.reset_theme_sync();
                     crate::sounds::refresh_soundpack(
@@ -2707,6 +2721,8 @@ impl Root {
                         .and_then(|id| id.parse::<Id>().ok())
                 {
                     self.ghosted_on_message(cid);
+                    self.animalese_on_message(cid, &data);
+                    self.moyai_on_message(cid, &data, self.notification_focused);
                     if self.stores.private_channels.iter().any(|dm| dm.id == cid) {
                         self.sync_ready_dm_cache(false);
                     }
@@ -2954,6 +2970,11 @@ impl Root {
                 }
                 // Not in the pinned client: MoreCommands' fetched answers (`plugin_hooks/more_commands.rs`).
                 if self.more_commands_fetched(&key, &body, cx) {
+                    return;
+                }
+                if self.better_sessions_answered(&key, &body, cx)
+                    || self.friend_codes_answered(&key, &body, cx)
+                {
                     return;
                 }
                 // Not in the pinned client: ValidUser's fetched user (`plugin_hooks/valid_user.rs`).
@@ -7409,7 +7430,12 @@ impl Root {
                                             }
                                         }),
                                 ),
-                        ),
+                        )
+                        .children(self.fast_delete_channel_button(
+                            target,
+                            self.can_in_channel(channel, dc_state::permissions::MANAGE_CHANNELS),
+                            cx,
+                        )),
                 )
                 .children(
                     two_line
@@ -8048,10 +8074,11 @@ impl Root {
         let mic_chevron = show_audio_menus.then(|| chevron(mic_muted, audio_menu::Side::Input));
         let headphones_chevron =
             show_audio_menus.then(|| chevron(self.self_deaf, audio_menu::Side::Output));
-        // Not in the pinned client: GameActivityToggle's button before the microphone
-        // (`plugin_hooks/game_activity_toggle.rs`).
+        // Not in the pinned client: GameActivityToggle's and RandomVoice's buttons before the microphone.
         let game_toggle = self.game_activity_toggle(cx);
-        let extra = if game_toggle.is_some() { 40. } else { 0. };
+        let random_voice_btn = self.random_voice_button(cx);
+        let extra = if game_toggle.is_some() { 40. } else { 0. }
+            + if random_voice_btn.is_some() { 40. } else { 0. };
         let row = div()
             .relative()
             .h(px(56.))
@@ -8272,6 +8299,7 @@ impl Root {
                             )
                     }),
             )
+            .children(random_voice_btn)
             .children(game_toggle)
             .child(
                 div()
@@ -8934,6 +8962,7 @@ impl Root {
                         )
                         .children(self.voice_messages_background_bar(cx))
                         .children(self.voice_channel_log_toolbar_button(self.channel, cx))
+                        .children(self.equicord_toolbox_button(cx))
                         .children(self.jump_to_top_toolbar(cx))
                         .child(
                             self.header_stop(
@@ -9030,6 +9059,7 @@ impl Root {
                                 .into_iter()
                                 .flatten(),
                         )
+                        .children(self.equicord_toolbox_button(cx))
                         .children(self.jump_to_top_toolbar(cx))
                         .child(
                             self.header_stop(
@@ -9100,6 +9130,7 @@ impl Root {
                         .gap(px(8.))
                         .children(self.voice_messages_background_bar(cx))
                         .children(self.voice_channel_log_toolbar_button(self.channel, cx))
+                        .children(self.equicord_toolbox_button(cx))
                         .children(self.jump_to_top_toolbar(cx))
                         .child(
                             self.header_stop(
@@ -14152,6 +14183,7 @@ impl Render for Root {
             // Escape closes settings before the focused field, which would take it for itself, sees it.
             // Push to talk and the keybind recorder see every key in the window first.
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.equissant_on_click();
                 if this.voice_mouse(event.button, true, cx) {
                     cx.stop_propagation();
                 }
@@ -14188,6 +14220,7 @@ impl Render for Root {
                 }
             }))
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                this.fast_delete_key_up(cx);
                 this.voice_key_up(&event.keystroke, cx);
             }))
             .on_modifiers_changed(cx.listener(
@@ -14199,12 +14232,15 @@ impl Render for Root {
                     {
                         cx.notify();
                     }
+                    this.fast_delete_modifiers(event.modifiers, cx);
                     this.voice_modifiers(event.modifiers, cx);
                     this.recent_dm_modifiers(event.modifiers, cx);
                 },
             ))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
+                this.keyboard_sounds_on_key(keys, event.is_held);
+                this.fast_delete_key_down(keys, cx);
                 if !event.is_held && plugin_hooks::toggle_video_bind::should_toggle_camera(keys) {
                     this.voice_camera_toggle(cx);
                     cx.stop_propagation();
@@ -14216,6 +14252,8 @@ impl Render for Root {
                 }
                 if this.recent_dm_key_down(keys, cx)
                     || this.command_palette_key_down(keys, window, cx)
+                    || this.quick_theme_key_down(keys, event.is_held, cx)
+                    || this.random_voice_key_down(keys, event.is_held, cx)
                 {
                     cx.stop_propagation();
                     return;
@@ -14230,7 +14268,12 @@ impl Render for Root {
                         || plugin_hooks::find_reply::close()
                         || plugin_hooks::in_role::close()
                         || plugin_hooks::ghosted::close_modal()
-                        || plugin_hooks::voice_channel_log::close_modal())
+                        || plugin_hooks::voice_channel_log::close_modal()
+                        || plugin_hooks::better_sessions::close_rename()
+                        || plugin_hooks::custom_folder_icons::close_modal()
+                        || plugin_hooks::equicord_toolbox::close()
+                        || plugin_hooks::new_plugins_manager::close_modal()
+                        || plugin_hooks::profile_sets::close_modal())
                 {
                     cx.stop_propagation();
                     return;
@@ -16175,6 +16218,12 @@ impl Render for Root {
             .children(self.clips_card_menu_layer(cx))
             .children(self.toast_layer())
             .children(self.app_toast_layer())
+            .children(self.party_mode_overlay())
+            .children(self.equicord_toolbox_popout(cx))
+            .children(self.better_sessions_modal(cx))
+            .children(self.custom_folder_icon_modal(cx))
+            .children(self.new_plugins_modal(cx))
+            .children(self.profile_sets_modal(cx))
             // Not in the pinned client: the plugins' notification card (`plugin_hooks/plugin_notifications.rs`).
             .children(self.plugin_notification_layer(window, cx))
             .children(self.picker_layer(window, cx))

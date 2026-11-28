@@ -97,6 +97,7 @@ Every plugin below is off by default and contacts nothing until you switch it on
 | BetterActivities | Spotify's image server | Picture requests | While on, when member and DM lists show Spotify activities |
 | ZipPreview | Discord only | A download of the ZIP file, size-capped. A ZIP stored anywhere but Discord is not downloaded. | When you open the preview. For an attachment it asks first, as the original plugin does. |
 | SaveFavoriteGIFs | Hosts of your saved Favorite GIFs | Plain reachability checks with no Discord identity headers | Only when you export working GIFs |
+| Animalese, Equissant, KeyboardSounds, Moyai | `github.com/Equicord/Equibored` (`raw.githubusercontent.com`) | Plain sound file downloads cached locally (no Discord headers) | Only when those plugins are enabled and play a sound |
 | ReverseImageSearch | Google Lens, Yandex, SauceNAO, IQDB, Bing, TinEye, ImgOps | Nothing from the app. It opens your browser with the picture's address. | When you choose it from the menu |
 
 **Other plugins:**

@@ -507,6 +507,22 @@ PORTED = {
     'VoiceMessagesInBackground': 'plugin_hooks/voice_messages_in_background.rs + voice_message.rs + ui.rs: keeps voice message audio playing across channel switches with a header mini player for pause/resume, jump to message, and stop.',
     'WhitelistedEmojis': 'plugins/whitelisted_emojis.rs + plugin_hooks/whitelisted_emojis.rs + picker.rs + autocomplete.rs + context_menu.rs: filters picker categories, search, and autocomplete by the persisted whitelist (`defaultEmojis`, `serverEmojis`, `disableToasts`) with context menu toggles and JSON import/export/reset in settings.',
     'WigglyText': 'plugins/wiggly_text.rs + plugin_hooks/wiggly_text.rs + message_colors.rs + inline.rs: animates `<~text~>`, `^~text~^`, and `)~text~(` segments per glyph according to `intensity` (honoring reduced motion).',
+    'Animalese': 'plugins/animalese.rs + plugin_hooks/animalese.rs + sounds.rs + ui.rs: synthesizes Animal Crossing style speech babble from incoming messages (`volume`, `speed`, `pitch`, `messageLengthLimit`, `processOwnMessages`, `soundQuality`).',
+    'BetterSessions': 'plugins/better_sessions.rs + plugin_hooks/better_sessions.rs + settings/account_panels.rs + running_games.rs + ui.rs: adds custom session naming, NEW login badges, OS tinting, RFC3339 hover tooltips, and periodic background login alerts (`backgroundCheck`, `checkInterval`).',
+    'CustomFolderIcons': 'plugins/custom_folder_icons.rs + plugin_hooks/custom_folder_icons.rs + rail_folders.rs + rail_folder_menu.rs: sets custom local or HTTPS icons with size scaling and optional solid backdrop (`solidIcon`) on closed rail folders.',
+    'CustomSounds': 'plugins/custom_sounds.rs + plugin_hooks/custom_sounds.rs + sounds.rs: overrides UI soundpacks (`soundpack`) and individual UI sounds with custom audio files and per-sound volume scaling.',
+    'EquicordToolbox': 'plugin_hooks/equicord_toolbox.rs + ui.rs: adds a header-bar toolbox button and popout with quick actions and an inline plugin toggle list (`showPluginMenu`).',
+    'Equissant': 'plugin_hooks/equissant.rs + ui.rs + sounds.rs: plays a croissant sound through `sounds.rs` every `amount` window clicks.',
+    'FastDeleteChannels': 'plugins/fast_delete_channels.rs + plugin_hooks/fast_delete_channels.rs + ui.rs: displays quick channel-delete trash icons on manageable rows while holding `keyBind` with `reqCtrl`, `reqShift`, and `reqAlt`.',
+    'FriendCodes': 'plugin_hooks/friend_codes.rs + friends.rs + ui.rs: lists, generates, copies, and revokes friend codes directly inside the Add Friend page.',
+    'KeyboardSounds': 'plugins/keyboard_sounds.rs + plugin_hooks/keyboard_sounds.rs + ui.rs + sounds.rs: plays OperaGX or osu! keypress audio (`volume`, `soundPack`) on global keystrokes.',
+    'Moyai': 'plugins/moyai.rs + plugin_hooks/moyai.rs + ui.rs + soundboard.rs + sounds.rs: plays Moyai audio on 🗿 messages, reactions, and voice effects (`volume`, `quality`, `triggerWhenUnfocused`, `ignoreBots`, `ignoreBlocked`).',
+    'NewPluginsManager': 'plugins/new_plugins_manager.rs + plugin_hooks/new_plugins_manager.rs + settings/mods.rs + ui.rs: compares current plugins and settings against the saved baseline on startup to show a summary modal and NEW pills in Plugins settings.',
+    'PartyMode': 'plugins/party_mode.rs + plugin_hooks/party_mode.rs + ui.rs: triggers typing combo bursts and window-edge confetti/shake overlays scaled by `superIntensePartyMode`.',
+    'ProfileSets': 'plugins/profile_sets.rs + plugin_hooks/profile_sets.rs + profile_editor.rs + profile_editor/panel.rs: saves and restores local profile presets (name, pronouns, bio, colors, avatar, banner) inside Edit Profiles (`avatarSize`).',
+    'QuickThemeSwitcher': 'plugins/quick_theme_switcher.rs + plugin_hooks/quick_theme_switcher.rs + settings/theme_state.rs + ui.rs: cycles built-in themes, client presets, and local JSON themes via Ctrl+Shift+Arrows (`includeLocal`, `includeOnline`, `sortOrder`, `autoRefresh`, `showNotifications`).',
+    'RandomVoice': 'plugins/random_voice.rs + plugin_hooks/random_voice.rs + ui.rs: adds a user panel button and keybind (`keybind`, `keybindEnabled`) to join random voice channels matching user, slot, limit, server, and state filters, plus `leaveEmpty`.',
+    'StartupTimings': 'plugins/startup_timings.rs + plugin_hooks/startup_timings.rs + start_trace.rs: captures startup trace timestamps and displays the timing breakdown with clipboard export in settings.',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -777,6 +793,22 @@ TESTS = {
     'VoiceMessagesInBackground': '`plugin_hooks::voice_messages_in_background::tests` (1)',
     'WhitelistedEmojis': '`plugins::whitelisted_emojis::tests` (1), `plugin_hooks::whitelisted_emojis::tests` (1)',
     'WigglyText': '`plugins::wiggly_text::tests` (1), `plugin_hooks::wiggly_text::tests` (1)',
+    'Animalese': '`plugins::animalese::tests` (2), `plugin_hooks::animalese::tests` (1)',
+    'BetterSessions': '`plugins::better_sessions::tests` (2), `plugin_hooks::better_sessions::tests` (1)',
+    'CustomFolderIcons': '`plugins::custom_folder_icons::tests` (1), `plugin_hooks::custom_folder_icons::tests` (1)',
+    'CustomSounds': '`plugins::custom_sounds::tests` (2), `plugin_hooks::custom_sounds::tests` (1)',
+    'EquicordToolbox': '`plugin_hooks::equicord_toolbox::tests` (1)',
+    'Equissant': '`plugin_hooks::equissant::tests` (2)',
+    'FastDeleteChannels': '`plugins::fast_delete_channels::tests` (2), `plugin_hooks::fast_delete_channels::tests` (1)',
+    'FriendCodes': '`plugin_hooks::friend_codes::tests` (1)',
+    'KeyboardSounds': '`plugins::keyboard_sounds::tests` (2), `plugin_hooks::keyboard_sounds::tests` (1)',
+    'Moyai': '`plugins::moyai::tests` (2), `plugin_hooks::moyai::tests` (1)',
+    'NewPluginsManager': '`plugins::new_plugins_manager::tests` (1), `plugin_hooks::new_plugins_manager::tests` (1)',
+    'PartyMode': '`plugins::party_mode::tests` (1), `plugin_hooks::party_mode::tests` (1)',
+    'ProfileSets': '`plugins::profile_sets::tests` (1), `plugin_hooks::profile_sets::tests` (1)',
+    'QuickThemeSwitcher': '`plugins::quick_theme_switcher::tests` (2), `plugin_hooks::quick_theme_switcher::tests` (1)',
+    'RandomVoice': '`plugins::random_voice::tests` (2), `plugin_hooks::random_voice::tests` (1)',
+    'StartupTimings': '`plugins::startup_timings::tests` (1), `plugin_hooks::startup_timings::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -897,6 +929,12 @@ SKIPPED_SETTINGS = {
                    'out on send and offered in the autocomplete) is the next step of this port.',
         'clearAll': 'not ported yet: comes with the alias editor (see aliases).',
     },
+    'CustomFolderIcons': {
+        'folderIcons': 'kept apart from the settings (storage key `plugin-custom-folder-icons`), written by the folder context menu icon picker modal.',
+    },
+    'CustomSounds': {
+        'overrides': 'ported as the plugin card\'s own section (`custom_sounds_settings`, storage key `plugin-custom-sounds`), not a setting.',
+    },
 }
 
 # Already what gravecord does without a plugin.
@@ -931,6 +969,9 @@ NATIVE = {
                          'with no 3-second countdown lock (GAP: main app).',
     'ShowResourceChannels': "gravecord's channel list and `dc-state` never hide resource channels or check channel "
                             'flag `1 << 7` (`IS_GUILD_RESOURCE_CHANNEL`), so resource channels always appear directly.',
+    'AdvancedPermissions': "the channel permission editor (`app/src/ui/channel_settings.rs`) and role permission "
+                           "editor (`app/src/ui/server_role_editor.rs`) always show the full permission grid "
+                           "directly with no collapsed simplified permissions card (`PrivateChannelSettingCard` / `collapsedByDefault`).",
 }
 
 # Plumbing of the client mod itself: nothing to port.

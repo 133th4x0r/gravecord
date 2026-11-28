@@ -369,6 +369,84 @@ impl Root {
         self.reset_theme_sync();
     }
 
+    pub(in crate::ui) fn quick_apply_theme_target(
+        &mut self,
+        target: &crate::plugins::quick_theme_switcher::ThemeTarget,
+    ) {
+        use crate::plugins::quick_theme_switcher::ThemeTarget;
+        match target {
+            ThemeTarget::BuiltIn { theme_proto, .. } => self.theme_choose_default(*theme_proto),
+            ThemeTarget::ClientPreset {
+                theme_proto,
+                preset_id,
+                ..
+            } => self.theme_choose_preset(Pick {
+                theme: *theme_proto,
+                preset: Some(*preset_id),
+            }),
+            ThemeTarget::LocalCustom(preset) => {
+                let colors: Vec<String> = preset
+                    .colors
+                    .iter()
+                    .map(|c| format!("#{:06X}", c & 0x00ff_ffff))
+                    .collect();
+                if colors.is_empty() {
+                    return;
+                }
+                let custom = CustomTheme {
+                    colors,
+                    angle: preset.angle.round().clamp(0.0, 360.0) as u32,
+                    base_mix: preset.base_mix.round().clamp(0.0, 100.0) as u32,
+                };
+                let theme = if preset.light { LIGHT } else { DARK };
+                self.theme_apply_custom(&custom, theme);
+            }
+        }
+    }
+
+    pub(in crate::ui) fn save_current_custom_theme_file(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = crate::storage::data_dir().map(|d| d.join("themes")) else {
+            return;
+        };
+        let wanted = self.theme_wanted();
+        let light = wanted.theme == LIGHT;
+        let preset = match self.custom_wanted() {
+            Some(custom) => crate::plugins::quick_theme_switcher::CustomThemePreset {
+                name: format!("Custom {}", chrono::Local::now().format("%H%M%S")),
+                colors: custom
+                    .colors
+                    .iter()
+                    .filter_map(|hex| {
+                        u32::from_str_radix(hex.trim().trim_start_matches('#'), 16).ok()
+                    })
+                    .collect(),
+                angle: custom.angle as f32,
+                base_mix: custom.base_mix as f32,
+                light,
+            },
+            None => crate::plugins::quick_theme_switcher::CustomThemePreset {
+                name: format!("Saved Palette {}", chrono::Local::now().format("%H%M%S")),
+                colors: vec![0x0058_65f2],
+                angle: 0.0,
+                base_mix: 74.0,
+                light,
+            },
+        };
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let safe_name: String = preset
+                .name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let path = dir.join(format!("{safe_name}.json"));
+            if let Ok(text) = serde_json::to_string_pretty(&preset)
+                && std::fs::write(&path, text).is_ok()
+            {
+                self.put_app_toast(format!("Saved theme to {}", path.display()), true, cx);
+            }
+        }
+    }
+
     fn write_custom(&mut self, custom: &CustomTheme, theme: u8) {
         if self.theme_sync_on() {
             let patch = self.stores.set_custom_theme(u64::from(theme), custom);

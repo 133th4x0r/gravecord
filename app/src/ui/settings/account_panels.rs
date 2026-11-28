@@ -85,6 +85,7 @@ pub(in crate::ui) struct Device {
     pub detail: String,
     pub mobile: bool,
     pub used: i64,
+    pub used_raw: String,
 }
 
 /// Takes this client's own device out of the list: the one whose hash READY gave as `auth_session_id_hash` (module
@@ -122,6 +123,10 @@ pub(in crate::ui) fn devices_of(list: &[Value], now: i64) -> Vec<Device> {
                 platform: info["platform"].as_str().unwrap_or("").to_owned(),
                 detail: place.to_owned(),
                 used: now - used,
+                used_raw: session["approx_last_used_time"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
             }
         })
         .collect();
@@ -181,11 +186,29 @@ impl Root {
         else {
             return vec![value(dc_intl::tr("Loading...")).into_any_element()];
         };
+        self.better_sessions_sync_list(list);
+        let account_id = self
+            .stores
+            .current_user
+            .as_ref()
+            .map(|u| u.id.to_string())
+            .unwrap_or_default();
         let now = chrono::Utc::now().timestamp();
         let mut devices = devices_of(list, now);
         let current = take_current(&mut devices, self.stores.auth_session_id_hash.as_deref());
         let row = |device: &Device, removable: bool, cx: &mut Context<Self>| {
             let hash = device.hash.clone();
+            let os_title = super::super::plugin_hooks::better_sessions::display_name(
+                &account_id,
+                &device.hash,
+                &device.os,
+                &device.platform,
+            );
+            let is_new = super::super::plugin_hooks::better_sessions::is_session_new(
+                &account_id,
+                &device.hash,
+            );
+            let os_accent = super::super::plugin_hooks::better_sessions::os_tint(&device.os);
             let description = [
                 device.detail.clone(),
                 if removable {
@@ -198,19 +221,23 @@ impl Root {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" \u{b7} ");
+            let mut icon_el = mask_icon(
+                if device.mobile {
+                    "safety_phone"
+                } else {
+                    "golive_tab_screen"
+                },
+                24.,
+                "--icon-default",
+            );
+            if let Some(tint) = os_accent {
+                icon_el = icon_el.text_color(tint);
+            }
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(mask_icon(
-                    if device.mobile {
-                        "safety_phone"
-                    } else {
-                        "golive_tab_screen"
-                    },
-                    24.,
-                    "--icon-default",
-                ))
+                .child(icon_el)
                 .child(
                     div()
                         .flex_1()
@@ -220,18 +247,32 @@ impl Root {
                         .child(
                             div()
                                 .flex()
-                                .gap(px(4.))
+                                .items_center()
+                                .gap(px(6.))
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
-                                .child(device.os.clone())
+                                .child(os_title)
                                 .when(!device.platform.is_empty(), |this| {
                                     this.child(
                                         div()
                                             .font_weight(FontWeight(500.))
                                             .text_color(color("--text-subtle"))
                                             .child(format!("\u{2022} {}", device.platform)),
+                                    )
+                                })
+                                .when(is_new, |this| {
+                                    this.child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(color("--status-positive"))
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight(700.))
+                                            .text_color(color("--white"))
+                                            .child("NEW"),
                                     )
                                 }),
                         )
@@ -240,9 +281,20 @@ impl Root {
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .text_color(color("--text-muted"))
-                                .child(description),
+                                .child(self.better_sessions_timestamp_tip(
+                                    format!("session-time-{hash}"),
+                                    description,
+                                    device.used_raw.clone(),
+                                    cx,
+                                )),
                         ),
                 )
+                .children(self.better_sessions_rename_button(
+                    device.hash.clone(),
+                    device.os.clone(),
+                    device.platform.clone(),
+                    cx,
+                ))
                 .when(removable, |this| {
                     this.child(
                         div()

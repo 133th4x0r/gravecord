@@ -549,6 +549,7 @@ impl Root {
     /// says whether it is idle or AFK; a change goes out as op 3 (`refresh_own_presence`). A lapsed timed status is
     /// noticed on the same beat.
     pub(super) fn idle_beat(&mut self, system_idle_ms: u64, cx: &mut Context<Self>) {
+        self.better_sessions_poll_tick();
         self.idle_auto_restart_check(system_idle_ms, cx);
         let now = now_ms();
         let afk_seconds = self
