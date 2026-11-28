@@ -261,14 +261,16 @@ const CAPTCHA_RENDER_WAIT: Duration = Duration::from_secs(30);
 /// although its page says it is there.
 const CAPTCHA_BROWSER_OFFER: Duration = Duration::from_secs(10);
 
-/// Where the captcha is solved, chosen by `GRAVECORD_CAPTCHA_MODE` for comparing them on one machine:
-/// - `default`: the app's page at discord.com in the web view, with the client's user agent;
+/// Where the captcha is solved. The system browser by default: Discord accepts the tokens solved there, and refuses
+/// the ones solved in a WebView2 view of the same page with the same cookies and headers. `GRAVECORD_CAPTCHA_MODE`
+/// picks one of the web view variants instead, for comparing them:
+/// - `webview`: the app's page at discord.com in the web view, with the client's user agent;
 /// - `no-ua`: the same page with WebView2's own user agent;
 /// - `loopback-webview`: the browser page (127.0.0.1) shown in the web view, over the window;
-/// - `browser`: the browser page opened in the system browser at once.
+/// - `browser` (the default): the browser page opened in the system browser at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaptchaMode {
-    Default,
+    WebView,
     NoUserAgent,
     LoopbackWebView,
     Browser,
@@ -277,10 +279,10 @@ enum CaptchaMode {
 impl CaptchaMode {
     fn from_env() -> Self {
         match std::env::var("GRAVECORD_CAPTCHA_MODE").as_deref() {
+            Ok("webview") => Self::WebView,
             Ok("no-ua") => Self::NoUserAgent,
             Ok("loopback-webview") => Self::LoopbackWebView,
-            Ok("browser") => Self::Browser,
-            _ => Self::Default,
+            _ => Self::Browser,
         }
     }
 }
@@ -303,7 +305,7 @@ fn captcha_notice(
 ) -> Option<(&'static str, &'static [(CaptchaAction, &'static str)])> {
     if in_browser {
         return Some((
-            "Finish the captcha in your browser, then come back here.",
+            "Finish the captcha in your browser, then come back.",
             &[(CaptchaAction::Browser, "Open it again")],
         ));
     }
@@ -493,6 +495,10 @@ impl LoginView {
     /// typed test values.
     pub fn preview(&mut self, state: &str, cx: &mut Context<Self>) {
         self.frozen = true;
+        // A capture draws the dialog as the official one looks, with the widget in its slot.
+        if std::env::var_os("GRAVECORD_CAPTCHA_MODE").is_none() {
+            self.captcha_mode = CaptchaMode::WebView;
+        }
         let fill = |this: &mut Self, cx: &mut Context<Self>| {
             this.email
                 .update(cx, |editor, _| editor.set_text("tester@example.invalid"));
@@ -1401,7 +1407,7 @@ impl LoginView {
                 &challenge.sitekey,
                 challenge.rqdata.as_deref(),
                 challenge.serve_invisible,
-                (mode == CaptchaMode::Default).then_some(dc_proto::pin::USER_AGENT),
+                (mode == CaptchaMode::WebView).then_some(dc_proto::pin::USER_AGENT),
             ),
         };
         match made {
