@@ -207,6 +207,11 @@ pub fn big_allocations() -> Vec<String> {
         rendered
     };
     let _ = INSIDE.try_with(|inside| inside.set(true));
+    // `GRAVECORD_HEAP_DEPTH`: how many frames name a group (6), more to tell apart the callers of a shared helper.
+    let depth = std::env::var("GRAVECORD_HEAP_DEPTH")
+        .ok()
+        .and_then(|depth| depth.parse().ok())
+        .unwrap_or(6);
     let mut groups: std::collections::HashMap<String, (usize, usize)> = Default::default();
     for (size, text) in entries {
         let frames: Vec<&str> = text
@@ -226,9 +231,12 @@ pub fn big_allocations() -> Vec<String> {
                     || frame.starts_with("__rust")
                     || frame.starts_with("<hashbrown::")
                     || frame.starts_with("_RNv")
+                    || frame.starts_with("<indexmap::")
+                    || frame.starts_with("<serde_json::value::")
+                    || frame.starts_with("<[indexmap::")
                     || frame.starts_with("<T as"))
             })
-            .take(6)
+            .take(depth)
             .collect();
         let entry = groups.entry(frames.join(" < ")).or_default();
         entry.0 += size;
