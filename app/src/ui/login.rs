@@ -20,7 +20,7 @@ use dc_auth::{
 };
 use dc_proto::secrets::Token;
 use dc_webhost::{
-    Area, BrowserCaptcha, CaptchaEvent, HostEvent, Placement, Rgb, Runtime, WebHost, captcha_event,
+    Area, BrowserCaptcha, CaptchaEvent, HostEvent, Placement, Runtime, WebHost, captcha_event,
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Bounds, Context, Entity, EventEmitter, FocusHandle,
@@ -243,8 +243,6 @@ const REQUIRED: &str = "This field is required";
 /// `xSCvBf`: what the security key slide shows when the key step fails (module 397404 `Z`).
 const WEBAUTHN_FAILED: &str = "An error occurred. Please try again.";
 
-/// Room for hCaptcha's image challenge, with a margin round it; less in a smaller window.
-const CAPTCHA_CHALLENGE_BOX: (f32, f32) = (560., 740.);
 /// How long hCaptcha's script may take to arrive before the captcha page is loaded once more.
 const CAPTCHA_SCRIPT_WAIT: Duration = Duration::from_secs(10);
 /// How long the captcha's web view may take to show the widget before the slot treats it as failed.
@@ -1279,26 +1277,23 @@ impl LoginView {
             return;
         };
         // The dialog is 400 x 380 in the middle; the widget's 302 x 76 frame sits 49px in and 268.5px down. While the
-        // image challenge is open the surface is a box in the middle of the window, as large as the challenge can
-        // get, and the page centres the challenge in it.
+        // image challenge is open the surface covers the window, dimmed as under hCaptcha's overlay, with the checkbox
+        // kept in its slot (`slotAt`) and the challenge centred.
+        let slot = ((width - 400.) / 2. + 49., (height - 380.) / 2. + 268.5);
         let bounds = if self.captcha_challenge {
-            let (w, h) = (
-                CAPTCHA_CHALLENGE_BOX.0.min(width - 16.).max(0.),
-                CAPTCHA_CHALLENGE_BOX.1.min(height - 16.).max(0.),
-            );
-            ((width - w) / 2., (height - h) / 2., w, h)
+            (0., 0., width, height)
         } else {
-            (
-                (width - 400.) / 2. + 49.,
-                (height - 380.) / 2. + 268.5,
-                302.,
-                78.,
-            )
+            (slot.0, slot.1, 302., 78.)
         };
         let bounds = Placement::whole(Area::logical(bounds, window.scale_factor()));
         if let Some(host) = &self.captcha_host {
             if self.captcha_bounds != bounds {
                 host.set_placement(bounds);
+                host.evaluate(&if self.captcha_challenge {
+                    format!("slotAt({},{})", slot.0, slot.1)
+                } else {
+                    "slotAt()".to_owned()
+                });
                 self.captcha_bounds = bounds;
             }
             return;
@@ -1310,15 +1305,13 @@ impl LoginView {
             self.captcha_failed = true;
             return;
         };
-        let background = color("--background-surface-high");
-        let byte = |channel: f32| (channel.clamp(0., 1.) * 255.).round() as u8;
         match WebHost::captcha(
             window,
             dir,
             bounds,
             &challenge.sitekey,
             challenge.rqdata.as_deref(),
-            Rgb(byte(background.r), byte(background.g), byte(background.b)),
+            dc_proto::pin::USER_AGENT,
         ) {
             Ok(host) => {
                 self.captcha_host = Some(host);

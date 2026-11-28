@@ -85,22 +85,26 @@ pub const CAPTCHA_HOST: &str = "discord.com";
 /// The captcha page: renders hCaptcha's own widget (its script, loaded from hCaptcha) for the sitekey the server sent,
 /// and reports the result to Rust over the same IPC the relay uses. The page decides nothing and solves nothing: the
 /// token comes from a person completing the widget. `__SITEKEY__` and `__RQDATA__` are JSON strings
-/// ([`captcha_page`]); a script that throws or fails to load reports an error instead of leaving the slot empty. No
+/// ([`captcha_page`]); a script that throws or fails to load reports an error instead of leaving the slot empty. The
+/// page is transparent: the dialog shows through round the widget. No
 /// global may be named `ipc`: wry defines `window.ipc` as a fixed property before any page script, and a top-level
 /// `const ipc` beside it is a SyntaxError that stops the whole script. The
-/// page paints the dialog's own colour (`__BACKGROUND__`), so its surface is opaque. `rendered` is reported only
+/// `rendered` is reported only
 /// once hCaptcha's frame is in the page: a sitekey it refuses can leave the slot empty without any error callback.
-/// `challenge` says when hCaptcha's challenge opens and closes: the app then gives the surface room for it, and the
-/// page keeps the challenge's box centred in the surface whatever position hCaptcha gives it.
+/// `challenge` says when hCaptcha's challenge opens and closes: the app then spreads the surface over the window and
+/// calls `slotAt(x, y)` with the slot's place in it, so the checkbox stays in its slot, the window is dimmed as under
+/// hCaptcha's own overlay, and the page keeps the challenge's box centred whatever position hCaptcha gives it;
+/// `slotAt()` puts the page back in the slot.
 const CAPTCHA_TEMPLATE: &str = r#"<!doctype html>
 <meta charset="utf-8">
-<style>html,body{margin:0;background:__BACKGROUND__;overflow:hidden;color-scheme:dark}#c{display:flex;justify-content:center}</style>
+<style>html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;color-scheme:dark}#c{display:flex;justify-content:center}body.open{background:rgba(0,0,0,.5)}body.open #c{position:absolute;justify-content:flex-start}</style>
 <div id="c"></div>
 <script>
 const tell=m=>window.chrome.webview.postMessage(JSON.stringify({t:'msg',origin:'gravecord-captcha',data:m}));
 window.addEventListener('error',e=>tell({error:String(e.message||'error')}));
 tell({loaded:true});
 const centre=()=>{for(const f of document.querySelectorAll('iframe[src*="frame=challenge"]')){let box=f;while(box.parentElement&&box.parentElement!==document.body)box=box.parentElement;for(const [k,v] of [['position','fixed'],['left','50%'],['top','50%'],['transform','translate(-50%,-50%)']])if(box.style.getPropertyValue(k)!==v||box.style.getPropertyPriority(k)!=='important')box.style.setProperty(k,v,'important')}};
+window.slotAt=(x,y)=>{const c=document.getElementById('c');document.body.classList.toggle('open',x!=null);c.style.left=x==null?'':x+'px';c.style.top=y==null?'':y+'px'};
 window.captchaReady=function(){
 try{
 const id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',
@@ -140,9 +144,8 @@ pub(crate) fn js_string(text: &str) -> String {
 
 /// The captcha page for one challenge. The values are put in as JSON strings, so nothing the server sends can end the
 /// string or the script.
-pub fn captcha_page(sitekey: &str, rqdata: Option<&str>, background: Rgb) -> String {
+pub fn captcha_page(sitekey: &str, rqdata: Option<&str>) -> String {
     CAPTCHA_TEMPLATE
-        .replace("__BACKGROUND__", &background.css())
         .replace("__HOST__", CAPTCHA_HOST)
         .replace("__SITEKEY__", &js_string(sitekey))
         .replace("__RQDATA__", &rqdata.map_or("null".to_owned(), js_string))
@@ -223,6 +226,9 @@ pub fn captcha_event(event: &HostEvent) -> Option<CaptchaEvent> {
 enum Page {
     /// A page of its own; with a colour, an opaque one ([`Page::opaque`]).
     Html(String, Option<Rgb>),
+    /// The captcha page, served at [`CAPTCHA_URL`] so its origin is discord.com, with the user agent of the client
+    /// that sends the token back.
+    Captcha { html: String, user_agent: String },
     Url {
         url: String,
         referer: Option<String>,
@@ -236,7 +242,7 @@ impl Page {
     fn opaque(&self) -> Option<Rgb> {
         match self {
             Self::Html(_, background) => *background,
-            Self::Url { .. } => None,
+            Self::Captcha { .. } | Self::Url { .. } => None,
         }
     }
 }
@@ -244,6 +250,69 @@ impl Page {
 /// Reads the page's state for the debug log; names and counts only, never content.
 #[cfg(windows)]
 const PROBE_SCRIPT: &str = "JSON.stringify({bridge:typeof (window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage),hcaptcha:typeof window.hcaptcha,ready:document.readyState,frames:document.getElementsByTagName('iframe').length,origin:location.origin,scripts:[...document.scripts].map(s=>s.src?new URL(s.src).host:'inline'),loads:performance.getEntriesByType('resource').map(e=>new URL(e.name).host+' '+Math.round(e.duration)+'ms '+e.responseStatus)})";
+
+/// Where the captcha page is served: a path of discord.com that answers nothing there, answered by the view itself
+/// and never sent to the network. The page's origin is the official login page's own, so the token hCaptcha issues is
+/// bound to the host Discord expects.
+pub const CAPTCHA_URL: &str = "https://discord.com/__gravecord/captcha";
+
+/// Answers [`CAPTCHA_URL`] with `html` in `view` and opens it. Only that exact address (a `GET`) is answered here;
+/// every other request, discord.com's included, goes to the network as usual.
+#[cfg(windows)]
+fn serve_captcha(view: &WebView, html: String) -> windows::core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+    use webview2_com::WebResourceRequestedEventHandler;
+    use windows::Win32::System::Com::STREAM_SEEK_SET;
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+    use windows::core::{HSTRING, PWSTR};
+    use wry::WebViewExtWindows;
+    let core = view.webview();
+    let environment = view.environment();
+    let html = html.into_bytes();
+    // SAFETY: COM calls on the thread that made the view; every pointer outlives its call.
+    unsafe {
+        core.AddWebResourceRequestedFilter(
+            &HSTRING::from(format!("{CAPTCHA_URL}*")),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        )?;
+        let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let request = args.Request()?;
+            let mut uri = PWSTR::null();
+            request.Uri(&mut uri)?;
+            let uri = webview2_com::take_pwstr(uri);
+            let mut method = PWSTR::null();
+            request.Method(&mut method)?;
+            let method = webview2_com::take_pwstr(method);
+            if uri != CAPTCHA_URL || method != "GET" {
+                return Ok(());
+            }
+            let stream = CreateStreamOnHGlobal(Default::default(), true)?;
+            stream
+                .Write(html.as_ptr().cast(), html.len() as u32, None)
+                .ok()?;
+            stream.Seek(0, STREAM_SEEK_SET, None)?;
+            let response = environment.CreateWebResourceResponse(
+                &stream,
+                200,
+                &HSTRING::from("OK"),
+                &HSTRING::from(
+                    "Content-Type: text/html; charset=utf-8
+Cache-Control: no-store",
+                ),
+            )?;
+            args.SetResponse(&response)?;
+            tracing::debug!("webhost: captcha page served");
+            Ok(())
+        }));
+        let mut token = 0i64;
+        core.add_WebResourceRequested(&handler, &mut token)?;
+        core.Navigate(&HSTRING::from(CAPTCHA_URL))?;
+    }
+    Ok(())
+}
 
 /// The scheme the app's own pages are served under. WebView2 shows them at `https://gravecord-page.localhost/`.
 #[cfg(windows)]
@@ -972,6 +1041,10 @@ fn run(
         }))
         .with_transparent(background.is_none())
         .with_autoplay(true);
+    let captcha_html = match &page {
+        Page::Captcha { html, .. } => Some(html.clone()),
+        _ => None,
+    };
     let builder = match page {
         Page::Html(html, _) => {
             let builder = match background {
@@ -980,6 +1053,7 @@ fn run(
             };
             serve_page(builder, html)
         }
+        Page::Captcha { user_agent, .. } => builder.with_user_agent(user_agent),
         Page::Url { url, referer } => {
             let mut headers = wry::http::HeaderMap::new();
             if let Some(value) = referer.and_then(|r| wry::http::HeaderValue::from_str(&r).ok()) {
@@ -1039,6 +1113,13 @@ fn run(
                 "webhost: web view up after {}ms",
                 building.elapsed().as_millis()
             );
+            if let Some(html) = captcha_html
+                && let Err(error) = serve_captcha(&view, html)
+            {
+                tracing::warn!("webhost: the captcha page could not be served: {error}");
+                let _ = sender.send(HostEvent::Failed(error.to_string()));
+                return;
+            }
             view
         }
         Err(error) => {
@@ -1145,21 +1226,25 @@ impl WebHost {
         Self::with_page(window, data_dir, placement, RELAY_PAGE.to_owned())
     }
 
-    /// A surface showing the captcha page of one challenge ([`captcha_page`]) on `background`; its answers are
-    /// [`captcha_event`]s. The surface is opaque, so it shows however WebView2 draws.
+    /// A surface showing the captcha page of one challenge ([`captcha_page`]) at [`CAPTCHA_URL`]; its answers are
+    /// [`captcha_event`]s. `user_agent` is the one of the client that sends the token back: hCaptcha scores the
+    /// browser that solves it, and Discord compares that with the request that carries the token.
     pub fn captcha(
         window: &impl HasWindowHandle,
         data_dir: PathBuf,
         placement: Placement,
         sitekey: &str,
         rqdata: Option<&str>,
-        background: Rgb,
+        user_agent: &str,
     ) -> Result<Self, Error> {
         Self::with_page_kind(
             window,
             data_dir,
             placement,
-            Page::Html(captcha_page(sitekey, rqdata, background), Some(background)),
+            Page::Captcha {
+                html: captcha_page(sitekey, rqdata),
+                user_agent: user_agent.to_owned(),
+            },
         )
     }
 
@@ -1346,21 +1431,20 @@ mod tests {
 
     #[test]
     fn the_page_carries_the_sitekey_and_rqdata_as_strings() {
-        let page = captcha_page("test-key", Some("rq-data"), Rgb(0x24, 0x24, 0x29));
+        let page = captcha_page("test-key", Some("rq-data"));
         assert!(page.contains("sitekey:\"test-key\""));
         assert!(page.contains("const rq=\"rq-data\";"));
         assert!(page.contains("js.hcaptcha.com/1/api.js"));
-        assert!(page.contains("background:#242429"));
         assert!(page.contains("host=discord.com"));
         assert!(!page.contains("__"));
-        assert!(captcha_page("k", None, Rgb::default()).contains("const rq=null;"));
+        assert!(captcha_page("k", None).contains("const rq=null;"));
     }
 
     /// wry defines `window.ipc` as a non-configurable property before page scripts run: a top-level declaration of
     /// the same name throws and nothing on the page runs.
     #[test]
     fn the_page_declares_nothing_named_ipc() {
-        let page = captcha_page("k", Some("r"), Rgb::default());
+        let page = captcha_page("k", Some("r"));
         for declaration in ["const ipc", "let ipc", "var ipc", "function ipc"] {
             assert!(!page.contains(declaration), "{declaration}");
         }
@@ -1371,7 +1455,6 @@ mod tests {
         let page = captcha_page(
             "\"};alert(1);//",
             Some("</script><script>alert(2)</script>"),
-            Rgb::default(),
         );
         assert!(!page.contains("</script><script>alert(2)"));
         assert!(page.contains(r"<\/script>"));

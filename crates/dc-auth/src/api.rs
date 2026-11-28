@@ -305,6 +305,9 @@ impl AuthApi {
             "gift_code_sku_id": null,
         });
         let (status, answer) = self.post("/auth/login", &body, captcha, None).await?;
+        if let Some(codes) = answer["captcha_key"].as_array() {
+            tracing::debug!("login: {status} with captcha codes {codes:?}");
+        }
         if !(200..300).contains(&status) {
             return Err(classify(status, &answer));
         }
@@ -428,6 +431,11 @@ impl AuthApi {
                     status,
                     message: None,
                 });
+        }
+        // The captcha codes only ("captcha-required", "invalid-response"...): whether a token was refused or a new
+        // challenge is wanted. They carry nothing of the account.
+        if let Some(codes) = answer["captcha_key"].as_array() {
+            tracing::debug!("remote auth login: {status} with captcha codes {codes:?}");
         }
         Err(classify(status, &answer))
     }

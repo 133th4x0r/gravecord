@@ -132,6 +132,10 @@ const IDENTITY_ALLOWED: &[(&str, &str)] = &[
         "login requests to pin::API_BASE",
     ),
     (
+        "app/src/ui/login.rs",
+        "the captcha page at https://discord.com/__gravecord/captcha, which solves Discord's hCaptcha as the          official client's page does: hCaptcha sees the same browser as the request that carries the token",
+    ),
+    (
         "crates/dc-gateway/src/lib.rs",
         "the gateway, gateway.discord.gg",
     ),
@@ -226,11 +230,7 @@ fn the_pinned_pool_is_taken_only_by_api_routes_and_the_host_check() {
                 "pub(crate) fn ",
             ] {
                 if let Some(rest) = trimmed.strip_prefix(prefix) {
-                    current = rest
-                        .split(['(', '<'])
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned();
+                    current = rest.split(['(', '<']).next().unwrap_or_default().to_owned();
                 }
             }
             // `self.http()` on one line, or `self` then `.http()` on the next as rustfmt splits a chain.

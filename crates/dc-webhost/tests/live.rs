@@ -19,6 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+/// A desktop Chromium user agent for the captcha page.
+const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
+
 /// The owner window the surfaces need, shown on the hidden desktop the test runs on.
 struct Owner(windows::Win32::Foundation::HWND);
 
@@ -168,7 +171,7 @@ fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
         &sitekey,
         Some("test-rqdata"),
-        dc_webhost::Rgb(0x24, 0x24, 0x29),
+        AGENT,
     )
     .expect("captcha surface");
     note("captcha surface made");
@@ -267,7 +270,7 @@ fn a_runtime_that_cannot_start_reports_a_failure() {
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
         "10000000-ffff-ffff-ffff-000000000001",
         None,
-        dc_webhost::Rgb(0x24, 0x24, 0x29),
+        AGENT,
     )
     .expect("the surface thread starts");
     let start = Instant::now();
@@ -308,7 +311,7 @@ fn a_stuck_page_leaves_the_screen_when_dropped() {
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
         "a9b5fb07-92ff-493f-86fe-352a2803b3df",
         None,
-        dc_webhost::Rgb(0x24, 0x24, 0x29),
+        AGENT,
     )
     .expect("captcha surface");
     let start = Instant::now();
@@ -351,8 +354,8 @@ fn a_stuck_page_leaves_the_screen_when_dropped() {
 }
 
 /// The image challenge opens in a surface grown to hold it: the widget renders in the 302 x 78 slot, the test opens the
-/// challenge (`hcaptcha.execute`, as a click on the checkbox does), the app's answer to `Challenge(true)` is to place
-/// the surface over a 560 x 740 box, and the page centres the challenge in it. `GRAVECORD_TEST_PNG` names the picture
+/// challenge (`hcaptcha.execute`, as a click on the checkbox does), the app's answer to `Challenge(true)` is to spread
+/// the surface over the window with the checkbox kept in its slot, and the page centres the challenge and dims the rest. `GRAVECORD_TEST_PNG` names the picture
 /// before; the one after has `-open` added. Nothing is solved.
 #[test]
 #[ignore = "needs WebView2 and network; run on the hidden desktop"]
@@ -367,15 +370,7 @@ fn the_challenge_opens_in_a_surface_grown_to_hold_it() {
     ));
     let slot =
         dc_webhost::Placement::whole(dc_webhost::Area::logical((349., 528.5, 302., 78.), 1.));
-    let host = WebHost::captcha(
-        &owner,
-        dir,
-        slot,
-        &sitekey,
-        None,
-        dc_webhost::Rgb(0x24, 0x24, 0x29),
-    )
-    .expect("captcha surface");
+    let host = WebHost::captcha(&owner, dir, slot, &sitekey, None, AGENT).expect("captcha surface");
     let picture = |host: &WebHost, suffix: &str| {
         let Some(path) = std::env::var_os("GRAVECORD_TEST_PNG") else {
             return;
@@ -433,10 +428,12 @@ fn the_challenge_opens_in_a_surface_grown_to_hold_it() {
         std::mem::forget(host);
         std::process::exit(5);
     }
+    // As the login dialog does: the surface spreads over the window and the checkbox keeps its slot.
     host.set_placement(dc_webhost::Placement::whole(dc_webhost::Area::logical(
-        (220., 80., 560., 740.),
+        (0., 0., 1000., 900.),
         1.,
     )));
+    host.evaluate("slotAt(349,528.5)");
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         pump_owner();
