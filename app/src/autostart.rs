@@ -88,9 +88,10 @@ impl Entry {
     }
 }
 
-/// Whether this process may write the real Run value: never from a capture run.
+/// Whether this process may write the real Run value: never from a capture run, nor from a separate profile
+/// (`GRAVECORD_PROFILE`), whose exe is not the installed one.
 pub fn allowed(capture: bool) -> bool {
-    !capture
+    !capture && !crate::storage::is_profile_run()
 }
 
 /// The command the Run value holds: the quoted exe, then the official arguments.
