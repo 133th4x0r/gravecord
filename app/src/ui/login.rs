@@ -154,6 +154,8 @@ pub struct LoginView {
     /// hCaptcha's script arrived on the page, and whether the page was loaded again for want of it.
     captcha_script: bool,
     captcha_reloaded: bool,
+    /// What the QR panel says in place of its description (`errorMessage`), after a refused captcha.
+    qr_notice: Option<&'static str>,
     /// hCaptcha's image challenge is open: the surface grows to hold it.
     captcha_challenge: bool,
     /// The way to the browser under the slot is up (an unsolved captcha after [`CAPTCHA_BROWSER_OFFER`]).
@@ -242,6 +244,10 @@ pub type AvatarChannels = (
 const REQUIRED: &str = "This field is required";
 /// `xSCvBf`: what the security key slide shows when the key step fails (module 397404 `Z`).
 const WEBAUTHN_FAILED: &str = "An error occurred. Please try again.";
+
+/// The QR panel's line after Discord refused a solved captcha, which also ends the code's ticket.
+const QR_CAPTCHA_REFUSED: &str =
+    "Discord didn’t accept the captcha. Scan the new code to try again.";
 
 /// How long hCaptcha's script may take to arrive before the captcha page is loaded once more.
 const CAPTCHA_SCRIPT_WAIT: Duration = Duration::from_secs(10);
@@ -370,6 +376,7 @@ impl LoginView {
             captcha_script: false,
             captcha_reloaded: false,
             captcha_challenge: false,
+            qr_notice: None,
             captcha_offered: false,
             passkey_active: false,
             passkey_window: 0,
@@ -840,6 +847,7 @@ impl LoginView {
                 RemoteEvent::Scanned(_) => "scanned",
                 RemoteEvent::Finishing => "finishing",
                 RemoteEvent::Captcha(_) => "captcha",
+                RemoteEvent::CaptchaRefused => "captcha refused",
                 RemoteEvent::Token(_) => "token",
             }
         );
@@ -849,6 +857,7 @@ impl LoginView {
                 .map(QrState::Code)
                 .unwrap_or(QrState::Initializing),
             RemoteEvent::Scanned(user) => {
+                self.qr_notice = None;
                 self.avatar = None;
                 if let (Some(hash), Some(requests)) = (&user.avatar, &self.avatar_requests) {
                     let _ = requests.send((user.id.clone(), hash.clone()));
@@ -874,6 +883,11 @@ impl LoginView {
             }
             // `LoginEvent::Success` follows from the controller's own `Event::Success`.
             RemoteEvent::Token(_) => self.qr.clone(),
+            // The session starts over; the panel says why under its title until a phone scans the new code.
+            RemoteEvent::CaptchaRefused => {
+                self.qr_notice = Some(QR_CAPTCHA_REFUSED);
+                self.qr.clone()
+            }
         };
     }
 
@@ -1206,7 +1220,11 @@ impl LoginView {
         let Dialog::Captcha(challenge) = &self.dialog else {
             return;
         };
-        match BrowserCaptcha::serve(&challenge.sitekey, challenge.rqdata.as_deref()) {
+        match BrowserCaptcha::serve(
+            &challenge.sitekey,
+            challenge.rqdata.as_deref(),
+            challenge.serve_invisible,
+        ) {
             Ok(browser) => {
                 open_external(browser.url(), cx);
                 self.captcha_host = None;
@@ -1311,6 +1329,7 @@ impl LoginView {
             bounds,
             &challenge.sitekey,
             challenge.rqdata.as_deref(),
+            challenge.serve_invisible,
             dc_proto::pin::USER_AGENT,
         ) {
             Ok(host) => {
@@ -2046,11 +2065,20 @@ impl LoginView {
                             .text_center()
                             .text_size(px(16.))
                             .line_height(px(20.))
-                            .text_color(color("--text-default"))
-                            .child(rich(
-                                "Scan this with the Discord mobile app to log in instantly.",
-                                19..37,
-                            )),
+                            .text_color(color(if self.qr_notice.is_some() {
+                                "--text-feedback-critical"
+                            } else {
+                                "--text-default"
+                            }))
+                            // The panel's `errorMessage` takes the description's place (module 785161).
+                            .child(match self.qr_notice {
+                                Some(notice) => notice.into_any_element(),
+                                None => rich(
+                                    "Scan this with the Discord mobile app to log in instantly.",
+                                    19..37,
+                                )
+                                .into_any_element(),
+                            }),
                     )
                     .child(div().w(px(256.)).p(px(8.)).flex().justify_center().child(
                         text_button("login-passkey", "Or sign in with a passkey").on_click(

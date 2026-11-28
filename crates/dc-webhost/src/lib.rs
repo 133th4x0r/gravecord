@@ -78,8 +78,9 @@ document.addEventListener('DOMContentLoaded',apply);
 /// The origin the captcha page reports its messages under, in place of a framed page's origin.
 pub const CAPTCHA_ORIGIN: &str = "gravecord-captcha";
 
-/// The hostname the captcha pages tell hCaptcha they stand for (`host=` of its script): the official page's own
-/// hostname, which is what hCaptcha checks the sitekey against.
+/// The hostname the browser page tells hCaptcha it stands for (`host=` of its script): the official page's own
+/// hostname, which is what hCaptcha checks the sitekey against. The page in the app needs none: it is served at
+/// discord.com ([`CAPTCHA_URL`]), and loads hCaptcha as the official client's component does, with no `host`.
 pub const CAPTCHA_HOST: &str = "discord.com";
 
 /// The captcha page: renders hCaptcha's own widget (its script, loaded from hCaptcha) for the sitekey the server sent,
@@ -107,24 +108,28 @@ const centre=()=>{for(const f of document.querySelectorAll('iframe[src*="frame=c
 window.slotAt=(x,y)=>{const c=document.getElementById('c');document.body.classList.toggle('open',x!=null);c.style.left=x==null?'':x+'px';c.style.top=y==null?'':y+'px'};
 window.captchaReady=function(){
 try{
-const id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',
+const rq=__RQDATA__;
+const invisible=__INVISIBLE__;
+let id=null;
+const apply=()=>{if(id==null)return;if(rq)hcaptcha.setData(id,{rqdata:rq});if(invisible)hcaptcha.execute(id)};
+const passing=new Set(['challenge-closed','challenge-expired','challenge-error','rate-limited','network-error']);
+id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',size:invisible?'invisible':'normal',
 callback:t=>tell({token:t}),
 'open-callback':()=>tell({challenge:true}),
-'close-callback':()=>tell({challenge:false}),
-'chalexpired-callback':()=>tell({challenge:false}),
-'expired-callback':()=>tell({expired:true}),
-'error-callback':e=>tell({error:String(e)})});
-const rq=__RQDATA__;
-if(rq)hcaptcha.setData(id,{rqdata:rq});
+'close-callback':()=>{tell({challenge:false});apply()},
+'chalexpired-callback':()=>{tell({challenge:false});apply()},
+'expired-callback':()=>{tell({expired:true});apply()},
+'error-callback':e=>{apply();if(passing.has(String(e)))tell({challenge:false,note:String(e)});else tell({error:String(e)})}});
+apply();
 window.captchaId=id;
 new MutationObserver(centre).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['style']});
 let waited=0;
-const shown=()=>{if(document.querySelector('#c iframe'))return tell({rendered:true});waited+=250;if(waited>=20000)return tell({error:'no-frame'});setTimeout(shown,250)};
+const shown=()=>{if(invisible||document.querySelector('#c iframe'))return tell({rendered:true});waited+=250;if(waited>=20000)return tell({error:'no-frame'});setTimeout(shown,250)};
 shown();
 }catch(e){tell({error:String(e)})}
 };
 </script>
-<script src="https://js.hcaptcha.com/1/api.js?render=explicit&onload=captchaReady&recaptchacompat=off&host=__HOST__" async defer onload="tell({script:true})" onerror="tell({error:'script'})"></script>"#;
+<script src="https://js.hcaptcha.com/1/api.js?render=explicit&onload=captchaReady&recaptchacompat=off" async defer onload="tell({script:true})" onerror="tell({error:'script'})"></script>"#;
 
 /// An opaque colour for a page's background.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,9 +149,9 @@ pub(crate) fn js_string(text: &str) -> String {
 
 /// The captcha page for one challenge. The values are put in as JSON strings, so nothing the server sends can end the
 /// string or the script.
-pub fn captcha_page(sitekey: &str, rqdata: Option<&str>) -> String {
+pub fn captcha_page(sitekey: &str, rqdata: Option<&str>, invisible: bool) -> String {
     CAPTCHA_TEMPLATE
-        .replace("__HOST__", CAPTCHA_HOST)
+        .replace("__INVISIBLE__", if invisible { "true" } else { "false" })
         .replace("__SITEKEY__", &js_string(sitekey))
         .replace("__RQDATA__", &rqdata.map_or("null".to_owned(), js_string))
 }
@@ -1235,6 +1240,7 @@ impl WebHost {
         placement: Placement,
         sitekey: &str,
         rqdata: Option<&str>,
+        invisible: bool,
         user_agent: &str,
     ) -> Result<Self, Error> {
         Self::with_page_kind(
@@ -1242,7 +1248,7 @@ impl WebHost {
             data_dir,
             placement,
             Page::Captcha {
-                html: captcha_page(sitekey, rqdata),
+                html: captcha_page(sitekey, rqdata, invisible),
                 user_agent: user_agent.to_owned(),
             },
         )
@@ -1431,23 +1437,65 @@ mod tests {
 
     #[test]
     fn the_page_carries_the_sitekey_and_rqdata_as_strings() {
-        let page = captcha_page("test-key", Some("rq-data"));
+        let page = captcha_page("test-key", Some("rq-data"), false);
         assert!(page.contains("sitekey:\"test-key\""));
         assert!(page.contains("const rq=\"rq-data\";"));
         assert!(page.contains("js.hcaptcha.com/1/api.js"));
-        assert!(page.contains("host=discord.com"));
+        // As the official component loads it: no `host`, the page's own origin (discord.com) stands.
+        assert!(!page.contains("host="));
         assert!(!page.contains("__"));
-        assert!(captcha_page("k", None).contains("const rq=null;"));
+        assert!(captcha_page("k", None, false).contains("const rq=null;"));
     }
 
     /// wry defines `window.ipc` as a non-configurable property before page scripts run: a top-level declaration of
     /// the same name throws and nothing on the page runs.
     #[test]
     fn the_page_declares_nothing_named_ipc() {
-        let page = captcha_page("k", Some("r"));
+        let page = captcha_page("k", Some("r"), false);
         for declaration in ["const ipc", "let ipc", "var ipc", "function ipc"] {
             assert!(!page.contains(declaration), "{declaration}");
         }
+    }
+
+    /// rqdata goes to the widget with `setData` right after it is rendered, and again whenever hCaptcha may start a
+    /// new challenge (closed, expired, an error), as the official component does (module 198725, `S`).
+    #[test]
+    fn rqdata_is_set_after_render_and_again_after_each_challenge() {
+        let page = captcha_page("k", Some("RQ"), false);
+        let render = page.find("id=hcaptcha.render(").expect("render");
+        let first = page[render..].find("apply();").expect("set after render") + render;
+        assert!(first > render);
+        assert!(page.contains("hcaptcha.setData(id,{rqdata:rq})"));
+        assert!(page.contains("const rq=\"RQ\";"));
+        for callback in [
+            "'close-callback'",
+            "'chalexpired-callback'",
+            "'expired-callback'",
+            "'error-callback'",
+        ] {
+            let at = page.find(callback).expect(callback);
+            let line = &page[at..page[at..].find('\n').map_or(page.len(), |end| at + end)];
+            assert!(line.contains("apply()"), "{callback} applies rqdata again");
+        }
+        // A closed or expired challenge is no failure: the widget stays for the next try.
+        assert!(page.contains("'challenge-closed'"));
+        // No rqdata: nothing is set.
+        assert!(captcha_page("k", None, false).contains("const rq=null;"));
+    }
+
+    /// `should_serve_invisible`: the widget is invisible and run at once (`execute` after `setData`), and again after
+    /// a closed challenge, as the official component runs it.
+    #[test]
+    fn an_invisible_challenge_runs_after_its_rqdata() {
+        let page = captcha_page("k", Some("RQ"), true);
+        assert!(page.contains("const invisible=true;"));
+        assert!(page.contains("size:invisible?'invisible':'normal'"));
+        let apply = page.find("const apply=").expect("apply");
+        let line = &page[apply..apply + page[apply..].find('\n').unwrap()];
+        let set = line.find("setData").expect("setData");
+        let execute = line.find("execute").expect("execute");
+        assert!(set < execute, "rqdata before the challenge runs");
+        assert!(captcha_page("k", None, false).contains("const invisible=false;"));
     }
 
     #[test]
@@ -1455,6 +1503,7 @@ mod tests {
         let page = captcha_page(
             "\"};alert(1);//",
             Some("</script><script>alert(2)</script>"),
+            false,
         );
         assert!(!page.contains("</script><script>alert(2)"));
         assert!(page.contains(r"<\/script>"));

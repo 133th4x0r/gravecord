@@ -171,6 +171,7 @@ fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
         &sitekey,
         Some("test-rqdata"),
+        false,
         AGENT,
     )
     .expect("captcha surface");
@@ -270,6 +271,7 @@ fn a_runtime_that_cannot_start_reports_a_failure() {
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
         "10000000-ffff-ffff-ffff-000000000001",
         None,
+        false,
         AGENT,
     )
     .expect("the surface thread starts");
@@ -311,6 +313,7 @@ fn a_stuck_page_leaves_the_screen_when_dropped() {
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
         "a9b5fb07-92ff-493f-86fe-352a2803b3df",
         None,
+        false,
         AGENT,
     )
     .expect("captcha surface");
@@ -370,7 +373,8 @@ fn the_challenge_opens_in_a_surface_grown_to_hold_it() {
     ));
     let slot =
         dc_webhost::Placement::whole(dc_webhost::Area::logical((349., 528.5, 302., 78.), 1.));
-    let host = WebHost::captcha(&owner, dir, slot, &sitekey, None, AGENT).expect("captcha surface");
+    let host =
+        WebHost::captcha(&owner, dir, slot, &sitekey, None, false, AGENT).expect("captcha surface");
     let picture = |host: &WebHost, suffix: &str| {
         let Some(path) = std::env::var_os("GRAVECORD_TEST_PNG") else {
             return;

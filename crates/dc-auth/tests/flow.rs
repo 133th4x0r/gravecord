@@ -794,6 +794,54 @@ async fn qr_exchange_captcha_is_shown_and_its_answer_resends_the_ticket() {
     assert_eq!(*gateway.connections.lock().unwrap(), 1);
 }
 
+/// Discord refuses the solved token (`invalid-response`) and the ticket with it: the session starts over with a new
+/// code instead of a second captcha on a dead ticket.
+#[tokio::test]
+async fn a_refused_qr_captcha_answer_starts_a_new_session() {
+    let slot = Arc::new(Mutex::new(None));
+    let gateway = gateway(vec![Script::Approve, Script::Hold], slot.clone()).await;
+    let rest = rest_server(move |seen| match seen.path.as_str() {
+        "/users/@me/remote-auth/login" => (
+            400,
+            json!({"captcha_key": [if seen.header("x-captcha-key").is_some() { "invalid-response" } else { "captcha-required" }],
+                   "captcha_service": "hcaptcha", "captcha_sitekey": "TEST-SITEKEY",
+                   "captcha_rqdata": "TEST-RQDATA", "captcha_rqtoken": "TEST-RQTOKEN"}),
+        ),
+        _ => default_routes(seen),
+    })
+    .await;
+    let (commands, mut events) = spawn(config(&rest, Some(gateway.url.clone()))).unwrap();
+    commands.send(Command::StartQr).unwrap();
+    let mut captchas = 0;
+    loop {
+        match next(&mut events).await {
+            Event::Qr(RemoteEvent::Captcha(challenge)) => {
+                captchas += 1;
+                commands
+                    .send(Command::CaptchaSolved(CaptchaAnswer {
+                        key: "TEST-CAPTCHA-ANSWER".into(),
+                        rqtoken: challenge.rqtoken.clone(),
+                        session_id: None,
+                    }))
+                    .unwrap();
+            }
+            Event::Qr(RemoteEvent::CaptchaRefused) => break,
+            Event::Qr(_) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    loop {
+        match next(&mut events).await {
+            Event::Qr(RemoteEvent::Code { .. }) => break,
+            Event::Qr(RemoteEvent::Captcha(_)) => panic!("a second captcha on a dead ticket"),
+            _ => {}
+        }
+    }
+    assert_eq!(captchas, 1);
+    assert_eq!(rest.requests_to("/users/@me/remote-auth/login").len(), 2);
+    assert_eq!(*gateway.connections.lock().unwrap(), 2);
+}
+
 #[tokio::test]
 async fn a_dismissed_qr_captcha_starts_a_new_session() {
     let slot = Arc::new(Mutex::new(None));

@@ -306,7 +306,10 @@ impl AuthApi {
         });
         let (status, answer) = self.post("/auth/login", &body, captcha, None).await?;
         if let Some(codes) = answer["captcha_key"].as_array() {
-            tracing::debug!("login: {status} with captcha codes {codes:?}");
+            tracing::debug!(
+                "login: {status} with captcha codes {codes:?} {}",
+                captcha_shape(&answer)
+            );
         }
         if !(200..300).contains(&status) {
             return Err(classify(status, &answer));
@@ -435,7 +438,10 @@ impl AuthApi {
         // The captcha codes only ("captcha-required", "invalid-response"...): whether a token was refused or a new
         // challenge is wanted. They carry nothing of the account.
         if let Some(codes) = answer["captcha_key"].as_array() {
-            tracing::debug!("remote auth login: {status} with captcha codes {codes:?}");
+            tracing::debug!(
+                "remote auth login: {status} with captcha codes {codes:?} {}",
+                captcha_shape(&answer)
+            );
         }
         Err(classify(status, &answer))
     }
@@ -533,6 +539,20 @@ impl std::fmt::Debug for PasskeyChallenge {
 /// The text of a request that never got an answer: superagent's `crossDomainError` (module 333405), which the
 /// pinned client's dialogs show as `e.message`. The line break is collapsed the way a web page's text collapses it.
 pub const NETWORK_MESSAGE: &str = "Request has been terminated Possible causes: the network is offline, Origin is not allowed by Access-Control-Allow-Origin, the page is being unloaded, etc.";
+
+/// Which parts of a captcha demand came, for the debug log: the service, the invisible mode and whether each value
+/// is there, never the values.
+fn captcha_shape(answer: &Value) -> String {
+    let has = |name: &str| answer[name].as_str().is_some_and(|value| !value.is_empty());
+    format!(
+        "(service {:?}, invisible {}, rqdata {}, rqtoken {}, session {})",
+        answer["captcha_service"].as_str().unwrap_or_default(),
+        answer["should_serve_invisible"].as_bool().unwrap_or(false),
+        has("captcha_rqdata"),
+        has("captcha_rqtoken"),
+        has("captcha_session_id")
+    )
+}
 
 /// What the Multi-Factor dialog shows under the code field after a refused `/auth/mfa/{type}`. `loginMFAv2` (module
 /// 830215) rethrows code 60008 as `Error(body.message)` and every other refusal as the `HTTPResponseError` (module
