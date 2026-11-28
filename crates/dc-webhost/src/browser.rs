@@ -61,7 +61,7 @@ id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',size:invisible?'invisib
 callback:async t=>{
 if(done)return;
 note.textContent='Sending it back…';
-try{const a=await report({token:t});done=a.ok;note.textContent=a.ok?'Done. You can close this tab and go back to the app.':'The app is no longer waiting for this captcha. Start again in the app.';}
+try{const a=await report({token:t,length:t.length});done=a.ok;note.textContent=a.ok?'Done. You can close this tab and go back to the app.':'The app is no longer waiting for this captcha. Start again in the app.';}
 catch(e){note.textContent='The app is no longer waiting for this captcha. Start again in the app.';}
 },
 'expired-callback':()=>{apply();report({expired:true}).catch(()=>{})},
@@ -102,9 +102,17 @@ fn secret() -> String {
 /// What the page posted, read as the web view's page reports: a token, an expiry or an error.
 fn reported(body: &str) -> Option<CaptchaEvent> {
     let data: Value = serde_json::from_str(body).ok()?;
+    if let Some(token) = data["token"].as_str() {
+        tracing::debug!(
+            "captcha page: token over the loopback: {} (the page counted {}, the body was {} bytes)",
+            crate::token_print(token),
+            data["length"],
+            body.len()
+        );
+    }
     if let Some(token) = data["token"]
         .as_str()
-        .filter(|token| !token.is_empty() && token.len() <= 8192)
+        .filter(|token| !token.is_empty() && token.len() <= MOST)
     {
         return Some(CaptchaEvent::Solved(token.to_owned()));
     }

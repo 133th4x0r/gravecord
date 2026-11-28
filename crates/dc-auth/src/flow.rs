@@ -149,6 +149,7 @@ pub fn spawn(
     dc_http::Error,
 > {
     let api = Arc::new(AuthApi::new(config.api_base, config.identity)?);
+    let warm = api.clone();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let controller = Controller {
@@ -162,6 +163,11 @@ pub fn spawn(
         passkey_ticket: None,
         interrupted_passkey: None,
     };
+    // The page asks for its experiments (and with them its fingerprint, installation id and cookies) as it loads, not
+    // when the first form is sent.
+    tokio::spawn(async move {
+        let _ = warm.installation().await;
+    });
     tokio::spawn(controller.run(command_rx));
     Ok((command_tx, event_rx))
 }

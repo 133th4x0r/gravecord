@@ -100,6 +100,9 @@ pub enum ForgotOutcome {
     OneTimeLogin,
 }
 
+/// `X-Context-Properties` of the login page's `GET /experiments`: base64 of `{"location":"Login"}`.
+const LOGIN_CONTEXT: &str = "eyJsb2NhdGlvbiI6IkxvZ2luIn0=";
+
 /// The page the logged-out client shows (`/login`), the `Referer` of its requests.
 const LOGIN_PAGE: &str = "/login";
 
@@ -132,8 +135,10 @@ impl AuthApi {
     pub fn new(base: impl Into<String>, identity: Identity) -> Result<Self, dc_http::Error> {
         // The Discord client's handshake, header order and cookies (`dc_http::chromium`), with the header set every
         // request of the page carries.
+        // Never sent twice by the client itself: a captcha answer is good for one request only.
         let http = dc_http::chromium::builder()
             .default_headers(dc_http::fixed_headers(&identity)?)
+            .retry(wreq::retry::Policy::never())
             .build()?;
         let base = base.into().trim_end_matches('/').to_owned();
         let page = if base.starts_with(LOGGED_OUT_ORIGIN) {
@@ -216,8 +221,12 @@ impl AuthApi {
                     Method::GET,
                     format!("{}/experiments?with_guild_experiments=true", self.base),
                 )
+                // The login page's location, as it sends it (`{"location":"Login"}`,
+                // TRAFFIC/login-page-logged-out.json).
+                .header("x-context-properties", LOGIN_CONTEXT)
                 .send()
                 .await;
+            dc_http::chromium::save_cookies();
             let answer = match answer {
                 Ok(answer) => answer,
                 Err(error) => {
@@ -262,6 +271,17 @@ impl AuthApi {
             put("x-fingerprint", &fingerprint);
         }
         if let Some(answer) = captcha {
+            let chars: Vec<char> = answer.key.chars().collect();
+            tracing::debug!(
+                "{route}: X-Captcha-Key {} chars, {}...{}, rqtoken {}, session {}",
+                chars.len(),
+                chars.iter().take(6).collect::<String>(),
+                chars[chars.len().saturating_sub(6)..]
+                    .iter()
+                    .collect::<String>(),
+                answer.rqtoken.is_some(),
+                answer.session_id.is_some()
+            );
             put("x-captcha-key", &answer.key);
             if let Some(rqtoken) = &answer.rqtoken {
                 put("x-captcha-rqtoken", rqtoken);
@@ -282,6 +302,7 @@ impl AuthApi {
         }
         let answer = request.send().await.map_err(|_| Failure::Network)?;
         let status = answer.status().as_u16();
+        dc_http::chromium::save_cookies();
         let text = answer.text().await.map_err(|_| Failure::Network)?;
         let value = if text.is_empty() {
             Value::Null
@@ -413,11 +434,19 @@ impl AuthApi {
 
     /// `POST /users/@me/remote-auth/login`: the encrypted token the scanned QR code was approved with, sent again
     /// with the answer when it asked for a captcha.
+    /// Every exchange sent is numbered in the debug log, so a second send of one answer would show there.
     pub async fn remote_auth_login(
         &self,
         ticket: &str,
         captcha: Option<&CaptchaAnswer>,
     ) -> Result<String, Failure> {
+        static SENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let number = SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        tracing::debug!(
+            "remote auth login: send #{number}, with a captcha answer: {}, cookies {:?}",
+            captcha.is_some(),
+            dc_http::chromium::cookie_names(&self.base)
+        );
         let (status, answer) = self
             .post(
                 "/users/@me/remote-auth/login",

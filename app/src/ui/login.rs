@@ -1104,6 +1104,10 @@ impl LoginView {
         for event in self.captcha_events(cx) {
             match event {
                 CaptchaEvent::Solved(token) => {
+                    tracing::debug!(
+                        "captcha: token handed to the request: {}",
+                        dc_webhost::token_print(&token)
+                    );
                     let Dialog::Captcha(challenge) = &self.dialog else {
                         return;
                     };

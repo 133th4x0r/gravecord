@@ -114,7 +114,7 @@ let id=null;
 const apply=()=>{if(id==null)return;if(rq)hcaptcha.setData(id,{rqdata:rq});if(invisible)hcaptcha.execute(id)};
 const passing=new Set(['challenge-closed','challenge-expired','challenge-error','rate-limited','network-error']);
 id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',size:invisible?'invisible':'normal',
-callback:t=>tell({token:t}),
+callback:t=>tell({token:t,length:t.length}),
 'open-callback':()=>tell({challenge:true}),
 'close-callback':()=>{tell({challenge:false});apply()},
 'chalexpired-callback':()=>{tell({challenge:false});apply()},
@@ -181,6 +181,15 @@ pub fn runtime() -> Runtime {
     {
         Runtime::Missing
     }
+}
+
+/// A captcha token as the debug log shows it: its length and its first and last six characters, enough to tell two
+/// tokens apart and to see one arrive whole, never enough to use it.
+pub fn token_print(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    let head: String = chars.iter().take(6).collect();
+    let tail: String = chars[chars.len().saturating_sub(6)..].iter().collect();
+    format!("{} chars, {head}...{tail}", chars.len())
 }
 
 /// What the captcha page said, from a [`HostEvent`].
@@ -1094,6 +1103,15 @@ fn run(
                 },
                 _ => return,
             };
+            if let HostEvent::Message { data, .. } = &event
+                && let Some(token) = data["token"].as_str()
+            {
+                tracing::debug!(
+                    "webhost: captcha token from the page: {} (the page counted {})",
+                    token_print(token),
+                    data["length"]
+                );
+            }
             // Names only: a message's data can carry a captcha token.
             tracing::debug!(
                 "webhost: message {}",

@@ -2143,6 +2143,17 @@ fn keep_installation_id(id: &str) {
     }
 }
 
+/// Puts the stored installation id in place before anything is sent, so the logged-out page's requests carry it too
+/// (`getInstallationForTracking`, module 46653).
+pub fn load_installation_id() {
+    if let Some(stored) = crate::storage::get(INSTALLATION_KEY)
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .filter(|stored| !stored.is_empty())
+    {
+        dc_http::set_installation_id(&stored);
+    }
+}
+
 /// The installation id every API request carries as `X-Installation-ID` and IDENTIFY as `installation_id`: the stored
 /// one, the one a login of this run was handed, or, for an install that has none, the one the logged-out page asks for
 /// (`GET /experiments`, then `GET /apex/experiments`). Not asked for in a replay run.

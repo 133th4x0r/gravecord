@@ -87,6 +87,60 @@ pub fn cookies() -> Arc<wreq::cookie::Jar> {
         .clone()
 }
 
+/// Discord's own long-lived cookies, which the browser keeps between launches (Cloudflare's are for one visit).
+const KEPT_COOKIES: [&str; 2] = ["__dcfduid", "__sdcfduid"];
+/// The page whose cookies are kept.
+const COOKIE_ORIGIN: &str = "https://discord.com/";
+
+static COOKIE_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Keeps Discord's own cookies in `path` from now on, and puts back the ones kept there by an earlier launch, as the
+/// browser's profile does for the login page. Only the first call counts.
+pub fn keep_cookies_in(path: std::path::PathBuf) {
+    if COOKIE_FILE.get().is_some() {
+        return;
+    }
+    if let Ok(text) = std::fs::read_to_string(&path)
+        && let Ok(kept) = serde_json::from_str::<Vec<String>>(&text)
+    {
+        let jar = cookies();
+        for cookie in kept {
+            jar.add(cookie, COOKIE_ORIGIN);
+        }
+    }
+    let _ = COOKIE_FILE.set(path);
+}
+
+/// Writes Discord's own cookies to the file [`keep_cookies_in`] named, replacing it whole. Nothing when none is named.
+pub fn save_cookies() {
+    let Some(path) = COOKIE_FILE.get() else {
+        return;
+    };
+    let kept: Vec<String> = cookies()
+        .matches(COOKIE_ORIGIN)
+        .filter(|cookie| KEPT_COOKIES.contains(&cookie.name()))
+        .map(|cookie| cookie.to_string())
+        .collect();
+    if kept.is_empty() {
+        return;
+    }
+    let Ok(text) = serde_json::to_string(&kept) else {
+        return;
+    };
+    let partial = path.with_extension("partial");
+    if std::fs::write(&partial, text).is_ok() {
+        let _ = std::fs::rename(&partial, path);
+    }
+}
+
+/// The names of the cookies a request to `url` carries, for the debug log (never their values).
+pub fn cookie_names(url: &str) -> Vec<String> {
+    cookies()
+        .matches(url)
+        .map(|cookie| cookie.name().to_owned())
+        .collect()
+}
+
 /// Whether a client carrying the Discord identity may follow a redirect from `previous` to `next`: to another Discord
 /// host, or to the same host and port. A hop to any other host is refused, so the identity never reaches a site
 /// outside Discord through a redirect.
