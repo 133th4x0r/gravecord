@@ -88,7 +88,8 @@ pub const CAPTCHA_HOST: &str = "discord.com";
 /// ([`captcha_page`]); a script that throws or fails to load reports an error instead of leaving the slot empty. No
 /// global may be named `ipc`: wry defines `window.ipc` as a fixed property before any page script, and a top-level
 /// `const ipc` beside it is a SyntaxError that stops the whole script. The
-/// page paints the dialog's own colour (`__BACKGROUND__`), so its surface is opaque.
+/// page paints the dialog's own colour (`__BACKGROUND__`), so its surface is opaque. `rendered` is reported only
+/// once hCaptcha's frame is in the page: a sitekey it refuses can leave the slot empty without any error callback.
 const CAPTCHA_TEMPLATE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <style>html,body{margin:0;background:__BACKGROUND__;overflow:hidden;color-scheme:dark}#c{display:flex;justify-content:center}</style>
@@ -105,7 +106,9 @@ callback:t=>tell({token:t}),
 'error-callback':e=>tell({error:String(e)})});
 const rq=__RQDATA__;
 if(rq)hcaptcha.setData(id,{rqdata:rq});
-tell({rendered:true});
+let waited=0;
+const shown=()=>{if(document.querySelector('#c iframe'))return tell({rendered:true});waited+=250;if(waited>=20000)return tell({error:'no-frame'});setTimeout(shown,250)};
+shown();
 }catch(e){tell({error:String(e)})}
 };
 </script>
@@ -167,6 +170,8 @@ pub fn runtime() -> Runtime {
 /// What the captcha page said, from a [`HostEvent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptchaEvent {
+    /// hCaptcha's script arrived.
+    ScriptLoaded,
     /// The widget is on screen.
     Rendered,
     /// A person solved it: the response token (`captcha_key`).
@@ -193,6 +198,9 @@ pub fn captcha_event(event: &HostEvent) -> Option<CaptchaEvent> {
     }
     if data["rendered"].as_bool() == Some(true) {
         return Some(CaptchaEvent::Rendered);
+    }
+    if data["script"].as_bool() == Some(true) {
+        return Some(CaptchaEvent::ScriptLoaded);
     }
     data.get("error").map(|_| CaptchaEvent::Failed)
 }
@@ -222,7 +230,7 @@ impl Page {
 
 /// Reads the page's state for the debug log; names and counts only, never content.
 #[cfg(windows)]
-const PROBE_SCRIPT: &str = "JSON.stringify({bridge:typeof (window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage),hcaptcha:typeof window.hcaptcha,ready:document.readyState,frames:document.getElementsByTagName('iframe').length,origin:location.origin})";
+const PROBE_SCRIPT: &str = "JSON.stringify({bridge:typeof (window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage),hcaptcha:typeof window.hcaptcha,ready:document.readyState,frames:document.getElementsByTagName('iframe').length,origin:location.origin,scripts:[...document.scripts].map(s=>s.src?new URL(s.src).host:'inline'),loads:performance.getEntriesByType('resource').map(e=>new URL(e.name).host+' '+Math.round(e.duration)+'ms '+e.responseStatus)})";
 
 /// The scheme the app's own pages are served under. WebView2 shows them at `https://gravecord-page.localhost/`.
 #[cfg(windows)]
@@ -290,6 +298,8 @@ enum Command {
     Close,
     /// Take one picture of the page ([`WebHost::capture`]).
     Still,
+    /// Load the page again ([`WebHost::reload`]).
+    Reload,
     Shutdown,
 }
 
@@ -1056,7 +1066,17 @@ fn run(
                     let _ = view.evaluate_script("relay.close()");
                 }
                 Ok(Command::Still) => capture_still(&view, &still),
-                Ok(Command::Shutdown) | Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                Ok(Command::Shutdown) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    // Off the screen first: tearing the view down can take a while, and the app draws in its place.
+                    let _ = view.set_visible(false);
+                    #[cfg(windows)]
+                    popup.apply(None);
+                    return;
+                }
+                Ok(Command::Reload) => {
+                    tracing::debug!("webhost: reloading the page");
+                    let _ = view.reload();
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
             }
         }
@@ -1261,6 +1281,11 @@ impl WebHost {
         self.send(Command::Visible(visible));
     }
 
+    /// Loads the page again, for a page whose scripts never arrived.
+    pub fn reload(&self) {
+        self.send(Command::Reload);
+    }
+
     /// Asks for one picture of the page (PNG), read with [`WebHost::take_still`] once WebView2 has made it.
     pub fn capture(&self) {
         self.send(Command::Still);
@@ -1362,6 +1387,10 @@ mod tests {
         assert_eq!(
             captcha_event(&message(CAPTCHA_ORIGIN, json!({"error": "script"}))),
             Some(CaptchaEvent::Failed)
+        );
+        assert_eq!(
+            captcha_event(&message(CAPTCHA_ORIGIN, json!({"script": true}))),
+            Some(CaptchaEvent::ScriptLoaded)
         );
         assert_eq!(captcha_event(&HostEvent::Ready), None);
     }

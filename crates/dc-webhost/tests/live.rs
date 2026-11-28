@@ -147,11 +147,22 @@ fn the_captcha_page_loads_and_the_relay_passes_a_fake_token() {
     let dir = std::env::temp_dir().join(format!("gravecord-webhost-test-{}", std::process::id()));
 
     // hCaptcha's public test sitekey. The widget renders; nobody clicks it.
+    // `GRAVECORD_TEST_SITEKEY` and `GRAVECORD_TEST_DATA_DIR` reproduce a given challenge and profile; the default is
+    // hCaptcha's test sitekey in a new folder.
+    let sitekey = std::env::var("GRAVECORD_TEST_SITEKEY")
+        .unwrap_or_else(|_| "10000000-ffff-ffff-ffff-000000000001".to_owned());
+    let captcha_dir = std::env::var_os("GRAVECORD_TEST_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| dir.join("captcha"));
+    note(&format!(
+        "sitekey {sitekey}, data in {}",
+        captcha_dir.display()
+    ));
     let host = WebHost::captcha(
         &owner,
-        dir.join("captcha"),
+        captcha_dir,
         dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
-        "10000000-ffff-ffff-ffff-000000000001",
+        &sitekey,
         Some("test-rqdata"),
         dc_webhost::Rgb(0x24, 0x24, 0x29),
     )
@@ -274,4 +285,63 @@ fn a_runtime_that_cannot_start_reports_a_failure() {
     note("nothing reported in 60 s");
     std::mem::forget(host);
     std::process::exit(3);
+}
+
+/// A page whose hCaptcha script never arrives (run with
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--host-resolver-rules=MAP js.hcaptcha.com 10.255.255.1`): the widget never
+/// reports, and once the host is dropped its window leaves the screen at once. Exits 0 when the window went within
+/// 2 s, 4 when it stayed.
+#[test]
+#[ignore = "needs a blocked hCaptcha host; run on the hidden desktop"]
+fn a_stuck_page_leaves_the_screen_when_dropped() {
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+    log_steps();
+    let owner = Owner::new();
+    let dir = std::env::temp_dir().join(format!("gravecord-webhost-stuck-{}", std::process::id()));
+    let host = WebHost::captcha(
+        &owner,
+        dir,
+        dc_webhost::Placement::whole(dc_webhost::Area::logical((0., 0., 302., 78.), 1.)),
+        "a9b5fb07-92ff-493f-86fe-352a2803b3df",
+        None,
+        dc_webhost::Rgb(0x24, 0x24, 0x29),
+    )
+    .expect("captcha surface");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
+        pump_owner();
+        for event in host.poll() {
+            note(&format!("event: {event:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shown = host.shown();
+    note(&format!("before drop: {shown:?}"));
+    let window = windows::Win32::Foundation::HWND(shown.window as *mut std::ffi::c_void);
+    drop(host);
+    let dropped = Instant::now();
+    while dropped.elapsed() < Duration::from_secs(10) {
+        pump_owner();
+        // SAFETY: reads of a window handle; a destroyed one reads as not a window.
+        let (alive, visible) = unsafe {
+            (
+                IsWindow(Some(window)).as_bool(),
+                IsWindowVisible(window).as_bool(),
+            )
+        };
+        if !alive || !visible {
+            note(&format!(
+                "gone after {:?} (alive {alive})",
+                dropped.elapsed()
+            ));
+            std::process::exit(if dropped.elapsed() < Duration::from_secs(2) {
+                0
+            } else {
+                4
+            });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    note("the window stayed on screen for 10 s after the drop");
+    std::process::exit(4);
 }

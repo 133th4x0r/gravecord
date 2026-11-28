@@ -151,6 +151,9 @@ pub struct LoginView {
     /// When the open captcha came up, and whether its widget said it is on screen.
     captcha_opened: Option<std::time::Instant>,
     captcha_rendered: bool,
+    /// hCaptcha's script arrived on the page, and whether the page was loaded again for want of it.
+    captcha_script: bool,
+    captcha_reloaded: bool,
     /// The way to the browser under the slot is up (an unsolved captcha after [`CAPTCHA_BROWSER_OFFER`]).
     captcha_offered: bool,
     /// A passkey sign in is under way: the button does nothing until it ends (`getIsPasswordlessActive`).
@@ -238,6 +241,8 @@ const REQUIRED: &str = "This field is required";
 /// `xSCvBf`: what the security key slide shows when the key step fails (module 397404 `Z`).
 const WEBAUTHN_FAILED: &str = "An error occurred. Please try again.";
 
+/// How long hCaptcha's script may take to arrive before the captcha page is loaded once more.
+const CAPTCHA_SCRIPT_WAIT: Duration = Duration::from_secs(10);
 /// How long the captcha's web view may take to show the widget before the slot treats it as failed.
 const CAPTCHA_RENDER_WAIT: Duration = Duration::from_secs(30);
 /// How long an unsolved captcha waits before the dialog also offers the browser, for a widget that shows nothing
@@ -360,6 +365,8 @@ impl LoginView {
             captcha_no_runtime: false,
             captcha_opened: None,
             captcha_rendered: false,
+            captcha_script: false,
+            captcha_reloaded: false,
             captcha_offered: false,
             passkey_active: false,
             passkey_window: 0,
@@ -607,12 +614,18 @@ impl LoginView {
                 );
             }
             "one-time-login" => self.apply(Event::ForgotOneTimeLogin, cx),
-            "captcha" => {
+            // `captcha-live`: the same dialog with the sitekey of Discord's login challenges, so the real widget loads.
+            "captcha" | "captcha-live" => {
                 fill(self, cx);
                 self.apply(
                     Event::Captcha(CaptchaChallenge {
                         service: "hcaptcha".to_owned(),
-                        sitekey: "test".to_owned(),
+                        sitekey: if state == "captcha" {
+                            "test"
+                        } else {
+                            "a9b5fb07-92ff-493f-86fe-352a2803b3df"
+                        }
+                        .to_owned(),
                         session_id: None,
                         rqdata: None,
                         rqtoken: None,
@@ -1090,12 +1103,27 @@ impl LoginView {
                 }
                 match captcha_event(&event) {
                     Some(CaptchaEvent::Rendered) => self.captcha_rendered = true,
+                    Some(CaptchaEvent::ScriptLoaded) => self.captcha_script = true,
                     Some(CaptchaEvent::Failed) => {
                         failure = Some("the widget reported an error".to_owned())
                     }
                     Some(event) => events.push(event),
                     None => {}
                 }
+            }
+            // A script request that hangs (no answer, no error) leaves the page waiting for good: one reload asks again.
+            if !self.captcha_script
+                && !self.captcha_reloaded
+                && self
+                    .captcha_opened
+                    .is_some_and(|opened| opened.elapsed() >= CAPTCHA_SCRIPT_WAIT)
+            {
+                tracing::warn!(
+                    "captcha: hCaptcha's script has not arrived in {}s, loading the page again",
+                    CAPTCHA_SCRIPT_WAIT.as_secs()
+                );
+                self.captcha_reloaded = true;
+                host.reload();
             }
             let waited = self
                 .captcha_opened
@@ -1144,6 +1172,8 @@ impl LoginView {
         self.captcha_no_runtime = false;
         self.captcha_opened = None;
         self.captcha_rendered = false;
+        self.captcha_script = false;
+        self.captcha_reloaded = false;
         self.captcha_offered = false;
         self.captcha_poll = None;
     }
