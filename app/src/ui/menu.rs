@@ -2465,9 +2465,11 @@ impl Root {
         {
             return Some(foreign);
         }
-        self.channel
-            .and_then(|channel| self.stores.messages.get(&channel))
-            .and_then(|list| list.iter().find(|known| known.id == message))
+        self.thread_message(message).or_else(|| {
+            self.channel
+                .and_then(|channel| self.stores.messages.get(&channel))
+                .and_then(|list| list.iter().find(|known| known.id == message))
+        })
     }
 
     /// The channel of the message a menu is for.
@@ -2479,7 +2481,7 @@ impl Root {
             .filter(|known| known.id == message)
         {
             Some(foreign) => Some(foreign.channel_id),
-            None => self.channel,
+            None => self.message_channel(message),
         }
     }
 

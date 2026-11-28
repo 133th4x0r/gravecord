@@ -314,6 +314,19 @@ pub async fn run(
                     .update(|cx| root.update(cx, |root, cx| root.script_request_badge(value, cx)));
                 let _ = writeln!(output, "{note}");
             }
+            // `toast forwarded` / `toast reminder-removed`: the toasts of `design/golden/windows/toasts`.
+            ["toast", kind] => {
+                let result = cx.update(|cx| root.update(cx, |root, cx| root.script_toast(kind, cx)));
+                let _ = writeln!(output, "toast: {result}");
+            }
+            ["nickname", "open"] => {
+                let result = cx.update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        root.update(cx, |root, cx| root.script_friend_nickname_open(window, cx))
+                    })
+                });
+                let _ = writeln!(output, "nickname: {result:?}");
+            }
             ["nickname", mode] => {
                 let result = cx.update(|cx| {
                     root.update(cx, |root, cx| root.script_nickname_preview(mode, cx))
