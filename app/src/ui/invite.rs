@@ -1283,7 +1283,10 @@ impl Root {
         // Friends, then the people of open DMs, as the official list offers them.
         let mut people: Vec<User> = self.stores.friends().into_iter().cloned().collect();
         for channel in &self.stores.private_channels {
+            // A system DM (the official Discord account) is not someone to invite (design/golden/windows/modals/invite:
+            // the list skips it).
             if let Some(user) = self.stores.dm_recipient(channel)
+                && !user.system
                 && !people.iter().any(|known| known.id == user.id)
             {
                 people.push(user.clone());

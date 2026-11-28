@@ -1762,6 +1762,9 @@ impl Root {
         let mut mentions: u64 = 0;
         let mut voice_summary: Option<AnyElement> = None;
 
+        // A person's username follows the name inside `.name_hm_rAU` (`username_hm_rAU`: normal weight at 0.6, 4px after
+        // the match; design/dom/modals/quickswitcher), not at the row's end.
+        let mut username: Option<String> = None;
         let (leading, name, note, misc): (AnyElement, String, Option<String>, Option<String>) =
             match destination {
                 Destination::User(uid) => {
@@ -1785,7 +1788,8 @@ impl Root {
                         .children(picture.map(|pic| img(pic).size(px(20.)).rounded_full()))
                         .child(status_dot_small(status, ring))
                         .into_any_element();
-                    (avatar_el, display, None, handle)
+                    username = handle;
+                    (avatar_el, display, None, None)
                 }
                 Destination::GroupDm(ch_id) => {
                     let dm = self
@@ -2000,6 +2004,14 @@ impl Root {
                             .when(unread, |this| this.text_color(color("--text-strong")))
                             .child(name),
                     )
+                    .children(username.map(|username| {
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight(400.))
+                            .opacity(0.6)
+                            .text_color(color("--interactive-text-default"))
+                            .child(username)
+                    }))
                     .children(note.map(|note| {
                         div()
                             .flex_none()
