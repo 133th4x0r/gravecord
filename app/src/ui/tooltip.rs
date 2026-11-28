@@ -53,6 +53,14 @@ pub(super) enum Body {
     /// A direct message on the server rail (module 396655 `tN`): its name, then who is in its call, streaming or in
     /// an Activity, and whether it is muted.
     DirectMessage(Id),
+    /// Not in the pinned client: UserVoiceShow's `VoiceChannelTooltip` (`plugin_hooks/user_voice_show.rs`): "In Voice
+    /// Chat", the channel, then the speaker (locked or not) and the avatars of who is in it (`UserSummaryItem`, 18px,
+    /// at most 13).
+    VoiceChannel {
+        channel: SharedString,
+        locked: bool,
+        members: Vec<Id>,
+    },
     /// Module 683063 `u` with a server's 24px icon as its asset and no body (`richTooltipContent_xlDuA-`: 8px by
     /// 12px inside, the icon 8px before a `body-sm/medium` title, up to 272px wide): the voice invite card's channel.
     GuildTitle {
@@ -734,6 +742,62 @@ impl Root {
             Body::DirectMessage(channel) => frame()
                 .child(self.dm_tooltip_body(*channel))
                 .into_any_element(),
+            Body::VoiceChannel {
+                channel,
+                locked,
+                members,
+            } => {
+                let avatars: Vec<AnyElement> = members
+                    .iter()
+                    .take(13)
+                    .enumerate()
+                    .map(|(index, user)| {
+                        let picture = self.stores.users.get(user).and_then(|user| {
+                            self.images.get(&super::avatar_source(user).0).cloned()
+                        });
+                        div()
+                            .size(px(18.))
+                            .flex_none()
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(color("--brand-500"))
+                            .when(index > 0, |avatar| avatar.ml(px(-4.)))
+                            .when_some(picture, |avatar, picture| {
+                                avatar.child(img(picture).size(px(18.)).rounded_full())
+                            })
+                            .into_any_element()
+                    })
+                    .collect();
+                frame()
+                    .max_w(px(MAX_WIDTH))
+                    .flex_col()
+                    .items_start()
+                    .gap(px(6.))
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight(700.))
+                    .child("In Voice Chat")
+                    .child(channel.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                svg()
+                                    .path(if *locked {
+                                        "icons/plugin_uvs_locked.svg"
+                                    } else {
+                                        "icons/plugin_uvs_speaker.svg"
+                                    })
+                                    .size(px(18.))
+                                    .flex_none()
+                                    .text_color(color("--interactive-icon-default")),
+                            )
+                            .child(div().flex().children(avatars)),
+                    )
+                    .into_any_element()
+            }
             Body::GuildTitle { guild, title } => {
                 let picture = self.images.get(&format!("guild:{guild}")).cloned();
                 let acronym = self

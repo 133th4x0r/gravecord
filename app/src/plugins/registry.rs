@@ -1080,6 +1080,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "BetterSearch",
+        name: "BetterSearch",
+        description: "Allows you to use channel message search options that aren't normally available",
+        origin: Origin::Vencord,
+        source: "src/plugins/betterSearch/index.ts",
+        authors: &["theo"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "BetterUploadButton",
         name: "BetterUploadButton",
         description: "Upload with a single click, open menu with right click.",
@@ -1761,7 +1771,16 @@ pub(crate) const DEFS: &[Def] = &[
         description: "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality",
         origin: Origin::Vencord,
         source: "src/plugins/fakeNitro/index.tsx",
-        authors: &["ArjixWasTaken", "D3SOX", "V", "fawn", "Captain", "Nuckyz", "AutumnVN", "sadan"],
+        authors: &[
+            "ArjixWasTaken",
+            "D3SOX",
+            "V",
+            "fawn",
+            "Captain",
+            "Nuckyz",
+            "AutumnVN",
+            "sadan",
+        ],
         default_on: false,
         settings: &[
             Setting {
