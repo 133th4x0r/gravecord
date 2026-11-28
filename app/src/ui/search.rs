@@ -727,10 +727,8 @@ impl Root {
                     cx.notify();
                     return;
                 }
-                if let Some(guild) = this.guild {
-                    this.select(guild, Some(target.channel_id));
-                }
-                this.jump_to_message(&target, cx);
+                this.jump_to_message_in(this.guild, target.channel_id, target.id, true, None);
+                cx.notify();
             }))
             .child(
                 div()

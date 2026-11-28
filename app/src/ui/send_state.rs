@@ -605,7 +605,9 @@ impl Root {
             Outcome::Dropped => self.drop_local(channel, id),
         }
         self.send_pump();
+        let anchor = self.scroll_anchor();
         self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
         cx.notify();
     }
 
@@ -640,7 +642,9 @@ impl Root {
         self.send_ui.ended(id);
         self.drop_local(channel, id);
         self.send_pump();
+        let anchor = self.scroll_anchor();
         self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
         cx.notify();
     }
 
@@ -774,11 +778,15 @@ impl Root {
     /// Not in the pinned client: a local message only you see, kept as Clyde's notices are (PreviewMessage,
     /// `plugin_hooks/preview_message.rs`).
     pub(in crate::ui) fn show_local_only(&mut self, message: Message) {
+        let at_present = self.shows_present();
+        let anchor = (!at_present).then(|| self.scroll_anchor()).flatten();
         self.send_ui.remember_notice(message.clone());
         self.insert_local(message);
         self.rebuild_rows();
-        if self.list.is_scrolled_to_end() != Some(false) {
+        if at_present {
             self.list.scroll_to_end();
+        } else {
+            self.restore_scroll_anchor(anchor);
         }
     }
 
@@ -789,16 +797,17 @@ impl Root {
         let Some(message) = Message::from_value(&notice_value(id, channel, text, name, now)) else {
             return;
         };
+        let at_present = self.shows_present();
+        let anchor = (!at_present).then(|| self.scroll_anchor()).flatten();
         let (key, url) = super::avatar_source(&message.author);
         self.request_image(key, url);
         self.send_ui.remember_notice(message.clone());
         self.insert_local(message);
         self.rebuild_rows();
-        if self.guild.is_none()
-            && self.channel == Some(channel)
-            && self.list.is_scrolled_to_end() != Some(false)
-        {
+        if self.guild.is_none() && self.channel == Some(channel) && at_present {
             self.list.scroll_to_end();
+        } else {
+            self.restore_scroll_anchor(anchor);
         }
     }
 
@@ -917,7 +926,9 @@ impl Root {
         };
         self.send_ui.ended(id);
         self.remove_local(send.channel, id);
+        let anchor = self.scroll_anchor();
         self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
         cx.notify();
     }
 

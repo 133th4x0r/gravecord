@@ -122,7 +122,9 @@ impl Root {
             mention_count: 0,
             last_viewed: 0,
         });
+        let anchor = self.scroll_anchor();
         self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
     }
 
     pub(super) fn mark_current_read(&mut self, cx: &mut Context<Self>) {
@@ -143,7 +145,9 @@ impl Root {
             let latest = self.ack_target_id(channel);
             self.send_channel_ack(channel, latest);
         }
+        let anchor = self.scroll_anchor();
         self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
         cx.notify();
     }
 
