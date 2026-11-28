@@ -33,6 +33,7 @@ pub(crate) mod dm_rail;
 pub(crate) mod layers;
 pub(crate) mod media_open;
 pub(crate) mod messages;
+pub(crate) mod new_messages;
 pub(crate) mod rail;
 pub(crate) mod toasts;
 pub(crate) mod typing;
@@ -164,6 +165,7 @@ pub struct SpringConfig {
     pub precision: Option<f64>,
     pub rest_velocity: Option<f64>,
     pub velocity: f64,
+    pub delay_ms: f64,
 }
 
 impl SpringConfig {
@@ -176,6 +178,7 @@ impl SpringConfig {
             precision: None,
             rest_velocity: None,
             velocity: 0.,
+            delay_ms: 0.,
         }
     }
 
@@ -191,6 +194,11 @@ impl SpringConfig {
 
     pub const fn precision(mut self, precision: f64) -> Self {
         self.precision = Some(precision);
+        self
+    }
+
+    pub const fn delay(mut self, delay_ms: f64) -> Self {
+        self.delay_ms = delay_ms;
         self
     }
 }
@@ -219,6 +227,8 @@ pub struct Spring {
     velocity: f64,
     started_velocity: bool,
     done: bool,
+    /// Time on the motion clock before which the spring holds its starting position (for delayed starts).
+    wait_until: f64,
     /// The time, in ms on the motion clock, up to which the spring has been stepped.
     stepped_to: f64,
 }
@@ -233,6 +243,7 @@ impl Spring {
             velocity: 0.,
             started_velocity: false,
             done: true,
+            wait_until: now,
             stepped_to: now,
         }
     }
@@ -245,8 +256,35 @@ impl Spring {
         self.to
     }
 
+    pub fn velocity(&self) -> f64 {
+        self.velocity
+    }
+
     pub fn is_done(&self) -> bool {
         self.done
+    }
+
+    /// Snaps the spring immediately to `to` at rest (used for reduced motion or unfocused windows).
+    pub fn snap(&mut self, to: f64, now: f64) {
+        self.from = to;
+        self.to = to;
+        self.position = to;
+        self.velocity = 0.;
+        self.started_velocity = false;
+        self.done = true;
+        self.wait_until = now;
+        self.stepped_to = now;
+    }
+
+    /// Adds a velocity impulse (units per ms, capped at `max`) and wakes the spring in place.
+    pub fn impulse(&mut self, delta: f64, max: f64, now: f64) {
+        self.step_to(now);
+        self.velocity = (self.velocity + delta).min(max);
+        self.from = self.position;
+        self.started_velocity = true;
+        self.done = false;
+        self.wait_until = now;
+        self.stepped_to = now;
     }
 
     /// Moves the target. A moving spring keeps its position and velocity; a finished one starts from rest (the
@@ -264,13 +302,18 @@ impl Spring {
         self.to = to;
         self.started_velocity = false;
         self.done = false;
-        self.stepped_to = now;
+        let start = now + self.config.delay_ms.max(0.);
+        self.wait_until = start;
+        self.stepped_to = start;
     }
 
     /// Steps to `now` (whole milliseconds, and never more than `FRAME_CAP_MS` per call, as in the frame loop).
     pub fn step_to(&mut self, now: f64) {
         if self.done {
             self.stepped_to = now;
+            return;
+        }
+        if now < self.wait_until {
             return;
         }
         let mut steps = (now - self.stepped_to).floor();

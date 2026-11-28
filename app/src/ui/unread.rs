@@ -203,9 +203,93 @@ impl Root {
 
     /// The blue bar over the messages (`NewMessagesBar`, module 383055, built in module 891522 when
     /// `unreadCount > 0`): shown while the open channel has unread messages (the window was away, or the view is
-    /// not at the newest message), and while Mark Unread holds one.
+    /// not at the newest message), and while Mark Unread holds one. Slides in and out on Phoenix's springs
+    /// (`motion/new_messages.rs`).
     pub(super) fn new_messages_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let channel = self.channel?;
+        let Some(channel) = self.channel else {
+            super::motion::new_messages::clear();
+            return None;
+        };
+        let current = self.new_messages_bar_content(channel);
+        let frame = super::motion::new_messages::frame(channel, current)?;
+        let first_id = frame.bar.first_id;
+        let label = frame.bar.label;
+        Some(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(8.))
+                .right(px(16.))
+                .h(px(super::motion::new_messages::BAR_HEIGHT))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .relative()
+                        .top(px(frame.top_px))
+                        .w_full()
+                        .h(px(super::motion::new_messages::BAR_HEIGHT))
+                        .pl(px(16.))
+                        .pr(px(16.))
+                        .rounded_b(px(8.))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .bg(color("--brand-500"))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("new-messages-jump")
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    // `jumpToMessage` to the first unread message.
+                                    this.scroll_to_message(first_id);
+                                    cx.notify();
+                                }))
+                                .flex_1()
+                                .h(px(32.))
+                                .pl(px(4.))
+                                .pr(px(12.))
+                                .flex()
+                                .items_center()
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--white"))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .id("mark-as-read")
+                                .h(px(26.))
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(8.))
+                                .cursor_pointer()
+                                .hover(|style| {
+                                    style.bg(color("--control-secondary-background-hover"))
+                                })
+                                .flex()
+                                .items_center()
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(color("--white"))
+                                .on_click(cx.listener(|this, _, _, cx| this.mark_current_read(cx)))
+                                .child(dc_intl::tr("Mark As Read"))
+                                .child(
+                                    svg()
+                                        .path("icons/mark_as_read.svg")
+                                        .size(px(16.))
+                                        .ml(px(8.))
+                                        .text_color(color("--white")),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn new_messages_bar_content(&self, channel: Id) -> Option<super::motion::new_messages::Bar> {
         // `unreadCount > 0`: an ack sets the count to zero (`ack` of module 218461), so the bar goes the moment the
         // channel is read, while the NEW divider stays. Mark Unread holds the count.
         let manual = self
@@ -236,70 +320,10 @@ impl Root {
             &super::timestamps::long("LT", &local),
             (!same_day).then(|| super::timestamps::long_date(local)),
         );
-        let first_id = summary.first;
-        Some(
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(8.))
-                .right(px(16.))
-                .h(px(34.))
-                .pl(px(16.))
-                .pr(px(16.))
-                .rounded_b(px(8.))
-                .border_1()
-                .border_color(color("--border-subtle"))
-                .bg(color("--brand-500"))
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .id("new-messages-jump")
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            // `jumpToMessage` to the first unread message.
-                            this.scroll_to_message(first_id);
-                            cx.notify();
-                        }))
-                        .flex_1()
-                        .h(px(32.))
-                        .pl(px(4.))
-                        .pr(px(12.))
-                        .flex()
-                        .items_center()
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight(500.))
-                        .text_color(color("--white"))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .id("mark-as-read")
-                        .h(px(26.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(color("--control-secondary-background-hover")))
-                        .flex()
-                        .items_center()
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
-                        .on_click(cx.listener(|this, _, _, cx| this.mark_current_read(cx)))
-                        .child(dc_intl::tr("Mark As Read"))
-                        .child(
-                            svg()
-                                .path("icons/mark_as_read.svg")
-                                .size(px(16.))
-                                .ml(px(8.))
-                                .text_color(color("--white")),
-                        ),
-                )
-                .into_any_element(),
-        )
+        Some(super::motion::new_messages::Bar {
+            label,
+            first_id: summary.first,
+        })
     }
 }
 
