@@ -124,7 +124,13 @@ impl Root {
     }
 
     /// `getSubText`: the activity (when there is one and no message of the last hour), else the last message.
-    pub(in crate::ui) fn message_peek(&self, channel: &PrivateChannel, has_activity: bool) -> Peek {
+    pub(in crate::ui) fn message_peek(
+        &self,
+        channel: &PrivateChannel,
+        has_activity: bool,
+        text_color: &str,
+        cx: &mut gpui::Context<Self>,
+    ) -> Peek {
         if crate::plugins::bypassed() {
             return Peek::Keep;
         }
@@ -145,25 +151,27 @@ impl Root {
         if has_activity && !recent {
             return Peek::Keep;
         }
+        // `textXs` at 12/16 and 500, the content through `parseInlineReply`: its emoji are Discord's pictures at the
+        // global `.emoji` size (1.375em of 12px).
+        let base = super::super::hsla(text_color);
         let line = |text: String| {
-            Peek::Line(
-                div()
-                    .min_w(px(0.))
-                    .text_ellipsis()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .font_weight(gpui::FontWeight(500.))
-                    .child(text)
-                    .into_any_element(),
-            )
+            vec![dc_markdown::Span {
+                text,
+                style: Default::default(),
+                kind: dc_markdown::Kind::Text,
+            }]
         };
         // `isSystemDM`.
         if channel.kind == 1 && channel.recipients.first() == Some(&SYSTEM_USER) {
-            return line("Official Discord Message".to_owned());
+            return self.peek_line(&line("Official Discord Message".to_owned()), base, cx);
         }
         let Some(message) = last else {
             return if channel.kind == 3 {
-                line(format!("{} Members", channel.recipients.len() + 1))
+                self.peek_line(
+                    &line(format!("{} Members", channel.recipients.len() + 1)),
+                    base,
+                    cx,
+                )
             } else {
                 Peek::Empty
             };
@@ -179,15 +187,47 @@ impl Root {
                 .friend_nickname(message.author.id)
                 .map_or_else(|| message.author.display_name().to_owned(), str::to_owned)
         };
-        line(format!("{author}: {content}"))
+        // The author is text; the content is parsed only when it is the message's own text.
+        let parsed = !message.content.is_empty() && content != "sent a GIF";
+        if parsed {
+            let mut spans = vec![dc_markdown::Span {
+                text: format!("{author}: "),
+                style: Default::default(),
+                kind: dc_markdown::Kind::Text,
+            }];
+            spans.extend(dc_markdown::inline_reply(&content, false));
+            return self.peek_line(&spans, base, cx);
+        }
+        self.peek_line(&line(format!("{author}: {content}")), base, cx)
     }
 
-    /// The `Timestamp` decorator: the last message's age at the row's right, hidden under the pointer.
+    /// The preview line: `textXs` (12/16, 500), cut with an ellipsis.
+    fn peek_line(
+        &self,
+        spans: &[dc_markdown::Span],
+        base: gpui::Hsla,
+        cx: &mut gpui::Context<Self>,
+    ) -> Peek {
+        Peek::Line(
+            div()
+                .min_w(px(0.))
+                .max_w_full()
+                .overflow_hidden()
+                .child(self.emoji_line(spans, (12., 500., 16.5), 16., base, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// The `Timestamp` decorator: the last message's age, hidden under the pointer. `vc-message-peek-timestamp` puts it
+    /// at the row's top right (8px in); the `timestamp-favorites` form (a pinned DM, or the favourites experiment)
+    /// sits inline among the name's decorators instead. The inline form is also used while the row's right end holds
+    /// something else (the call's running time, the blocked or ignored mark), which the absolute one would cover.
     pub(in crate::ui) fn message_peek_time(
         &self,
         channel: Id,
         hovered: bool,
-    ) -> Option<AnyElement> {
+        right_taken: bool,
+    ) -> Option<(AnyElement, bool)> {
         if crate::plugins::bypassed() || hovered {
             return None;
         }
@@ -197,24 +237,73 @@ impl Root {
         }
         let message = self.last_message(channel)?;
         let age = now_ms().saturating_sub(dc_state::read_state::snowflake_ms(message.id));
-        Some(
-            div()
-                .absolute()
-                .top(px(8.))
-                .right(px(8.))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .font_weight(gpui::FontWeight(500.))
-                .text_color(color("--text-default"))
-                .child(relative(age))
-                .into_any_element(),
-        )
+        let pinned = self.stores.guild_settings.channel(0, channel).flags & 2048 != 0;
+        let favorites = self
+            .stores
+            .experiments
+            .legacy_bucket(FAVORITES_EXPERIMENT)
+            .is_some_and(|bucket| bucket > 0);
+        let inline = inline_time(pinned, favorites, right_taken);
+        let text = div()
+            .flex_none()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .font_weight(gpui::FontWeight(500.))
+            .text_color(color("--text-default"))
+            .child(relative(age));
+        Some(if inline {
+            // `decorator_zln_tS`: 4px after what comes before it.
+            (text.ml(px(4.)).into_any_element(), true)
+        } else {
+            (
+                text.absolute().top(px(8.)).right(px(8.)).into_any_element(),
+                false,
+            )
+        })
     }
+}
+
+/// The experiment whose bucket puts the timestamp inline (`2026-01-favorites-server`).
+const FAVORITES_EXPERIMENT: &str = "2026-01-favorites-server";
+
+/// Whether the age sits among the name's decorators rather than at the row's top right.
+pub(in crate::ui) fn inline_time(pinned: bool, favorites: bool, right_taken: bool) -> bool {
+    pinned || favorites || right_taken
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_age_moves_inline_when_the_right_end_is_taken() {
+        assert!(!inline_time(false, false, false));
+        assert!(inline_time(true, false, false));
+        assert!(inline_time(false, true, false));
+        assert!(inline_time(false, false, true));
+    }
+
+    /// Plain text (a preview, a tooltip, a toast) splits at its unicode emoji, so each is drawn as Discord's picture;
+    /// text without one stays plain.
+    #[test]
+    fn plain_text_splits_at_its_emoji() {
+        let spans = crate::ui::emoji_spans("steplethal: \u{1f60e}!").unwrap();
+        let parts: Vec<(&str, bool)> = spans
+            .iter()
+            .map(|span| (span.text.as_str(), span.kind == dc_markdown::Kind::Unicode))
+            .collect();
+        assert_eq!(
+            parts,
+            [("steplethal: ", false), ("\u{1f60e}", true), ("!", false)]
+        );
+        assert!(crate::ui::emoji_spans("You: https://github.com/x").is_none());
+        assert_eq!(
+            crate::ui::emoji_spans("\u{1f44d}\u{1f3fd}\u{2764}\u{fe0f}")
+                .unwrap()
+                .len(),
+            2
+        );
+    }
 
     #[test]
     fn ages_read_as_the_original() {
