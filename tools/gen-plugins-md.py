@@ -199,6 +199,7 @@ assert len(idle) == idle_entries, f'IDLE_SETTINGS: read {len(idle)} of {idle_ent
 
 # How each ported plugin is built here, and its proof.
 PORTED = {
+    'BetterSearch': 'plugin_hooks/better_search.rs, search.rs: the search bar takes `includeNsfw:`, `mentionEveryone:` (true or false), `repliedToMessageId:`, `repliedToUserId:`, `mentionsRoleId:`, `commandId:` (17 to 20 digits), `embedType:`, `embedProvider:`, `commandName:` (a word) and `slop:` (0 to 100), keys without regard to case, sent as the snake-case query parameter (`include_nsfw=true`); an answer that does not match stays in the searched text. The keys join the Filters list without icon or label, as the original adds them.',
     'FakeNitro': "plugin_hooks/fake_nitro.rs, go_live.rs `Account::can`: the stream quality part only (`enableStreamQualityBypass`). `canStreamQuality` answers yes, so the Go Live table (module 753070) is open whatever the account and the server's boosts, as the original's two patches (`canStreamQuality:()=>true` and the table without `guildPremiumTier`): no Nitro wheels or upsell on the choices, Gaming resolves to 1440p 60 and Screenshare to Source 15, and the share is sent as the pinned client sends it for Nitro (the preset's box or Source, up to 9 Mb/s). Unlike LimitlessScreenshare nothing off the official table is offered. GAP: the emoji and sticker bypasses and their settings (fake emojis and stickers sent as links and drawn back), `canUseHighVideoUploadQuality`, client themes and app icons are not built; whether Discord's servers hold a free account to a lower quality is not known.",
     'NotificationTitle': 'plugin_hooks/notification_title.rs, notifications.rs: a desktop notification (and the overlay\'s text toast, which takes the same title) is titled with the author\'s name (server nickname or DM name), "{author} replying to {repliedAuthor}" for a reply with its replied message, and outside a one-to-one DM a second line `(#channel, Server)`, `("thread" in #parent, Server)` or `(Group)`.',
     'AutoDNDWhilePlaying': 'plugin_hooks/auto_dnd_while_playing.rs, running_games.rs: when the running games change (`RUNNING_GAMES_CHANGE`), with a game running and a status that is neither `statusToSet` nor Invisible the status is kept and `statusToSet` written to the account; with none running the kept status comes back. A status you change meanwhile is not overwritten (`handleUserSettingsChange`).',
@@ -365,6 +366,7 @@ PORTED = {
                      'so the original\'s 200% cap on the sync has nothing to cap.',
 }
 TESTS = {
+    'BetterSearch': '`filters_read_their_answers_and_name_their_query_keys`',
     'FakeNitro': "`the_stream_bypass_needs_the_plugin_and_its_setting`, go_live `fake_nitro_opens_every_pair_to_a_free_account` (a free account with the bypass gets 720p/1080p/1440p 60 and Source 15/60, no HD upsell, Gaming at 1440p 60, and a 2560x1440 display at 1440p 60 is sent as 2560x1440 at 60 fps and 9 Mb/s with a 2560x1440 `max_resolution`; Source 5 stays Screenshare's).",
     'NotificationTitle': '`the_place_line_names_the_channel_thread_and_server`',
     'AutoDNDWhilePlaying': '`the_status_follows_the_games_and_comes_back`',

@@ -132,12 +132,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 134 plugins are ported. 13 more are things gravecord already does without a plugin, and 200 are
+**Coverage:** 135 plugins are ported. 13 more are things gravecord already does without a plugin, and 199 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 134 ported plugins</b></summary>
+<summary><b>The 135 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -160,6 +160,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BetterPollDetails | Equicord | lethied | Shows a poll's votes and percentages before you vote, without blocking the vote. |
 | BetterRoleContext | Vencord | V, goodbee, NightmareSan | Right-click a role header to edit the role, copy its colour, view its icon or members, or copy its id. |
 | BetterRoleDot | Vencord | V, AutumnVN | Click a role dot to copy its colour; show role dots and coloured names together. |
+| BetterSearch | Vencord | theo | Search filters the API knows but the search bar hides: replies, role mentions, embed type, NSFW and more. |
 | BetterUploadButton | Vencord | fawn, V | Click the upload button to pick a file at once; right-click for its menu. |
 | BiggerStreamPreview | Vencord | phil | View a stream's preview picture at full size from the streamer's menu. |
 | BlockKeywords | Equicord | catcraft, secp192k1 | Folds messages with your keywords as if their author were blocked. |
