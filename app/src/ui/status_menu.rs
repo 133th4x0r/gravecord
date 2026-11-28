@@ -68,7 +68,7 @@ impl ClearAfter {
     ];
 
     /// `z` in module 431273: Today is a day from now.
-    fn millis(self) -> Option<u64> {
+    pub(super) fn millis(self) -> Option<u64> {
         match self {
             ClearAfter::Today => Some(24 * HOUR),
             ClearAfter::Hours4 => Some(4 * HOUR),
@@ -109,6 +109,7 @@ pub(in crate::ui) enum Submenu {
     /// The durations of this status (index into `STATUSES`).
     Durations(usize),
     Accounts,
+    PluginStatusPresets,
 }
 
 pub(super) struct CustomStatusModal {
@@ -208,7 +209,7 @@ impl Root {
         cx.notify();
     }
 
-    fn patch_settings(&mut self, patch: String) {
+    pub(super) fn patch_settings(&mut self, patch: String) {
         // Headless runs set this so a scripted click can never change the account's visible status.
         #[cfg(feature = "capture")]
         if std::env::var_os("GRAVECORD_NO_SETTINGS_WRITE").is_some() {
@@ -552,7 +553,7 @@ impl Root {
                 .flex_col()
                 .children(rows)
         };
-        let first = group(vec![
+        let mut first_rows = vec![
             self.popout_row(
                 "status-edit-profile",
                 pencil,
@@ -590,6 +591,25 @@ impl Root {
                 },
                 Submenu::Statuses,
             ),
+        ];
+        if super::plugin_hooks::status_presets_on() {
+            first_rows.push(self.popout_row(
+                "status-presets",
+                icon("pm_badge", 16., "--interactive-text-default").into_any_element(),
+                "Presets",
+                Some(chevron()),
+                popout.submenu == Submenu::PluginStatusPresets,
+                cx,
+                |this, _, cx| {
+                    if let Some(popout) = this.status_popout.as_mut() {
+                        popout.submenu = Submenu::PluginStatusPresets;
+                    }
+                    cx.notify();
+                },
+                Submenu::PluginStatusPresets,
+            ));
+        }
+        first_rows.extend([
             separator().into_any_element(),
             self.popout_row(
                 "status-badges",
@@ -619,6 +639,7 @@ impl Root {
                 Submenu::None,
             ),
         ]);
+        let first = group(first_rows);
         let second = group(vec![self.popout_row(
             "status-switch-accounts",
             icon("pm_account", 16., "--interactive-text-default").into_any_element(),
@@ -798,6 +819,11 @@ impl Root {
         let shown = matches!(open, Submenu::Statuses | Submenu::Durations(_));
         if open == Submenu::Accounts {
             return Some(self.accounts_submenu(cx));
+        }
+        if open == Submenu::PluginStatusPresets {
+            return Some(
+                self.status_presets_submenu(menu_surface("--background-surface-higher"), cx),
+            );
         }
         if !shown {
             return None;
@@ -1178,19 +1204,33 @@ impl Root {
                 )
             })
             .into_any_element();
+        let mut buttons = vec![modal::button(
+            "custom-status-save",
+            "Save",
+            Tone::Primary,
+            |this, _, cx| {
+                this.save_custom_status(cx);
+            },
+        )];
+        if super::plugin_hooks::status_presets_on() {
+            buttons.insert(
+                0,
+                modal::button(
+                    "custom-status-keep",
+                    "Keep",
+                    Tone::Secondary,
+                    |this, _, cx| {
+                        this.keep_status_preset(cx);
+                    },
+                ),
+            );
+        }
         let spec = modal::Spec {
             id: "custom-status",
             title: "Set your status".into(),
             subtitle: None,
             body: Some(div().child(preview).child(field).into_any_element()),
-            buttons: vec![modal::button(
-                "custom-status-save",
-                "Save",
-                Tone::Primary,
-                |this, _, cx| {
-                    this.save_custom_status(cx);
-                },
-            )],
+            buttons,
             close: Box::new(|this, _, _| this.custom_status = None),
         };
         Some(modal::render_with_input(spec, trigger, cx))

@@ -54,7 +54,7 @@ mod system;
 pub(in crate::ui) mod theme_mix_tokens;
 mod theme_state;
 mod voice;
-mod voice_camera;
+pub(in crate::ui) mod voice_camera;
 pub(super) use actions::State as ActionsState;
 pub(super) use clips::ClipsState;
 pub(super) use voice::{Profile, VoiceState, set_soundboard_volume, soundboard_volume};

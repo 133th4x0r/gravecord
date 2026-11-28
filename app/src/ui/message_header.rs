@@ -406,6 +406,8 @@ impl Root {
         }
         // Not in the pinned client: MoreUserTags (`plugin_hooks/more_user_tags.rs`).
         chips.extend(self.more_user_tags_message_tag(message));
+        // Not in the pinned client: ShowBadgesInChat (`plugin_hooks/show_badges_in_chat.rs`).
+        chips.extend(self.show_badges_in_chat(author, id, cx));
         // Not in the pinned client: PlatformIndicators (`plugin_hooks/platform_indicators.rs`).
         chips.extend(self.platform_icons(
             author.id,

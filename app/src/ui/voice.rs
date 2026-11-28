@@ -1656,7 +1656,8 @@ impl Root {
                                 .child(div().flex_1().child(screen))
                                 .child(div().flex_1().child(activity))
                                 .child(div().flex_1().child(soundboard))
-                        })),
+                        }))
+                        .children(self.vc_panel_settings_section(cx)),
                 )
                 .into_any_element(),
         )
@@ -1782,6 +1783,7 @@ impl Root {
         self.stores
             .voice_members(guild, channel)
             .into_iter()
+            .filter(|state| !self.client_side_block_hides_voice_member(state.user_id, guild))
             .map(|state| {
                 let user = self
                     .stores

@@ -4548,7 +4548,16 @@ impl Root {
         });
         let all_rows = list.map(|list| list.rows.as_slice()).unwrap_or_default();
         // Only the rows near the visible part are built; spacers of the exact height stand in for the rest.
-        let heights = self.member_row_heights(list);
+        let full_heights = self.member_row_heights(list);
+        let filtered_indices = self.client_side_block_member_indices(all_rows, self.guild);
+        let visible_rows: Vec<(usize, &MemberRow)> = match &filtered_indices {
+            Some(indices) => indices.iter().map(|&idx| (idx, &all_rows[idx])).collect(),
+            None => all_rows.iter().enumerate().collect(),
+        };
+        let heights: Vec<f32> = match &filtered_indices {
+            Some(indices) => indices.iter().map(|&idx| full_heights[idx]).collect(),
+            None => full_heights,
+        };
         let scroll = &self.member_window.scroll;
         let view = match f32::from(scroll.bounds().size.height) {
             known if known > 0. => known,
@@ -4574,9 +4583,8 @@ impl Root {
             // Module 295160 (`placeholder_ks3kJR`, stylesheet 141504): placeholder rows while the member list loads.
             (0..12).map(Self::member_placeholder_row).collect()
         } else {
-            all_rows
-                .iter()
-                .enumerate()
+            visible_rows
+                .into_iter()
                 .skip(built.start)
                 .take(built.len())
                 .map(|(row_index, row)| {
@@ -5074,7 +5082,9 @@ impl Root {
             {
                 continue;
             }
-            if no_blocked && !self.no_blocked_messages_shows(message) {
+            if (no_blocked && !self.no_blocked_messages_shows(message))
+                || self.client_side_block_hides_message(message, self.guild)
+            {
                 continue;
             }
             let local = message.local_time();
@@ -5165,8 +5175,10 @@ impl Root {
                 self.rows.push(Row::PostActions);
             }
         }
-        // NoBlockedMessages: a date or "new" divider left last lost the messages it separated.
-        while no_blocked && matches!(self.rows.last(), Some(Row::Divider(_) | Row::NewDivider)) {
+        // NoBlockedMessages / ClientSideBlock: a date or "new" divider left last lost the messages it separated.
+        while (no_blocked || self.client_side_block_hides_messages_on(self.guild))
+            && matches!(self.rows.last(), Some(Row::Divider(_) | Row::NewDivider))
+        {
             self.rows.pop();
         }
         if has_more_after {
@@ -7271,6 +7283,18 @@ impl Root {
                         row.kind == ChannelKind::Category
                             || !collapsed(row)
                             || self.sidebar_channel_attention(guild, row)
+                    })
+                    .filter(|row| {
+                        row.kind != ChannelKind::Voice
+                            || !self.client_side_block_hides_vc(
+                                guild.id,
+                                &self
+                                    .stores
+                                    .voice_members(guild.id, row.id)
+                                    .into_iter()
+                                    .map(|s| s.user_id)
+                                    .collect::<Vec<_>>(),
+                            )
                     })
                 {
                     let line = self.channel_row(row, cx);
@@ -11006,7 +11030,14 @@ impl Root {
                         self.with_tip(
                             format!("message-alt-time-{id}"),
                             Tip::body(
-                                Body::Text(timestamps::full_time(message.local_time()).into()),
+                                Body::Text(
+                                    plugin_hooks::custom_tooltip_time(
+                                        message.local_time(),
+                                        chrono::Local::now(),
+                                    )
+                                    .unwrap_or_else(|| timestamps::full_time(message.local_time()))
+                                    .into(),
+                                ),
                                 Side::Top,
                             )
                             .after(timestamps::DELAY_MS),
@@ -11046,13 +11077,30 @@ impl Root {
                 } else {
                     None
                 };
-                let reply_offset = if reference.is_some() || command_bar.is_some() {
-                    22.
-                } else {
-                    0.
-                };
-                let preview = reference.map(|reference| match reference {
+                let preview = reference.and_then(|reference| match reference {
                     Reference::Loaded(target) => {
+                        if let Some(reply_mode) =
+                            self.client_side_block_reply_display(target.author.id, self.guild)
+                        {
+                            return match reply_mode {
+                                plugin_hooks::client_side_block::BlockedReplyDisplay::HideReply => {
+                                    None
+                                }
+                                plugin_hooks::client_side_block::BlockedReplyDisplay::DisplayText => {
+                                    let (spine_ml, _, _) = self.reply_spine_geometry(compact);
+                                    Some(
+                                        div()
+                                            .mb(px(4.))
+                                            .ml(px(spine_ml))
+                                            .text_size(px(12.))
+                                            .italic()
+                                            .text_color(color("--text-muted"))
+                                            .child("↓ Replying to blocked message")
+                                            .into_any_element(),
+                                    )
+                                }
+                            };
+                        }
                         let mention = message.mention_user_ids.contains(&target.author.id);
                         // Not in the pinned client: ReplyTimestamp (`plugin_hooks/reply_timestamp.rs`).
                         let stamp = plugin_hooks::reply_timestamp(
@@ -11062,40 +11110,51 @@ impl Root {
                         let preview = self
                             .reply_preview(&target, mention, compact, stamp)
                             .into_any_element();
+                        Some(
+                            div()
+                                .id(SharedString::from(format!("reply-jump-{}", message.id)))
+                                .mb(px(4.))
+                                .cursor_pointer()
+                                // The preview jumps to the message replied to, through the check of module 81437
+                                // (module 21299 `z`).
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.jump_to_message_checked(&target, cx);
+                                }))
+                                .child(preview)
+                                .into_any_element(),
+                        )
+                    }
+                    Reference::NotLoaded { channel, id } => Some(
                         div()
                             .id(SharedString::from(format!("reply-jump-{}", message.id)))
                             .mb(px(4.))
                             .cursor_pointer()
-                            // The preview jumps to the message replied to, through the check of module 81437
-                            // (module 21299 `z`).
+                            // `onClickReply` without a loaded message: `jumpToMessage` with no check.
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.jump_to_message_checked(&target, cx);
+                                this.jump_to_message_id(channel, id, true, None);
+                                cx.notify();
                             }))
-                            .child(preview)
-                            .into_any_element()
-                    }
-                    Reference::NotLoaded { channel, id } => div()
-                        .id(SharedString::from(format!("reply-jump-{}", message.id)))
-                        .mb(px(4.))
-                        .cursor_pointer()
-                        // `onClickReply` without a loaded message: `jumpToMessage` with no check.
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.jump_to_message_id(channel, id, true, None);
-                            cx.notify();
-                        }))
-                        // Not in the pinned client: ValidReply's fetch (`plugin_hooks/valid_reply.rs`).
-                        .on_hover(cx.listener(move |this, over: &bool, _, _| {
-                            if *over {
-                                this.valid_reply_hovered(channel, id);
-                            }
-                        }))
-                        .child(self.reply_missing(message.id, false, compact))
-                        .into_any_element(),
-                    Reference::Deleted => div()
-                        .mb(px(4.))
-                        .child(self.reply_missing(message.id, true, compact))
-                        .into_any_element(),
+                            // Not in the pinned client: ValidReply's fetch (`plugin_hooks/valid_reply.rs`).
+                            .on_hover(cx.listener(move |this, over: &bool, _, _| {
+                                if *over {
+                                    this.valid_reply_hovered(channel, id);
+                                }
+                            }))
+                            .child(self.reply_missing(message.id, false, compact))
+                            .into_any_element(),
+                    ),
+                    Reference::Deleted => Some(
+                        div()
+                            .mb(px(4.))
+                            .child(self.reply_missing(message.id, true, compact))
+                            .into_any_element(),
+                    ),
                 });
+                let reply_offset = if preview.is_some() || command_bar.is_some() {
+                    22.
+                } else {
+                    0.
+                };
                 if compact {
                     // `.compact` (stylesheet 738015): every message carries its own header line, the time in an
                     // `2.25rem` (`3.1rem` at 24 hours) box ending `0.25rem` before the name, 11px muted; the avatar,
@@ -11168,9 +11227,18 @@ impl Root {
                                                         // `.timestamp_2i8Bfm`: `--font-weight-medium`.
                                                         .font_weight(FontWeight(500.))
                                                         .text_color(color("--text-muted"))
-                                                        .child(settings::prefs::clock(
-                                                            &message.local_time(),
-                                                        )),
+                                                        .child(
+                                                            plugin_hooks::custom_header_time(
+                                                                message.local_time(),
+                                                                chrono::Local::now(),
+                                                                true,
+                                                            )
+                                                            .unwrap_or_else(|| {
+                                                                settings::prefs::clock(
+                                                                    &message.local_time(),
+                                                                )
+                                                            }),
+                                                        ),
                                                 )
                                                 .when(show_avatar, |this| {
                                                     this.child(
@@ -11344,8 +11412,14 @@ impl Root {
                                             format!("message-time-{id}"),
                                             Tip::body(
                                                 Body::Text(
-                                                    timestamps::full_time(message.local_time())
-                                                        .into(),
+                                                    plugin_hooks::custom_tooltip_time(
+                                                        message.local_time(),
+                                                        chrono::Local::now(),
+                                                    )
+                                                    .unwrap_or_else(|| {
+                                                        timestamps::full_time(message.local_time())
+                                                    })
+                                                    .into(),
                                                 ),
                                                 Side::Top,
                                             )
@@ -11355,10 +11429,19 @@ impl Root {
                                                 .line_height(px(22.))
                                                 .font_weight(FontWeight(500.))
                                                 .text_color(color("--channels-default"))
-                                                .child(header_time(
-                                                    message.local_time(),
-                                                    chrono::Local::now(),
-                                                )),
+                                                .child(
+                                                    plugin_hooks::custom_header_time(
+                                                        message.local_time(),
+                                                        chrono::Local::now(),
+                                                        false,
+                                                    )
+                                                    .unwrap_or_else(|| {
+                                                        header_time(
+                                                            message.local_time(),
+                                                            chrono::Local::now(),
+                                                        )
+                                                    }),
+                                                ),
                                             cx,
                                         )
                                         .ml(px(8.)),
@@ -13422,11 +13505,16 @@ impl Render for Root {
                         cx.notify();
                     }
                     this.voice_modifiers(event.modifiers, cx);
+                    this.recent_dm_modifiers(event.modifiers, cx);
                 },
             ))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 if !event.is_held && this.voice_key_down(keys, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.recent_dm_key_down(keys, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -15075,6 +15163,8 @@ impl Render for Root {
             .children(self.screen_recorder_dialog(cx))
             // Not in the pinned client: HideServers' modal (`plugin_hooks/hide_servers.rs`).
             .children(self.hidden_servers_dialog(cx))
+            // Not in the pinned client: RecentDMSwitcher's cycling overlay (`plugin_hooks/recent_dm_switcher.rs`).
+            .children(self.recent_dm_switcher_layer(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
             .children(self.quoter_dialog(window, cx))
             // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).

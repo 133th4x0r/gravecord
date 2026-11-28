@@ -11,12 +11,21 @@ mod better_audio_player;
 mod better_folders;
 mod better_forwards;
 mod better_gif_alt_text;
+pub(in crate::ui) mod better_invites;
 mod blur_nsfw;
+pub(in crate::ui) mod client_side_block;
 mod content_warning;
+mod custom_timestamps;
+pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_time};
 pub(in crate::ui) mod hide_servers;
 mod ignore_calls;
 mod irc_colors;
 mod ping_notifications;
+mod recent_dm_switcher;
+mod show_badges_in_chat;
+mod status_presets;
+pub(in crate::ui) use status_presets::status_presets_on;
+mod vc_panel_settings;
 pub(in crate::ui) use better_gif_alt_text::better_gif_alt_text;
 mod better_plus_reacts;
 pub(in crate::ui) use better_forwards::{
@@ -1070,7 +1079,11 @@ impl super::Root {
             "MessageLoggerEnhanced" => Some(self.message_logger_enhanced_settings(cx)),
             "TextReplace" => Some(self.text_replace_settings(cx)),
             "InstantScreenshare" => Some(self.instant_screenshare_settings(cx)),
+            "CustomTimestamps" => Some(self.custom_timestamps_settings(cx)),
             "HideServers" => Some(self.hide_servers_settings(cx)),
+            "RecentDMSwitcher" => Some(self.recent_dm_switcher_settings(cx)),
+            "ShowBadgesInChat" => Some(self.show_badges_in_chat_settings(cx)),
+            "StatusPresets" => Some(self.status_presets_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1172,12 +1185,19 @@ mod tests {
             assert!(!send_timestamps_on_in(&state));
             assert!(custom_idle::Settings::read(&state).is_none());
             assert!(silent_typing::Settings::read(&state).is_none());
+            assert!(!better_invites::on_in(&state));
             assert!(blur_nsfw::read_in(&state).is_none());
+            assert!(client_side_block::read_in(&state).is_none());
             assert!(content_warning::read_in(&state).is_none());
+            assert!(!custom_timestamps::on_in(&state));
             assert!(hide_servers::read_show_indicator(&state).is_none());
             assert!(ignore_calls::read_in(&state).is_none());
             assert!(irc_colors::read_in(&state).is_none());
             assert!(ping_notifications::read_in(&state).is_none());
+            assert!(recent_dm_switcher::read_in(&state).is_none());
+            assert!(show_badges_in_chat::read_in(&state).is_none());
+            assert!(!status_presets::on_in(&state));
+            assert!(vc_panel_settings::read_in(&state).is_none());
             assert!(!hide_servers::guild_hidden_in_folder(
                 !crate::plugins::bypassed() && state.is_on("HideServers"),
                 1,

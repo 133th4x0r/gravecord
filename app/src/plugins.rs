@@ -46,8 +46,11 @@ pub(crate) mod zip_preview;
 
 pub(crate) mod at_someone;
 pub(crate) mod content_warning;
+pub(crate) mod custom_timestamps;
 pub(crate) mod hide_servers;
 pub(crate) mod irc_colors;
+pub(crate) mod recent_dm_switcher;
+pub(crate) mod status_presets;
 
 pub(crate) use backup::{Report, export, import};
 pub(crate) use registry::{

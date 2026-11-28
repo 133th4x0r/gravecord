@@ -347,12 +347,19 @@ PORTED = {
                       '`shouldPingListed` pings only the listed or everyone else, and `inverseShiftReply` makes '
                       'Shift add the mention instead of removing it. Off, a Shift click replies without the mention.',
     'AtSomeone': 'crates/dc-state/autocomplete.rs + plugins/at_someone.rs + plugin_hooks/at_someone.rs: adds `@someone` to composer autocomplete (`Global::Someone`) and replaces standalone `@someone` tokens on send with `<@id>` picked from viewable channel or DM participants.',
+    'BetterInvites': 'plugin_hooks/better_invites.rs + invite_embed.rs: shows invite expiration tooltips (`expires_at`), clickable inviter profile avatars & subtitles (`inviter`), and discoverable guild previews on server name click.',
     'BlurNSFW': 'plugin_hooks/blur_nsfw.rs + ui.rs + embed.rs: blurs attachments, videos, inline media embeds, and rich embed thumbnails in NSFW channels (or all channels with `blurAllChannels`) by `blurAmount` px until hovered, skipping `ignoredChannels`.',
+    'ClientSideBlock': 'plugin_hooks/client_side_block.rs + ui.rs + voice.rs + context_menu.rs: hides messages, replies (`blockedReplyDisplay`), member list rows and empty roles (`hideEmptyRoles`), and voice channels/participants (`hideVc`) for `usersToBlock` and optionally Discord-blocked users (`hideBlockedUsers`), respecting `guildBlackList`/`guildWhiteList` with a Block/Unblock Locally context menu toggle.',
     'ContentWarning': 'plugins/content_warning.rs + plugin_hooks/content_warning.rs + ui.rs: blurs message content matching `flagged` trigger words until hovered or clicked (`onClick`).',
+    'CustomTimestamps': 'plugins/custom_timestamps.rs + plugin_hooks/custom_timestamps.rs + ui.rs: formats cozy, compact, and tooltip timestamps with Moment.js tokens, `[calendar]`, and `[relative]` templates (`plugin-custom-timestamps`), with live preview and reset controls in the plugin card.',
     'HideServers': 'plugins/hide_servers.rs + plugin_hooks/hide_servers.rs + rail_folders.rs + rail_folder_menu.rs + quickswitcher.rs: right-click a server or folder to hide it from the server rail and Quick Switcher (`plugin-hide-servers`), with a rail Hidden Servers modal and card management (`showIndicator`).',
     'IgnoreCalls': 'plugin_hooks/ignore_calls.rs + context_menu.rs + incoming_call.rs: adds Ignore Calls / Unignore Calls to user and DM context menus (`permanentlyIgnoredUsers`) and suppresses incoming call cards and ringtones.',
     'IrcColors': 'plugins/irc_colors.rs + plugin_hooks/irc_colors.rs + ui.rs: xxHash64-based deterministic HSL username colors across chat and optionally the member list (`memberListColors`), with `lightness`, `saturation`, `seed`, `applyColorOnlyToUsersWithoutColor`, `applyColorOnlyInDms`, and DM hue-distance separation.',
     'PingNotifications': 'plugin_hooks/ping_notifications.rs + notifications.rs: customizable in-app and desktop notifications for DMs, @mentions, and friends in servers with formatted mentions, `showInActive`, and `ignoreMuted`.',
+    'RecentDMSwitcher': 'plugins/recent_dm_switcher.rs + plugin_hooks/recent_dm_switcher.rs + home.rs + ui.rs: cycles recently opened 1:1 and group DMs on Ctrl+Tab / Ctrl+Shift+Tab with Alt+Tab overlay or toast feedback (`visualStyle`, `overlayMode`, `amountOfUsers`, `overlayRowLength`, `overlayShowAvatars`, `toastDurationMs`) and Clear RDMS History button.',
+    'ShowBadgesInChat': 'plugin_hooks/show_badges_in_chat.rs + message_header.rs + ui.rs: renders Discord profile flag badges (`showDiscordProfile`) and cached Nitro badges (`showDiscordNitro`) ordered by position beside author names in chat headers, with visibility controls in the plugin card.',
+    'StatusPresets': 'plugins/status_presets.rs + plugin_hooks/status_presets.rs + status_menu.rs: adds Keep to the Set Custom Status modal, a Presets submenu in the account status popout, and persistent preset management (`plugin-status-presets`) in the plugin card.',
+    'VCPanelSettings': 'plugin_hooks/vc_panel_settings.rs + voice.rs: renders collapsible output/input volume sliders and output/input/camera selectors in the voice panel with configurable visibility, default collapse (`uncollapseSettingsByDefault`), and headers.',
     'ShowAllMessageButtons': 'plugin_hooks/show_all_message_buttons.rs, hover_bar.rs: the hover bar is the expanded '
                              'one without Shift (`isExpanded` keeps its other conditions: no keyboard mode, no '
                              'picker or menu of the bar open); `noShiftDelete` and `noShiftPin` make its Delete and '
@@ -536,18 +543,42 @@ TESTS = {
     'VoiceStats': '`plugin_hooks::voice_stats::tests` (5), backup import test; frames vs-dm-on/off, vs-full-on',
     'VolumeBooster': '`volume_booster_raises_the_slider_top_by_its_multiplier`; frames vb-off/vb-on; plugins-off user-volume',
     'AtSomeone': '`replaces_standalone_tokens_only`, `empty_candidates_leaves_message_unchanged`, `off_state_disables_at_someone`, `dc-state` `game_and_time_rows_follow_the_query_and_the_setting`',
+    'BetterInvites': '`off_state_disables_better_invites_and_formats_expiry`',
     'BlurNSFW': '`off_state_and_channel_filters_behave_as_expected`',
+    'ClientSideBlock': '`off_state_and_guild_filters_follow_client_side_block`',
     'ContentWarning': '`extracts_and_matches_trigger_words`, `off_state_and_words_follow_settings`',
+    'CustomTimestamps': '`formats_calendar_relative_and_moment_tokens`, hooks `off_state_keeps_default_timestamps`',
     'HideServers': '`hides_and_restores_guilds_and_folders`, `off_state_and_indicator_default_follow_settings`',
     'IgnoreCalls': '`off_state_and_id_parsing`',
     'IrcColors': '`xxhash64_matches_reference_vectors`, `hsl_conversion_maps_primaries_and_grays`, `off_state_and_filters_follow_irc_colors_rules`',
     'PingNotifications': '`off_state_defaults_and_mention_formatting`',
+    'RecentDMSwitcher': '`promotes_deduplicates_and_bounds_dm_history`, hooks `off_state_and_step_wrapping_follow_recent_dm_switcher`',
+    'ShowBadgesInChat': '`off_state_and_flag_decoding_follow_show_badges_in_chat`',
+    'StatusPresets': '`imports_equicord_map_and_deduplicates_kept_presets`, hooks `off_state_disables_status_presets`',
+    'VCPanelSettings': '`off_state_and_defaults_follow_vc_panel_settings`',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
+    'CustomTimestamps': {
+        'formats': "ported as persistent Moment.js templates (`plugin-custom-timestamps`), edited in the plugin card's own section (`custom_timestamps_settings`), not a setting.",
+    },
     'HideServers': {
         'guildsList': "ported as the plugin card's own section (`hide_servers_settings`) and the rail Hidden Servers modal.",
         'resetHidden': "ported as the Clear/Reset Hidden Servers button in the card section and modal.",
+    },
+    'RecentDMSwitcher': {
+        'clearRdms': "ported as the plugin card's own section (Clear RDMS History button), not a setting.",
+    },
+    'ShowBadgesInChat': {
+        'badgeSettings': "ported as the plugin card's own section (`show_badges_in_chat_settings`), not a setting.",
+    },
+    'StatusPresets': {
+        'StatusPresets': "ported as persistent status presets (`plugin-status-presets`) via Keep in Set Custom Status, the Presets account submenu, and the plugin card's own section, not a setting.",
+    },
+    'VCPanelSettings': {
+        'title1': "section heading in the upstream card UI; settings appear directly on VCPanelSettings.",
+        'title2': "section heading in the upstream card UI; settings appear directly on VCPanelSettings.",
+        'title3': "section heading in the upstream card UI; settings appear directly on VCPanelSettings.",
     },
     'TextReplace': {
         'replace': "ported as the plugin card's own section (Rule Tester and Import/Export JSON) alongside `stringRules` and `regexRules`, not a setting.",

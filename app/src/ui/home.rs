@@ -59,6 +59,7 @@ impl Root {
         self.urgent_message_channel_selected(channel);
         super::last_channel::remember_home();
         self.keep_current_channel_record_home(channel);
+        self.recent_dm_record(channel);
         let from = self.route();
         self.history.visit(
             from,
