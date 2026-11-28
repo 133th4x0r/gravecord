@@ -14,9 +14,11 @@
 // Without WebView2 the surface's thread is not built: what only it reads stays unread.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod browser;
 pub mod sdk;
 pub mod surface;
 
+pub use browser::BrowserCaptcha;
 pub use surface::{Area, Layout, Placement, Px, layout};
 
 use raw_window_handle::HasWindowHandle;
@@ -76,35 +78,90 @@ document.addEventListener('DOMContentLoaded',apply);
 /// The origin the captcha page reports its messages under, in place of a framed page's origin.
 pub const CAPTCHA_ORIGIN: &str = "gravecord-captcha";
 
+/// The hostname the captcha pages tell hCaptcha they stand for (`host=` of its script): the official page's own
+/// hostname, which is what hCaptcha checks the sitekey against.
+pub const CAPTCHA_HOST: &str = "discord.com";
+
 /// The captcha page: renders hCaptcha's own widget (its script, loaded from hCaptcha) for the sitekey the server sent,
 /// and reports the result to Rust over the same IPC the relay uses. The page decides nothing and solves nothing: the
-/// token comes from a person completing the widget. `host=discord.com` is the hostname hCaptcha checks the sitekey
-/// against, as the official page's own origin does. `__SITEKEY__` and `__RQDATA__` are JSON strings ([`captcha_page`]).
+/// token comes from a person completing the widget. `__SITEKEY__` and `__RQDATA__` are JSON strings
+/// ([`captcha_page`]); a script that throws or fails to load reports an error instead of leaving the slot empty. No
+/// global may be named `ipc`: wry defines `window.ipc` as a fixed property before any page script, and a top-level
+/// `const ipc` beside it is a SyntaxError that stops the whole script. The
+/// page paints the dialog's own colour (`__BACKGROUND__`), so its surface is opaque.
 const CAPTCHA_TEMPLATE: &str = r#"<!doctype html>
 <meta charset="utf-8">
-<style>html,body{margin:0;background:transparent;overflow:hidden}#c{display:flex;justify-content:center}</style>
+<style>html,body{margin:0;background:__BACKGROUND__;overflow:hidden;color-scheme:dark}#c{display:flex;justify-content:center}</style>
 <div id="c"></div>
 <script>
-const ipc=m=>window.chrome.webview.postMessage(JSON.stringify({t:'msg',origin:'gravecord-captcha',data:m}));
+const tell=m=>window.chrome.webview.postMessage(JSON.stringify({t:'msg',origin:'gravecord-captcha',data:m}));
+window.addEventListener('error',e=>tell({error:String(e.message||'error')}));
+tell({loaded:true});
 window.captchaReady=function(){
+try{
 const id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',
-callback:t=>ipc({token:t}),
-'expired-callback':()=>ipc({expired:true}),
-'error-callback':e=>ipc({error:String(e)})});
+callback:t=>tell({token:t}),
+'expired-callback':()=>tell({expired:true}),
+'error-callback':e=>tell({error:String(e)})});
 const rq=__RQDATA__;
 if(rq)hcaptcha.setData(id,{rqdata:rq});
-ipc({rendered:true});
+tell({rendered:true});
+}catch(e){tell({error:String(e)})}
 };
 </script>
-<script src="https://js.hcaptcha.com/1/api.js?render=explicit&onload=captchaReady&host=discord.com" async defer onerror="ipc({error:'script'})"></script>"#;
+<script src="https://js.hcaptcha.com/1/api.js?render=explicit&onload=captchaReady&recaptchacompat=off&host=__HOST__" async defer onload="tell({script:true})" onerror="tell({error:'script'})"></script>"#;
+
+/// An opaque colour for a page's background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    /// `#rrggbb`.
+    pub fn css(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+}
+
+/// A value as a JavaScript string literal that cannot end the string or the script element.
+pub(crate) fn js_string(text: &str) -> String {
+    json!(text).to_string().replace("</", "<\\/")
+}
 
 /// The captcha page for one challenge. The values are put in as JSON strings, so nothing the server sends can end the
 /// string or the script.
-pub fn captcha_page(sitekey: &str, rqdata: Option<&str>) -> String {
-    let quote = |text: &str| json!(text).to_string().replace("</", "<\\/");
+pub fn captcha_page(sitekey: &str, rqdata: Option<&str>, background: Rgb) -> String {
     CAPTCHA_TEMPLATE
-        .replace("__SITEKEY__", &quote(sitekey))
-        .replace("__RQDATA__", &rqdata.map_or("null".to_owned(), quote))
+        .replace("__BACKGROUND__", &background.css())
+        .replace("__HOST__", CAPTCHA_HOST)
+        .replace("__SITEKEY__", &js_string(sitekey))
+        .replace("__RQDATA__", &rqdata.map_or("null".to_owned(), js_string))
+}
+
+/// Where Microsoft offers the WebView2 Runtime, for a system without it.
+pub const WEBVIEW2_DOWNLOAD: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
+
+/// Whether this system has a WebView2 Runtime a surface can start, by its version string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Runtime {
+    /// Installed (or named by `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`), with its version.
+    Installed(String),
+    /// None was found: nothing can host a web page until one is installed.
+    Missing,
+}
+
+/// Looks for the WebView2 Runtime the way a surface's setup does. Cheap; safe on any thread.
+pub fn runtime() -> Runtime {
+    #[cfg(windows)]
+    {
+        match wry::webview_version() {
+            Ok(version) if !version.trim().is_empty() => Runtime::Installed(version),
+            _ => Runtime::Missing,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Runtime::Missing
+    }
 }
 
 /// What the captcha page said, from a [`HostEvent`].
@@ -143,11 +200,63 @@ pub fn captcha_event(event: &HostEvent) -> Option<CaptchaEvent> {
 /// What the surface shows first: a page of its own, or a web address loaded as the top page (a provider's player),
 /// with the `Referer` the official client's frame would send.
 enum Page {
-    Html(String),
+    /// A page of its own; with a colour, an opaque one ([`Page::opaque`]).
+    Html(String, Option<Rgb>),
     Url {
         url: String,
         referer: Option<String>,
     },
+}
+
+impl Page {
+    /// The colour an opaque page paints under everything. An opaque surface is an ordinary window that WebView2 may
+    /// draw into in any way, its software output included; a transparent one has no redirection surface and shows
+    /// only what WebView2 composites through DirectComposition.
+    fn opaque(&self) -> Option<Rgb> {
+        match self {
+            Self::Html(_, background) => *background,
+            Self::Url { .. } => None,
+        }
+    }
+}
+
+/// Reads the page's state for the debug log; names and counts only, never content.
+#[cfg(windows)]
+const PROBE_SCRIPT: &str = "JSON.stringify({bridge:typeof (window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage),hcaptcha:typeof window.hcaptcha,ready:document.readyState,frames:document.getElementsByTagName('iframe').length,origin:location.origin})";
+
+/// The scheme the app's own pages are served under. WebView2 shows them at `https://gravecord-page.localhost/`.
+#[cfg(windows)]
+const PAGE_SCHEME: &str = "gravecord-page";
+
+/// Loads `html` as the top page from a scheme of the app's own, at the one path `/`.
+///
+/// Not `NavigateToString` (wry's `with_html`): a page loaded that way is `about:blank`, and wry drops every IPC
+/// message whose source address does not parse as a URI with a host, so nothing such a page posts ever arrives.
+#[cfg(windows)]
+fn serve_page(builder: WebViewBuilder<'_>, html: String) -> WebViewBuilder<'_> {
+    use wry::WebViewBuilderExtWindows;
+    let html = Arc::new(html.into_bytes());
+    builder
+        .with_https_scheme(true)
+        .with_custom_protocol(PAGE_SCHEME.to_owned(), move |_, request| {
+            let found = request.method() == wry::http::Method::GET && request.uri().path() == "/";
+            tracing::debug!(
+                "webhost: page request {} {}",
+                request.method(),
+                if found { "served" } else { "refused" }
+            );
+            wry::http::Response::builder()
+                .status(if found { 200 } else { 404 })
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Cache-Control", "no-store")
+                .body(std::borrow::Cow::Owned(if found {
+                    html.as_ref().clone()
+                } else {
+                    Vec::new()
+                }))
+                .unwrap_or_else(|_| wry::http::Response::new(std::borrow::Cow::Owned(Vec::new())))
+        })
+        .with_url(format!("{PAGE_SCHEME}://localhost/"))
 }
 
 /// What the surface reports.
@@ -179,6 +288,8 @@ enum Command {
     Place(Placement),
     Visible(bool),
     Close,
+    /// Take one picture of the page ([`WebHost::capture`]).
+    Still,
     Shutdown,
 }
 
@@ -558,7 +669,7 @@ impl Popup {
         name
     }
 
-    fn new(owner: NonZeroIsize) -> Option<Self> {
+    fn new(owner: NonZeroIsize, transparent: bool) -> Option<Self> {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::Graphics::Dwm::{
             DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute,
@@ -570,12 +681,18 @@ impl Popup {
         use windows::core::w;
         let owner = HWND(owner.get() as *mut std::ffi::c_void);
         let class = Self::class_name();
-        // SAFETY: a borderless popup owned by the app's live main window, with
+        // SAFETY: a borderless popup owned by the app's live main window. A transparent one has
         // WS_EX_NOREDIRECTIONBITMAP so DWM composites WebView2's transparent DirectComposition
         // visual directly over GPUI without an opaque white GDI backing surface.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+                WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | if transparent {
+                        WS_EX_NOREDIRECTIONBITMAP
+                    } else {
+                        Default::default()
+                    },
                 class,
                 w!(""),
                 WS_POPUP | WS_CLIPCHILDREN,
@@ -726,6 +843,8 @@ struct Surface {
     /// The web view's rectangle and visibility as last set.
     view: Option<Px>,
     view_visible: bool,
+    /// Where the surface was last logged on screen.
+    shown_once: Option<Px>,
     shown: Arc<Mutex<Shown>>,
 }
 
@@ -742,6 +861,15 @@ impl Surface {
         }
         let on_screen = popup.apply(target);
         let visible = on_screen.is_some();
+        if visible != self.view_visible || self.shown_once != on_screen {
+            tracing::debug!(
+                "webhost: surface {} at {:?} (view {:?})",
+                if visible { "shown" } else { "hidden" },
+                on_screen,
+                self.view
+            );
+            self.shown_once = on_screen;
+        }
         if visible != self.view_visible {
             // A hidden view stops drawing (WebView2 suspends its rendering), so a player out of view costs nothing.
             let _ = view.set_visible(visible);
@@ -776,7 +904,9 @@ fn run(
         let _ = windows::Win32::System::Ole::OleInitialize(None);
     }
     #[cfg(windows)]
-    let popup = Popup::new(parent.0);
+    let background = page.opaque();
+    #[cfg(windows)]
+    let popup = Popup::new(parent.0, background.is_none());
     #[cfg(windows)]
     let Some(mut popup) = popup else {
         let _ = sender.send(HostEvent::Failed("no surface window".to_owned()));
@@ -791,8 +921,19 @@ fn run(
         wanted: true,
         view: None,
         view_visible: true,
+        shown_once: None,
         shown,
     };
+    tracing::debug!(
+        "webhost: surface window made; building the web view ({} page, data in {})",
+        if background.is_some() {
+            "opaque"
+        } else {
+            "transparent"
+        },
+        data_dir.display()
+    );
+    let building = std::time::Instant::now();
     let mut context = WebContext::new(Some(data_dir));
     let ipc = sender.clone();
     // Made at the box's whole size; the first `apply` moves it into place.
@@ -804,10 +945,16 @@ fn run(
             right: size.width(),
             bottom: size.height(),
         }))
-        .with_transparent(true)
+        .with_transparent(background.is_none())
         .with_autoplay(true);
     let builder = match page {
-        Page::Html(html) => builder.with_html(html),
+        Page::Html(html, _) => {
+            let builder = match background {
+                Some(Rgb(r, g, b)) => builder.with_background_color((r, g, b, 255)),
+                None => builder,
+            };
+            serve_page(builder, html)
+        }
         Page::Url { url, referer } => {
             let mut headers = wry::http::HeaderMap::new();
             if let Some(value) = referer.and_then(|r| wry::http::HeaderValue::from_str(&r).ok()) {
@@ -834,19 +981,52 @@ fn run(
                 },
                 _ => return,
             };
+            // Names only: a message's data can carry a captcha token.
+            tracing::debug!(
+                "webhost: message {}",
+                match &event {
+                    HostEvent::Message { data, .. } => data
+                        .as_object()
+                        .map(|object| object.keys().cloned().collect::<Vec<_>>().join(","))
+                        .unwrap_or_default(),
+                    other => format!("{other:?}"),
+                }
+            );
             let _ = ipc.send(event);
         })
         // Links the page opens never get a window of their own.
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_on_page_load_handler(|event, url| {
+            let scheme = url.split(':').next().unwrap_or_default().to_owned();
+            match event {
+                wry::PageLoadEvent::Started => {
+                    tracing::debug!("webhost: page load started ({scheme})")
+                }
+                wry::PageLoadEvent::Finished => {
+                    tracing::debug!("webhost: page load finished ({scheme})")
+                }
+            }
+        })
         .build_as_child(&parent)
     {
-        Ok(view) => view,
+        Ok(view) => {
+            tracing::debug!(
+                "webhost: web view up after {}ms",
+                building.elapsed().as_millis()
+            );
+            view
+        }
         Err(error) => {
+            tracing::warn!("webhost: the web view failed: {error}");
             let _ = sender.send(HostEvent::Failed(error.to_string()));
             return;
         }
     };
     let mut dirty = true;
+    // What the page looks like a few seconds in, for the debug log: whether the IPC bridge exists, whether a script
+    // it loaded defined its global, and how far the document got.
+    let started = std::time::Instant::now();
+    let mut probes = [3u64, 12].into_iter().peekable();
     let mut checked = std::time::Instant::now();
     // A provider player sends pictures of itself; the app's own pages (activities, captcha) do not.
     #[cfg(windows)]
@@ -875,6 +1055,7 @@ fn run(
                 Ok(Command::Close) => {
                     let _ = view.evaluate_script("relay.close()");
                 }
+                Ok(Command::Still) => capture_still(&view, &still),
                 Ok(Command::Shutdown) | Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
             }
@@ -901,6 +1082,15 @@ fn run(
             capture_still(&view, &still);
             *at = std::time::Instant::now();
         }
+        if probes
+            .peek()
+            .is_some_and(|at| started.elapsed() >= Duration::from_secs(*at))
+        {
+            probes.next();
+            let _ = view.evaluate_script_with_callback(PROBE_SCRIPT, |result| {
+                tracing::debug!("webhost: page state {result}");
+            });
+        }
         wait(&waker, RECHECK);
     }
 }
@@ -917,15 +1107,22 @@ impl WebHost {
         Self::with_page(window, data_dir, placement, RELAY_PAGE.to_owned())
     }
 
-    /// A surface showing the captcha page of one challenge ([`captcha_page`]); its answers are [`captcha_event`]s.
+    /// A surface showing the captcha page of one challenge ([`captcha_page`]) on `background`; its answers are
+    /// [`captcha_event`]s. The surface is opaque, so it shows however WebView2 draws.
     pub fn captcha(
         window: &impl HasWindowHandle,
         data_dir: PathBuf,
         placement: Placement,
         sitekey: &str,
         rqdata: Option<&str>,
+        background: Rgb,
     ) -> Result<Self, Error> {
-        Self::with_page(window, data_dir, placement, captcha_page(sitekey, rqdata))
+        Self::with_page_kind(
+            window,
+            data_dir,
+            placement,
+            Page::Html(captcha_page(sitekey, rqdata, background), Some(background)),
+        )
     }
 
     /// A surface loading `url` as its top page, for a provider's embedded player (YouTube, TikTok, Twitch, Spotify).
@@ -954,7 +1151,7 @@ impl WebHost {
         placement: Placement,
         html: String,
     ) -> Result<Self, Error> {
-        Self::with_page_kind(window, data_dir, placement, Page::Html(html))
+        Self::with_page_kind(window, data_dir, placement, Page::Html(html, None))
     }
 
     /// Only WebView2 hosts a surface: elsewhere no surface is made and the caller keeps its fallback.
@@ -989,6 +1186,8 @@ impl WebHost {
         let waker = Arc::new(Waker::new());
         let shown = Arc::new(Mutex::new(Shown::default()));
         let still = StillSlot::default();
+        // A panic inside the web view's setup would end the thread with nothing said: it is reported as a failure.
+        let failed = event_sender.clone();
         let thread = std::thread::Builder::new()
             .name("dc-webhost".to_owned())
             .spawn({
@@ -996,15 +1195,21 @@ impl WebHost {
                 let shown = shown.clone();
                 let still = still.clone();
                 move || {
-                    run(
-                        parent,
-                        data_dir,
-                        placement,
-                        page,
-                        command_receiver,
-                        event_sender,
-                        (waker, shown, still),
-                    )
+                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                        run(
+                            parent,
+                            data_dir,
+                            placement,
+                            page,
+                            command_receiver,
+                            event_sender,
+                            (waker, shown, still),
+                        )
+                    }));
+                    if ran.is_err() {
+                        let _ = failed
+                            .send(HostEvent::Failed("the surface thread panicked".to_owned()));
+                    }
                 }
             })
             .map_err(|_| Error::NoHandle)?;
@@ -1056,6 +1261,11 @@ impl WebHost {
         self.send(Command::Visible(visible));
     }
 
+    /// Asks for one picture of the page (PNG), read with [`WebHost::take_still`] once WebView2 has made it.
+    pub fn capture(&self) {
+        self.send(Command::Still);
+    }
+
     /// Empties the frame (the activity was left).
     pub fn close(&self) {
         self.send(Command::Close);
@@ -1088,11 +1298,24 @@ mod tests {
 
     #[test]
     fn the_page_carries_the_sitekey_and_rqdata_as_strings() {
-        let page = captcha_page("test-key", Some("rq-data"));
+        let page = captcha_page("test-key", Some("rq-data"), Rgb(0x24, 0x24, 0x29));
         assert!(page.contains("sitekey:\"test-key\""));
         assert!(page.contains("const rq=\"rq-data\";"));
         assert!(page.contains("js.hcaptcha.com/1/api.js"));
-        assert!(captcha_page("k", None).contains("const rq=null;"));
+        assert!(page.contains("background:#242429"));
+        assert!(page.contains("host=discord.com"));
+        assert!(!page.contains("__"));
+        assert!(captcha_page("k", None, Rgb::default()).contains("const rq=null;"));
+    }
+
+    /// wry defines `window.ipc` as a non-configurable property before page scripts run: a top-level declaration of
+    /// the same name throws and nothing on the page runs.
+    #[test]
+    fn the_page_declares_nothing_named_ipc() {
+        let page = captcha_page("k", Some("r"), Rgb::default());
+        for declaration in ["const ipc", "let ipc", "var ipc", "function ipc"] {
+            assert!(!page.contains(declaration), "{declaration}");
+        }
     }
 
     #[test]
@@ -1100,6 +1323,7 @@ mod tests {
         let page = captcha_page(
             "\"};alert(1);//",
             Some("</script><script>alert(2)</script>"),
+            Rgb::default(),
         );
         assert!(!page.contains("</script><script>alert(2)"));
         assert!(page.contains(r"<\/script>"));
