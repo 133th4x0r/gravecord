@@ -90,6 +90,8 @@ pub const CAPTCHA_HOST: &str = "discord.com";
 /// `const ipc` beside it is a SyntaxError that stops the whole script. The
 /// page paints the dialog's own colour (`__BACKGROUND__`), so its surface is opaque. `rendered` is reported only
 /// once hCaptcha's frame is in the page: a sitekey it refuses can leave the slot empty without any error callback.
+/// `challenge` says when hCaptcha's challenge opens and closes: the app then gives the surface room for it, and the
+/// page keeps the challenge's box centred in the surface whatever position hCaptcha gives it.
 const CAPTCHA_TEMPLATE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <style>html,body{margin:0;background:__BACKGROUND__;overflow:hidden;color-scheme:dark}#c{display:flex;justify-content:center}</style>
@@ -98,14 +100,20 @@ const CAPTCHA_TEMPLATE: &str = r#"<!doctype html>
 const tell=m=>window.chrome.webview.postMessage(JSON.stringify({t:'msg',origin:'gravecord-captcha',data:m}));
 window.addEventListener('error',e=>tell({error:String(e.message||'error')}));
 tell({loaded:true});
+const centre=()=>{for(const f of document.querySelectorAll('iframe[src*="frame=challenge"]')){let box=f;while(box.parentElement&&box.parentElement!==document.body)box=box.parentElement;for(const [k,v] of [['position','fixed'],['left','50%'],['top','50%'],['transform','translate(-50%,-50%)']])if(box.style.getPropertyValue(k)!==v||box.style.getPropertyPriority(k)!=='important')box.style.setProperty(k,v,'important')}};
 window.captchaReady=function(){
 try{
 const id=hcaptcha.render('c',{sitekey:__SITEKEY__,theme:'dark',
 callback:t=>tell({token:t}),
+'open-callback':()=>tell({challenge:true}),
+'close-callback':()=>tell({challenge:false}),
+'chalexpired-callback':()=>tell({challenge:false}),
 'expired-callback':()=>tell({expired:true}),
 'error-callback':e=>tell({error:String(e)})});
 const rq=__RQDATA__;
 if(rq)hcaptcha.setData(id,{rqdata:rq});
+window.captchaId=id;
+new MutationObserver(centre).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['style']});
 let waited=0;
 const shown=()=>{if(document.querySelector('#c iframe'))return tell({rendered:true});waited+=250;if(waited>=20000)return tell({error:'no-frame'});setTimeout(shown,250)};
 shown();
@@ -172,6 +180,8 @@ pub fn runtime() -> Runtime {
 pub enum CaptchaEvent {
     /// hCaptcha's script arrived.
     ScriptLoaded,
+    /// The image challenge opened (true) or closed (false): it needs far more room than the checkbox.
+    Challenge(bool),
     /// The widget is on screen.
     Rendered,
     /// A person solved it: the response token (`captcha_key`).
@@ -198,6 +208,9 @@ pub fn captcha_event(event: &HostEvent) -> Option<CaptchaEvent> {
     }
     if data["rendered"].as_bool() == Some(true) {
         return Some(CaptchaEvent::Rendered);
+    }
+    if let Some(open) = data["challenge"].as_bool() {
+        return Some(CaptchaEvent::Challenge(open));
     }
     if data["script"].as_bool() == Some(true) {
         return Some(CaptchaEvent::ScriptLoaded);
@@ -300,6 +313,8 @@ enum Command {
     Still,
     /// Load the page again ([`WebHost::reload`]).
     Reload,
+    /// Run a script in the page ([`WebHost::evaluate`]).
+    Evaluate(String),
     Shutdown,
 }
 
@@ -1073,6 +1088,9 @@ fn run(
                     popup.apply(None);
                     return;
                 }
+                Ok(Command::Evaluate(script)) => {
+                    let _ = view.evaluate_script(&script);
+                }
                 Ok(Command::Reload) => {
                     tracing::debug!("webhost: reloading the page");
                     let _ = view.reload();
@@ -1281,6 +1299,11 @@ impl WebHost {
         self.send(Command::Visible(visible));
     }
 
+    /// Runs `script` in the page, for tests that drive it.
+    pub fn evaluate(&self, script: &str) {
+        self.send(Command::Evaluate(script.to_owned()));
+    }
+
     /// Loads the page again, for a page whose scripts never arrived.
     pub fn reload(&self) {
         self.send(Command::Reload);
@@ -1391,6 +1414,14 @@ mod tests {
         assert_eq!(
             captcha_event(&message(CAPTCHA_ORIGIN, json!({"script": true}))),
             Some(CaptchaEvent::ScriptLoaded)
+        );
+        assert_eq!(
+            captcha_event(&message(CAPTCHA_ORIGIN, json!({"challenge": true}))),
+            Some(CaptchaEvent::Challenge(true))
+        );
+        assert_eq!(
+            captcha_event(&message(CAPTCHA_ORIGIN, json!({"challenge": false}))),
+            Some(CaptchaEvent::Challenge(false))
         );
         assert_eq!(captcha_event(&HostEvent::Ready), None);
     }

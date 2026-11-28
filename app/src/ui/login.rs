@@ -154,6 +154,8 @@ pub struct LoginView {
     /// hCaptcha's script arrived on the page, and whether the page was loaded again for want of it.
     captcha_script: bool,
     captcha_reloaded: bool,
+    /// hCaptcha's image challenge is open: the surface grows to hold it.
+    captcha_challenge: bool,
     /// The way to the browser under the slot is up (an unsolved captcha after [`CAPTCHA_BROWSER_OFFER`]).
     captcha_offered: bool,
     /// A passkey sign in is under way: the button does nothing until it ends (`getIsPasswordlessActive`).
@@ -241,6 +243,8 @@ const REQUIRED: &str = "This field is required";
 /// `xSCvBf`: what the security key slide shows when the key step fails (module 397404 `Z`).
 const WEBAUTHN_FAILED: &str = "An error occurred. Please try again.";
 
+/// Room for hCaptcha's image challenge, with a margin round it; less in a smaller window.
+const CAPTCHA_CHALLENGE_BOX: (f32, f32) = (560., 740.);
 /// How long hCaptcha's script may take to arrive before the captcha page is loaded once more.
 const CAPTCHA_SCRIPT_WAIT: Duration = Duration::from_secs(10);
 /// How long the captcha's web view may take to show the widget before the slot treats it as failed.
@@ -367,6 +371,7 @@ impl LoginView {
             captcha_rendered: false,
             captcha_script: false,
             captcha_reloaded: false,
+            captcha_challenge: false,
             captcha_offered: false,
             passkey_active: false,
             passkey_window: 0,
@@ -1104,6 +1109,10 @@ impl LoginView {
                 match captcha_event(&event) {
                     Some(CaptchaEvent::Rendered) => self.captcha_rendered = true,
                     Some(CaptchaEvent::ScriptLoaded) => self.captcha_script = true,
+                    Some(CaptchaEvent::Challenge(open)) => {
+                        self.captcha_challenge = open;
+                        cx.notify();
+                    }
                     Some(CaptchaEvent::Failed) => {
                         failure = Some("the widget reported an error".to_owned())
                     }
@@ -1174,6 +1183,7 @@ impl LoginView {
         self.captcha_rendered = false;
         self.captcha_script = false;
         self.captcha_reloaded = false;
+        self.captcha_challenge = false;
         self.captcha_offered = false;
         self.captcha_poll = None;
     }
@@ -1268,13 +1278,23 @@ impl LoginView {
         let Dialog::Captcha(challenge) = &self.dialog else {
             return;
         };
-        // The dialog is 400 x 380 in the middle; the widget's 302 x 76 frame sits 49px in and 268.5px down.
-        let bounds = (
-            (width - 400.) / 2. + 49.,
-            (height - 380.) / 2. + 268.5,
-            302.,
-            78.,
-        );
+        // The dialog is 400 x 380 in the middle; the widget's 302 x 76 frame sits 49px in and 268.5px down. While the
+        // image challenge is open the surface is a box in the middle of the window, as large as the challenge can
+        // get, and the page centres the challenge in it.
+        let bounds = if self.captcha_challenge {
+            let (w, h) = (
+                CAPTCHA_CHALLENGE_BOX.0.min(width - 16.).max(0.),
+                CAPTCHA_CHALLENGE_BOX.1.min(height - 16.).max(0.),
+            );
+            ((width - w) / 2., (height - h) / 2., w, h)
+        } else {
+            (
+                (width - 400.) / 2. + 49.,
+                (height - 380.) / 2. + 268.5,
+                302.,
+                78.,
+            )
+        };
         let bounds = Placement::whole(Area::logical(bounds, window.scale_factor()));
         if let Some(host) = &self.captcha_host {
             if self.captcha_bounds != bounds {
