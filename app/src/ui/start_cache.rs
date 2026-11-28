@@ -15,8 +15,10 @@
 use super::Root;
 use gpui::Context;
 use serde_json::{Map, Value, json};
+use std::collections::VecDeque;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Bumped when the stores read other fields of READY, or the files change shape.
 const VERSION: u64 = 2;
@@ -91,6 +93,8 @@ pub(crate) struct CachedWishlists {
 /// What a run starts from.
 pub(crate) struct Cached {
     pub(crate) ready: Value,
+    /// Raw zstd-compressed `start-ready.json.zst` bytes kept to avoid holding a multi-megabyte `Value` DOM in RAM.
+    pub(crate) ready_zst: Vec<u8>,
     pub(crate) messages: Option<(u64, Value)>,
     pub(crate) wishlists: Option<CachedWishlists>,
     /// The pictures of the first screen (image key and the file's bytes) that the picture cache holds, read with the
@@ -216,7 +220,7 @@ fn file(name: &str) -> Option<PathBuf> {
 
 /// READY cut down to what the first screen reads. `last_guild` is the server the app opens on: it keeps its
 /// channels, roles and emoji; the others keep what the rail and the unread dots need.
-pub(crate) fn trim_ready(ready: &Value, last_guild: Option<&str>) -> Option<Value> {
+pub(crate) fn trim_ready_value(ready: &Value, last_guild: Option<&str>) -> Option<Value> {
     let source = ready.as_object()?;
     let mut out = Map::new();
     for key in READY_KEYS {
@@ -239,7 +243,12 @@ pub(crate) fn trim_ready(ready: &Value, last_guild: Option<&str>) -> Option<Valu
         .map(|guild| trim_guild(guild, last_guild))
         .collect();
     out.insert("guilds".to_owned(), Value::Array(guilds));
-    let value = Value::Object(out);
+    Some(Value::Object(out))
+}
+
+#[cfg(test)]
+pub(crate) fn trim_ready(ready: &Value, last_guild: Option<&str>) -> Option<Value> {
+    let value = trim_ready_value(ready, last_guild)?;
     (serde_json::to_vec(&value).ok()?.len() <= MAX_READY_BYTES).then_some(value)
 }
 
@@ -302,9 +311,8 @@ fn write_zstd_json(path: &Path, value: &Value) {
     write_atomic_bytes(path, &compressed);
 }
 
-fn load_zstd_json(path: &Path, limit: usize) -> Option<Value> {
-    let file = std::fs::File::open(path).ok()?;
-    let decoder = zstd::Decoder::new(file).ok()?;
+fn decode_zstd_json_bytes(compressed: &[u8], limit: usize) -> Option<Value> {
+    let decoder = zstd::Decoder::new(compressed).ok()?;
     let mut buf = Vec::new();
     decoder
         .take((limit as u64).saturating_add(1))
@@ -317,9 +325,24 @@ fn load_zstd_json(path: &Path, limit: usize) -> Option<Value> {
     (value["version"].as_u64() == Some(VERSION)).then_some(value)
 }
 
+fn load_zstd_json(path: &Path, limit: usize) -> Option<Value> {
+    let compressed = std::fs::read(path).ok()?;
+    decode_zstd_json_bytes(&compressed, limit)
+}
+
+fn encode_trimmed_ready(trimmed: &Value) -> Option<Vec<u8>> {
+    let json = serde_json::to_vec(&json!({"version": VERSION, "ready": trimmed})).ok()?;
+    // Wrapper adds ~24 bytes around the trimmed READY object.
+    if json.len() > MAX_READY_BYTES + 64 {
+        return None;
+    }
+    zstd::encode_all(json.as_slice(), 1).ok()
+}
+
+#[cfg(test)]
 fn save_trimmed_ready_to(path: &Path, trimmed: &Value) {
-    if serde_json::to_vec(trimmed).is_ok_and(|bytes| bytes.len() <= MAX_READY_BYTES) {
-        write_zstd_json(path, &json!({"version": VERSION, "ready": trimmed}));
+    if let Some(compressed) = encode_trimmed_ready(trimmed) {
+        write_atomic_bytes(path, &compressed);
     }
 }
 
@@ -331,18 +354,43 @@ fn save_ready_to(path: &Path, ready: &Value, last_guild: Option<&str>) {
     save_trimmed_ready_to(path, &trimmed);
 }
 
-/// Syncs `private_channels` (from `READY_SUPPLEMENTAL.lazy_private_channels` and live DM events) and their
-/// recipient/relationship `User` records into a trimmed READY snapshot so instant cold starts show the DM list immediately.
-pub(crate) fn sync_private_channels(ready: &mut Value, stores: &dc_state::Stores) {
+/// Lightweight snapshot of private channels and their recipient/relationship users extracted on the UI thread
+/// so the background start-cache writer can patch the compressed READY payload without holding a full `Value` DOM.
+pub(crate) struct DmCachePatch {
+    channels: Vec<Value>,
+    users: Vec<(u64, Value)>,
+}
+
+impl DmCachePatch {
+    pub(crate) fn from_stores(stores: &dc_state::Stores) -> Self {
+        let channels: Vec<Value> = stores
+            .private_channels
+            .iter()
+            .map(dc_state::PrivateChannel::to_cache_value)
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut users = Vec::new();
+        let wanted_ids = stores
+            .private_channels
+            .iter()
+            .flat_map(|dm| dm.recipients.iter().copied())
+            .chain(stores.relationships.keys().copied());
+        for uid in wanted_ids {
+            if seen.insert(uid)
+                && let Some(user) = stores.users.get(&uid)
+            {
+                users.push((uid, user.to_cache_value()));
+            }
+        }
+        Self { channels, users }
+    }
+}
+
+fn apply_dm_patch(ready: &mut Value, patch: DmCachePatch) {
     let Some(object) = ready.as_object_mut() else {
         return;
     };
-    let channels: Vec<Value> = stores
-        .private_channels
-        .iter()
-        .map(dc_state::PrivateChannel::to_cache_value)
-        .collect();
-    object.insert("private_channels".to_owned(), Value::Array(channels));
+    object.insert("private_channels".to_owned(), Value::Array(patch.channels));
 
     if !object.get("users").is_some_and(Value::is_array) {
         object.insert("users".to_owned(), Value::Array(Vec::new()));
@@ -358,16 +406,7 @@ pub(crate) fn sync_private_channels(ready: &mut Value, stores: &dc_state::Stores
             Some((id, idx))
         })
         .collect();
-    let wanted_ids = stores
-        .private_channels
-        .iter()
-        .flat_map(|dm| dm.recipients.iter().copied())
-        .chain(stores.relationships.keys().copied());
-    for uid in wanted_ids {
-        let Some(user) = stores.users.get(&uid) else {
-            continue;
-        };
-        let encoded = user.to_cache_value();
+    for (uid, encoded) in patch.users {
         if let Some(&idx) = index_by_id.get(&uid) {
             users[idx] = encoded;
         } else {
@@ -377,19 +416,192 @@ pub(crate) fn sync_private_channels(ready: &mut Value, stores: &dc_state::Stores
     }
 }
 
-/// Writes an already-trimmed READY snapshot in a background thread.
-pub(crate) fn save_trimmed_ready(trimmed: Value) {
-    if !enabled() {
-        return;
+/// Syncs `private_channels` (from `READY_SUPPLEMENTAL.lazy_private_channels` and live DM events) and their
+/// recipient/relationship `User` records into a trimmed READY snapshot so instant cold starts show the DM list immediately.
+pub(crate) fn sync_private_channels(ready: &mut Value, stores: &dc_state::Stores) {
+    apply_dm_patch(ready, DmCachePatch::from_stores(stores));
+}
+
+enum ReadyJob {
+    Store {
+        trimmed: Value,
+        path: Option<PathBuf>,
+        legacy: Option<PathBuf>,
+    },
+    PatchDms {
+        patch: DmCachePatch,
+        path: Option<PathBuf>,
+    },
+    PatchSettings {
+        settings: String,
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Default)]
+struct ReadyInner {
+    /// Zstd-compressed `{"version": VERSION, "ready": <trimmed>}` bytes (~100 KiB instead of a multi-MiB JSON DOM).
+    compressed: Option<Vec<u8>>,
+    pending: VecDeque<ReadyJob>,
+    worker_running: bool,
+}
+
+/// Keeps the trimmed READY snapshot compressed in memory and serializes background updates in strict FIFO order.
+#[derive(Default)]
+pub(crate) struct ReadyStore {
+    inner: Arc<Mutex<ReadyInner>>,
+    has_ready: bool,
+    settings_proto: Option<String>,
+}
+
+impl ReadyStore {
+    pub(crate) fn has_ready(&self) -> bool {
+        self.has_ready
     }
-    std::thread::spawn(move || {
-        if let Some(path) = file(READY_FILE) {
-            save_trimmed_ready_to(&path, &trimmed);
+
+    pub(crate) fn settings_matches(&self, settings: &str) -> bool {
+        self.settings_proto.as_deref() == Some(settings)
+    }
+
+    pub(crate) fn seed_compressed(&mut self, compressed: Vec<u8>, settings_proto: Option<String>) {
+        self.has_ready = true;
+        self.settings_proto = settings_proto;
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.compressed = Some(compressed);
         }
-        if let Some(legacy) = file(LEGACY_READY_FILE) {
-            let _ = std::fs::remove_file(legacy);
+    }
+
+    pub(crate) fn store_and_save(&mut self, trimmed: Value) {
+        self.has_ready = true;
+        self.settings_proto = trimmed["user_settings_proto"].as_str().map(str::to_owned);
+        let (path, legacy) = if enabled() {
+            (file(READY_FILE), file(LEGACY_READY_FILE))
+        } else {
+            (None, None)
+        };
+        self.enqueue(ReadyJob::Store {
+            trimmed,
+            path,
+            legacy,
+        });
+    }
+
+    pub(crate) fn patch_private_channels_and_save(&mut self, patch: DmCachePatch) {
+        if !self.has_ready || !enabled() {
+            return;
         }
-    });
+        self.enqueue(ReadyJob::PatchDms {
+            patch,
+            path: file(READY_FILE),
+        });
+    }
+
+    pub(crate) fn patch_settings_and_save(&mut self, settings: String) {
+        if !self.has_ready || !enabled() {
+            return;
+        }
+        self.settings_proto = Some(settings.clone());
+        self.enqueue(ReadyJob::PatchSettings {
+            settings,
+            path: file(READY_FILE),
+        });
+    }
+
+    fn enqueue(&self, job: ReadyJob) {
+        let spawn = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            inner.pending.push_back(job);
+            if inner.worker_running {
+                false
+            } else {
+                inner.worker_running = true;
+                true
+            }
+        };
+        if spawn {
+            let shared = self.inner.clone();
+            std::thread::spawn(move || drain_ready_jobs(&shared));
+        }
+    }
+}
+
+fn process_ready_job(compressed: &mut Option<Vec<u8>>, job: ReadyJob) {
+    match job {
+        ReadyJob::Store {
+            trimmed,
+            path,
+            legacy,
+        } => {
+            let encoded = encode_trimmed_ready(&trimmed);
+            drop(trimmed);
+            if let Some(bytes) = encoded {
+                if let Some(path) = path {
+                    write_atomic_bytes(&path, &bytes);
+                }
+                if let Some(legacy) = legacy {
+                    let _ = std::fs::remove_file(legacy);
+                }
+                *compressed = Some(bytes);
+            }
+        }
+        ReadyJob::PatchDms { patch, path } => {
+            let Some(current) = compressed.as_deref() else {
+                return;
+            };
+            let Some(mut wrapped) = decode_zstd_json_bytes(current, MAX_READY_BYTES + 1024) else {
+                return;
+            };
+            let mut ready = wrapped["ready"].take();
+            apply_dm_patch(&mut ready, patch);
+            if let Some(bytes) = encode_trimmed_ready(&ready) {
+                if let Some(path) = path {
+                    write_atomic_bytes(&path, &bytes);
+                }
+                *compressed = Some(bytes);
+            }
+        }
+        ReadyJob::PatchSettings { settings, path } => {
+            let Some(current) = compressed.as_deref() else {
+                return;
+            };
+            let Some(mut wrapped) = decode_zstd_json_bytes(current, MAX_READY_BYTES + 1024) else {
+                return;
+            };
+            let mut ready = wrapped["ready"].take();
+            if ready["user_settings_proto"].as_str() == Some(settings.as_str()) {
+                return;
+            }
+            ready["user_settings_proto"] = Value::String(settings);
+            if let Some(bytes) = encode_trimmed_ready(&ready) {
+                if let Some(path) = path {
+                    write_atomic_bytes(&path, &bytes);
+                }
+                *compressed = Some(bytes);
+            }
+        }
+    }
+}
+
+fn drain_ready_jobs(shared: &Arc<Mutex<ReadyInner>>) {
+    loop {
+        let (job, mut compressed) = {
+            let Ok(mut inner) = shared.lock() else {
+                return;
+            };
+            let Some(job) = inner.pending.pop_front() else {
+                inner.worker_running = false;
+                return;
+            };
+            // Take the compressed bytes while processing without holding the mutex, then put them back.
+            (job, inner.compressed.take())
+        };
+        process_ready_job(&mut compressed, job);
+        if let Ok(mut inner) = shared.lock() {
+            inner.compressed = compressed;
+        }
+    }
 }
 
 fn save_wishlists_to(path: &Path, data: &CachedWishlists) {
@@ -535,6 +747,7 @@ fn read(name: &str, limit: usize) -> Option<Value> {
     (value["version"].as_u64() == Some(VERSION)).then_some(value)
 }
 
+#[cfg(test)]
 fn load_ready_from(path: &Path, limit: usize) -> Option<Value> {
     load_zstd_json(path, limit)
 }
@@ -643,7 +856,9 @@ pub(crate) fn load(account: Option<u64>) -> Option<Cached> {
     if !enabled() || account.is_none() {
         return None;
     }
-    let ready = load_ready_from(&file(READY_FILE)?, MAX_READY_BYTES + 1024)?["ready"].clone();
+    let ready_zst = std::fs::read(file(READY_FILE)?).ok()?;
+    let mut wrapped = decode_zstd_json_bytes(&ready_zst, MAX_READY_BYTES + 1024)?;
+    let ready = wrapped["ready"].take();
     if !is_for(&ready, account) {
         return None;
     }
@@ -676,6 +891,7 @@ pub(crate) fn load(account: Option<u64>) -> Option<Cached> {
     crate::start_trace::mark("cache_read");
     Some(Cached {
         ready,
+        ready_zst,
         messages,
         wishlists,
         pictures,
@@ -728,7 +944,11 @@ impl Root {
         }
         let applying = std::time::Instant::now();
         self.add_start_pictures(cached.pictures);
-        self.cached_ready = Some(cached.ready.clone());
+        let settings_proto = cached.ready["user_settings_proto"]
+            .as_str()
+            .map(str::to_owned);
+        self.cached_ready
+            .seed_compressed(cached.ready_zst, settings_proto);
         let dispatching = std::time::Instant::now();
         self.stores.dispatch("READY", &cached.ready);
         crate::start_trace::took("dur_cache_dispatch", dispatching);
@@ -1372,6 +1592,7 @@ mod tests {
         );
         let cached = Cached {
             ready,
+            ready_zst: Vec::new(),
             messages: None,
             wishlists: None,
             pictures: Vec::new(),
@@ -1503,6 +1724,65 @@ mod tests {
         );
         assert_eq!(loaded.products.len(), 1);
         assert_eq!(loaded.products[0].sku_id, "77");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compressed_ready_jobs_roundtrip_dm_and_settings_patches() {
+        let dir =
+            std::env::temp_dir().join(format!("gravecord-ready-store-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(READY_FILE);
+        let trimmed = trim_ready(&ready(), Some("10")).unwrap();
+        let mut compressed = None;
+        process_ready_job(
+            &mut compressed,
+            ReadyJob::Store {
+                trimmed,
+                path: Some(path.clone()),
+                legacy: None,
+            },
+        );
+        assert!(compressed.is_some());
+
+        let mut stores = dc_state::Stores::default();
+        stores.dispatch(
+            "READY",
+            &json!({"user": {"id": "1", "username": "me"}, "private_channels": []}),
+        );
+        stores.dispatch(
+            "READY_SUPPLEMENTAL",
+            &json!({
+                "lazy_private_channels": [
+                    {
+                        "id": "555",
+                        "type": 1,
+                        "last_message_id": "888",
+                        "recipients": [
+                            {"id": "2", "username": "bob", "global_name": "Bob", "avatar": "av2"}
+                        ]
+                    }
+                ]
+            }),
+        );
+        process_ready_job(
+            &mut compressed,
+            ReadyJob::PatchDms {
+                patch: DmCachePatch::from_stores(&stores),
+                path: Some(path.clone()),
+            },
+        );
+        process_ready_job(
+            &mut compressed,
+            ReadyJob::PatchSettings {
+                settings: "NEW_PROTO==".to_owned(),
+                path: Some(path.clone()),
+            },
+        );
+        let loaded = load_ready_from(&path, MAX_READY_BYTES + 1024).expect("loads patched cache");
+        assert_eq!(loaded["ready"]["user_settings_proto"], "NEW_PROTO==");
+        assert_eq!(loaded["ready"]["private_channels"][0]["id"], "555");
+        assert_eq!(loaded["ready"]["users"][0]["avatar"], "av2");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
