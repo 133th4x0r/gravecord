@@ -257,7 +257,11 @@ impl Root {
                     "--status-positive",
                 ));
             }
-            if !hide_activity_text && let Some(text) = activity_text(activity) {
+            if !hide_activity_text
+                && let Some(text) =
+                    super::plugin_hooks::show_song_name::override_activity_text(activity)
+                        .or_else(|| activity_text(activity))
+            {
                 row = row.child(truncated(text));
             }
         }

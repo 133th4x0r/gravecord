@@ -922,6 +922,25 @@ fn build_prefix_default_rows(ctx: &SwitcherContext<'_>, mode: QueryMode) -> Vec<
 
 /// Builds the full Quick Switcher row list (`174768`, `997625`, `787578`, `989133`).
 fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<SwitcherRow> {
+    if let Some(tag_q) = raw_query.trim_start().strip_prefix('&')
+        && crate::ui::plugin_hooks::friend_tags::is_enabled()
+    {
+        let matched = crate::ui::plugin_hooks::friend_tags::query_user_ids(tag_q);
+        let mut out = vec![SwitcherRow::Header(
+            crate::ui::plugin_hooks::friend_tags::HEADER_LABEL.to_owned(),
+        )];
+        for uid in matched {
+            if let Some(user) = ctx.stores.users.get(&uid) {
+                out.push(SwitcherRow::Result {
+                    destination: Destination::User(uid),
+                    comparator: Some(user.display_name().to_owned()),
+                    score: 10.0,
+                    sortable: fold_text(user.display_name()),
+                });
+            }
+        }
+        return out;
+    }
     let (mode, query) = parse_query_mode(raw_query);
     if mode.is_none() && query.is_empty() {
         return build_empty_query_rows(ctx);

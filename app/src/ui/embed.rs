@@ -475,7 +475,7 @@ impl Root {
                     self.selection.clone(),
                     super::hsla_from(super::SELECTION),
                 );
-                self.wire_inline_spans(element, &spans, &spoilers, block_key, &[])
+                self.wire_inline_spans(element, &spans, &spoilers, block_key, &[], &[])
             }))
             .into_any_element()
     }
@@ -769,7 +769,7 @@ impl Root {
                     super::hsla_from(super::SELECTION),
                 );
                 if interactive {
-                    self.wire_inline_spans(element, &spans, &spoilers, row_key, &[])
+                    self.wire_inline_spans(element, &spans, &spoilers, row_key, &[], &[])
                 } else {
                     element
                 }

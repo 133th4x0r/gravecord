@@ -89,6 +89,7 @@ mod block_keywords;
 mod bypass_status;
 pub(in crate::ui) use block_keywords::block_keywords_blocks;
 mod call_timer;
+pub(in crate::ui) mod channel_badges;
 mod character_counter;
 mod clip_upload;
 pub(in crate::ui) mod clips_enhancements;
@@ -98,6 +99,8 @@ mod custom_rpc;
 mod decor;
 pub(in crate::ui) use decor::{decor_decoration, decor_tag};
 mod download_all;
+pub(in crate::ui) mod friend_tags;
+pub(in crate::ui) mod friendship_ranks;
 mod equibop_stream_fixes;
 pub(in crate::ui) use equibop_stream_fixes::{equibop_can_stream, equibop_screen_settings};
 mod experiments;
@@ -123,6 +126,8 @@ pub(in crate::ui) use gif_provider_switcher::{
 mod global_badges;
 mod greet_sticker_picker;
 mod ignore_activities;
+pub(in crate::ui) mod home_typing;
+pub(in crate::ui) mod jump_to;
 mod image_filename;
 pub(in crate::ui) use image_filename::image_filename_tip;
 mod image_link;
@@ -141,6 +146,7 @@ pub(in crate::ui) use limitless_screenshare::{
 };
 mod member_count;
 mod message_clicks;
+pub(in crate::ui) mod message_colors;
 mod message_logger;
 pub(in crate::ui) use message_logger::{
     message_logger_attachment_gray, message_logger_deleted, message_logger_highlight,
@@ -174,6 +180,7 @@ mod notification_title;
 mod notification_volume;
 pub(crate) use notification_volume::notification_volume_factor;
 mod open_in_app;
+pub(in crate::ui) mod pause_invites_forever;
 mod permissions_viewer;
 pub(in crate::ui) use permissions_viewer::{permissions_viewer, permissions_viewer_popout_open};
 mod pin_dms;
@@ -192,6 +199,7 @@ pub(in crate::ui) use reply_timestamp::reply_timestamp;
 mod role_color_everywhere;
 mod screen_recorder;
 mod search_fix;
+pub(in crate::ui) mod secret_ringtone;
 mod sed_enhanced;
 mod send_timestamps;
 mod server_info;
@@ -202,6 +210,8 @@ mod server_search;
 mod service_auth;
 mod show_all_message_buttons;
 mod show_connections;
+pub(in crate::ui) mod show_roles_in_chat;
+pub(in crate::ui) mod show_song_name;
 pub(in crate::ui) use show_all_message_buttons::{
     expanded as show_all_expanded, show_all_message_buttons, unconfirmed as show_all_unconfirmed,
 };
@@ -211,6 +221,8 @@ pub(in crate::ui) use show_hidden_things::{
 };
 mod silent_message_toggle;
 mod silent_typing;
+pub(in crate::ui) mod sort_friends;
+pub(in crate::ui) mod status_while_active;
 pub(in crate::ui) use silent_typing::{silent_typing_hides_chat_bar, silent_typing_hides_dm_list};
 mod split_large_messages;
 mod spotify_crack;
@@ -222,6 +234,9 @@ mod streaming_codec_disabler;
 pub(in crate::ui) use streaming_codec_disabler::sync_streaming_codecs;
 mod super_reaction_tweaks;
 mod text_replace;
+pub(crate) mod title;
+pub(in crate::ui) mod tone_indicators;
+pub(in crate::ui) mod unread_count_badge;
 pub(crate) use text_replace::text_replace_send;
 mod translate_plus;
 pub(in crate::ui) use translate_plus::translate_plus;
@@ -245,6 +260,9 @@ pub(in crate::ui) use voice_chat_double_click::{
     voice_chat_double_click, voice_chat_double_click_active_now, voice_chat_double_click_mention,
 };
 mod voice_messages;
+pub(in crate::ui) mod voice_buttons;
+pub(in crate::ui) mod voice_join_messages;
+pub(in crate::ui) mod voice_rejoin;
 mod voice_stats;
 mod who_reacted;
 mod zip_preview;

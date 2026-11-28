@@ -452,6 +452,10 @@ impl Root {
             super::plugin_hooks::VoicePlace::Message,
             cx,
         ));
+        // Not in the pinned client: ShowRolesInChat (`plugin_hooks/show_roles_in_chat.rs`).
+        chips.extend(self.show_roles_in_chat_badge(author, id, cx));
+        // Not in the pinned client: FriendshipRanks (`plugin_hooks/friendship_ranks.rs`).
+        chips.extend(self.friendship_rank_chat_icon(author.id, id, cx));
         chips
     }
 

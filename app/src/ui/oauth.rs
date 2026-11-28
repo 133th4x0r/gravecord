@@ -1543,10 +1543,14 @@ impl Root {
         let want_title = self.activities.oauth.is_some();
         if want_title != self.activities.oauth_title_active {
             self.activities.oauth_title_active = want_title;
+            let restored = super::plugin_hooks::title::window_base_title("Gravecord");
+            if !want_title {
+                self.plugin_window_title = Some(restored.clone());
+            }
             window.set_window_title(if want_title {
                 dc_intl::t("3S2494")
             } else {
-                "Gravecord"
+                restored.as_str()
             });
         }
         let flow = self.activities.oauth.as_ref()?;

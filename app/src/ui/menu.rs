@@ -69,6 +69,8 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginFindReply
             | Action::PluginUnitConverter
             | Action::PluginBlockSticker
+            | Action::PluginJumpToUserFirst
+            | Action::PluginJumpToUserLast
     ) {
         label
     } else {
@@ -250,6 +252,9 @@ pub(super) enum Action {
     PluginUnitConverter,
     /// Not in the pinned client: StickerBlocker (`plugin_hooks/sticker_blocker.rs`).
     PluginBlockSticker,
+    /// Not in the pinned client: JumpTo (`plugin_hooks/jump_to.rs`).
+    PluginJumpToUserFirst,
+    PluginJumpToUserLast,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -336,6 +341,8 @@ pub(super) struct SavedState {
     pub unit_converter: bool,
     /// Not in the pinned client: StickerBlocker (`plugin_hooks/sticker_blocker.rs`).
     pub block_sticker: Option<bool>,
+    /// Not in the pinned client: JumpTo (`plugin_hooks/jump_to.rs`).
+    pub jump_to: bool,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -1053,6 +1060,25 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             ],
         );
     }
+    if saved.jump_to {
+        push_menu_group(
+            &mut items,
+            vec![
+                Item::Entry(
+                    "Jump To First Message",
+                    "inbox_jump",
+                    Action::PluginJumpToUserFirst,
+                    false,
+                ),
+                Item::Entry(
+                    "Jump To Last Message",
+                    "inbox_jump",
+                    Action::PluginJumpToUserLast,
+                    false,
+                ),
+            ],
+        );
+    }
     // Not in the pinned client: MessageLogger (`plugin_hooks/message_logger.rs`). A deleted message loses the rows it
     // cannot use (`buttonsToRemove`), and a message with history ends with the plugin's rows.
     if let Some((deleted, diff_off)) = saved.logged {
@@ -1301,6 +1327,9 @@ impl Root {
                 }
                 _ => None,
             },
+            jump_to: found.is_some()
+                && self.guild.is_some()
+                && super::plugin_hooks::jump_to::is_enabled(),
             pinned,
             reacted,
             manage_reactions: reacted
@@ -1522,6 +1551,17 @@ impl Root {
             Action::PluginBlockSticker => {
                 if let Some(Hit::Sticker { id }) = &self.menu_extra.hit {
                     super::plugin_hooks::sticker_blocker::toggle_sticker_block(*id);
+                }
+            }
+            Action::PluginJumpToUserFirst | Action::PluginJumpToUserLast => {
+                if let Some(guild) = self.guild {
+                    self.jump_to_author_edge(
+                        guild,
+                        found.channel_id,
+                        found.author.id,
+                        action == Action::PluginJumpToUserFirst,
+                        cx,
+                    );
                 }
             }
             Action::CopyText => {
