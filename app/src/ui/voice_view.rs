@@ -31,17 +31,7 @@ pub(super) const SHOW_OWN_CAMERA: &str = "audio.call_show_own_camera";
 pub(super) const SHOW_NON_VIDEO: &str = "audio.call_show_non_video";
 pub(super) const MESSAGE_PREVIEWS: &str = "audio.call_message_previews";
 
-/// The invite card's illustration (module 867010, a shell of gems, a trophy and a die, 311.66 x 163.62), drawn from
-/// `design/golden/windows/channel/voice-view`.
-fn invite_card_art() -> std::sync::Arc<gpui::Image> {
-    static ART: std::sync::LazyLock<std::sync::Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
-        std::sync::Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Svg,
-            include_bytes!("../../assets/icons/voice_invite_card_art.svg").to_vec(),
-        ))
-    });
-    ART.clone()
-}
+const ART_URL: &str = "https://discord.com/assets/664390de11a80444.svg";
 /// `CONNECT`: permission bit 20.
 const CONNECT: u64 = 1 << 20;
 /// `USE_EMBEDDED_ACTIVITIES`: permission bit 39 (module 804980).
@@ -1459,6 +1449,9 @@ impl Root {
             .collect();
         let count = (people.len() + channel_activities.len() + usize::from(card)).max(1);
         let layout = grid_layout(count, width, height);
+        if card {
+            self.request_image(ART_URL.to_owned(), ART_URL.to_owned());
+        }
         if people.iter().any(|person| person.hidden) {
             self.request_image(HIDDEN_STREAM_ART.to_owned(), HIDDEN_STREAM_ART.to_owned());
         }
@@ -2693,7 +2686,7 @@ impl Root {
 
     /// `686502.js` `D`: the card beside a lone user, with the Turbine art, Invite to Voice and Choose Activity.
     fn voice_invite_card(&self, layout: GridLayout, cx: &mut Context<Self>) -> AnyElement {
-        let art = Some(invite_card_art());
+        let art = self.images.get(ART_URL).cloned();
         let button = |id: &'static str, glyph: &'static str, label: &'static str| {
             div()
                 .id(id)
