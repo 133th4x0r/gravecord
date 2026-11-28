@@ -25,6 +25,7 @@
 use gpui::{AnyElement, IntoElement, Rgba, Styled, canvas, div};
 
 pub(crate) mod arrival;
+pub(crate) mod badges;
 pub(crate) mod call_avatars;
 pub(crate) mod composer;
 pub(crate) mod controls;
@@ -38,6 +39,7 @@ pub(crate) mod rail;
 pub(crate) mod reactions;
 pub(crate) mod toasts;
 pub(crate) mod typing;
+pub(crate) mod unread_bar;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};

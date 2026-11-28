@@ -1,17 +1,33 @@
-//! The server rail's motion. The pill is `item__o8_Xq` (stylesheet 441674): an 8px item with `opacity: 0` and
-//! `translateX(-4px)`, which `.visible` brings to full opacity and no offset, and `.hovered` (20px) and `.selected`
-//! (40px) make taller, all under `.full-motion { transition: height .2s ease-out, opacity .2s ease-out,
-//! transform .2s ease-out }`. The tile is `childWrapper_JJ-hgR` (stylesheet 343178): `background-color`, `color` and
+//! The server rail's motion. The pill is `item__o8_Xq` (stylesheet 441674) and Phoenix's `blob_mask/rail.rs`
+//! (`0x8369a80`): opacity and shift move over `200 ms ease-out` (`@0x163b26d0`), and heights are 8px (unread),
+//! 20px (hovered) and 40px (selected). When a hidden pill becomes unread (`Hidden -> Unread`), Phoenix runs
+//! `PillPop` — spring `{tension: 700, friction: 26, mass: 1}` (`@0x163b0d18`) from height `0` to `8 px`
+//! (`@0x15f4e610`) — and when an unread pill hides (`Unread -> Hidden`), its height shrinks toward `0` while
+//! opacity fades out. The tile is `childWrapper_JJ-hgR` (stylesheet 343178): `background-color`, `color` and
 //! `scale` over .15s ease-out, brand coloured and white while the item is hovered or selected.
 
-use super::{Css, Ease, animate, css, hovered, key};
+use super::{Css, Ease, Spring, SpringConfig, animate, css, hovered, key};
 use crate::ui::color;
 use gpui::{AnyElement, IntoElement, ParentElement, Rgba, Styled, div, px};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
-/// `.full-motion .item__o8_Xq`.
+/// `.full-motion .item__o8_Xq` / Phoenix `@0x163b26d0`.
 const PILL: Css = css(200., Ease::EaseOut).full_motion();
+/// Phoenix `PillPop` (`@0x163b0d18`): spring `{tension: 700, friction: 26, mass: 1}` on `Hidden -> Unread`.
+pub const PILL_POP: SpringConfig = SpringConfig::new(700., 26.);
 /// `.childWrapper_JJ-hgR`.
 const TILE: Css = css(150., Ease::EaseOut);
+
+struct PopState {
+    prev: Mark,
+    pop_active: bool,
+    spring: Spring,
+}
+
+thread_local! {
+    static POPS: RefCell<HashMap<u64, PopState>> = RefCell::new(HashMap::new());
+}
 
 /// The key the hover probe of a rail row is stored under.
 pub(in crate::ui) fn hover_key(row: &str) -> u64 {
@@ -52,11 +68,81 @@ impl Mark {
     }
 }
 
+/// Computes `(height, opacity, shift)` for the pill of `row` in state `mark` (`blob_mask/rail.rs`, `0x8369a80`).
+pub(in crate::ui) fn pill_pose(row: &str, mark: Mark) -> (f32, f32, f32) {
+    let now = super::now();
+    let instant = super::reduced() || !super::window_active();
+    let k = key(&("rail-pill", row));
+
+    let (pop_height, was_popping) = POPS.with(|pops| {
+        let mut pops = pops.borrow_mut();
+        let state = pops.entry(k).or_insert_with(|| PopState {
+            prev: mark,
+            pop_active: false,
+            spring: Spring::new(PILL_POP, 8., now),
+        });
+        match (state.prev, mark) {
+            (Mark::Hidden, Mark::Unread) => {
+                state.pop_active = true;
+                state.prev = mark;
+                if instant {
+                    state.spring.snap(8., now);
+                } else {
+                    state.spring = Spring::new(PILL_POP, 0., now);
+                    state.spring.retarget(8., now);
+                }
+            }
+            (Mark::Unread, Mark::Hidden) => {
+                state.pop_active = true;
+                state.prev = mark;
+            }
+            (prev, curr) if prev != curr => {
+                state.pop_active = false;
+                state.prev = curr;
+            }
+            _ => {}
+        }
+        if mark == Mark::Unread && state.pop_active {
+            if instant {
+                state.spring.snap(8., now);
+            } else {
+                state.spring.step_to(now);
+            }
+            if !state.spring.is_done() {
+                super::keep_animating();
+            }
+            (Some((state.spring.position() as f32).max(0.)), true)
+        } else {
+            (None, state.pop_active)
+        }
+    });
+
+    // Opacity & shift follow `200 ms ease-out` (`@0x163b26d0`).
+    let op_target = if mark == Mark::Hidden { 0. } else { 1. };
+    let [_, opacity, _, _] = animate(key(&("rail-pill-op", row)), [0., op_target, 0., 0.], PILL);
+    let opacity = opacity as f32;
+    let shift = (1. - opacity) * -4.;
+
+    // Height target (`0x836a1b6..0x836a1e1`): shrinks to 0 while an unread pill fades out.
+    let (height_target, height_css) = if mark == Mark::Hidden && was_popping {
+        if opacity > 0.01 {
+            (0., PILL)
+        } else {
+            (8., css(0., Ease::Linear))
+        }
+    } else {
+        (mark.target()[0], PILL)
+    };
+    let eased_height = super::value(key(&("rail-pill-h", row)), height_target as f32, height_css);
+    let height = pop_height.unwrap_or(eased_height).max(0.);
+    (height, opacity, shift)
+}
+
 /// The pill of the row named `row`, drawn at its current point in the transition. The row is 40px high; the pill
 /// sits in an 8px wide box clipped at the row's left edge, so only its right half (4px) shows.
 pub(in crate::ui) fn pill(row: &str, selected: bool, unread: bool) -> AnyElement {
     let mark = Mark::of(selected, hovered(hover_key(row)), unread);
-    let [height, opacity, shift, _] = animate(key(&("rail-pill", row)), mark.target(), PILL);
+    let (height, opacity, shift) = pill_pose(row, mark);
     div()
         .absolute()
         .left(px(0.))
@@ -67,13 +153,13 @@ pub(in crate::ui) fn pill(row: &str, selected: bool, unread: bool) -> AnyElement
         .child(
             div()
                 .absolute()
-                .left(px(shift as f32))
-                .top(px((40. - height as f32) / 2.))
+                .left(px(shift))
+                .top(px((40. - height) / 2.))
                 .w(px(4.))
-                .h(px(height as f32))
+                .h(px(height))
                 .rounded_r(px(4.))
                 .bg(color("--text-strong"))
-                .opacity(opacity as f32),
+                .opacity(opacity),
         )
         .into_any_element()
 }
@@ -138,5 +224,35 @@ mod tests {
         assert!((at[0] - (8. + 12. * eased)).abs() < 1e-9);
         assert!((at[1] - eased).abs() < 1e-9);
         assert!((at[2] - (-4. + 4. * eased)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hidden_to_unread_pops_height_from_zero_on_the_700_26_spring() {
+        POPS.with(|pops| pops.borrow_mut().clear());
+        super::super::reset_for_tests();
+        super::super::set_window_active(true);
+        super::super::freeze(Some(0.));
+        super::super::begin_frame(false);
+        assert_eq!(pill_pose("g1", Mark::Hidden), (8., 0., -4.));
+
+        // Transition Hidden -> Unread pops height from 0 -> 8 on (700, 26).
+        super::super::freeze(Some(100.));
+        super::super::begin_frame(false);
+        let (h0, _, _) = pill_pose("g1", Mark::Unread);
+        assert_eq!(h0, 0.);
+        assert!(super::super::is_active());
+
+        super::super::freeze(Some(140.));
+        super::super::begin_frame(false);
+        let (hmid, _, _) = pill_pose("g1", Mark::Unread);
+        assert!(hmid > 3. && hmid < 10., "{hmid}");
+
+        super::super::freeze(Some(2000.));
+        super::super::begin_frame(false);
+        let (hend, op_end, shift_end) = pill_pose("g1", Mark::Unread);
+        assert!((hend - 8.).abs() < 0.05, "{hend}");
+        assert_eq!(op_end, 1.);
+        assert_eq!(shift_end, 0.);
+        assert!(!super::super::is_active());
     }
 }

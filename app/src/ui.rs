@@ -6480,13 +6480,12 @@ impl Root {
             .child(motion::rail::pill(&row_key, selected, counts.unread))
             .child(motion::hover_probe(motion::rail::hover_key(&row_key)))
             .child(self.with_tip(format!("guild-{id}"), Tip::rail(Body::Guild(id)), tile, cx))
-            .when(counts.mentions > 0, |row| {
-                row.child(unread_badges::rail_number(
-                    counts.mentions,
-                    counts.high_mentions == 0,
-                    selected.then_some("rail-mention-badge"),
-                ))
-            })
+            .children(unread_badges::animated_rail_number(
+                motion::key(&("rail-badge", id)),
+                counts.mentions,
+                counts.high_mentions == 0,
+                selected.then_some("rail-mention-badge"),
+            ))
             // The server this client is in a call in carries a green speaker at the icon's top right.
             .when(
                 self.call.as_ref().is_some_and(|call| call.guild == id),
@@ -7023,24 +7022,26 @@ impl Root {
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
                         // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
-                        .when(mentions > 0, |row| {
-                            row.child(
+                        .children(
+                            unread_badges::animated_number(
+                                motion::key(&("channel-badge", channel.id)),
+                                mentions,
+                                "--background-feedback-notification",
+                                None,
+                            )
+                            .map(|badge| {
                                 div()
                                     .absolute()
                                     .right(px(0.))
-                                    .when(!selected, |badge| {
-                                        badge.group_hover(pill_group.clone(), |style| {
+                                    .when(!selected, |wrap| {
+                                        wrap.group_hover(pill_group.clone(), |style| {
                                             style.opacity(0.)
                                         })
                                     })
-                                    .when(selected, |badge| badge.right(px(40.)))
-                                    .child(unread_badges::number(
-                                        mentions,
-                                        "--background-feedback-notification",
-                                        None,
-                                    )),
-                            )
-                        })
+                                    .when(selected, |wrap| wrap.right(px(40.)))
+                                    .child(badge)
+                            }),
+                        )
                         .when(mentions == 0 && self.is_new_channel(channel), |row| {
                             row.child(
                                 div()
@@ -7500,6 +7501,7 @@ impl Root {
                     .flex_1()
                     .min_h(px(0.))
                     .relative()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(
@@ -7534,18 +7536,26 @@ impl Root {
                             .children(rows)
                             .child(div().flex_none().h(px(16.))),
                     )
-                    .children(top_bar.map(|(mentions, target)| {
-                        self.sidebar_unread_pill("sidebar-unread-top", mentions, target, true, cx)
-                    }))
-                    .children(bottom_bar.map(|(mentions, target)| {
-                        self.sidebar_unread_pill(
-                            "sidebar-unread-bottom",
+                    .children(self.sidebar_unread_pill(
+                        "sidebar-unread-top",
+                        self.guild.unwrap_or(0),
+                        top_bar.map(|(mentions, target)| motion::unread_bar::PillData {
                             mentions,
                             target,
-                            false,
-                            cx,
-                        )
-                    })),
+                        }),
+                        true,
+                        cx,
+                    ))
+                    .children(self.sidebar_unread_pill(
+                        "sidebar-unread-bottom",
+                        self.guild.unwrap_or(0),
+                        bottom_bar.map(|(mentions, target)| motion::unread_bar::PillData {
+                            mentions,
+                            target,
+                        }),
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -7568,53 +7578,58 @@ impl Root {
     fn sidebar_unread_pill(
         &self,
         id: &'static str,
-        mentions: bool,
-        target: f32,
+        scope: Id,
+        current: Option<motion::unread_bar::PillData>,
         top: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .absolute()
-            .when(top, |d| d.top(px(8.)))
-            .when(!top, |d| d.bottom(px(8.)))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id(id)
-                    .h(px(24.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(color(if mentions {
-                        "--background-feedback-notification"
-                    } else {
-                        "--background-surface-highest"
-                    }))
-                    .when(!mentions, |pill| {
-                        pill.border_1().border_color(color("--border-subtle"))
-                    })
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(color(if mentions { "--white" } else { "--text-strong" }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar_scroll
-                            .set_offset(gpui::point(px(0.), px(-target)));
-                        cx.notify();
-                    }))
-                    .child(if mentions {
-                        dc_intl::tr("New Mentions")
-                    } else {
-                        dc_intl::tr("New Unreads")
-                    }),
-            )
-            .into_any_element()
+    ) -> Option<AnyElement> {
+        let frame = motion::unread_bar::frame(id, scope, top, current)?;
+        let mentions = frame.data.mentions;
+        let target = frame.data.target;
+        Some(
+            div()
+                .absolute()
+                .when(top, |d| d.top(px(8. + frame.offset_y)))
+                .when(!top, |d| d.bottom(px(8. - frame.offset_y)))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id(id)
+                        .h(px(24.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .bg(color(if mentions {
+                            "--background-feedback-notification"
+                        } else {
+                            "--background-surface-highest"
+                        }))
+                        .when(!mentions, |pill| {
+                            pill.border_1().border_color(color("--border-subtle"))
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color(if mentions { "--white" } else { "--text-strong" }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sidebar_scroll
+                                .set_offset(gpui::point(px(0.), px(-target)));
+                            cx.notify();
+                        }))
+                        .child(if mentions {
+                            dc_intl::tr("New Mentions")
+                        } else {
+                            dc_intl::tr("New Unreads")
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn user_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {

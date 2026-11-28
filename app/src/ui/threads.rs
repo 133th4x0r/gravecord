@@ -489,13 +489,12 @@ impl Root {
                                     color("--channels-default")
                                 })
                                 .child(div().flex_1().truncate().child(thread.name.clone()))
-                                .when(mentions > 0, |this| {
-                                    this.child(super::unread_badges::number(
-                                        mentions,
-                                        "--background-feedback-notification",
-                                        None,
-                                    ))
-                                }),
+                                .children(super::unread_badges::animated_number(
+                                    super::motion::key(&("thread-badge", id)),
+                                    mentions,
+                                    "--background-feedback-notification",
+                                    None,
+                                )),
                         ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
