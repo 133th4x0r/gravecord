@@ -845,6 +845,12 @@ impl Root {
                         .into_any_element()
                 }
             }))
+            // The same Image component draws an embed's picture: one that did not load shows its error state
+            // instead of an empty box.
+            .when(
+                self.images.get(&key).is_none() && self.image_has_failed(&key),
+                |this| this.child(self.image_failed(cx)),
+            )
     }
 
     /// `ed` and module 153440's player before it plays: the poster at the video's size with the round play button

@@ -140,6 +140,20 @@ impl Root {
             window.jump_target_id = None;
             window.jumped = false;
         }
+        // 123363 on `CHANNEL_SELECT`: kept messages holding a link that has expired or expires within the hour are
+        // cleared ("Found expired attachment link, clearing messages"), so the page fetched next brings fresh links
+        // and their pictures load instead of answering 404.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        if self.stores.messages.get(&channel).is_some_and(|messages| {
+            messages
+                .iter()
+                .any(|message| super::cdn::message_links_expiring(message, now))
+        }) {
+            tracing::debug!("found expired attachment link, clearing messages");
+            self.stores.clear_messages(channel);
+        }
         if self.jump.route.is_some_and(|(routed, _)| routed == channel) {
             return;
         }
