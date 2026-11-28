@@ -14,15 +14,20 @@ mod better_gif_alt_text;
 pub(in crate::ui) mod better_invites;
 mod blur_nsfw;
 pub(in crate::ui) mod client_side_block;
+pub(in crate::ui) mod command_palette;
 mod content_warning;
 mod custom_timestamps;
 pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_time};
+pub(in crate::ui) mod declutter;
+pub(in crate::ui) mod draft_navigator;
 pub(in crate::ui) mod hide_servers;
 mod ignore_calls;
 mod irc_colors;
 mod ping_notifications;
 mod recent_dm_switcher;
+pub(in crate::ui) mod scheduled_messages;
 mod show_badges_in_chat;
+pub(in crate::ui) mod show_me_your_name;
 mod status_presets;
 pub(in crate::ui) use status_presets::status_presets_on;
 mod vc_panel_settings;
@@ -1080,9 +1085,13 @@ impl super::Root {
             "TextReplace" => Some(self.text_replace_settings(cx)),
             "InstantScreenshare" => Some(self.instant_screenshare_settings(cx)),
             "CustomTimestamps" => Some(self.custom_timestamps_settings(cx)),
+            "CommandPalette" => Some(self.command_palette_settings(cx)),
+            "DraftNavigator" => Some(self.draft_navigator_settings(cx)),
             "HideServers" => Some(self.hide_servers_settings(cx)),
             "RecentDMSwitcher" => Some(self.recent_dm_switcher_settings(cx)),
+            "ScheduledMessages" => Some(self.scheduled_messages_settings(cx)),
             "ShowBadgesInChat" => Some(self.show_badges_in_chat_settings(cx)),
+            "ShowMeYourName" => Some(self.show_me_your_name_settings(cx)),
             "StatusPresets" => Some(self.status_presets_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
@@ -1112,6 +1121,62 @@ impl super::Root {
             _ => None,
         }
     }
+}
+
+#[cfg(feature = "capture")]
+pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor>> {
+    let mut out = command_palette::editors();
+    out.extend(draft_navigator::editors());
+    out.extend(scheduled_messages::editors());
+    out.extend(show_me_your_name::card_editors());
+    out
+}
+
+pub(super) fn action_chip(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    primary: bool,
+    disabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::{
+        FontWeight, InteractiveElement, ParentElement, Styled, div, prelude::FluentBuilder as _, px,
+    };
+    let (bg, hover_bg, fg, border) = if primary {
+        (
+            "--control-primary-background-default",
+            "--control-primary-background-hover",
+            "--white",
+            "--control-primary-background-default",
+        )
+    } else {
+        (
+            "--control-secondary-background-default",
+            "--control-secondary-background-hover",
+            "--control-secondary-text-default",
+            "--control-secondary-border-default",
+        )
+    };
+    div()
+        .id(id.into())
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(super::color(border))
+        .bg(super::color(bg))
+        .when(disabled, |s| s.opacity(0.5))
+        .when(!disabled, |s| {
+            s.cursor_pointer()
+                .hover(move |st| st.bg(super::color(hover_bg)))
+        })
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.))
+        .font_weight(FontWeight(600.))
+        .text_color(super::color(fg))
+        .child(label.into())
 }
 
 #[cfg(test)]
@@ -1188,14 +1253,19 @@ mod tests {
             assert!(!better_invites::on_in(&state));
             assert!(blur_nsfw::read_in(&state).is_none());
             assert!(client_side_block::read_in(&state).is_none());
+            assert!(!command_palette::read_close_after_execute(&state));
             assert!(content_warning::read_in(&state).is_none());
             assert!(!custom_timestamps::on_in(&state));
+            assert!(declutter::read_in(&state).is_none());
+            assert!(!draft_navigator::on_in(&state));
             assert!(hide_servers::read_show_indicator(&state).is_none());
             assert!(ignore_calls::read_in(&state).is_none());
             assert!(irc_colors::read_in(&state).is_none());
             assert!(ping_notifications::read_in(&state).is_none());
             assert!(recent_dm_switcher::read_in(&state).is_none());
+            assert!(scheduled_messages::read_in(&state).is_none());
             assert!(show_badges_in_chat::read_in(&state).is_none());
+            assert!(show_me_your_name::read_in(&state).is_none());
             assert!(!status_presets::on_in(&state));
             assert!(vc_panel_settings::read_in(&state).is_none());
             assert!(!hide_servers::guild_hidden_in_folder(

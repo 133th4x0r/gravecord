@@ -514,10 +514,14 @@ impl Root {
                                                             None
                                                         }
                                                         .as_ref(),
-                                                        dm_name_display(
-                                                            selected,
+                                                        self.smyn_dm_display_mode(
+                                                            dm_name_display(
+                                                                selected,
+                                                                hovered,
+                                                                context_menu_open,
+                                                            ),
                                                             hovered,
-                                                            context_menu_open,
+                                                            selected,
                                                         ),
                                                     )
                                                     .bold_opacity(DM_BOLD_FONT_OPACITY),
@@ -982,39 +986,49 @@ impl Root {
                             None => row,
                         }
                     })
-                    .child(
-                        self.home_link("shop", "home_shop", dc_intl::tr("Shop"), shop_selected)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.open_shop(cx)))
-                            .relative()
-                            // The NEW pill is gone once the page is open (the Shop capture has none).
-                            .when(!shop_selected && !quests_selected, |row| {
-                                row.child(
-                                    div()
-                                        .parity("shop-new-badge")
-                                        .absolute()
-                                        // The inset row's 16px end padding, plus its 8px outer gap.
-                                        .right(px(24.))
-                                        .top(px(12.))
-                                        .h(px(16.))
-                                        .px(px(8.))
-                                        .rounded(px(8.))
-                                        .bg(color("--badge-expressive-background"))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color("--badge-expressive-text"))
-                                        .child(dc_intl::tr("NEW")),
-                                )
-                            }),
+                    .children(
+                        (!super::plugin_hooks::declutter::hides_home_link("shop")).then(|| {
+                            self.home_link("shop", "home_shop", dc_intl::tr("Shop"), shop_selected)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.open_shop(cx)))
+                                .relative()
+                                // The NEW pill is gone once the page is open (the Shop capture has none).
+                                .when(!shop_selected && !quests_selected, |row| {
+                                    row.child(
+                                        div()
+                                            .parity("shop-new-badge")
+                                            .absolute()
+                                            // The inset row's 16px end padding, plus its 8px outer gap.
+                                            .right(px(24.))
+                                            .top(px(12.))
+                                            .h(px(16.))
+                                            .px(px(8.))
+                                            .rounded(px(8.))
+                                            .bg(color("--badge-expressive-background"))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(color("--badge-expressive-text"))
+                                            .child(dc_intl::tr("NEW")),
+                                    )
+                                })
+                        }),
                     )
                     // `ID` of module 596339 after the Shop (`shouldShowFamilyCenterRow`); its close button opens module 371158.
                     // GAP: the row opens the Family Center panel of User Settings, not the `/family-center` page (`lU` of
                     // module 890623), which is not built.
-                    .children(self.family_center_row_shown().then(|| {
-                        self.home_link("family-center", "roles_group", dc_intl::t("Rkdixs"), false)
+                    .children(
+                        (self.family_center_row_shown()
+                            && !super::plugin_hooks::declutter::hides_home_link("family-center"))
+                        .then(|| {
+                            self.home_link(
+                                "family-center",
+                                "roles_group",
+                                dc_intl::t("Rkdixs"),
+                                false,
+                            )
                             .group("family-center-row")
                             .cursor_pointer()
                             .on_click(
@@ -1026,15 +1040,18 @@ impl Root {
                                 ),
                             )
                             .relative()
-                    }))
-                    .child(
-                        self.home_link(
-                            "quests",
-                            "home_quests",
-                            dc_intl::tr("Quests"),
-                            quests_selected,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.open_quests(cx))),
+                        }),
+                    )
+                    .children(
+                        (!super::plugin_hooks::declutter::hides_home_link("quests")).then(|| {
+                            self.home_link(
+                                "quests",
+                                "home_quests",
+                                dc_intl::tr("Quests"),
+                                quests_selected,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.open_quests(cx)))
+                        }),
                     )
                     .child(
                         div()

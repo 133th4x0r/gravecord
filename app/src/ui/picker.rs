@@ -539,8 +539,10 @@ impl Root {
     }
 
     fn picker_sections_for(&self, target: Target, query: &str) -> Vec<Section> {
-        let packs_enabled =
-            nitro_packs::experiment_enabled(self) && nitro_packs::intention_allows_packs(target);
+        let declutter_emoji = super::plugin_hooks::declutter::hides_unavailable_emoji_picker();
+        let packs_enabled = nitro_packs::experiment_enabled(self)
+            && nitro_packs::intention_allows_packs(target)
+            && (!declutter_emoji || self.stores.account.premium_type.is_some_and(|p| p > 0));
         let pack_store = packs_enabled.then(|| self.resolved_emoji_packs());
         if !query.trim().is_empty() {
             let lowered = query.trim().to_lowercase();
@@ -551,6 +553,9 @@ impl Root {
                 .iter()
                 .flat_map(|guild| &guild.emojis)
                 .filter(|emoji| emoji.available && emoji.name.to_lowercase().contains(&lowered))
+                .filter(|emoji| {
+                    !declutter_emoji || !self.picker_item_locked(emoji.id, emoji.animated)
+                })
                 .filter(|emoji| seen_custom.insert(emoji.id))
                 .map(|emoji| Item::Custom {
                     id: emoji.id,
@@ -625,6 +630,9 @@ impl Root {
                 .emojis
                 .iter()
                 .filter(|emoji| emoji.available)
+                .filter(|emoji| {
+                    !declutter_emoji || !self.picker_item_locked(emoji.id, emoji.animated)
+                })
                 .map(|emoji| Item::Custom {
                     id: emoji.id,
                     name: emoji.name.clone(),

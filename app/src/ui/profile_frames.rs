@@ -327,7 +327,9 @@ impl Root {
         themed: bool,
         window_height: f32,
     ) -> Option<FrameMargins> {
-        if !frame_shown(surface, window_height) {
+        if super::plugin_hooks::declutter::hides_profile_frame()
+            || !frame_shown(surface, window_height)
+        {
             return None;
         }
         let frame = self.profile_frame(user)?;
@@ -360,6 +362,9 @@ impl Root {
         surface: FrameSurface,
         window_height: f32,
     ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        if super::plugin_hooks::declutter::hides_profile_frame() {
+            return (Vec::new(), Vec::new());
+        }
         match self.profile_frame(user) {
             Some(frame) => self.frame_layers(&frame, width, height, surface, window_height),
             None => (Vec::new(), Vec::new()),

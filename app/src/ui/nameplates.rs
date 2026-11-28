@@ -734,6 +734,9 @@ impl Root {
         text_width: Rc<Cell<f32>>,
         probe: bool,
     ) -> Option<AnyElement> {
+        if super::plugin_hooks::declutter::hides_nameplate() {
+            return None;
+        }
         let plate = user.nameplate.as_ref()?;
         let image = self
             .images

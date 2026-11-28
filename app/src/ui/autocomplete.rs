@@ -337,10 +337,17 @@ impl Root {
         let mut entries = Vec::new();
         for index in found.users {
             let (user, nick) = &candidates[index];
-            let name = nick
-                .clone()
-                .or_else(|| user.global_name.clone())
-                .unwrap_or_else(|| user.username.clone());
+            let name = self
+                .smyn_first_name(
+                    user,
+                    self.guild,
+                    super::plugin_hooks::show_me_your_name::Place::SearchAutocomplete,
+                )
+                .unwrap_or_else(|| {
+                    nick.clone()
+                        .or_else(|| user.global_name.clone())
+                        .unwrap_or_else(|| user.username.clone())
+                });
             entries.push(Entry::User {
                 user: user.clone(),
                 name,

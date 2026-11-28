@@ -286,7 +286,13 @@ impl Root {
         let strong: Hsla = palette.text;
         let body = self.fetched.get(&format!("profile:{id}"));
         let private = !bot && body.is_some_and(|body| body["private"] == true);
-        let display_name = self.guild_display_name(&user);
+        let display_name = self
+            .smyn_first_name(
+                &user,
+                self.guild,
+                super::plugin_hooks::show_me_your_name::Place::ProfilePopout,
+            )
+            .unwrap_or_else(|| self.guild_display_name(&user));
         let presence = self.stores.status(id).to_owned();
         let banner = if palette.themed {
             palette.top

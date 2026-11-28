@@ -1190,7 +1190,12 @@ impl Root {
     /// Enable Progress Bar of module 709843: `saveGuild(id, {premiumProgressBarEnabled: !enabled})`, which the
     /// `GUILD_UPDATE` that follows confirms; the bar goes at once.
     pub(super) fn toggle_boost_progress_bar(&mut self, guild: Id, cx: &mut Context<Self>) {
-        let Some(known) = self.stores.guilds.iter_mut().find(|known| known.id == guild) else {
+        let Some(known) = self
+            .stores
+            .guilds
+            .iter_mut()
+            .find(|known| known.id == guild)
+        else {
             return;
         };
         let enabled = !known.premium_progress_bar_enabled;
@@ -1209,6 +1214,9 @@ impl Root {
     /// "Get Started" bar is not in its slot. No official frame shows it (the captured servers show Get Started), so
     /// its geometry is the CSS's and the row height `57` of the list's row measure.
     pub(super) fn boost_progress_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if super::plugin_hooks::declutter::hides_server_boost_info() {
+            return None;
+        }
         let guild = self.current_guild()?;
         let goal = boost_goal(&guild.features);
         if !guild.premium_progress_bar_enabled || goal == 0 || self.guide_progress_shown() {

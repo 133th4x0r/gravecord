@@ -609,36 +609,42 @@ impl Root {
                 Submenu::PluginStatusPresets,
             ));
         }
-        first_rows.extend([
-            separator().into_any_element(),
-            self.popout_row(
-                "status-badges",
-                icon("pm_badge", 16., "--interactive-text-default").into_any_element(),
-                "Badges",
-                None,
-                false,
-                cx,
-                |this, _, cx| {
-                    this.status_popout = None;
-                    this.open_profile_editor(cx);
-                },
-                Submenu::None,
-            ),
-            separator().into_any_element(),
-            self.popout_row(
-                "status-orbs",
-                icon("pm_orbs", 16., "--interactive-text-default").into_any_element(),
-                "0 Orbs",
-                Some(chevron()),
-                false,
-                cx,
-                |this, _, cx| {
-                    this.status_popout = None;
-                    this.open_settings_page("nitro", cx);
-                },
-                Submenu::None,
-            ),
-        ]);
+        if !super::plugin_hooks::declutter::hides_account_badges() {
+            first_rows.extend([
+                separator().into_any_element(),
+                self.popout_row(
+                    "status-badges",
+                    icon("pm_badge", 16., "--interactive-text-default").into_any_element(),
+                    "Badges",
+                    None,
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.status_popout = None;
+                        this.open_profile_editor(cx);
+                    },
+                    Submenu::None,
+                ),
+            ]);
+        }
+        if !super::plugin_hooks::declutter::hides_account_orbs() {
+            first_rows.extend([
+                separator().into_any_element(),
+                self.popout_row(
+                    "status-orbs",
+                    icon("pm_orbs", 16., "--interactive-text-default").into_any_element(),
+                    "0 Orbs",
+                    Some(chevron()),
+                    false,
+                    cx,
+                    |this, _, cx| {
+                        this.status_popout = None;
+                        this.open_settings_page("nitro", cx);
+                    },
+                    Submenu::None,
+                ),
+            ]);
+        }
         let first = group(first_rows);
         let second = group(vec![self.popout_row(
             "status-switch-accounts",
@@ -861,14 +867,22 @@ impl Root {
                                 .text_color(color("--text-strong"))
                                 .child(label),
                         )
-                        .children(detail.map(|detail| {
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-muted"))
-                                .child(detail)
-                        })),
+                        .children(
+                            detail
+                                .filter(|_| {
+                                    !(key == "invisible"
+                                        && super::plugin_hooks::declutter::hides_invisible_warning(
+                                        ))
+                                })
+                                .map(|detail| {
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--text-muted"))
+                                        .child(detail)
+                                }),
+                        ),
                 )
                 .when(key != "online", |this| {
                     this.child(icon("pm_chevron", 16., "--interactive-icon-default"))

@@ -708,6 +708,7 @@ enum Row {
     /// Follow and Copy Link under a forum post's first message (`container_HeWz1C`).
     PostActions,
     Spacer,
+    PluginScheduled(crate::plugins::scheduled_messages::ScheduledMessage),
     Message {
         index: usize,
         head: bool,
@@ -1564,6 +1565,7 @@ impl Root {
             }
             EditorEvent::Submit(content) => {
                 if this.split_large_messages_submit(content, cx)
+                    || this.scheduled_messages_submit(content, cx)
                     || this.hold_too_long(content, cx)
                     || this.hold_slowmode(content, cx)
                 {
@@ -4440,6 +4442,13 @@ impl Root {
     /// A message author's name with their display name style (315934): in a server the font alone; in a DM or group
     /// DM the effect too when the pointer is on the name.
     fn author_name(&self, key: String, user: &User) -> AnyElement {
+        if let Some(el) = self.smyn_author_element(
+            key.clone(),
+            user,
+            plugin_hooks::show_me_your_name::Place::Messages,
+        ) {
+            return el;
+        }
         if self
             .irc_color_for(user.id, self.role_color_of(user.id), false)
             .is_none()
@@ -4675,9 +4684,16 @@ impl Root {
                         .presence
                         .get(user.id, self.guild)
                         .map_or(status.as_str(), |p| p.status.as_str());
-                    let name = nick
-                        .clone()
-                        .unwrap_or_else(|| user.display_name().to_owned());
+                    let name = self
+                        .smyn_first_name(
+                            user,
+                            self.guild,
+                            plugin_hooks::show_me_your_name::Place::MemberList,
+                        )
+                        .unwrap_or_else(|| {
+                            nick.clone()
+                                .unwrap_or_else(|| user.display_name().to_owned())
+                        });
                     // Module 110574 draws module 342312's `ActivityStatus` here (BetterActivities patches it).
                     let activity = self.activity_status_line(
                         user,
@@ -4688,7 +4704,8 @@ impl Root {
                         cx,
                     );
                     let height = if activity.is_some() { 42. } else { 40. };
-                    let has_nameplate = user.nameplate.is_some();
+                    let has_nameplate =
+                        user.nameplate.is_some() && !plugin_hooks::declutter::hides_nameplate();
                     let text_width = Rc::new(std::cell::Cell::new(0.));
                     let measured_width = text_width.clone();
                     let nameplate =
@@ -4782,16 +4799,19 @@ impl Root {
                                                     "--channels-default",
                                                     true,
                                                 ))
-                                                .child(
+                                                .child({
+                                                    let allow_styles = !plugin_hooks::declutter::hides_display_name_styles();
                                                     match self
                                                         .role_gradient_of(user)
                                                         .filter(|_| {
-                                                            self.irc_color_for(
-                                                                user.id,
-                                                                self.role_color_of(user.id),
-                                                                true,
-                                                            )
-                                                            .is_none()
+                                                            allow_styles
+                                                                && self
+                                                                    .irc_color_for(
+                                                                        user.id,
+                                                                        self.role_color_of(user.id),
+                                                                        true,
+                                                                    )
+                                                                    .is_none()
                                                                 && self
                                                                     .name_styles(user, self.guild)
                                                                     .is_none()
@@ -4813,12 +4833,19 @@ impl Root {
                                                         None => name_styles::name(
                                                             format!("member-{}", user.id),
                                                             name,
-                                                            self.name_styles(user, self.guild)
+                                                            allow_styles
+                                                                .then(|| {
+                                                                    self.name_styles(
+                                                                        user,
+                                                                        self.guild,
+                                                                    )
+                                                                })
+                                                                .flatten()
                                                                 .as_ref(),
                                                             // 110574: without a guild (a group DM's
                                                             // list) the full effect shows, animated
                                                             // under the row's pointer.
-                                                            if self.guild.is_some() {
+                                                            if !allow_styles || self.guild.is_some() {
                                                                 name_styles::Display::Font
                                                             } else if self.hovered_nameplate
                                                                 == Some(user.id)
@@ -4829,8 +4856,8 @@ impl Root {
                                                             },
                                                         )
                                                         .into_any_element(),
-                                                    },
-                                                ),
+                                                    }
+                                                }),
                                         )
                                         .children(user.tag.as_ref().map(|tag| {
                                             self.server_tag_chip(tag).ml(px(4.)).flex_none()
@@ -5184,6 +5211,11 @@ impl Root {
         if has_more_after {
             self.rows
                 .extend((0..skeleton_lines).map(Row::SkeletonAfter));
+        }
+        if let Some(channel) = self.channel {
+            for item in plugin_hooks::scheduled_messages::phantom_messages_for(channel) {
+                self.rows.push(Row::PluginScheduled(item));
+            }
         }
         self.rows.push(Row::Spacer);
     }
@@ -5860,12 +5892,19 @@ impl Root {
                         .font_weight(FontWeight(500.))
                         .text_color(self.guild_author_color(referenced.author.id, "--text-strong"))
                         .flex()
-                        .when(mention, |name| name.child("@"))
+                        .when(mention && !self.smyn_hide_reply_at(), |name| name.child("@"))
                         .child(
-                            self.author_name(
+                            self.smyn_author_element(
                                 format!("reply-{}", referenced.id),
                                 &referenced.author,
-                            ),
+                                plugin_hooks::show_me_your_name::Place::Replies,
+                            )
+                            .unwrap_or_else(|| {
+                                self.author_name(
+                                    format!("reply-{}", referenced.id),
+                                    &referenced.author,
+                                )
+                            }),
                         ),
                 )
             })
@@ -6021,6 +6060,7 @@ impl Root {
         list.extend(self.full_profile.as_ref().map(|open| open.note.clone()));
         list.extend(self.custom_status.as_ref().map(|open| open.input.clone()));
         list.extend(self.friend_nickname.as_ref().map(|open| open.input.clone()));
+        list.extend(plugin_hooks::batch_d_editors());
         list.extend(
             self.favorite_nickname
                 .as_ref()
@@ -7793,8 +7833,10 @@ impl Root {
                 .child(icon("audio_chevron", 16., tint(muted)))
         };
         let mic_muted = self.engine_mute();
-        let mic_chevron = chevron(mic_muted, audio_menu::Side::Input);
-        let headphones_chevron = chevron(self.self_deaf, audio_menu::Side::Output);
+        let show_audio_menus = !plugin_hooks::declutter::hides_audio_menus();
+        let mic_chevron = show_audio_menus.then(|| chevron(mic_muted, audio_menu::Side::Input));
+        let headphones_chevron =
+            show_audio_menus.then(|| chevron(self.self_deaf, audio_menu::Side::Output));
         // Not in the pinned client: GameActivityToggle's button before the microphone
         // (`plugin_hooks/game_activity_toggle.rs`).
         let game_toggle = self.game_activity_toggle(cx);
@@ -7928,15 +7970,19 @@ impl Root {
                         // `renderStatus` of module 993382: every status line is a `hoverRoll_Dq3ch1` whose hover text is
                         // the username (`userTag`), forced while the avatar wrapper is hovered. The resting line leaves
                         // up (opacity 0, translate 0 -107%) as the username comes up from below, `all .22s ease`.
-                        let roll = motion::value(
-                            motion::key("panel-who-roll-value"),
-                            if motion::hovered(motion::key("panel-who-roll")) {
-                                1.
-                            } else {
-                                0.
-                            },
-                            motion::css(220., motion::Ease::Ease),
-                        );
+                        let roll = if plugin_hooks::declutter::always_shows_username() {
+                            1.
+                        } else {
+                            motion::value(
+                                motion::key("panel-who-roll-value"),
+                                if motion::hovered(motion::key("panel-who-roll")) {
+                                    1.
+                                } else {
+                                    0.
+                                },
+                                motion::css(220., motion::Ease::Ease),
+                            )
+                        };
                         div()
                             .relative()
                             .min_w_0()
@@ -8056,7 +8102,7 @@ impl Root {
                                 ),
                             ),
                     )
-                    .child(mic_chevron),
+                    .children(mic_chevron),
             )
             .child(
                 div()
@@ -8098,7 +8144,7 @@ impl Root {
                                 ),
                             ),
                     )
-                    .child(headphones_chevron),
+                    .children(headphones_chevron),
             )
             .child(
                 div()
@@ -9188,7 +9234,7 @@ impl Root {
                     .current_user
                     .as_ref()
                     .filter(|user| user.id == *id));
-                format!("@{}", user.map_or("unknown-user", User::display_name))
+                self.smyn_mention_label(user)
             }
             Kind::Role(id) => {
                 let role = self.current_guild().and_then(|guild| guild.roles.get(id));
@@ -10695,6 +10741,7 @@ impl Root {
         match row {
             Row::SkeletonBefore(flat) | Row::SkeletonAfter(flat) => self.skeleton_row(*flat),
             Row::Spacer => div().h(px(40.)).into_any_element(),
+            Row::PluginScheduled(item) => self.scheduled_phantom_row(item, cx),
             Row::NewDivider => self.new_divider(),
             Row::PostIntro => self.forum_post_intro(),
             Row::PostActions => self.forum_post_actions(cx),
@@ -12547,9 +12594,14 @@ impl Root {
                                     // Not in the pinned client: SendTimestamps' button
                                     // (`plugin_hooks/send_timestamps.rs`).
                                     .children(self.send_timestamps_button(cx))
+                                    .children(self.draft_navigator_button(cx))
+                                    .children(self.scheduled_messages_button(cx))
                                     .children(silent_button)
                                     .children(silent_typing_button)
-                                    .when(!docked, |this| this.child(gift_button))
+                                    .when(
+                                        !docked && !plugin_hooks::declutter::hides_gift_button(),
+                                        |this| this.child(gift_button),
+                                    )
                                     .when(!docked && !condensed, |this| {
                                         this.child(gif_button).child(sticker_button)
                                     })
@@ -13514,7 +13566,15 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if this.recent_dm_key_down(keys, cx) {
+                if this.recent_dm_key_down(keys, cx)
+                    || this.command_palette_key_down(keys, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape"
+                    && (this.draft_navigator_escape(cx) || this.scheduled_messages_escape(cx))
+                {
                     cx.stop_propagation();
                     return;
                 }
@@ -15165,6 +15225,9 @@ impl Render for Root {
             .children(self.hidden_servers_dialog(cx))
             // Not in the pinned client: RecentDMSwitcher's cycling overlay (`plugin_hooks/recent_dm_switcher.rs`).
             .children(self.recent_dm_switcher_layer(cx))
+            .children(self.draft_navigator_layer(cx))
+            .children(self.scheduled_messages_layer(cx))
+            .children(self.command_palette_layer(cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
             .children(self.quoter_dialog(window, cx))
             // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).

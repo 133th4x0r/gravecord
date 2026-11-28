@@ -284,7 +284,9 @@ impl Root {
         let author = &message.author;
         let id = message.id;
         // `y.Cw`: the server tag, which is a button opening the server's profile.
-        if let Some(tag) = author.tag.as_ref() {
+        if !super::plugin_hooks::declutter::hides_clan_tag()
+            && let Some(tag) = author.tag.as_ref()
+        {
             let guild = tag.guild_id;
             let badge = tag
                 .badge_url()

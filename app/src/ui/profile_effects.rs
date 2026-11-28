@@ -594,6 +594,9 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if super::plugin_hooks::declutter::hides_profile_effect() {
+            return None;
+        }
         let focused = window.is_window_active() || self.profile_effects.borrow().harness.is_some();
         let reduced = crate::ui::motion::reduced() || self.profile_effects.borrow().force_reduced;
         let now = Instant::now();

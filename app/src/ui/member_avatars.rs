@@ -455,6 +455,9 @@ impl Root {
         user: &'a User,
         guild: Option<Id>,
     ) -> Option<&'a AvatarDecoration> {
+        if super::plugin_hooks::declutter::hides_avatar_decoration() {
+            return None;
+        }
         let member = guild.and_then(|guild| self.stores.members.get(guild, user.id));
         AvatarDecoration::equipped(
             user.avatar_decoration.as_deref(),
@@ -747,7 +750,9 @@ impl Root {
         let deco_sku = equipped.as_ref().map_or(0, |d| d.sku_id);
         // Not in the pinned client: a Decor decoration in place of the account's (`plugin_hooks/decor.rs`).
         let decor = super::plugin_hooks::decor_decoration(user.id);
-        let deco_sku = decor.as_ref().map_or(deco_sku, |(key, _)| super::plugin_hooks::decor_tag(key));
+        let deco_sku = decor
+            .as_ref()
+            .map_or(deco_sku, |(key, _)| super::plugin_hooks::decor_tag(key));
         let decoration = match decor {
             Some((key, url)) => {
                 let cached = self.images.get(&key).cloned();

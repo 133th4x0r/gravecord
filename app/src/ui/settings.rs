@@ -1867,7 +1867,11 @@ impl Root {
                 && search::page_matches(entry.page, entry.label, &query)
         };
         let visible: Vec<_> = sections()
-            .filter(|(_, entries)| entries.iter().any(|entry| kept(&entry)))
+            .filter(|(label, entries)| {
+                !(super::plugin_hooks::declutter::hides_billing_settings()
+                    && *label == Some("Billing"))
+                    && entries.iter().any(|entry| kept(&entry))
+            })
             .collect();
         let no_results = visible.is_empty();
         let full = f32::from(window.viewport_size().width) <= FULL_WINDOW_MODAL;

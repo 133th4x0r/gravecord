@@ -623,6 +623,17 @@ impl Root {
                 .size_full(),
             )
             .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
+                if *inside
+                    && super::plugin_hooks::declutter::hides_button_tooltips()
+                    && matches!(
+                        tip.body,
+                        Body::Text(_) | Body::Muted(_) | Body::Shortcut(..)
+                    )
+                {
+                    this.tip_pending = None;
+                    this.tip = None;
+                    return;
+                }
                 let window = window.window_handle().window_id();
                 let menu_open = this.menu.is_some()
                     || this.context.open.is_some()
@@ -982,7 +993,13 @@ impl Root {
                 count,
                 burst,
             } => {
-                let names = super::reaction_tip::names(self.fetched.get(fetch_key)?);
+                let names = super::reaction_tip::names_with(self.fetched.get(fetch_key)?, |user| {
+                    self.smyn_first_name(
+                        user,
+                        self.guild,
+                        super::plugin_hooks::show_me_your_name::Place::Reactions,
+                    )
+                });
                 let text = super::reaction_tip::text(label, &names, *count, burst.is_some())?;
                 let image = self.images.get(emoji).cloned();
                 // `reactionTooltipInner_5l5ajC` (or `burstReactionTooltipMessage_5l5ajC`): the emoji and the sentence.

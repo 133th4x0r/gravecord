@@ -45,11 +45,14 @@ pub(crate) mod zip;
 pub(crate) mod zip_preview;
 
 pub(crate) mod at_someone;
+pub(crate) mod command_palette;
 pub(crate) mod content_warning;
 pub(crate) mod custom_timestamps;
 pub(crate) mod hide_servers;
 pub(crate) mod irc_colors;
 pub(crate) mod recent_dm_switcher;
+pub(crate) mod scheduled_messages;
+pub(crate) mod show_me_your_name;
 pub(crate) mod status_presets;
 
 pub(crate) use backup::{Report, export, import};

@@ -25,13 +25,16 @@ pub(super) fn emoji_label(name: &str, custom: bool) -> String {
 }
 
 /// The route's first reactors, as display names.
-pub(super) fn names(body: &serde_json::Value) -> Vec<String> {
+pub(super) fn names_with(
+    body: &serde_json::Value,
+    mut format_name: impl FnMut(&User) -> Option<String>,
+) -> Vec<String> {
     body.as_array()
         .into_iter()
         .flatten()
         .filter_map(User::from_value)
         .take(NAMED)
-        .map(|user| user.display_name().to_owned())
+        .map(|user| format_name(&user).unwrap_or_else(|| user.display_name().to_owned()))
         .collect()
 }
 

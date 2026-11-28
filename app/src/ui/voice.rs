@@ -1935,19 +1935,27 @@ impl Root {
                                     "--channels-default"
                                 }),
                             })
-                            .child(match role_look.and_then(|look| look.gradient) {
-                                Some(colors) => super::role_gradient::name(
-                                    user.display_name().to_owned(),
-                                    colors,
-                                )
-                                .into_any_element(),
-                                None => super::name_styles::name(
-                                    format!("voice-member-name-{}", user.id),
-                                    user.display_name().to_owned(),
-                                    self.name_styles(&user, Some(guild)).as_ref(),
-                                    super::name_styles::Display::Font,
-                                )
-                                .into_any_element(),
+                            .child({
+                                let voice_name = self
+                                    .smyn_first_name(
+                                        &user,
+                                        Some(guild),
+                                        super::plugin_hooks::show_me_your_name::Place::VoiceChannels,
+                                    )
+                                    .unwrap_or_else(|| user.display_name().to_owned());
+                                match role_look.and_then(|look| look.gradient) {
+                                    Some(colors) => {
+                                        super::role_gradient::name(voice_name, colors)
+                                            .into_any_element()
+                                    }
+                                    None => super::name_styles::name(
+                                        format!("voice-member-name-{}", user.id),
+                                        voice_name,
+                                        self.name_styles(&user, Some(guild)).as_ref(),
+                                        super::name_styles::Display::Font,
+                                    )
+                                    .into_any_element(),
+                                }
                             })
                             .children(timer_under),
                     )

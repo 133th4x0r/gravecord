@@ -13,7 +13,7 @@ The list is every plugin of the Equicord checkout of 2026-11-14 (410): first the
 my Equicord backup of 2026-09-21, then the other 254, whose verdicts are in
 `tools/plugin-verdicts.tsv` (`src/plugins` is Vencord's, `src/equicordplugins` Equicord's).
 
-Totals: 161 ported, 13 native, 173 planned, 63 not applicable.
+Totals: 166 ported, 13 native, 168 planned, 63 not applicable.
 
 Status: **ported** works and has its proof; **native** is what gravecord already does without a plugin;
 **planned** is not built yet (an import keeps its settings for when it is); **not applicable** has nothing to
@@ -209,7 +209,7 @@ port in a native client, or was removed upstream.
 | ClientSideBlock | ported | equicordplugins/clientSideBlock/index.tsx | Samwich, KamiRu | Allows you to locally hide almost all content from any user | plugin_hooks/client_side_block.rs + ui.rs + voice.rs + context_menu.rs: hides messages, replies (`blockedReplyDisplay`), member list rows and empty roles (`hideEmptyRoles`), and voice channels/participants (`hideVc`) for `usersToBlock` and optionally Discord-blocked users (`hideBlockedUsers`), respecting `guildBlackList`/`guildWhiteList` with a Block/Unblock Locally context menu toggle. | `off_state_and_guild_filters_follow_client_side_block` |
 | ClientTheme | planned | plugins/clientTheme/index.tsx | Nuckyz | Recreation of the old client theme experiment. Add a color to your Discord client theme | usefulness 3/5. Pick one colour that tints the whole client theme (the retired client theme experiment); gravecord would feed the colour into its own theme tokens. Settings: color, resetColor. |  |
 | CollapsibleUI | planned | equicordplugins/collapsibleUi/index.tsx | Benjii | Native collapsible channel, member, chat button, and user area surfaces. | usefulness 3/5. Buttons to collapse the channel list, member list, chat buttons and user area for more space; gravecord would add collapse toggles to its panes with the sizes kept in the store. needs base: collapsible panes (no member list collapse found in app/src/ui). Settings are the header bar button and chat bar wrapper toggles. |  |
-| CommandPalette | planned | equicordplugins/commandPalette/index.tsx | justjxke | Raycast style command palette for running actions anywhere in Discord | usefulness 3/5. Raycast style command palette that runs actions anywhere: open settings, toggle plugins, switch status, go to channel; gravecord would extend its Ctrl+K quick switcher with an actions list. No settings listed except the key binding. |  |
+| CommandPalette | ported | equicordplugins/commandPalette/index.tsx | justjxke | Raycast style command palette for running actions anywhere in Discord | plugins/command_palette.rs + plugin_hooks/command_palette.rs + ui.rs: configurable hotkey palette (`hotkey`, `closeAfterExecute`) searching navigation, settings pages, plugin toggles, status/audio actions, and pinned/recent commands. | `combo_formatting_and_capture`, `scoring_ranks_exact_prefixes_highest`, hooks `off_state_disables_palette_and_setting` |
 | ConsoleJanitor | not applicable | plugins/consoleJanitor/index.tsx | Nuckyz, sadan | Disables annoying console messages/errors | Silences Discord's console loggers and the Spotify logger that leaks a token into the devtools console; gravecord has no devtools console or JS loggers. |  |
 | ConsoleShortcuts | not applicable | plugins/consoleShortcuts/index.ts | V | Adds shorter Aliases for many things on the window. Run `shortcutList` for a list. | Adds short aliases on window for the devtools console (webpack finders and stores); a dev tool for the mod, gravecord has no JS window or console. |  |
 | ContentWarning | ported | equicordplugins/contentWarning/index.tsx | camila314 | Allows you to specify certain trigger words that will be blurred by default. Hovering/Clicking on the blurred content will reveal it. | plugins/content_warning.rs + plugin_hooks/content_warning.rs + ui.rs: blurs message content matching `flagged` trigger words until hovered or clicked (`onClick`). | `extracts_and_matches_trigger_words`, `off_state_and_words_follow_settings` |
@@ -226,14 +226,14 @@ port in a native client, or was removed upstream.
 | CustomTimestamps | ported | equicordplugins/customTimestamps/index.tsx | rini, nvhhr, Suffocate, Obsidian | Custom timestamps on messages and tooltips | plugins/custom_timestamps.rs + plugin_hooks/custom_timestamps.rs + ui.rs: formats cozy, compact, and tooltip timestamps with Moment.js tokens, `[calendar]`, and `[relative]` templates (`plugin-custom-timestamps`), with live preview and reset controls in the plugin card. | `formats_calendar_relative_and_moment_tokens`, hooks `off_state_keeps_default_timestamps` |
 | CustomUserColors | planned | equicordplugins/customUserColors/index.tsx | mochie | Lets you add a custom color to any user, anywhere! Highly recommend to use with typingTweaks and roleColorEverywhere | usefulness 2/5. Give chosen users a local name colour, including in the DM list and optionally in servers; gravecord would store the colour per user id and apply it in name draws. Settings: dmList, colorInServers, contextMenus. |  |
 | Dearrow | planned | plugins/dearrow/index.tsx | V | Makes YouTube embed titles and thumbnails less sensationalist, powered by Dearrow | usefulness 2/5. Replaces YouTube embed titles and thumbnails with community versions from the DeArrow API; gravecord would fetch through its network layer and swap them in video embeds (ui/embed.rs), with a toggle on each embed. Settings: hideButton, replaceElements, dearrowByDefault. |  |
-| Declutter | planned | equicordplugins/declutter/index.tsx | Leon135, prism, Kyuuhachi, SomeAspy | Cleans up Discord by removing non-essential UI elements like profile effects, shop tabs, boosts, and more. | usefulness 3/5. Hides profile and chrome clutter: avatar decorations, nameplates, profile effects and frames, clan tags, styled display names, the Shop/Quests/Library/Family Center rows above the DM list, boost info, gift button, unavailable emoji categories, audio menu arrows, button tooltips and account popout badges, orbs and invisible warning. gravecord draws each of these itself (avatar_play.rs, rail, home, account panel), so each switch just skips the element. Keys: removeAvatarDecoration, removeNameplate, removeProfileEffect, removeProfileFrame, removeClanTag, removeDisplayNameStyles, alwaysShowUsername, removeShopAboveDms, removeQuestsAboveDms, removeLibraryAboveDms, removeFamilyCenterAboveDms, removeServerBoostInfo, removeBillingSettings, removeGiftButton, removeUnavailableEmojiPicker, removeAudioMenus, removeButtonTooltips, removeAccountPopoutBadges, removeAccountPopoutOrbs, removeInvisibleWarning. The "disabled when Decor is on" rule has no meaning here. |  |
+| Declutter | ported | equicordplugins/declutter/index.tsx | Leon135, prism, Kyuuhachi, SomeAspy | Cleans up Discord by removing non-essential UI elements like profile effects, shop tabs, boosts, and more. | plugin_hooks/declutter.rs + ui.rs + home.rs + status_menu.rs + picker.rs + tooltip.rs + settings.rs + member_avatars.rs + nameplates.rs + profile_effects.rs + profile_frames.rs + server_boost.rs: hides avatar decorations, nameplates, profile effects/frames, clan tags, styled member names, Shop/Quests/Library/Family Center rows, server boost banners, Billing settings, composer gift button, unavailable emojis, audio menus, tooltips, badges, orbs, and invisible warnings. | `off_state_keeps_all_ui_elements_visible` |
 | DecodeBase64 | planned | equicordplugins/baseDecoder/index.tsx | ThePirateStoner | Decode base64 content of any message and copy the decoded content. | usefulness 2/5. Adds a message action that finds base64 strings in the message and shows the decoded text (valid UTF-8 only) in a dialog with a copy button per result. gravecord does it as a message hover or context-menu action opening a native dialog with code blocks. No settings. Needs base: none (message actions and dialogs exist). |  |
 | DevCompanion | not applicable | plugins/devCompanion.dev/index.tsx | V, sadan | Dev Companion Plugin. Please report anything not working or being weird (most likely its a bug) to sadan, either ping or dm, thanks! | Dev tool for the mod itself: a websocket (port 8485) to the Vencord Companion VS Code extension to extract, diff and test webpack modules and patches. gravecord has no webpack or patch system. |  |
 | DirectFileDownload | native | plugins/directFileDownload.desktop/index.tsx | I'm not playing in real life | Directly download files from Discord instead of opening them in the browser | An attachment's Download item already saves straight into the Downloads folder without a browser: app/src/ui/file_actions.rs (download_attachment, attachment_downloaded toast), plus download_all.rs for DownloadAllAttachments. |  |
 | DisableCameras | planned | equicordplugins/disableCameras/index.tsx | Joona | Disables cameras in a call by default | usefulness 2/5. Joining or accepting a call never turns your camera on by itself (the plugin forces self_video to false in the voice state). gravecord does the same where its call join/accept builds the voice state (dm_call.rs, net.rs). No settings. Needs base: none. |  |
 | DiscordDevBanner | planned | equicordplugins/discordDevBanner/index.tsx | krystalskullofficial, thororen | Enables the Discord developer banner, in which displays the build-ID | usefulness 1/5. Shows the developer banner at the top of the window with build info. gravecord would draw its own thin banner with channel, pinned build number (1.0.9267), gravecord version and hash from the format template. Key: format (variables buildChannel, buildNumber, buildHash, equicordName, equicordVersion, equicordHash map to the gravecord equivalents). Needs base: a top banner slot (the pinned client shows this banner only on staging builds). |  |
 | DontRoundMyTimestamps | ported | plugins/dontRoundMyTimestamps/index.ts | Lexi | Always rounds relative timestamps down, so 7.6y becomes 7y instead of 8y | dc-intl `set_round_down`, ui.rs `relative_time`: relative times (`<t:R>` stamps, `humanize` durations) floor every unit instead of rounding it, `moment.relativeTimeRounding(Math.floor)`, while on. | `dont_round_my_timestamps_floors_relative_times`, `relative_time_follows_the_captured_wording`; frames 80-off/81-on (a <t:R> 2.6 hours ago reads 3 hours, then 2) |
-| DraftNavigator | planned | equicordplugins/draftNavigator/index.tsx | rot | Search unsent drafts, preview their text, and jump to the channel. | usefulness 3/5. A dialog listing your unsent drafts (channel or DM name, location, preview up to 500 chars, newest first, searchable) that jumps to the channel on click. gravecord keeps drafts per channel (app/src/ui/drafts.rs, dc_state::draft), so the list is read from that store and a row opens the channel. No settings. Needs base: a list dialog opened from a header entry or shortcut. |  |
+| DraftNavigator | ported | equicordplugins/draftNavigator/index.tsx | rot | Search unsent drafts, preview their text, and jump to the channel. | plugin_hooks/draft_navigator.rs + ui.rs: composer button and searchable dialog listing unsent channel and DM drafts (`DraftStore`) with 500-char previews and one-click navigation. | `off_state_and_preview_filtering_behave_cleanly` |
 | DragFavoriteEmotes | planned | equicordplugins/dragFavoriteEmotes/index.tsx | PWall | Adds the ability to change the order of your favorite emotes | usefulness 2/5. Reorder your favourite emojis by dragging them in the Favorites category of the emoji picker, saved back to the favourite emoji list. gravecord has its own picker (emoji_popout.rs) and favourites; the port adds drag reorder in that category. No settings. Needs base: drag reorder inside the picker grid (channel_drag.rs and rail_folders.rs have drag code for other lists). |  |
 | Dragify | planned | equicordplugins/dragify/index.tsx | justjxke | Drop users, channels, or servers into chat to insert mentions or invites. | usefulness 3/5. Drag a user, channel, DM or server onto the message box to insert a mention, ID or invite link. gravecord adds drag sources on member rows, channel list, DM list and server rail and a drop target on the composer. Keys: userOutput, channelOutput, inviteExpireAfter, inviteMaxUses, inviteTemporaryMembership, reuseExistingInvites, allowChatBodyDrop. Needs base: a composer/chat-body drop target for in-app drags (channel_drag.rs only reorders channels). |  |
 | DuplicateCategory | planned | equicordplugins/duplicateCategory/index.tsx | lethied | Adds an option to duplicate a category with the same permissions. | usefulness 2/5. Category context menu gets Duplicate Category: a dialog with a prefilled name and a Copy permissions check, then creates the category with the same permission overwrites. gravecord has category menus and create_channel.rs, so it is a menu item plus a small dialog. No settings. Needs base: none. |  |
@@ -359,7 +359,7 @@ port in a native client, or was removed upstream.
 | RichPresence | planned | equicordplugins/richPresence/index.tsx | vMohammad, AutumnVN, Crxa, SerStars, ZcraftElite, qouesm, RyanCaoDev, Prince527, creations, Star123451, dev0xz02 | Unified rich presence hub for AudioBookShelf, osu!, stats.fm, Jellyfin, Plex, Navidrome, and Gensokyo Radio. | usefulness 3/5. Rich presence from AudioBookShelf, osu!, stats.fm, Jellyfin, Plex, Navidrome and Gensokyo Radio set as the user's activity. gravecord has custom_rpc.rs and activity hooks, so each source is a provider feeding the existing RPC; keep each source's settings keys. |  |
 | RPCEditor | planned | equicordplugins/rpcEditor/index.tsx | nyako, nin0dev | Edit the type and content of any Rich Presence | usefulness 2/5. Edits type, name, details and images of any rich presence and replaces app ids; setting replacedAppIds. gravecord has custom_rpc.rs for its own RPC, so the port applies the overrides to the activity before it is sent. |  |
 | SaveFavoriteGIFs | planned | equicordplugins/saveFavoriteGIFs/index.tsx | thororen | Export favorited GIF urls | usefulness 1/5. Exports favorite GIF URLs to a text file, optionally testing which still work; setting showToolboxButton. gravecord has gif_provider.rs and the favorites list, so it writes the file with the native save dialog. |  |
-| ScheduledMessages | planned | equicordplugins/scheduledMessages/index.tsx | mmeta, prism | Schedule messages to be sent at a specific time or after a delay. | usefulness 3/5. Schedule a message for a time or after a delay, with chat bar button, list and phantom message; settings maxMessagesPerMinute, checkIntervalSeconds, showNotifications, showPhantomMessages. gravecord has a local data store and its own timers, so it keeps the queue locally and sends while the app is open. |  |
+| ScheduledMessages | ported | equicordplugins/scheduledMessages/index.tsx | mmeta, prism | Schedule messages to be sent at a specific time or after a delay. | plugins/scheduled_messages.rs + plugin_hooks/scheduled_messages.rs + ui.rs: composer schedule toggle, time/delay modal, per-channel rate-limited background sender (`maxMessagesPerMinute`, `checkIntervalSeconds`), notifications, phantom chat rows, and queue manager dialog. | `rate_limit_caps_due_messages_per_channel`, `parses_relative_delays_and_minutes`, hooks `off_state_and_settings_validation` |
 | ScreenRecorder | ported | equicordplugins/screenRecorder.equibop/index.tsx | AutumnVN | Adds an option to record your screen and upload the recording to the channel | plugin_hooks/screen_recorder.rs, plugins/screen_recorder.rs, composer_plus.rs, ui.rs: adds Start Recording / Stop Recording to the composer "+" attach menu, opens a source picker with system-audio toggle, captures H.264 video and 48 kHz stereo Opus audio via `dc_media::screen::Worker` + `dc_clips::audio::TrackEncoder`, muxes atomically into a playable MP4 via `dc_clips::mp4::write`, and attaches the recording to the active channel composer. GAP: outputs `.mp4` (H.264/Opus) rather than WebM (`MediaRecorder`). | plugins: `collector_writes_valid_mp4_from_h264_and_pcm`, hooks `plus_label_toggles_between_start_and_stop_only_while_on` |
 | SecretRingToneEnabler | planned | plugins/secretRingTone/index.ts | Andrew-DLO, Fiery, RamziAH | Always play the secret version of the discord ringtone (except during special ringtone events) | usefulness 1/5. Always plays the secret ringtone variant for calls; setting onlySnow. gravecord has its own call sounds, so it is a choice of ringtone file; needs base: the secret ringtone asset. |  |
 | SekaiStickers | planned | equicordplugins/sekaiStickers/index.tsx | Mai | Sekai Stickers built in discord originally from github.com/TheOriginalAyaka | usefulness 1/5. Picker to make Project Sekai character stickers with text and send them as images; setting AutoCloseModal. gravecord renders the image natively with bundled assets; needs base: sticker image assets and a chat bar button. |  |
@@ -370,7 +370,7 @@ port in a native client, or was removed upstream.
 | ShowBadgesInChat | ported | equicordplugins/showBadgesInChat/index.tsx | Inbestigator, krystalskullofficial | Shows the message author's badges beside their name in chat. | plugin_hooks/show_badges_in_chat.rs + message_header.rs + ui.rs: renders Discord profile flag badges (`showDiscordProfile`) and cached Nitro badges (`showDiscordNitro`) ordered by position beside author names in chat headers, with visibility controls in the plugin card. | `off_state_and_flag_decoding_follow_show_badges_in_chat` |
 | ShowHiddenChannels | planned | plugins/showHiddenChannels/index.tsx | BigDuck, Average React Enjoyer, D3SOX, V, Nuckyz, Nickyux, rini, Oggetto | Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings. | usefulness 3/5. Lists channels you cannot view with a lock icon and shows their info; settings channelStyle, showMode. gravecord reads channels from the gateway guild payload, so it keeps the hidden ones in the list as locked; needs base: the channel list currently drops channels without view permission. |  |
 | ShowMessageEmbeds | planned | equicordplugins/showMessageEmbeds/index.tsx | Suffocate | Adds a context menu option to show embeds for links that don't have one | usefulness 1/5. Context menu option to show an embed for a link that has none. gravecord has its own embed code (app/src/ui/embed.rs), so it fetches the metadata and draws a card locally. |  |
-| ShowMeYourName | planned | plugins/showMeYourName/index.tsx | Etorix, rini, TheKodeToad, sadan, prism, penguinwokrs | Display any permutation of custom nicknames, friend nicknames, server nicknames, display names, and usernames in chat. | usefulness 3/5. Custom name format (nickname, username, display name) in messages, replies, mentions, typing indicator, member list and more; settings per place (messages, replies, mentions, typingIndicator, memberList). gravecord renders all those names itself, so one name formatter is applied in each place. |  |
+| ShowMeYourName | ported | plugins/showMeYourName/index.tsx | Etorix, rini, TheKodeToad, sadan, prism, penguinwokrs | Display any permutation of custom nicknames, friend nicknames, server nicknames, display names, and usernames in chat. | plugins/show_me_your_name.rs + plugin_hooks/show_me_your_name.rs + ui.rs + home.rs + autocomplete.rs + voice.rs + reaction_tip.rs + full_profile.rs: template-based formatting (`includedNames`) and brightness/hex styling across messages, replies, mentions, member list, DMs, typing, autocomplete, profiles, voice, and reactions with custom nickname storage. | `template_fallbacks_and_deduplication_match_upstream`, `role_color_brightness_adjusts_cleanly`, hooks `off_state_disables_all_places_and_formatting` |
 | ShowResourceChannels | planned | equicordplugins/showResourceChannels/index.ts | VillainsRule | shows the channels hidden behind the server resources in the channel list | usefulness 1/5. Shows the channels hidden behind the server Resources entry in the channel list. gravecord draws its own channel list, so it lists them directly. |  |
 | ShowRolesInChat | planned | equicordplugins/showRolesInChat/index.tsx | luca.beyer | Shows a user's highest role next to their name in chat messages. Hide/show specific roles in their context menu (right-click). | usefulness 2/5. Shows the author's highest role next to the name in messages, hide per role from a context menu; settings showBots, useRoleColor. gravecord has role_color_everywhere.rs for the role data to build on. |  |
 | ShowSongName | planned | equicordplugins/showSongName/index.tsx | prism | Shows song name instead of artist for Spotify activity | usefulness 1/5. Spotify activity shows the song name instead of the artist on the activity line. gravecord draws its own activity rows (better_activities.rs), so it picks the field. |  |
@@ -791,12 +791,38 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ClientSideBlock | `blockedReplyDisplay` | SELECT | `true }` | ported |
 | ClientSideBlock | `guildBlackList` | STRING | `""` | ported |
 | ClientSideBlock | `guildWhiteList` | STRING | `""` | ported |
+| CommandPalette | `hotkey` | COMPONENT | `DEFAULT_HOTKEY` | ported as the plugin card's own hotkey recorder section (`command_palette_settings`, persisted in `plugin-command-palette`), not a setting. |
+| CommandPalette | `closeAfterExecute` | BOOLEAN | `true` | ported |
 | ContentWarning | `flagged` | COMPONENT | `` | ported |
 | ContentWarning | `onClick` | BOOLEAN | `false` | ported |
 | CopyEmojiMarkdown | `copyUnicode` | BOOLEAN | `true` | ported |
 | CustomIdle | `idleTimeout` | SLIDER | `10` | ported |
 | CustomIdle | `remainInIdle` | BOOLEAN | `true` | ported |
 | CustomTimestamps | `formats` | COMPONENT | `` | ported as persistent Moment.js templates (`plugin-custom-timestamps`), edited in the plugin card's own section (`custom_timestamps_settings`), not a setting. |
+| Declutter | `userProfileHeader` | COMPONENT | `` | not ported: UI section heading in the upstream card UI; settings appear directly on Declutter. |
+| Declutter | `removeAvatarDecoration` | BOOLEAN | `false` | ported |
+| Declutter | `removeNameplate` | BOOLEAN | `true` | ported |
+| Declutter | `removeProfileEffect` | BOOLEAN | `true` | ported |
+| Declutter | `removeProfileFrame` | BOOLEAN | `true` | ported |
+| Declutter | `removeClanTag` | BOOLEAN | `true` | ported |
+| Declutter | `removeDisplayNameStyles` | BOOLEAN | `true` | ported |
+| Declutter | `alwaysShowUsername` | BOOLEAN | `true` | ported |
+| Declutter | `accessibilityNotice` | COMPONENT | `` | not ported: UI notice in the upstream card UI; Discord built-in accessibility username style remains available. |
+| Declutter | `friendsListHeader` | COMPONENT | `` | not ported: UI section heading in the upstream card UI; settings appear directly on Declutter. |
+| Declutter | `removeShopAboveDms` | BOOLEAN | `false` | ported |
+| Declutter | `removeQuestsAboveDms` | BOOLEAN | `false` | ported |
+| Declutter | `removeLibraryAboveDms` | BOOLEAN | `false` | ported |
+| Declutter | `removeFamilyCenterAboveDms` | BOOLEAN | `false` | ported |
+| Declutter | `miscHeader` | COMPONENT | `` | not ported: UI section heading in the upstream card UI; settings appear directly on Declutter. |
+| Declutter | `removeServerBoostInfo` | BOOLEAN | `true` | ported |
+| Declutter | `removeBillingSettings` | BOOLEAN | `true` | ported |
+| Declutter | `removeGiftButton` | BOOLEAN | `true` | ported |
+| Declutter | `removeUnavailableEmojiPicker` | BOOLEAN | `true` | ported |
+| Declutter | `removeAudioMenus` | BOOLEAN | `true` | ported |
+| Declutter | `removeButtonTooltips` | BOOLEAN | `false` | ported |
+| Declutter | `removeAccountPopoutBadges` | BOOLEAN | `false` | ported |
+| Declutter | `removeAccountPopoutOrbs` | BOOLEAN | `false` | ported |
+| Declutter | `removeInvisibleWarning` | BOOLEAN | `false` | ported |
 | EquibopStreamFixes | `unlockQualityOptions` | BOOLEAN | `true` | ported |
 | EquibopStreamFixes | `removeResolutionCap` | BOOLEAN | `true` | ported |
 | EquibopStreamFixes | `forceEncoderSettings` | BOOLEAN | `true` | ported |
@@ -911,6 +937,10 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ReplyPingControl | `alwaysPingOnReply` | BOOLEAN | `false` | ported |
 | ReplyPingControl | `replyPingWhitelist` | STRING | `""` | ported |
 | ReplyPingControl | `replyPingBlacklist` | STRING | `""` | ported |
+| ScheduledMessages | `maxMessagesPerMinute` | SLIDER | `3` | ported |
+| ScheduledMessages | `checkIntervalSeconds` | SLIDER | `10` | ported |
+| ScheduledMessages | `showNotifications` | BOOLEAN | `true` | ported |
+| ScheduledMessages | `showPhantomMessages` | BOOLEAN | `true` | ported |
 | SendTimestamps | `replaceMessageContents` | BOOLEAN | `true` | ported |
 | ShowAllMessageButtons | `noShiftDelete` | BOOLEAN | `true` | ported |
 | ShowAllMessageButtons | `noShiftPin` | BOOLEAN | `true` | ported |
@@ -928,6 +958,38 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ShowBadgesInChat | `showDiscordNitro` | BOOLEAN | `true` | ported |
 | ShowBadgesInChat | `DiscordNitroPosition` | NUMBER | `7` | ported |
 | ShowBadgesInChat | `badgeSettings` | COMPONENT | `` | ported as the plugin card's own section (`show_badges_in_chat_settings`), not a setting. |
+| ShowMeYourName | `messages` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `replies` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `mentions` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `typingIndicator` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `memberList` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `searchAutocomplete` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `profilePopout` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `voiceChannels` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `reactions` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `styleDirectMessagesList` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `styleDirectMessagesMessages` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `styleFriendsList` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `styleActiveNow` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `discriminators` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `hideDefaultAtSign` | BOOLEAN | `false` | ported |
+| ShowMeYourName | `truncateAllNamesWithStreamerMode` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `removeDuplicates` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `ignoreFonts` | BOOLEAN | `false` | ported |
+| ShowMeYourName | `ignoreEffects` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `animateEffects` | BOOLEAN | `false` | ported |
+| ShowMeYourName | `alwaysAnimateEffects` | BOOLEAN | `false` | ported |
+| ShowMeYourName | `gradientGlow` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `nameSeparator` | STRING | `" "` | ported |
+| ShowMeYourName | `friendNameOnlyInDirectMessages` | BOOLEAN | `false` | ported |
+| ShowMeYourName | `customNameOnlyInDirectMessages` | BOOLEAN | `false` | ported |
+| ShowMeYourName | `includedNames` | STRING | `"{custom` | ported |
+| ShowMeYourName | `customNameColor` | STRING | `"Role-25"` | ported |
+| ShowMeYourName | `friendNameColor` | STRING | `"Role-25"` | ported |
+| ShowMeYourName | `nicknameColor` | STRING | `"Role-25"` | ported |
+| ShowMeYourName | `displayNameColor` | STRING | `"Role-25"` | ported |
+| ShowMeYourName | `usernameColor` | STRING | `"Role-25"` | ported |
+| ShowMeYourName | `triggerNameRerender` | BOOLEAN | `false` | ported |
 | SilentTyping | `enabledGlobally` | BOOLEAN | `true` | ported |
 | SilentTyping | `hideChatBoxTypingIndicators` | BOOLEAN | `false` | ported |
 | SilentTyping | `hideMembersListTypingIndicators` | BOOLEAN | `false` | ported |

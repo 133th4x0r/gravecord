@@ -2919,11 +2919,19 @@ impl Root {
                 .unwrap_or(usize::MAX)
         });
         let (friend_count, server_count) = mutual_counts(body);
-        let display_name = open_guild
-            .and_then(|guild| self.stores.members.get(guild, id))
-            .and_then(|member| member.nick.as_deref())
-            .filter(|nick| !nick.is_empty())
-            .map_or_else(|| user.display_name().to_owned(), str::to_owned);
+        let display_name = self
+            .smyn_first_name(
+                &user,
+                open_guild,
+                super::plugin_hooks::show_me_your_name::Place::ProfilePopout,
+            )
+            .unwrap_or_else(|| {
+                open_guild
+                    .and_then(|guild| self.stores.members.get(guild, id))
+                    .and_then(|member| member.nick.as_deref())
+                    .filter(|nick| !nick.is_empty())
+                    .map_or_else(|| user.display_name().to_owned(), str::to_owned)
+            });
         let activity_name = display_name.clone();
         // `p?.private` (module 927071): the notice of module 501193 under the names.
         let private_profile = !me && body.is_some_and(|body| body["private"] == true);
@@ -3077,14 +3085,19 @@ impl Root {
                         this.child(div().size(px(4.)).rounded_full().bg(default))
                             .child(pronouns)
                     })
-                    .children(user.tag.as_ref().map(|tag| {
-                        self.profile_server_tag_button(
-                            tag,
-                            &palette,
-                            format!("full-profile-tag-{id}"),
-                            cx,
-                        )
-                    }))
+                    .children(
+                        (!super::plugin_hooks::declutter::hides_clan_tag())
+                            .then_some(user.tag.as_ref())
+                            .flatten()
+                            .map(|tag| {
+                                self.profile_server_tag_button(
+                                    tag,
+                                    &palette,
+                                    format!("full-profile-tag-{id}"),
+                                    cx,
+                                )
+                            }),
+                    )
                     .children(self.badge_pill("full-profile", id, &palette, cx)),
             );
         let secondary_bg = palette.token("--control-secondary-background-default");
@@ -3607,7 +3620,9 @@ impl Root {
                     )
                     .aria_label(label)
                     .children(
-                        tag.as_ref()
+                        (!super::plugin_hooks::declutter::hides_clan_tag())
+                            .then_some(tag.as_ref())
+                            .flatten()
                             .map(|tag| self.profile_server_tag_pill(tag, &palette)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {

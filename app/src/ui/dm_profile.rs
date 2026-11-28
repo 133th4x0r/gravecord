@@ -762,11 +762,19 @@ impl Root {
         // `an` of module 289287 (a non-user bot: the system account, or a bot tagged `0000`): the names open nothing
         // (`onClickName` is unset) and there is no note button.
         let non_user_bot = user.non_user_bot();
-        let display_name = if guild.is_some() {
-            self.guild_display_name(user)
-        } else {
-            self.dm_display_name(user)
-        };
+        let display_name = self
+            .smyn_first_name(
+                user,
+                guild,
+                super::plugin_hooks::show_me_your_name::Place::ProfilePopout,
+            )
+            .unwrap_or_else(|| {
+                if guild.is_some() {
+                    self.guild_display_name(user)
+                } else {
+                    self.dm_display_name(user)
+                }
+            });
         let open = move |id: &'static str, cx: &mut Context<Self>| {
             div()
                 .id(SharedString::from(format!("{place}-{id}-{user_id}")))
@@ -886,19 +894,24 @@ impl Root {
                                 cx,
                             ))
                     })
-                    .children(user.tag.as_ref().map(|tag| {
-                        if let Some(url) = tag.badge_url()
-                            && !self.images.contains_key(&url)
-                        {
-                            self.want_image(url.clone(), url, cx);
-                        }
-                        self.profile_server_tag_button(
-                            tag,
-                            palette,
-                            format!("{place}-tag-{user_id}"),
-                            cx,
-                        )
-                    }))
+                    .children(
+                        (!super::plugin_hooks::declutter::hides_clan_tag())
+                            .then_some(user.tag.as_ref())
+                            .flatten()
+                            .map(|tag| {
+                                if let Some(url) = tag.badge_url()
+                                    && !self.images.contains_key(&url)
+                                {
+                                    self.want_image(url.clone(), url, cx);
+                                }
+                                self.profile_server_tag_button(
+                                    tag,
+                                    palette,
+                                    format!("{place}-tag-{user_id}"),
+                                    cx,
+                                )
+                            }),
+                    )
                     .children(self.badge_pill(place, user_id, palette, cx)),
             )
     }
