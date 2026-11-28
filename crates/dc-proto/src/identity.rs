@@ -100,11 +100,22 @@ fn os_versions() -> (String, String, String) {
     (String::new(), String::new(), String::new())
 }
 
+/// The bits libdiscore's `generateLaunchSignature` never sets in the official client: 200 signatures it made in a
+/// clean, logged-out pinned client all had them clear, beside the version and variant bits of a version 4 UUID. A
+/// signature with any of them set does not come from that function.
+pub const LAUNCH_SIGNATURE_CLEAR: u128 = 0x0080_1010_0810_0800_2081_0040_0100_0800;
+
+/// A launch signature in the official shape: `uuid` (version 4) with the bits of [`LAUNCH_SIGNATURE_CLEAR`] cleared.
+pub fn launch_signature(uuid: Uuid) -> String {
+    Uuid::from_u128(uuid.as_u128() & !LAUNCH_SIGNATURE_CLEAR).to_string()
+}
+
 /// Ids that stay fixed for one run of the client.
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub client_launch_id: String,
-    /// The original computes this in libdiscore from the JS environment.
+    /// The original computes this in libdiscore (`generateLaunchSignature`, module 515925 `xy`): a version 4 UUID with
+    /// the bits of [`LAUNCH_SIGNATURE_CLEAR`] always clear ([`launch_signature`]).
     pub launch_signature: String,
     pub client_heartbeat_session_id: String,
 }
@@ -116,7 +127,7 @@ impl Launch {
         static RUN: std::sync::OnceLock<Launch> = std::sync::OnceLock::new();
         RUN.get_or_init(|| Self {
             client_launch_id: Uuid::new_v4().to_string(),
-            launch_signature: Uuid::new_v4().to_string(),
+            launch_signature: launch_signature(Uuid::new_v4()),
             client_heartbeat_session_id: Uuid::new_v4().to_string(),
         })
         .clone()
@@ -168,6 +179,17 @@ impl Identity {
             "client_app_state": if focused { "focused" } else { "unfocused" },
             "client_heartbeat_session_id": launch.client_heartbeat_session_id,
         })
+    }
+
+    /// The super properties of the logged-out page: there is no heartbeat session before a login, so the official
+    /// client sends no `client_heartbeat_session_id` with them (recorded on `GET /experiments` and
+    /// `GET /auth/location-metadata` of the login page).
+    pub fn logged_out_super_properties_header(&self, focused: bool) -> String {
+        let mut properties = self.super_properties(focused);
+        if let Some(object) = properties.as_object_mut() {
+            object.remove("client_heartbeat_session_id");
+        }
+        STANDARD.encode(properties.to_string())
     }
 
     pub fn super_properties_header(&self, focused: bool) -> String {
@@ -264,6 +286,46 @@ mod tests {
         "client_app_state",
         "client_heartbeat_session_id",
     ];
+
+    #[test]
+    fn launch_signatures_keep_the_official_clear_bits() {
+        // Signatures the official generator made (design/snapshot/TRAFFIC/login-page-logged-out.json).
+        for official in [
+            "8452e0a5-2264-4339-907e-759ce44986b5",
+            "512945a7-556a-458c-9968-aabb2cbbf4e1",
+            "74176cc0-728b-4374-9610-b6be1ade5315",
+        ] {
+            let value = Uuid::parse_str(official).unwrap().as_u128();
+            assert_eq!(value & LAUNCH_SIGNATURE_CLEAR, 0, "{official}");
+        }
+        for _ in 0..256 {
+            let made = Uuid::parse_str(&launch_signature(Uuid::new_v4())).unwrap();
+            assert_eq!(made.as_u128() & LAUNCH_SIGNATURE_CLEAR, 0);
+            assert_eq!(made.get_version_num(), 4);
+        }
+        let all = Uuid::from_u128(u128::MAX);
+        assert_eq!(
+            launch_signature(all),
+            "ff7fefef-f7ef-f7ff-df7e-ffbffefff7ff"
+        );
+        let launch = Launch::new();
+        let mine = Uuid::parse_str(&launch.launch_signature).unwrap().as_u128();
+        assert_eq!(mine & LAUNCH_SIGNATURE_CLEAR, 0);
+    }
+
+    #[test]
+    fn the_logged_out_page_sends_no_heartbeat_session() {
+        let header = identity().logged_out_super_properties_header(true);
+        let value: Value = serde_json::from_slice(&STANDARD.decode(header).unwrap()).unwrap();
+        let keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, RECORDED_ORDER[..19]);
+        assert_eq!(value["client_app_state"], "focused");
+    }
 
     #[test]
     fn super_properties_match_the_recorded_field_order() {
