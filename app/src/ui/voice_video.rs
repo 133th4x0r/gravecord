@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// The body of the Camera Unavailable alert: the official text when no camera was found (`bhqSWl`), otherwise what
 /// went wrong, so a camera which is listed but would not open is not reported as missing.
@@ -674,11 +674,8 @@ impl Root {
         if controls.camera_wanted() {
             controls.set_camera(None);
         } else {
-            let device = crate::storage::get("audio.video_device")
-                .and_then(|value| value.as_str().map(str::to_owned))
-                .filter(|id| !id.is_empty())
-                .or_else(|| dc_voice::camera_devices().into_iter().next().map(|d| d.id))
-                .unwrap_or_default();
+            let devices = dc_voice::camera_devices();
+            let device = super::settings::voice_camera::chosen(&devices).unwrap_or_default();
             controls.set_camera(Some(device));
         }
         cx.notify();
@@ -704,6 +701,7 @@ impl Root {
                 true
             }
             dc_voice::Event::CameraFailed { reason } => {
+                debug!(%reason, "camera failed");
                 warn!("camera failed: {reason}");
                 self.camera_error = Some(camera_failure_text(reason));
                 true
