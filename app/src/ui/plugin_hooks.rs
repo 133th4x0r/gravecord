@@ -81,6 +81,7 @@ pub(in crate::ui) mod keyboard_navigation;
 pub(in crate::ui) mod keyboard_sounds;
 pub(in crate::ui) mod last_active;
 pub(in crate::ui) mod loading_quotes;
+pub(in crate::ui) mod login_with_qr;
 pub(in crate::ui) mod markdown_tables;
 pub(in crate::ui) mod media_playback_speed;
 pub(in crate::ui) mod mention_avatars;
@@ -107,6 +108,7 @@ pub(crate) use no_rpc::disabled as no_rpc_disabled;
 pub(in crate::ui) mod override_forum_defaults;
 pub(in crate::ui) mod party_mode;
 pub(in crate::ui) mod petpet;
+pub(in crate::ui) mod picture_in_picture;
 mod ping_notifications;
 pub(in crate::ui) mod plain_folder_icon;
 mod polish_wording;
@@ -124,6 +126,7 @@ pub(in crate::ui) mod rich_presence;
 pub(in crate::ui) mod rpc_editor;
 pub(in crate::ui) mod save_favorite_gifs;
 pub(in crate::ui) mod scheduled_messages;
+pub(in crate::ui) mod sekai_stickers;
 pub(in crate::ui) mod shiki_codeblocks;
 mod show_badges_in_chat;
 pub(in crate::ui) mod show_hidden_channels;
@@ -136,6 +139,7 @@ pub(crate) use signature::signature_send;
 pub(in crate::ui) mod silence_users;
 pub(in crate::ui) mod snowfall;
 pub(in crate::ui) mod song_link;
+pub(in crate::ui) mod song_spotlight;
 pub(in crate::ui) mod startup_timings;
 mod status_presets;
 pub(in crate::ui) use status_presets::status_presets_on;
@@ -1255,6 +1259,8 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "VcNarrator"
             | "MoreStickers"
             | "MusicControls"
+            | "LoginWithQR"
+            | "SongSpotlight"
     )
 }
 
@@ -1350,6 +1356,8 @@ impl super::Root {
             "VcNarrator" => Some(self.vc_narrator_settings(cx)),
             "MoreStickers" => Some(self.more_stickers_settings(cx)),
             "MusicControls" => Some(self.music_controls_settings(cx)),
+            "LoginWithQR" => Some(self.login_with_qr_settings(cx)),
+            "SongSpotlight" => Some(self.song_spotlight_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1393,6 +1401,9 @@ pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor
     out.extend(favorite_anything::editors());
     out.extend(more_stickers::editors());
     out.extend(sidebar_chat::editors());
+    out.extend(login_with_qr::editors());
+    out.extend(sekai_stickers::editors());
+    out.extend(song_spotlight::editors());
     out
 }
 

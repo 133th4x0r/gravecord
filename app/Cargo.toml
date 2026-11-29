@@ -92,3 +92,6 @@ notify-rust = "4"
 
 [build-dependencies]
 embed-resource = "3"
+
+[dev-dependencies]
+qrcode = { version = "0.14", default-features = false }

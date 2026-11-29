@@ -3710,6 +3710,7 @@ dependencies = [
  "openh264",
  "percent-encoding",
  "png 0.18.1",
+ "qrcode",
  "rand 0.9.5",
  "rasterlottie",
  "raw-window-handle",

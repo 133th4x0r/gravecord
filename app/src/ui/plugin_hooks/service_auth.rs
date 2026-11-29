@@ -68,6 +68,9 @@ impl Root {
             "Streaks" => (super::streaks::SERVICE, |this, cx| {
                 this.streaks_token_ready(cx)
             }),
+            "SongSpotlight" => (super::song_spotlight::SERVICE, |this, cx| {
+                this.song_spotlight_token_ready(cx)
+            }),
             _ => return format!("token: {id} has no service"),
         };
         let Some(me) = self.stores.current_user.as_ref().map(|me| me.id) else {
@@ -197,6 +200,7 @@ impl Root {
             super::decor::SERVICE => self.decor_code(code, cx),
             super::review_db::SERVICE => self.review_db_code(code, cx),
             super::streaks::SERVICE => self.streaks_code(code, cx),
+            super::song_spotlight::SERVICE => self.song_spotlight_code(code, cx),
             _ => {}
         }
     }

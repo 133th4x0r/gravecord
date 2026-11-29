@@ -561,6 +561,10 @@ PORTED = {
     'MoreStickers': 'plugins/more_stickers.rs + plugin_hooks/more_stickers.rs + net.rs + ui/picker.rs: imports LINE Sticker Store packs by URL/ID and custom URL sticker packs into local storage, adds a `Stickers+` picker tab with pack rail and search, and uploads or inserts picked stickers respecting `promptToUpload`. GAP: animated APNG-to-GIF FFmpeg transcoding is not bundled; animated stickers upload or link as their source image.',
     'MusicControls': 'plugins/music_controls.rs + plugin_hooks/music_controls.rs + dc-state/spotify.rs + dc-http/spotify.rs + spotify.rs + net.rs + ui.rs: renders Spotify and TidaLuna WebSocket (`websocketURL`) playback cards above the user panel (`showSpotifyControls`, `showTidalControls`, `hoverControls`, `useSpotifyUris`, `previousButtonRestartsTrack`) alongside cached synced lyrics (`lyrica.thororen.com`) with `lyricsPosition`, `lyricDelay`, `showMusicNoteOnNoLyrics`, `showFailedToasts`, and `translateTo` / `lyricsConversion`. GAP: Romanized conversion falls back to original lines when only translation is fetched.',
     'SidebarChat': 'plugins/sidebar_chat.rs + plugin_hooks/sidebar_chat.rs + ui/context_menu.rs + ui.rs: opens any channel, thread, DM, or user DM in a docked resizable secondary chat sidebar or native floating popout window (`persistSidebar`, `persistPopoutWindows`, `popoutAlwaysOnTop`) with Swap, Popout, and inline messaging.',
+    'LoginWithQR': 'plugins/login_with_qr.rs + plugin_hooks/login_with_qr.rs + ui/settings.rs + ui.rs: pure-Rust QR decoder (image picker, clipboard paste, or RA link) sending `/users/@me/remote-auth`, `/finish`, and `/cancel` via `Request::Rest` with hold-to-confirm verification modal.',
+    'PictureInPicture': 'plugins/picture_in_picture.rs + plugin_hooks/picture_in_picture.rs + ui/video_player.rs: adds a PiP toggle button next to video Download and controls, pausing inline playback and launching a resizable topmost GPUI floating PiP window with continuous looping (`loop`).',
+    'SekaiStickers': 'plugins/sekai_stickers.rs + plugins/sekai_stickers_data.rs + plugin_hooks/sekai_stickers.rs + net.rs + ui.rs: adds the Kanade composer button and modal with 359 Project Sekai presets, `wuff` WOFF2-decompressed font and `tiny-skia`/`ttf-parser` stroked/curved text rendering, character picker, copy PNG, save PNG, and channel attach/send (`AutoCloseModal`).',
+    'SongSpotlight': 'plugins/song_spotlight.rs + net.rs + net/song_spotlight.rs + plugin_hooks/song_spotlight.rs + plugin_hooks/service_auth.rs + ui/profile.rs + ui/profile_other.rs + ui/dm_profile.rs + ui/full_profile.rs + ui.rs: Discord OAuth2 sign-in and auto-refresh for `dc.songspotlight.nexpid.xyz`, native Spotify/Apple Music/SoundCloud/Tidal/song.link parsing and metadata cards, `dc-voice` audio preview playback, profile widgets, `Tab::SongSpotlight`, and song list manager (`collapseSongList`, `profileSongsLimit`, `previewVolume`).',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -885,6 +889,10 @@ TESTS = {
     'MoreStickers': '`plugins::more_stickers::tests` (3), `plugin_hooks::more_stickers::tests` (1)',
     'MusicControls': '`plugins::music_controls::tests` (2), `plugin_hooks::music_controls::tests` (1)',
     'SidebarChat': '`plugins::sidebar_chat::tests` (1), `plugin_hooks::sidebar_chat::tests` (1)',
+    'LoginWithQR': '`plugins::login_with_qr::tests` (3), `plugin_hooks::login_with_qr::tests` (1)',
+    'PictureInPicture': '`plugins::picture_in_picture::tests` (1), `plugin_hooks::picture_in_picture::tests` (1)',
+    'SekaiStickers': '`plugins::sekai_stickers::tests` (2), `plugin_hooks::sekai_stickers::tests` (1)',
+    'SongSpotlight': '`plugins::song_spotlight::tests` (2), `plugin_hooks::song_spotlight::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -1072,6 +1080,12 @@ SKIPPED_SETTINGS = {
     },
     'SidebarChat': {
         'persistedPopoutWindowIds': "hidden internal popout persistence list managed automatically in `sidebar_chat.json` when `persistPopoutWindows` is enabled.",
+    },
+    'LoginWithQR': {
+        'scanQr': "ported as the Scan QR Code action in `login_with_qr_settings` (`has_own_section`) and under User Settings > Password & Security, not a stored setting.",
+    },
+    'SongSpotlight': {
+        'manager': "ported as the Song Spotlight Manager controls and modal in `song_spotlight_settings` (`has_own_section`), not a stored setting.",
     },
 }
 

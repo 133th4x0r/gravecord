@@ -707,6 +707,7 @@ impl Root {
             // Not in the pinned client: ShowConnections (`plugin_hooks/show_connections.rs`).
             .children(self.connections_row(id, false, cx))
             .children(self.github_repos_popout_card(id, cx))
+            .children(self.song_spotlight_profile_section(id, false, cx))
             .into_any_element();
         // 848674: a bot's popout has the field only when the account may write to it (module 570287).
         let message_shown = !bot || self.bot_can_message(id);

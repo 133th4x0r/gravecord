@@ -14,6 +14,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
+mod song_spotlight;
+
 pub enum Update {
     SpotifyReply {
         request: u64,
@@ -360,6 +362,37 @@ pub enum Request {
     PluginTidalCommand {
         ws_url: String,
         command: Option<String>,
+    },
+    /// Not in the pinned client: SekaiStickers downloads and WOFF2-decompresses fonts into `.ttf` bytes.
+    PluginSekaiFontLoad {
+        key: String,
+        urls: Vec<String>,
+    },
+    /// Not in the pinned client: SongSpotlight parses a streaming link via `plain::client`.
+    PluginSongSpotlightResolve {
+        key: String,
+        url: String,
+    },
+    /// Not in the pinned client: SongSpotlight renders track/playlist metadata via `plain::client`.
+    PluginSongSpotlightRender {
+        key: String,
+        song: crate::plugins::song_spotlight::Song,
+    },
+    /// Not in the pinned client: SongSpotlight validates imported songs via `plain::client`.
+    PluginSongSpotlightValidate {
+        key: String,
+        songs: Vec<crate::plugins::song_spotlight::Song>,
+    },
+    /// Not in the pinned client: SongSpotlight backend API call (with automatic token refresh on 401).
+    PluginSongSpotlightHttp {
+        key: String,
+        method: reqwest::Method,
+        path: String,
+        access: String,
+        refresh: String,
+        body: Option<Value>,
+        if_modified_since: Option<String>,
+        exchange: bool,
     },
     /// Not in the pinned client: XSOverlay VR notification delivery over localhost UDP (`42069`) or WebSocket.
     PluginXSOverlay {
@@ -1161,6 +1194,11 @@ impl Request {
             Request::PluginLineStickerFetch { .. } => "PluginLineStickerFetch",
             Request::PluginLyricsFetch { .. } => "PluginLyricsFetch",
             Request::PluginTidalCommand { .. } => "PluginTidalCommand",
+            Request::PluginSekaiFontLoad { .. } => "PluginSekaiFontLoad",
+            Request::PluginSongSpotlightResolve { .. } => "PluginSongSpotlightResolve",
+            Request::PluginSongSpotlightRender { .. } => "PluginSongSpotlightRender",
+            Request::PluginSongSpotlightValidate { .. } => "PluginSongSpotlightValidate",
+            Request::PluginSongSpotlightHttp { .. } => "PluginSongSpotlightHttp",
             Request::PluginXSOverlay { .. } => "PluginXSOverlay",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
@@ -1214,6 +1252,10 @@ impl Request {
             | Request::PluginLineStickerFetch { .. }
             | Request::PluginLyricsFetch { .. }
             | Request::PluginTidalCommand { .. }
+            | Request::PluginSekaiFontLoad { .. }
+            | Request::PluginSongSpotlightResolve { .. }
+            | Request::PluginSongSpotlightRender { .. }
+            | Request::PluginSongSpotlightValidate { .. }
             | Request::PluginTranslate { .. }
             | Request::PluginTranslateExt { .. }
             | Request::ResolveRedirect { .. }
@@ -1248,6 +1290,9 @@ impl Request {
                 method, exchange, ..
             }
             | Request::PluginRawService {
+                method, exchange, ..
+            }
+            | Request::PluginSongSpotlightHttp {
                 method, exchange, ..
             } => {
                 if *method == reqwest::Method::GET && !exchange {
@@ -1375,7 +1420,8 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
                 body,
             });
         }
-        Request::PluginService { key, .. } => {
+        Request::PluginService { key, .. }
+        | Request::PluginSongSpotlightHttp { key, .. } => {
             let _ = updates.send(Update::Fetched {
                 key: key.clone(),
                 body: json!({"ok": false, "status": 0, "body": null, "refused": true}),
@@ -3275,6 +3321,66 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
+            Request::PluginSekaiFontLoad { key, urls } => {
+                tokio::spawn(async move {
+                    let body = fetch_sekai_fonts(&urls).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginSongSpotlightResolve { key, url } => {
+                tokio::spawn(async move {
+                    let song =
+                        song_spotlight::parse_link_async(&dc_http::plain::client(), &url).await;
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!({"ok": song.is_some(), "song": song}),
+                    });
+                });
+            }
+            Request::PluginSongSpotlightRender { key, song } => {
+                tokio::spawn(async move {
+                    let render =
+                        song_spotlight::render_song_async(&dc_http::plain::client(), &song).await;
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!({"ok": render.is_some(), "render": render}),
+                    });
+                });
+            }
+            Request::PluginSongSpotlightValidate { key, songs } => {
+                tokio::spawn(async move {
+                    let ok =
+                        song_spotlight::validate_many_async(&dc_http::plain::client(), &songs)
+                            .await;
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!({"ok": ok}),
+                    });
+                });
+            }
+            Request::PluginSongSpotlightHttp {
+                key,
+                method,
+                path,
+                access,
+                refresh,
+                body,
+                if_modified_since,
+                ..
+            } => {
+                tokio::spawn(async move {
+                    let resp = song_spotlight_http(
+                        method,
+                        &path,
+                        &access,
+                        &refresh,
+                        body,
+                        if_modified_since.as_deref(),
+                    )
+                    .await;
+                    let _ = updates.send(Update::Fetched { key, body: resp });
+                });
+            }
             Request::PluginLyricsFetch {
                 key,
                 artist,
@@ -5089,6 +5195,144 @@ fn tidal_ws_dispatch(
             backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
         }
     });
+}
+
+async fn fetch_sekai_fonts(urls: &[String]) -> Value {
+    use base64::Engine as _;
+    let client = dc_http::plain::client();
+    let cache = crate::plugins::sekai_stickers::cache_dir();
+    let _ = std::fs::create_dir_all(&cache);
+    let mut encoded = Vec::new();
+    for (idx, url) in urls.iter().enumerate() {
+        let cached_path = cache.join(format!("font_{idx}.ttf"));
+        if let Ok(bytes) = std::fs::read(&cached_path)
+            && !bytes.is_empty()
+        {
+            encoded.push(base64::engine::general_purpose::STANDARD.encode(&bytes));
+            continue;
+        }
+        let Ok(res) = client.get(url).send().await else {
+            continue;
+        };
+        if !res.status().is_success() {
+            continue;
+        }
+        let Ok(raw) = res.bytes().await else {
+            continue;
+        };
+        if let Some(ttf) = crate::plugins::font_loader::decode_font_bytes(&raw) {
+            let _ = std::fs::write(&cached_path, &ttf);
+            encoded.push(base64::engine::general_purpose::STANDARD.encode(&ttf));
+        }
+    }
+    json!({"ok": !encoded.is_empty(), "fonts": encoded})
+}
+
+async fn song_spotlight_send_once(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    access: &str,
+    body: Option<&Value>,
+    if_modified_since: Option<&str>,
+) -> Result<(u16, Option<String>, Option<String>, String), String> {
+    let mut req = client.request(method, url);
+    if !access.is_empty() {
+        req = req.header("Authorization", access);
+    }
+    if let Some(ims) = if_modified_since {
+        req = req.header("If-Modified-Since", ims);
+    }
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let res = req.send().await.map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let refresh_hdr = res
+        .headers()
+        .get("X-Refresh-Token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let last_mod = res
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let text = res.text().await.map_err(|e| e.to_string())?;
+    Ok((status, refresh_hdr, last_mod, text))
+}
+
+async fn song_spotlight_http(
+    method: reqwest::Method,
+    path: &str,
+    access: &str,
+    refresh: &str,
+    body: Option<Value>,
+    if_modified_since: Option<&str>,
+) -> Value {
+    let client = dc_http::plain::client();
+    let base = crate::plugins::song_spotlight::API_BASE;
+    let url = format!("{base}{}", path.trim_start_matches('/'));
+    let (mut status, mut refresh_hdr, mut last_mod, mut text) = match song_spotlight_send_once(
+        &client,
+        method.clone(),
+        &url,
+        access,
+        body.as_ref(),
+        if_modified_since,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(err) => return json!({"ok": false, "status": 0, "error": err}),
+    };
+
+    let mut new_access: Option<String> = None;
+    let mut new_refresh: Option<String> = None;
+
+    if status == 401 && !refresh.is_empty() {
+        let refresh_url = format!("{base}api/auth/refresh");
+        if let Ok(res) = client
+            .post(&refresh_url)
+            .header("X-Refresh-Token", refresh)
+            .body(access.to_owned())
+            .send()
+            .await
+            && res.status().is_success()
+            && let Ok(refreshed_access) = res.text().await
+            && !refreshed_access.is_empty()
+        {
+            new_access = Some(refreshed_access.clone());
+            new_refresh = Some(refresh.to_owned());
+            if let Ok(retried) = song_spotlight_send_once(
+                &client,
+                method,
+                &url,
+                &refreshed_access,
+                body.as_ref(),
+                if_modified_since,
+            )
+            .await
+            {
+                status = retried.0;
+                refresh_hdr = retried.1;
+                last_mod = retried.2;
+                text = retried.3;
+            }
+        }
+    }
+
+    let parsed = serde_json::from_str::<Value>(&text).ok();
+    json!({
+        "ok": (200..300).contains(&status),
+        "status": status,
+        "body": parsed,
+        "text": text,
+        "refresh_header": refresh_hdr,
+        "last_modified": last_mod,
+        "new_access": new_access,
+        "new_refresh": new_refresh,
+    })
 }
 
 #[cfg(test)]

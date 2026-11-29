@@ -114,6 +114,8 @@ Every plugin below is off by default and contacts nothing until you switch it on
 | ShikiCodeblocks | `cdn.jsdelivr.net` or configured `customTheme` URL | Plain HTTPS requests to download JSON TextMate/VS Code theme files (no Discord headers or token) | While on, when loading a theme URL |
 | MoreStickers | `store.line.me`, sticker image CDNs | Plain requests to fetch LINE Sticker Store pages on import and download sticker images on send | When importing packs or picking Stickers+ items |
 | MusicControls | `lyrica.thororen.com`, `translate.googleapis.com`, configured Tidal WebSocket (`ws://localhost:24123`) | Plain requests for synced lyrics and optional translations, plus local TidaLuna WebSocket frames (Spotify playback uses Discord's linked Spotify token) | While on and enabled player or lyrics switches are active |
+| SekaiStickers | `st.ayaka.one`, `raw.githubusercontent.com` (`TheOriginalAyaka/sekai-stickers`) | Plain HTTPS requests to download character sticker PNGs and font files cached locally (no Discord headers or token) | Only when opening the Sekai Stickers picker or selecting a character |
+| SongSpotlight | `dc.songspotlight.nexpid.xyz`, Spotify embeds, `amp-api.music.apple.com`, `api-widget.soundcloud.com`, `api.tidal.com`, `song.link` | After you sign in through Discord's consent screen: the OAuth2 code and SongSpotlight token for your profile song list (`GET`/`PUT`/`DELETE api/data`); plus plain metadata/preview requests for added music links | While on and viewing profiles or editing your spotlight list |
 
 **Other plugins:**
 

@@ -3020,6 +3020,9 @@ impl Root {
                     || self.more_stickers_fetched(&key, &body, cx)
                     || self.music_controls_fetched(&key, &body, cx)
                     || self.sidebar_chat_dm_created(&key, &body, cx)
+                    || self.login_with_qr_fetched(&key, &body, cx)
+                    || self.sekai_stickers_fetched(&key, &body, cx)
+                    || self.song_spotlight_fetched(&key, &body, cx)
                 {
                     return;
                 }
@@ -13563,6 +13566,7 @@ impl Root {
                                             .children(signature_button)
                                             .children(talk_in_reverse_button)
                                             .children(self.ingtoninator_button(cx))
+                                            .children(self.sekai_stickers_button(cx))
                                             .when(
                                                 !docked
                                                     && !plugin_hooks::declutter::hides_gift_button(),
@@ -16370,6 +16374,9 @@ impl Render for Root {
             // Not in the pinned client: ExpressionManager's clone dialog and confirmations
             // (`plugin_hooks/expression_manager.rs`).
             .children(self.expression_manager_dialogs(cx))
+            .children(self.login_with_qr_dialog(window, cx))
+            .children(self.sekai_stickers_dialog(window, cx))
+            .children(self.song_spotlight_dialog(window, cx))
             .children(self.not_friend_modal(cx))
             .children(self.favorites_full_modal(cx))
             .children(self.chat_alert_modal(cx))

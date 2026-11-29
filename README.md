@@ -106,6 +106,8 @@ analytics service, so there is nothing of yours that we receive, keep or could s
 | `cdn.jsdelivr.net` or configured `customTheme` URL | ShikiCodeblocks plugin, to download VS Code code block themes | No, plugin only |
 | `store.line.me`, sticker CDNs | MoreStickers plugin, to import LINE packs and download sticker files | No, plugin only |
 | `lyrica.thororen.com`, `translate.googleapis.com`, local Tidal WebSocket | MusicControls plugin, for synced lyrics, translations, and TidaLuna controls | No, plugin only |
+| `st.ayaka.one`, `raw.githubusercontent.com` | SekaiStickers plugin | No, plugin only |
+| `dc.songspotlight.nexpid.xyz`, music preview APIs | SongSpotlight plugin (sign-in on request; public profile preview lookups) | No, plugin only |
 
 **Verifying what you run:**
 
@@ -147,12 +149,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 319 plugins are ported. 17 more are things gravecord already does without a plugin, and 11 are
+**Coverage:** 323 plugins are ported. 17 more are things gravecord already does without a plugin, and 7 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 319 ported plugins</b></summary>
+<summary><b>The 323 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -305,6 +307,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | LastActive | Equicord | Crxa | Jumps to your own or another user's most recent message in a channel or server. |
 | LimitlessScreenshare | Equicord | KawaiianPizza | Sliders for any screen share resolution and frame rate. |
 | LoadingQuotes | Vencord | V, KraXen72, UlyssesZhan | Replaces startup loading quotes with presets or your own custom quotes. |
+| LoginWithQR | Equicord | nexpid | Scans or pastes a Discord Remote Auth login QR image and approves logging in another device with hold-to-confirm verification. |
 | MarkdownTables | Equicord | kiniyaku | Renders GitHub-Flavored Markdown and loose pipe tables natively inside messages with a Table/Raw toggle. |
 | MediaPlaybackSpeed | Equicord | D3SOX | Configures default playback speeds and cycles playback rates on voice messages, videos, and audio attachments. |
 | MemberCount | Vencord | V, Commandtechno, Apexo | Shows online, total and in-voice member counts in the member list and server tooltip. |
@@ -355,6 +358,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | PauseInvitesForever | Vencord | Dolfies, amia | Restores the option to pause server invites indefinitely in Security Actions. |
 | PermissionsViewer | Vencord | Nuckyz, V | Shows the permissions of a member, a channel or a server's roles. |
 | PetPet | Vencord | V, u32 | Adds `/petpet` slash command to render a headpat GIF from an avatar, attachment, or image URL. |
+| PictureInPicture | Vencord | Lumap | Adds a Picture-in-Picture toggle button to video attachments and players, opening a topmost looping PiP window. |
 | PinDMs | Vencord | V, Syncxv | Pin DMs into categories at the top of the DM list. |
 | PingNotifications | Equicord | smuki | Shows customizable notifications for DMs, mentions, and friends talking in servers. |
 | PinIcon | Equicord | i am me | Shows a pin on pinned messages. |
@@ -389,6 +393,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | SearchFix | Equicord | Jaxx | Lets search go past Discord's 5,000-result limit by flipping the sort order. |
 | SecretRingToneEnabler | Vencord | Andrew-DLO, Fiery, RamziAH | Plays the secret incoming call ringtone instead of the standard one. |
 | SedEnhanced | Equicord | dawn, Willow, kat | Lets `s/find/replace` edits use more separators, regular expressions and replace-all. |
+| SekaiStickers † | Equicord | MaiKokain | Adds a composer button and modal to build, preview, copy, save, and send Project Sekai character stickers with custom outlined text. |
 | SendTimestamps | Vencord | V, \\GGTyler\\, Grzesiek11 | Turns a time in backticks, like `17:59`, into a timestamp when you send it. |
 | ServerInfo | Vencord | V, Nuckyz, Z1xus | A Server Info dialog with friends, mutual, blocked and ignored members. |
 | ServerListIndicators | Vencord | rini, Panniku | Shows how many friends are online or how many servers you are in, under Home. |
@@ -411,6 +416,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | SilentTyping | Vencord | V, rini, Im_Banana, Etorix | Stops sending your typing indicator, per channel or server, and can hide other people's. |
 | Snowfall | Equicord | ZcraftElite, square | Renders animated falling snowflakes across the client window. |
 | SongLink † | Equicord | nin0dev, NassCT | Shows streaming platform links under music URLs using song.link. |
+| SongSpotlight † | Equicord | nexpid | Lets you authenticate via Discord OAuth2 to showcase tracks and playlists on user profiles and a dedicated full-profile tab with audio previews. |
 | SortFriends | Vencord | Megumin, gii | Sorts pending friend requests by date received and optionally displays receipt dates. |
 | SplitLargeMessages | Equicord | Reycko, justjxke | Splits oversized messages into chunks with configurable boundaries and slowmode delay. |
 | SpotifyCrack | Vencord | Cynosphere, Nuckyz | Lets Listen Along work without Spotify Premium and keeps Spotify playing while you talk. |

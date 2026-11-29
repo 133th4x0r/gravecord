@@ -2107,6 +2107,7 @@ impl Root {
             .child(parts.member_since)
             .children(parts.voice_time)
             .children(parts.connections)
+            .children(self.song_spotlight_profile_section(user_id, true, cx))
             .when(has_cards, |this| {
                 this.child(
                     div()
@@ -2374,6 +2375,7 @@ impl Root {
             .children(parts.requests)
             .children(parts.private)
             .children(parts.activity)
+            .children(self.song_spotlight_profile_section(user_id, true, cx))
             .child(overlay_box);
         let footer = (!self.full_profile_button_hidden() && !user.non_user_bot()).then(|| {
             div()

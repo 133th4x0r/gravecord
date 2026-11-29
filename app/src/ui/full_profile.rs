@@ -36,6 +36,7 @@ pub(super) enum Tab {
     Servers,
     GroupDms,
     GitHub,
+    SongSpotlight,
 }
 
 /// The tabs of module 927071 (`e3`), in order: Board (always on own profile, else when the profile has valid widgets),
@@ -1078,6 +1079,7 @@ impl Root {
             Some("servers") => Some(Tab::Servers),
             Some("group-dms") => Some(Tab::GroupDms),
             Some("github") => Some(Tab::GitHub),
+            Some("song-spotlight") => Some(Tab::SongSpotlight),
             _ => None,
         };
         match tab {
@@ -3007,6 +3009,9 @@ impl Root {
         if self.github_repos_should_show_tab(profile_body) {
             tab_list.push(Tab::GitHub);
         }
+        if self.song_spotlight_should_show_tab(open_user) {
+            tab_list.push(Tab::SongSpotlight);
+        }
         let tab = if explicit && tab_list.contains(&open_tab) {
             open_tab
         } else {
@@ -3670,6 +3675,9 @@ impl Root {
             })
             .when(tab_list.contains(&Tab::GitHub), |this| {
                 this.child(tab_item(Tab::GitHub, "GitHub".to_owned()))
+            })
+            .when(tab_list.contains(&Tab::SongSpotlight), |this| {
+                this.child(tab_item(Tab::SongSpotlight, "Song Spotlight".to_owned()))
             });
         // `sn`: the empty tab's heading (`heading-sm/medium` `text-strong`) over one line (`body-sm/normal`), centred,
         // at most 320px wide (`empty_7q_A1n`, `textContainer_7q_A1n`), in the panel scroller's 20px top padding
@@ -3739,6 +3747,7 @@ impl Root {
                 default,
                 cx,
             ),
+            Tab::SongSpotlight => self.song_spotlight_tab_panel(id, cx),
             Tab::Friends if friend_count == Some(0) => mutual_empty(false),
             Tab::Servers if server_count == Some(0) => mutual_empty(true),
             Tab::Friends => div()

@@ -2131,10 +2131,7 @@ impl Root {
             .get("sessions")
             .and_then(|body| body["user_sessions"].as_array())
             .map(|list| devices(list.len()));
-        let security = category_marked(
-            dc_intl::tr("Password & Security"),
-            marker(1),
-            vec![
+        let mut security_rows = vec![
                 Row::new(dc_intl::tr("Password")).trailing(opens(
                     "password",
                     "settings-edit-password",
@@ -2167,7 +2164,23 @@ impl Root {
                             this.account_panel_open(account_panels::Panel::Sessions, cx);
                         }),
                     ),
-            ],
+        ];
+        if super::plugin_hooks::login_with_qr::on() {
+            security_rows.push(
+                Row::new(dc_intl::t("RC0kJz"))
+                    .link(None)
+                    .press(
+                        "account-scan-qr",
+                        cx.listener(|this, _, _, cx| {
+                            this.open_login_with_qr_modal(cx);
+                        }),
+                    ),
+            );
+        }
+        let security = category_marked(
+            dc_intl::tr("Password & Security"),
+            marker(1),
+            security_rows,
         );
         let standing = self.standing();
         let (tile_icon, tile_tint, tile_background) = account_nested::tile_look(standing);
