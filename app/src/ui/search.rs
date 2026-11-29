@@ -24,6 +24,8 @@ pub(crate) struct Search {
     pub focused: bool,
     /// The query the panel shows results for.
     pub shown: Option<String>,
+    /// Last shown query retained while the search panel plays its close animation.
+    pub last_shown: Option<String>,
     pub oldest_first: bool,
     /// The method and route of the last search request, for the harness.
     pub last_route: Option<String>,
@@ -303,6 +305,7 @@ impl Root {
             _events: events,
             focused: false,
             shown: None,
+            last_shown: None,
             oldest_first: false,
             last_route: None,
             offset: 0,
@@ -476,7 +479,8 @@ impl Root {
             });
         }
         if let Some(search) = self.search.as_mut() {
-            search.shown = Some(query);
+            search.shown = Some(query.clone());
+            search.last_shown = Some(query);
             search.focused = false;
         }
         cx.notify();
@@ -822,7 +826,12 @@ impl Root {
     /// `searchResultsWrap_QHVbp3`: the count, Filters and Sort, then results grouped by channel.
     pub(super) fn search_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let search = self.search.as_ref()?;
-        let query = search.shown.clone()?;
+        let closing =
+            super::motion::side_panel::is_closing(super::motion::side_panel::Slot::Search);
+        let query = search
+            .shown
+            .clone()
+            .or_else(|| closing.then(|| search.last_shown.clone()).flatten())?;
         let words = plain_words(&query);
         let body = self.fetched.get(RESULTS_KEY).map(results_body);
         let total = body.and_then(|body| body["total_results"].as_u64());

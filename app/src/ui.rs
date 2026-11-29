@@ -14267,6 +14267,7 @@ impl Render for Root {
         self.streamer_apply(window);
         self.sync_window_title(window);
         motion::begin_view(cx.entity_id());
+        motion::side_panel::sync_context((self.guild, self.channel));
         smooth_scroll::begin_frame();
         self.regions.ensure(&cx.entity(), cx);
         regions::begin_frame(window.window_handle().window_id().as_u64());
@@ -16227,58 +16228,252 @@ impl Render for Root {
                                                     }),
                                             )
                                                 })
-                                                .children(self.search_panel(cx))
-                                                .when(
-                                                    self.show_members
-                                                        && !plugin_hooks::collapsible_ui::members_list_collapsed()
-                                                        && self.guild.is_some()
-                                                        && self.new_thread.is_none()
-                                                        && self.thread_side.is_none()
-                                                        && self.search.as_ref().is_none_or(|search| {
-                                                            search.shown.is_none()
-                                                        }),
-                                                    |this| {
-                                                        this.child(
-                                                            div()
-                                                                .flex_none()
-                                                                .w(px(1.))
-                                                                .h_full()
-                                                                .bg(color("--background-mod-subtle")),
-                                                        )
-                                                        .child(self.regions.place(
-                                                            regions::Kind::Members,
-                                                            regions::style_of_members(
-                                                                self.member_list_width(),
-                                                            ),
+                                                .when_some(
+                                                    {
+                                                        let collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
+                                                        let member_w = self.member_list_width();
+                                                        if collapsed || self.guild.is_none() {
+                                                            motion::side_panel::snap(
+                                                                motion::side_panel::Slot::Members,
+                                                                false,
+                                                                0.,
+                                                            );
+                                                            None
+                                                        } else {
+                                                            let shown = self.show_members
+                                                                && self.new_thread.is_none()
+                                                                && self.thread_side.is_none()
+                                                                && self
+                                                                    .search
+                                                                    .as_ref()
+                                                                    .is_none_or(|search| {
+                                                                        search.shown.is_none()
+                                                                    });
+                                                            motion::side_panel::step(
+                                                                motion::side_panel::Slot::Members,
+                                                                shown,
+                                                                1. + member_w,
+                                                            )
+                                                            .map(|frame| (frame, member_w))
+                                                        }
+                                                    },
+                                                    |this, (frame, member_w)| {
+                                                        let panel = div()
+                                                            .flex_none()
+                                                            .w(px(1. + member_w))
+                                                            .h_full()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .child(
+                                                                div()
+                                                                    .flex_none()
+                                                                    .w(px(1.))
+                                                                    .h_full()
+                                                                    .bg(color(
+                                                                        "--background-mod-subtle",
+                                                                    )),
+                                                            )
+                                                            .child(self.regions.place(
+                                                                regions::Kind::Members,
+                                                                regions::style_of_members(member_w),
+                                                            ))
+                                                            .into_any_element();
+                                                        this.child(motion::side_panel::wrap(
+                                                            frame, panel,
                                                         ))
                                                     },
                                                 )
                                                 .when_some(
-                                                    (!plugin_hooks::collapsible_ui::members_list_collapsed())
-                                                        .then(|| {
-                                                            self.dm_profile_region_width(
-                                                                self.viewport.0,
-                                                                self.viewport.1,
-                                                            )
+                                                    {
+                                                        let search_open = self
+                                                            .search
+                                                            .as_ref()
+                                                            .is_some_and(|search| {
+                                                                search.shown.is_some()
+                                                            });
+                                                        let frame = motion::side_panel::step(
+                                                            motion::side_panel::Slot::Search,
+                                                            search_open,
+                                                            419.,
+                                                        );
+                                                        frame.and_then(|frame| {
+                                                            self.search_panel(cx)
+                                                                .map(|panel| (frame, panel))
                                                         })
-                                                        .flatten(),
-                                                    |this, width| {
-                                                        this.child(self.regions.place(
-                                                            regions::Kind::DmProfile,
-                                                            regions::style_of_dm_profile(width),
+                                                    },
+                                                    |this, (frame, panel)| {
+                                                        this.child(motion::side_panel::wrap(
+                                                            frame, panel,
                                                         ))
                                                     },
                                                 )
-                                                .children(
-                                                    (!plugin_hooks::collapsible_ui::members_list_collapsed())
-                                                        .then(|| self.group_members_panel(cx))
-                                                        .flatten(),
+                                                .when_some(
+                                                    {
+                                                        let collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
+                                                        let width = (!collapsed)
+                                                            .then(|| {
+                                                                self.dm_profile_region_width(
+                                                                    self.viewport.0,
+                                                                    self.viewport.1,
+                                                                )
+                                                            })
+                                                            .flatten();
+                                                        let can_keep = !collapsed
+                                                            && self.viewport.0 >= 1132.
+                                                            && !self.dm_call_shown()
+                                                            && self.current_dm().is_some();
+                                                        if width.is_none() && !can_keep {
+                                                            motion::side_panel::snap(
+                                                                motion::side_panel::Slot::DmProfile,
+                                                                false,
+                                                                0.,
+                                                            );
+                                                            None
+                                                        } else {
+                                                            motion::side_panel::step(
+                                                                motion::side_panel::Slot::DmProfile,
+                                                                width.is_some(),
+                                                                width.unwrap_or(0.),
+                                                            )
+                                                        }
+                                                    },
+                                                    |this, frame| {
+                                                        let panel = self.regions.place(
+                                                            regions::Kind::DmProfile,
+                                                            regions::style_of_dm_profile(
+                                                                frame.full_width,
+                                                            ),
+                                                        );
+                                                        this.child(motion::side_panel::wrap(
+                                                            frame, panel,
+                                                        ))
+                                                    },
+                                                )
+                                                .when_some(
+                                                    {
+                                                        let collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
+                                                        let member_w = self.member_list_width();
+                                                        if collapsed || self.current_dm().is_none()
+                                                        {
+                                                            motion::side_panel::snap(
+                                                                motion::side_panel::Slot::GroupMembers,
+                                                                false,
+                                                                0.,
+                                                            );
+                                                            None
+                                                        } else {
+                                                            let shown = self.group_members_shown();
+                                                            let frame = motion::side_panel::step(
+                                                                motion::side_panel::Slot::GroupMembers,
+                                                                shown,
+                                                                1. + member_w,
+                                                            );
+                                                            frame.and_then(|frame| {
+                                                                self.group_members_panel(cx)
+                                                                    .map(|panel| (frame, panel))
+                                                            })
+                                                        }
+                                                    },
+                                                    |this, (frame, panel)| {
+                                                        this.child(motion::side_panel::wrap(
+                                                            frame, panel,
+                                                        ))
+                                                    },
                                                 ),
                                         ),
                                 )
-                                .children(self.new_thread_panel(cx))
-                                .children(self.thread_side_panel(cx))
-                                .children(self.mod_view_panel(cx))
+                                .when_some(
+                                    {
+                                        if self.new_thread.is_some() {
+                                            let frame = motion::side_panel::step(
+                                                motion::side_panel::Slot::NewThread,
+                                                true,
+                                                480.,
+                                            );
+                                            frame.and_then(|frame| {
+                                                self.new_thread_panel(cx)
+                                                    .map(|panel| (frame, panel))
+                                            })
+                                        } else {
+                                            motion::side_panel::snap(
+                                                motion::side_panel::Slot::NewThread,
+                                                false,
+                                                0.,
+                                            );
+                                            None
+                                        }
+                                    },
+                                    |this, (frame, panel)| {
+                                        this.child(motion::side_panel::wrap(frame, panel))
+                                    },
+                                )
+                                .when_some(
+                                    {
+                                        let width = self.thread_side.as_ref().map(|s| s.width);
+                                        let page = self.viewport.0 - self.combined_sidebar_width();
+                                        let docked = width
+                                            .is_some_and(|w| !thread_side::floating(page, w));
+                                        if let Some(w) = width {
+                                            if docked {
+                                                let frame = motion::side_panel::step(
+                                                    motion::side_panel::Slot::ThreadSide,
+                                                    true,
+                                                    w,
+                                                );
+                                                frame.and_then(|frame| {
+                                                    self.thread_side_panel(cx)
+                                                        .map(|panel| (Some(frame), panel))
+                                                })
+                                            } else {
+                                                motion::side_panel::snap(
+                                                    motion::side_panel::Slot::ThreadSide,
+                                                    true,
+                                                    w,
+                                                );
+                                                self.thread_side_panel(cx)
+                                                    .map(|panel| (None, panel))
+                                            }
+                                        } else {
+                                            motion::side_panel::snap(
+                                                motion::side_panel::Slot::ThreadSide,
+                                                false,
+                                                0.,
+                                            );
+                                            None
+                                        }
+                                    },
+                                    |this, (frame, panel)| {
+                                        this.child(match frame {
+                                            Some(frame) => motion::side_panel::wrap(frame, panel),
+                                            None => panel,
+                                        })
+                                    },
+                                )
+                                .when_some(
+                                    {
+                                        if self.mod_view.is_some() {
+                                            let frame = motion::side_panel::step(
+                                                motion::side_panel::Slot::ModView,
+                                                true,
+                                                480.,
+                                            );
+                                            frame.and_then(|frame| {
+                                                self.mod_view_panel(cx)
+                                                    .map(|panel| (frame, panel))
+                                            })
+                                        } else {
+                                            motion::side_panel::snap(
+                                                motion::side_panel::Slot::ModView,
+                                                false,
+                                                0.,
+                                            );
+                                            None
+                                        }
+                                    },
+                                    |this, (frame, panel)| {
+                                        this.child(motion::side_panel::wrap(frame, panel))
+                                    },
+                                )
                                 .children(self.sidebar_chat_panel(cx))
                                 .into_any_element()
                         };

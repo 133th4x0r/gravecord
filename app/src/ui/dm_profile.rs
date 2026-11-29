@@ -583,9 +583,7 @@ impl Root {
         let bot = self.stores.users.get(&user).is_some_and(|known| known.bot);
         let (shown, overflow) = managed_badges(
             badges.len(),
-            self.badge_management()
-                && !bot
-                && !super::plugin_hooks::equi_tweaks::show_all_badges(),
+            self.badge_management() && !bot && !super::plugin_hooks::equi_tweaks::show_all_badges(),
         );
         badges.truncate(shown);
         let username = self
@@ -1833,8 +1831,10 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let closing =
+            super::motion::side_panel::is_closing(super::motion::side_panel::Slot::DmProfile);
         if f32::from(window.viewport_size().width) < 1132.
-            || !self.show_dm_profile
+            || (!self.show_dm_profile && !closing)
             || self.dm_call_shown()
         {
             return None;
