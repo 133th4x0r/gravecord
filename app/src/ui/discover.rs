@@ -477,9 +477,11 @@ impl Root {
                             this.open_discover(Place::Servers, cx);
                         })),
                     )
-                    .child(
-                        row("discover-quests", "discover_nav_quests", "Quests", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_quests(cx))),
+                    .children(
+                        (!super::plugin_hooks::questify::hides_discovery_quests_tab()).then(|| {
+                            row("discover-quests", "discover_nav_quests", "Quests", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.open_quests(cx)))
+                        }),
                     ),
             )
     }

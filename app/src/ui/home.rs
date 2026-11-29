@@ -55,6 +55,9 @@ impl gpui::Asset for RailIcon {
 
 impl Root {
     pub(super) fn select_home(&mut self, channel: Option<Id>) {
+        if channel != self.channel {
+            self.better_backreading_save_current();
+        }
         // `CHANNEL_SELECT` of module 578818: opening the system DM clears the urgent message flag.
         self.urgent_message_channel_selected(channel);
         super::last_channel::remember_home();
@@ -136,7 +139,10 @@ impl Root {
     }
 
     pub(super) fn home_tile(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.guild.is_none() && !self.discover.open && !self.in_favorites();
+        let selected = self.guild.is_none()
+            && !self.discover.open
+            && !self.in_favorites()
+            && !self.questify_disguises_home_button();
         let requests = self.home_badge_count();
         // Hovered, the tile takes the selected colors and a 20px pill, as the rail's guild tiles do.
         let row_key = "home";
@@ -1121,19 +1127,17 @@ impl Root {
                                 }),
                             )
                             .children(
-                                (!super::plugin_hooks::declutter::hides_home_link("quests")).then(
-                                    || {
-                                        self.home_link(
-                                            "quests",
-                                            "home_quests",
-                                            dc_intl::tr("Quests"),
-                                            quests_selected,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.open_quests(cx)),
-                                        )
-                                    },
-                                ),
+                                (!super::plugin_hooks::declutter::hides_home_link("quests")
+                                    && !super::plugin_hooks::questify::hides_home_quests_tab())
+                                .then(|| {
+                                    self.home_link(
+                                        "quests",
+                                        "home_quests",
+                                        dc_intl::tr("Quests"),
+                                        quests_selected,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_quests(cx)))
+                                }),
                             )
                             .child(
                                 div()

@@ -149,9 +149,79 @@ mod tests {
                 },
                 Inert::Deny,
             ),
+            (
+                Request::QuestActivityComplete {
+                    key: "questify:activity:1".into(),
+                    quest_id: "987654321098765432".into(),
+                    app_id: "123456789012345678".into(),
+                    target: 10,
+                },
+                Inert::Deny,
+            ),
+            (
+                Request::Rest {
+                    key: Some("quests:enroll:42".into()),
+                    method: reqwest::Method::POST,
+                    route: "/quests/42/enroll".into(),
+                    body: Some(serde_json::json!({"location": 11})),
+                },
+                Inert::Deny,
+            ),
+            (
+                Request::Rest {
+                    key: Some("questify:video:42".into()),
+                    method: reqwest::Method::POST,
+                    route: "/quests/42/video-progress".into(),
+                    body: Some(serde_json::json!({"timestamp": 10})),
+                },
+                Inert::Deny,
+            ),
+            (
+                Request::Rest {
+                    key: Some("questify:heartbeat:42".into()),
+                    method: reqwest::Method::POST,
+                    route: "/quests/42/heartbeat".into(),
+                    body: Some(serde_json::json!({"application_id": "1", "terminal": false})),
+                },
+                Inert::Deny,
+            ),
+            (
+                Request::Rest {
+                    key: None,
+                    method: reqwest::Method::POST,
+                    route: "/oauth2/authorize?client_id=1".into(),
+                    body: Some(serde_json::json!({"authorize": true})),
+                },
+                Inert::Deny,
+            ),
+            (
+                Request::Rest {
+                    key: None,
+                    method: reqwest::Method::DELETE,
+                    route: "/oauth2/tokens/99".into(),
+                    body: None,
+                },
+                Inert::Deny,
+            ),
         ];
         for (request, want) in cases {
             assert_eq!(request.inert(), want, "{}", request.variant());
         }
+        assert!(crate::net::refuses_in_capture(
+            &reqwest::Method::POST,
+            "/quests/42/enroll"
+        ));
+        assert!(crate::net::refuses_in_capture(
+            &reqwest::Method::POST,
+            "/quests/42/video-progress"
+        ));
+        assert!(crate::net::refuses_in_capture(
+            &reqwest::Method::POST,
+            "/quests/42/heartbeat"
+        ));
+        assert!(!crate::net::refuses_in_capture(
+            &reqwest::Method::GET,
+            "/quests/@me"
+        ));
     }
 }

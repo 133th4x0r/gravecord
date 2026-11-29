@@ -4718,7 +4718,9 @@ impl Stores {
         let window = self.windows.entry(channel).or_default();
         window.load_complete(list, fetched, &loaded);
         if spec.truncate && spec.is_before() != spec.is_after() {
-            window.truncate(list, spec.is_before(), spec.is_after());
+            let limit = spec.truncate_limit.unwrap_or(message_window::TRUNCATE_LIMIT);
+            let keep = spec.truncate_keep.unwrap_or(message_window::TRUNCATE_KEEP);
+            window.truncate_with(list, spec.is_before(), spec.is_after(), limit, keep);
         }
     }
 

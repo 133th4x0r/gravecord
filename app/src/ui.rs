@@ -2418,6 +2418,7 @@ impl Root {
                 self.message_logger_after(&name, &data);
                 // Not in the pinned client: Streaks reports a DM message's day (`plugin_hooks/streaks.rs`).
                 self.streaks_dispatch(&name, &data, cx);
+                self.better_backreading_on_dispatch(&name, &data);
                 self.unread_notice_event(&name, &data);
                 match name.as_str() {
                     "READY" => crate::start_trace::took("dur_ready_dispatch", dispatching),
@@ -2542,6 +2543,7 @@ impl Root {
                 }
                 if name == "QUESTS_USER_STATUS_UPDATE" {
                     self.quests.store.apply_gateway_status(&data);
+                    self.questify_on_user_status_update(&data, cx);
                 }
                 // Capture only: `gw QUESTS_CAPTURE_CURRENT <body>` stands for the answer of the current-quests request.
                 #[cfg(feature = "capture")]
@@ -3496,6 +3498,10 @@ impl Root {
                     self.activity_join_answered(&key, &body, cx);
                     return;
                 }
+                if key.starts_with(plugin_hooks::questify::ACTIVITY_RESULT_PREFIX) {
+                    self.questify_on_activity_result(&key, &body, cx);
+                    return;
+                }
                 if key.starts_with(quests::FETCH_PREFIX) {
                     self.fetched.insert(key.clone(), body.clone());
                     self.quests_fetched(&key, cx);
@@ -4134,6 +4140,7 @@ impl Root {
     fn select(&mut self, guild: Id, channel: Option<Id>) {
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         if channel != self.channel {
+            self.better_backreading_save_current();
             self.thread_side = None;
             motion::arrival::clear();
             motion::reactions::clear();
@@ -6874,6 +6881,9 @@ impl Root {
                 .items_center()
                 .gap(px(8.))
                 .child(self.home_tile(cx))
+                // Not in the pinned client: Questify rail button (`plugin_hooks/questify.rs`),
+                // placed ahead of Read All Messages as upstream does.
+                .children(self.questify_rail_button(cx))
                 // Not in the pinned client: ReadAllNotificationsButton (`plugin_hooks/read_all.rs`).
                 .children(self.read_all_button(cx))
                 // Not in the pinned client: ServerListIndicators (`plugin_hooks/server_list_indicators.rs`).
@@ -13571,6 +13581,7 @@ impl Root {
                                             // Not in the pinned client: SendTimestamps' button
                                             // (`plugin_hooks/send_timestamps.rs`).
                                             .children(self.send_timestamps_button(cx))
+                                            .children(self.better_backreading_chatbar_button(cx))
                                             .children(self.draft_navigator_button(cx))
                                             .children(self.scheduled_messages_button(cx))
                                             .children(self.translate_composer_button(cx))
@@ -16508,6 +16519,8 @@ impl Render for Root {
             .children(self.legacy_chat_input_explanation_layer(cx))
             .children(self.quest_disclosure_and_alert_layer(cx))
             .children(self.quest_menu_layer(cx))
+            .children(self.questify_button_menu_layer(cx))
+            .children(self.better_backreading_menu_layer(cx))
             .children(self.composer_ai_modal(cx))
             .children(self.friend_nickname_layer(window, cx))
             .children(self.favorite_nickname_layer(window, cx))

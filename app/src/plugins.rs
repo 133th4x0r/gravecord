@@ -13,6 +13,7 @@
 
 mod backup;
 pub(crate) mod better_audio_player;
+pub(crate) mod better_backreading;
 pub(crate) mod better_forwards;
 pub(crate) mod clear_urls;
 pub(crate) mod clip_upload;
@@ -33,6 +34,7 @@ pub(crate) mod limitless_screenshare;
 pub(crate) mod message_logger_enhanced;
 pub(crate) mod more_user_tags;
 pub(crate) mod outgoing_text;
+pub(crate) mod questify;
 pub(crate) mod quoter;
 mod registry;
 pub(crate) mod screen_recorder;

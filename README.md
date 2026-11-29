@@ -150,12 +150,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 326 plugins are ported. 17 more are things gravecord already does without a plugin, and 4 are
+**Coverage:** 328 plugins are ported. 17 more are things gravecord already does without a plugin, and 2 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 326 ported plugins</b></summary>
+<summary><b>The 328 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -174,6 +174,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BannersEverywhere | Equicord | lillith <3, AutumnVN | Draws user profile or USRBG banners behind member list and DM rows. |
 | BetterActivities † | Equicord | D3SOX, ArjixWasTaken, AutumnVN, thororen | Shows activity icons in the member and DM lists, and every activity in profiles. |
 | BetterAudioPlayer | Equicord | creations | Draws a waveform and frequency bars over audio players while they play. |
+| BetterBackreading | Equicord | Etorix | Improves scrolling through older messages with larger buffers, custom fetch counts, saved channel scroll positions, and an earlier Jump To Present button. |
 | BetterBanReasons | Equicord | Inbestigator, yonn2222 | Adds custom ban reason presets and a free-text default to the ban dialog. |
 | BetterBlockedUsers | Equicord | TheArmagan | Groups blocked and ignored messages and opens a blocked person's profile without the prompt. |
 | BetterCommands | Equicord | thororen | Adds /refresh to reload the command list of the open channel or server. |
@@ -370,6 +371,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | PolishWording | Equicord | Samwich, WKoA | Cleans up outgoing messages with apostrophes, contraction expansion, capitalization, and punctuation. |
 | PreviewMessage | Vencord | Syncxv | Shows your message as it will look before you send it. |
 | ProfileSets | Equicord | omaw, justjxke | Saves and loads local profile presets inside Edit Profiles. |
+| Questify † | Equicord | Etorix | Hide Quest promos/tabs/badges, add a rail Quest button with sorting, tile restyling, and notifications, plus opt-in Quest auto-complete. |
 | QuickMention | Vencord | kemo | A hover bar button that mentions the message's author. |
 | QuickReply | Vencord | fawn, V, pylix | Reply and edit with Ctrl+Up and Ctrl+Down. |
 | QuickThemeSwitcher | Equicord | prism | Cycles through built-in, preset, and local custom themes via keyboard shortcuts. |

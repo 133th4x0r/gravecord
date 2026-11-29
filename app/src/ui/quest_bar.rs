@@ -106,7 +106,9 @@ impl Root {
     /// Active quest to show in the bottom-left Quest Bar (`wo` / `tH` of module 66246).
     /// Returns `None` whenever there are no eligible quests so default empty accounts pay zero cost.
     fn active_bar_quest(&self) -> Option<&Quest> {
-        if self.quests.store.quests.is_empty() {
+        if self.quests.store.quests.is_empty()
+            || super::plugin_hooks::questify::hides_entire_quest_bar()
+        {
             return None;
         }
         let now = chrono::Utc::now().timestamp_millis();
@@ -116,6 +118,11 @@ impl Root {
             .iter()
             .filter(|q| !self.quests.bar.dismissed_ids.contains(&q.id))
             .filter(|q| !q.is_claimed() && (!q.is_expired(now) || q.awaits_claim()))
+            .filter(|q| {
+                super::plugin_hooks::questify::allows_account_panel_quest(
+                    q.is_enrolled() || q.is_completed(),
+                )
+            })
             // Prefer enrolled/completed quests first, then the first active quest.
             .max_by_key(|q| (q.is_completed(), q.is_enrolled()))
     }
@@ -356,8 +363,13 @@ impl Root {
                 Arg::Str(std::borrow::Cow::Borrowed(&exp_date)),
             )],
         );
-        let title = bar_title(quest, active_screen, None);
-        let subtitle = bar_subtitle(quest, expanded, is_progressing, None, false, ctx);
+        let title = super::plugin_hooks::questify::normalized_bar_title(quest)
+            .unwrap_or_else(|| bar_title(quest, active_screen, None));
+        let bar_override = self.questify_bar_override(quest);
+        let pct_int = bar_override.as_ref().map_or(pct_int, |(p, _)| *p);
+        let subtitle = bar_override
+            .map(|(_, s)| s)
+            .unwrap_or_else(|| bar_subtitle(quest, expanded, is_progressing, None, false, ctx));
         let show_header = expanded || completed;
         let platforms = quest.supported_platforms();
         let can_go_back = platforms.len() > 1 && pct_int == 0 && !is_progressing;
@@ -993,7 +1005,23 @@ impl Root {
                     cx,
                 );
             }
-            CtaAction::OpenGameLink | CtaAction::WatchOnMobile | CtaAction::LaunchActivity => {
+            CtaAction::WatchOnMobile => {
+                let compat = self
+                    .quests
+                    .store
+                    .quests
+                    .iter()
+                    .find(|q| q.id == quest_id)
+                    .is_some_and(super::plugin_hooks::questify::mobile_video_desktop_compatible);
+                if compat {
+                    self.handle_quest_cta_action(quest_id, cta_link, CtaAction::WatchVideo, cx);
+                } else if !cta_link.is_empty() {
+                    cx.open_url(cta_link);
+                } else {
+                    self.open_quests(cx);
+                }
+            }
+            CtaAction::OpenGameLink | CtaAction::LaunchActivity => {
                 if !cta_link.is_empty() {
                     cx.open_url(cta_link);
                 } else {
@@ -1456,6 +1484,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let card = self.quests.activity_panel_card.as_ref()?;
+        if !super::plugin_hooks::questify::allows_account_panel_quest(
+            card.enrolled || card.completed,
+        ) {
+            return None;
+        }
         let _tile_aria = dc_intl::format(
             "8QLQB+",
             &[("gameName", Arg::Str(card.game_name.as_str().into()))],

@@ -1489,13 +1489,8 @@ impl Root {
                     .collect();
                 let spec = dc_state::message_window::FetchSpec {
                     channel: group,
-                    before: None,
-                    after: None,
                     limit: 50,
-                    jump: None,
-                    truncate: false,
-                    last_message_id: None,
-                    started_ms: 0,
+                    ..Default::default()
                 };
                 self.group_members = true;
                 self.select_home(Some(group));

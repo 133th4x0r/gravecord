@@ -149,6 +149,7 @@ pub(super) struct State {
     pub open: bool,
     pub tab: Tab,
     pub sort: SortMethod,
+    pub questify_sort: bool,
     pub filters: Vec<Filter>,
     pub menu: Menu,
     pub scroll: ScrollHandle,
@@ -189,6 +190,7 @@ impl Default for State {
             open: false,
             tab: Tab::All,
             sort: SortMethod::Suggested,
+            questify_sort: false,
             filters: Vec::new(),
             menu: Menu::None,
             scroll: ScrollHandle::new(),
@@ -333,10 +335,21 @@ impl Root {
         self.quests.open = true;
         self.quests.tab = Tab::All;
         self.quests.menu = Menu::None;
+        if let Some((q_sort, sort_method)) = super::plugin_hooks::questify::initial_sort_choice() {
+            self.quests.questify_sort = q_sort;
+            self.quests.sort = sort_method;
+        } else {
+            self.quests.questify_sort = false;
+        }
+        if let Some(saved_filters) = super::plugin_hooks::questify::initial_filter_choices() {
+            self.quests.filters = saved_filters;
+        }
         self.quests.scroll.set_offset(point(px(0.), px(0.)));
         // `Qh` fetches with the "cache-and-network" policy: the quests are asked for on every visit.
-        self.quests_fetch(CURRENT_KEY, dc_state::quests::CURRENT_ROUTE);
-        self.quests.store.begin_current();
+        if !super::plugin_hooks::questify::blocks_quest_fetch() {
+            self.quests_fetch(CURRENT_KEY, dc_state::quests::CURRENT_ROUTE);
+            self.quests.store.begin_current();
+        }
         if !VIRTUAL_CURRENCY && !self.quests.hero_requested {
             self.quests.hero_requested = true;
             let _ = self.requests.send(Request::Image {
@@ -352,6 +365,11 @@ impl Root {
     }
 
     fn quests_fetch(&mut self, key: &str, route: &str) {
+        if super::plugin_hooks::questify::blocks_quest_fetch()
+            && (key == CURRENT_KEY || key == CLAIMED_KEY)
+        {
+            return;
+        }
         self.requested.remove(key);
         self.fetched.remove(key);
         self.requested.insert(key.to_owned());
@@ -378,37 +396,56 @@ impl Root {
         match key {
             CURRENT_KEY if failed => self.quests.store.fail_current(),
             CURRENT_KEY => {
-                self.quests.store.apply_current(&body);
-                let wanted: Vec<String> = self
+                let prev_ids: std::collections::HashSet<String> = self
                     .quests
                     .store
                     .quests
                     .iter()
-                    .flat_map(|q| {
-                        [
-                            q.config
-                                .assets_hero
-                                .as_deref()
-                                .map(|a| quest_asset(&q.id, a)),
-                            q.config
-                                .assets_reward_tile
-                                .as_deref()
-                                .or(q.config.assets_game_tile.as_deref())
-                                .map(|a| quest_asset(&q.id, a)),
-                            q.config
-                                .assets_logotype_dark
-                                .as_deref()
-                                .or(q.config.assets_logotype.as_deref())
-                                .map(|a| quest_asset(&q.id, a)),
-                        ]
-                    })
-                    .flatten()
+                    .map(|q| q.id.clone())
                     .collect();
-                for url in wanted {
-                    if !self.images.contains_key(&url) {
-                        self.request_image(url.clone(), url);
+                let prev_excluded: std::collections::HashSet<String> = self
+                    .quests
+                    .store
+                    .excluded_quests
+                    .iter()
+                    .cloned()
+                    .collect();
+                self.quests.store.apply_current(&body);
+                if !super::plugin_hooks::questify::active()
+                    || super::plugin_hooks::questify::should_preload_assets()
+                {
+                    let wanted: Vec<String> = self
+                        .quests
+                        .store
+                        .quests
+                        .iter()
+                        .flat_map(|q| {
+                            [
+                                q.config
+                                    .assets_hero
+                                    .as_deref()
+                                    .map(|a| quest_asset(&q.id, a)),
+                                q.config
+                                    .assets_reward_tile
+                                    .as_deref()
+                                    .or(q.config.assets_game_tile.as_deref())
+                                    .map(|a| quest_asset(&q.id, a)),
+                                q.config
+                                    .assets_logotype_dark
+                                    .as_deref()
+                                    .or(q.config.assets_logotype.as_deref())
+                                    .map(|a| quest_asset(&q.id, a)),
+                            ]
+                        })
+                        .flatten()
+                        .collect();
+                    for url in wanted {
+                        if !self.images.contains_key(&url) {
+                            self.request_image(url.clone(), url);
+                        }
                     }
                 }
+                self.questify_on_quests_fetched(&prev_ids, &prev_excluded, cx);
             }
             CLAIMED_KEY if failed => self.quests.store.fail_claimed(),
             CLAIMED_KEY => {
@@ -502,6 +539,33 @@ impl Root {
     /// to be claimed.
     fn visible_quests(&self) -> Vec<&dc_state::quests::Quest> {
         let now = chrono::Utc::now().timestamp_millis();
+        if super::plugin_hooks::questify::active() {
+            let base: Vec<&dc_state::quests::Quest> = if self.quests.questify_sort {
+                filter_and_sort(
+                    &self.quests.store.quests,
+                    SortMethod::Suggested,
+                    &self.quests.filters,
+                    now,
+                )
+            } else {
+                filter_and_sort(
+                    &self.quests.store.quests,
+                    self.quests.sort,
+                    &self.quests.filters,
+                    now,
+                )
+                .into_iter()
+                .filter(|quest| !quest.is_expired(now) || quest.awaits_claim())
+                .collect()
+            };
+            if let Some(sorted) = super::plugin_hooks::questify::sort_visible_quests(
+                &base,
+                self.quests.questify_sort,
+                now,
+            ) {
+                return sorted;
+            }
+        }
         filter_and_sort(
             &self.quests.store.quests,
             self.quests.sort,
@@ -590,14 +654,18 @@ impl Root {
             .as_deref()
             .unwrap_or(&quest.config.game_publisher)
             .to_owned();
+        let tile_theme = super::plugin_hooks::questify::tile_theme_for(quest, now);
+        let claim_deadline = super::plugin_hooks::questify::claim_deadline_text(quest);
         let expiry_str = format_month_day(&quest.config.expires_at);
-        let ends_copy = dc_intl::format(
-            "7D8r4F",
-            &[(
-                "expiryDate",
-                Arg::Str(std::borrow::Cow::Borrowed(&expiry_str)),
-            )],
-        );
+        let ends_copy = claim_deadline.clone().unwrap_or_else(|| {
+            dc_intl::format(
+                "7D8r4F",
+                &[(
+                    "expiryDate",
+                    Arg::Str(std::borrow::Cow::Borrowed(&expiry_str)),
+                )],
+            )
+        });
         let error_hints = self.quests.store.error_hints(&quest.id);
         let warning_hint = self.quests.bar.warning_override.map(|w| w.hint_text());
         let show_hint_bar = !completed
@@ -623,12 +691,31 @@ impl Root {
                 QuestBannerVariant::Banner,
                 false,
             ))
-            // `overlay_CXA5dw`: smooth bottom scrim into `--background-surface-high`
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                0.,
-                linear_color_stop(color("--background-surface-high"), 0.),
-                linear_color_stop(color("--background-surface-high").opacity(0.), 0.72),
-            )))
+            // `overlay_CXA5dw`: smooth bottom scrim into `--background-surface-high` (or Questify's tile gradient)
+            .when_some(
+                match tile_theme.map(|t| t.gradient) {
+                    Some(crate::plugins::questify::QuestTileGradient::Hide) => None,
+                    Some(crate::plugins::questify::QuestTileGradient::Black) => {
+                        Some((rgba(0x0000_00cc), 0.72_f32))
+                    }
+                    Some(crate::plugins::questify::QuestTileGradient::Default) => {
+                        let base = tile_theme.unwrap().base;
+                        Some((rgba(base.to_rgba(0xd9)), 0.72_f32))
+                    }
+                    Some(crate::plugins::questify::QuestTileGradient::Intense) => {
+                        let base = tile_theme.unwrap().base;
+                        Some((rgba(base.to_rgba(0xff)), 0.88_f32))
+                    }
+                    None => Some((color("--background-surface-high"), 0.72_f32)),
+                },
+                |el, (scrim, stop)| {
+                    el.child(div().absolute().inset_0().bg(linear_gradient(
+                        0.,
+                        linear_color_stop(scrim, 0.),
+                        linear_color_stop(scrim.opacity(0.), stop),
+                    )))
+                },
+            )
             // `contents_CXA5dw`: top pills/utility buttons, partner logo, promoted-by + expiry
             .child(
                 div()
@@ -809,7 +896,7 @@ impl Root {
                                             .child(promoter),
                                     ),
                             )
-                            .when(!expired && !claimed, |row| {
+                            .when((!expired && !claimed) || claim_deadline.is_some(), |row| {
                                 row.child(
                                     text(12., 16., 500., "--text-muted")
                                         .flex_none()
@@ -893,7 +980,9 @@ impl Root {
         let pct = quest
             .third_party_task_details()
             .map_or(details.percent_complete, |d| d.percent_complete);
-        let pct_int = (pct * 100.).floor().clamp(0., 100.) as u64;
+        let pct_int = self
+            .questify_tile_progress_override(quest)
+            .unwrap_or_else(|| (pct * 100.).floor().clamp(0., 100.) as u64);
         let heading = dc_intl::format(
             "EAYZAr",
             &[(
@@ -1044,7 +1133,35 @@ impl Root {
                             ),
                     ),
             )
-            .child(self.quest_tile_footer(quest, now, cx));
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(self.quest_tile_footer(quest, now, cx))
+                    .children(self.questify_tile_auto_complete_cta(quest, now, cx)),
+            );
+
+        let card_border = tile_theme
+            .map(|t| {
+                let c = if hovered {
+                    t.button_hover
+                } else {
+                    t.button_normal
+                };
+                rgba(c.to_rgba(0xff))
+            })
+            .unwrap_or_else(|| {
+                color(if hovered {
+                    "--border-normal"
+                } else {
+                    "--border-subtle"
+                })
+            });
+        let card_bg = tile_theme
+            .map(|t| rgba(t.base.to_rgba(0xff)))
+            .unwrap_or_else(|| color("--background-surface-high"));
 
         div()
             .id(SharedString::from(format!("quest-tile-{}", quest.id)))
@@ -1052,12 +1169,8 @@ impl Root {
             .w(px(width))
             .rounded(px(10.))
             .border_1()
-            .border_color(color(if hovered {
-                "--border-normal"
-            } else {
-                "--border-subtle"
-            }))
-            .bg(color("--background-surface-high"))
+            .border_color(card_border)
+            .bg(card_bg)
             .flex()
             .flex_col()
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
@@ -1838,7 +1951,7 @@ impl Root {
                     .child(
                         text(16., 20., 600., "--text-strong")
                             .ml(px(2.))
-                            .child(balance.to_string()),
+                            .child(super::plugin_hooks::questify::formats_orbs_balance(balance)),
                     ),
             )
             .into_any_element()
@@ -1851,7 +1964,8 @@ impl Root {
         let loading = self.quests.store.is_fetching_current_quests && visible.is_empty();
         let tiles = self.quest_tiles(&visible, cx);
         let empty = visible.is_empty() && !loading;
-        let hero = self.quests_hero(cx);
+        let hide_hero = super::plugin_hooks::questify::hides_sponsored_banner();
+        let hero = (!hide_hero).then(|| self.quests_hero(cx));
         let controls = self.quests_heading_controls(window, cx);
         div()
             .w_full()
@@ -1859,11 +1973,11 @@ impl Root {
             .py(px(24.))
             .flex()
             .flex_col()
-            .child(hero)
+            .children(hero)
             .child(
                 div()
                     .parity("quests-heading")
-                    .mt(px(64.))
+                    .mt(px(if hide_hero { 0. } else { 64. }))
                     .h(px(32.))
                     .flex_none()
                     .flex()
@@ -2144,7 +2258,11 @@ impl Root {
                     .flex_none()
                     .child(button(
                         "quests-sort-button",
-                        self.quests.sort.label().to_owned(),
+                        if self.quests.questify_sort && super::plugin_hooks::questify::active() {
+                            "Questify".to_owned()
+                        } else {
+                            self.quests.sort.label().to_owned()
+                        },
                         "select_chevron",
                         menu == Menu::Sort,
                         Menu::Sort,
@@ -2234,6 +2352,8 @@ impl Root {
     /// `s_`: "Sort by" and a radio per method; picking one applies it and closes the popout.
     fn sort_menu(&self, below: bool, cx: &mut Context<Self>) -> AnyElement {
         let current = self.quests.sort;
+        let questify_on = super::plugin_hooks::questify::active();
+        let questify_selected = questify_on && self.quests.questify_sort;
         deferred(
             self.quests_popout(
                 "quests-sort-menu",
@@ -2251,6 +2371,28 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
+                    .when(questify_on, |list| {
+                        list.child(
+                            div()
+                                .id("quests-sort-questify")
+                                .h(px(20.))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.quests.questify_sort = true;
+                                    super::plugin_hooks::questify::remember_sort_choice(
+                                        true,
+                                        this.quests.sort,
+                                    );
+                                    this.quests.menu = Menu::None;
+                                    cx.notify();
+                                }))
+                                .child(super::create_channel::radio(questify_selected))
+                                .child(text(16., 20., 400., "--text-default").child("Questify")),
+                        )
+                    })
                     .children(SortMethod::ALL.into_iter().map(|method| {
                         div()
                             .id(SharedString::from(format!("quests-sort-{}", method.wire())))
@@ -2260,11 +2402,19 @@ impl Root {
                             .gap(px(12.))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.quests.questify_sort = false;
                                 this.quests.sort = method;
+                                if super::plugin_hooks::questify::active() {
+                                    super::plugin_hooks::questify::remember_sort_choice(
+                                        false, method,
+                                    );
+                                }
                                 this.quests.menu = Menu::None;
                                 cx.notify();
                             }))
-                            .child(super::create_channel::radio(method == current))
+                            .child(super::create_channel::radio(
+                                !questify_selected && method == current,
+                            ))
                             .child(text(16., 20., 400., "--text-default").child(method.label()))
                     })),
             ),
@@ -2326,6 +2476,11 @@ impl Root {
                                     } else {
                                         this.quests.filters.push(filter);
                                     }
+                                    if super::plugin_hooks::questify::active() {
+                                        super::plugin_hooks::questify::remember_filter_choices(
+                                            &this.quests.filters,
+                                        );
+                                    }
                                     cx.notify();
                                 }))
                                 .child(super::server_games::checkbox(on))
@@ -2370,6 +2525,11 @@ impl Root {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.quests.filters.clear();
+                                if super::plugin_hooks::questify::active() {
+                                    super::plugin_hooks::questify::remember_filter_choices(
+                                        &this.quests.filters,
+                                    );
+                                }
                                 this.quests.menu = Menu::None;
                                 cx.notify();
                             }))
@@ -2515,7 +2675,9 @@ impl Root {
 
     /// `sZ`: the claimed quests, or the spinner while they load, or the note with its art.
     fn quests_claimed_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let claimed = self.quests.store.claimed_by_date();
+        let raw_claimed = self.quests.store.claimed_by_date();
+        let claimed =
+            super::plugin_hooks::questify::sort_claimed(&raw_claimed).unwrap_or(raw_claimed);
         let loading = self.quests.store.is_fetching_claimed_quests && claimed.is_empty();
         let empty = claimed.is_empty() && !loading;
         let art = self.images.get(CLAIMED_IMAGE).cloned();
@@ -3085,7 +3247,9 @@ impl Root {
                             })),
                     ),
                 )
-                .when(modal.paused_away, |col| {
+                .when(
+                    modal.paused_away && !super::plugin_hooks::questify::prevents_video_pausing(),
+                    |col| {
                     // Module 755372 / 579666 pause-on-unfocus notice (`w6PeBF`)
                     col.child(
                         div()

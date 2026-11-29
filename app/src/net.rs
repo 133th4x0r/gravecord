@@ -275,6 +275,15 @@ pub enum Request {
         options: crate::plugins::clip_upload::Options,
         reply: Option<(Option<u64>, u64)>,
     },
+    /// Questify: completes an `ACHIEVEMENT_IN_ACTIVITY` quest via Discord OAuth2 + `<app>.discordsays.com`
+    /// (`/.proxy/acf/authorize` and `/.proxy/acf/quest/progress`) through the pinned Chromium client, then
+    /// revokes the temporary OAuth2 grant if it did not exist beforehand.
+    QuestActivityComplete {
+        key: String,
+        quest_id: String,
+        app_id: String,
+        target: u64,
+    },
     PluginCloneSticker {
         key: String,
         guild: u64,
@@ -1157,6 +1166,7 @@ fn account_route(route: &str) -> bool {
         || path.ends_with("/members/@me")
         || path.ends_with("/profile/@me")
         || path.starts_with("/oauth2/")
+        || path.starts_with("/quests/")
         || path.starts_with("/store/")
         || path.contains("/billing/")
         // Student Hub: the email lookup mails a code and the waitlist signup stores the address.
@@ -1217,6 +1227,7 @@ impl Request {
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
             Request::PluginClipUpload { .. } => "PluginClipUpload",
+            Request::QuestActivityComplete { .. } => "QuestActivityComplete",
             Request::ResolveRedirect { .. } => "ResolveRedirect",
             Request::PluginProbeUrl { .. } => "PluginProbeUrl",
             Request::Typing { .. } => "Typing",
@@ -1333,6 +1344,7 @@ impl Request {
             | Request::PluginCloneSticker { .. }
             | Request::PluginRpcAssets { .. }
             | Request::PluginClipUpload { .. }
+            | Request::QuestActivityComplete { .. }
             | Request::PluginAddAttachments { .. }
             | Request::PluginFileUpload { .. }
             | Request::PluginFileUploadCancel { .. }
@@ -1431,6 +1443,14 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
         }
         Request::PluginClipUpload { key, path, .. } => {
             let body = json!({"ok": false, "message": null, "path": path, "refused": true});
+            let _ = updates.send(Update::Fetched {
+                key: key.clone(),
+                body,
+            });
+        }
+        Request::QuestActivityComplete { key, quest_id, .. } => {
+            let body =
+                json!({"ok": false, "quest_id": quest_id, "error": "refused", "refused": true});
             let _ = updates.send(Update::Fetched {
                 key: key.clone(),
                 body,
@@ -3208,6 +3228,34 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
+            Request::QuestActivityComplete {
+                key,
+                quest_id,
+                app_id,
+                target,
+            } => {
+                if crate::inert::on()
+                    || refuses_account_write(&reqwest::Method::POST, "/oauth2/authorize", None)
+                {
+                    warn!("quest activity auto-complete refused in this run");
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!({
+                            "ok": false,
+                            "quest_id": quest_id,
+                            "error": "refused",
+                            "refused": true,
+                        }),
+                    });
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let body =
+                        quest_activity_complete_flow(&client, &quest_id, &app_id, target, None)
+                            .await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
             Request::PluginCloneSticker {
                 key,
                 guild,
@@ -4720,6 +4768,126 @@ async fn translate_plus(
     Some(json!({"src": src, "text": out}))
 }
 
+/// Finds an existing OAuth2 grant ID for `app_id` via `GET /oauth2/tokens`.
+async fn find_oauth2_grant_id(client: &Client, app_id: &str) -> Result<Option<String>, String> {
+    let body = client
+        .get("/oauth2/tokens")
+        .await
+        .map_err(|e| format!("failed to read oauth2 grants: {e}"))?;
+    let Some(grants) = body.as_array() else {
+        return Err("invalid application authorization response".to_owned());
+    };
+    for grant in grants {
+        let Some(id) = grant["id"].as_str().filter(|s| !s.is_empty()) else {
+            return Err("invalid application authorization entry".to_owned());
+        };
+        let Some(grant_app) = grant["application"]["id"].as_str() else {
+            return Err("invalid application authorization entry".to_owned());
+        };
+        if grant_app == app_id {
+            return Ok(Some(id.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// Questify: runs the full `ACHIEVEMENT_IN_ACTIVITY` flow through `client`:
+/// 1. Check existing grant via `GET /oauth2/tokens`.
+/// 2. Authorize via `POST /oauth2/authorize?client_id={app_id}&response_type=code&scope=identify%20applications.entitlements&state=`.
+/// 3. Best-effort proxy ticket via `POST /applications/{app_id}/proxy-ticket`.
+/// 4. Exchange code & submit progress on `<app_id>.discordsays.com` (or `activity_origin` in tests).
+/// 5. Revoke temporary grant via `DELETE /oauth2/tokens/{grant_id}` if it was newly created.
+async fn quest_activity_complete_flow(
+    client: &Client,
+    quest_id: &str,
+    app_id: &str,
+    target: u64,
+    activity_origin: Option<&str>,
+) -> Value {
+    let had_authorization = match find_oauth2_grant_id(client, app_id).await {
+        Ok(grant) => grant.is_some(),
+        Err(error) => {
+            return json!({"ok": false, "quest_id": quest_id, "error": error});
+        }
+    };
+
+    let mut authorization_succeeded = false;
+    let outcome: Result<(), String> = async {
+        let route = format!(
+            "/oauth2/authorize?client_id={app_id}&response_type=code&scope=identify%20applications.entitlements&state="
+        );
+        let auth_resp = client
+            .post(&route, &json!({"authorize": true}))
+            .await
+            .map_err(|e| format!("oauth2 authorize failed: {e}"))?;
+        let location = auth_resp["location"]
+            .as_str()
+            .ok_or_else(|| "oauth2 authorize returned no redirect location".to_owned())?;
+        let auth_code = reqwest::Url::parse(location)
+            .ok()
+            .and_then(|url| {
+                url.query_pairs()
+                    .find(|(k, _)| k == "code")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| "oauth2 authorize returned no code".to_owned())?;
+        authorization_succeeded = true;
+
+        let proxy_ticket = client
+            .post(&format!("/applications/{app_id}/proxy-ticket"), &json!({}))
+            .await
+            .ok()
+            .and_then(|v| v["ticket"].as_str().map(str::to_owned));
+
+        match activity_origin {
+            Some(origin) => {
+                client
+                    .quest_activity_complete_at(
+                        origin,
+                        app_id,
+                        quest_id,
+                        &auth_code,
+                        target,
+                        proxy_ticket.as_deref(),
+                    )
+                    .await?;
+            }
+            None => {
+                client
+                    .quest_activity_complete(
+                        app_id,
+                        quest_id,
+                        &auth_code,
+                        target,
+                        proxy_ticket.as_deref(),
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    if authorization_succeeded
+        && !had_authorization
+        && let Ok(Some(grant_id)) = find_oauth2_grant_id(client, app_id).await
+    {
+        let _ = client
+            .request(
+                reqwest::Method::DELETE,
+                &format!("/oauth2/tokens/{grant_id}"),
+                None,
+            )
+            .await;
+    }
+
+    match outcome {
+        Ok(()) => json!({"ok": true, "quest_id": quest_id}),
+        Err(error) => json!({"ok": false, "quest_id": quest_id, "error": error}),
+    }
+}
+
 async fn translate_ext(
     client: &Client,
     service: crate::plugins::translate_ext::TranslateService,
@@ -6086,5 +6254,128 @@ mod sheet_tests {
             let cells = sheet_cells(&bytes, count, columns, "sprite").unwrap();
             assert_eq!(decoded(&cells), cut_whole(&bytes, count, columns), "{item}");
         }
+    }
+
+    #[test]
+    fn quest_activity_complete_flow_authorizes_completes_and_cleans_up_grant() {
+        use super::{Client, Identity, Token, quest_activity_complete_flow};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let base = format!("http://{address}");
+            let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let granted = Arc::new(AtomicBool::new(false));
+            let seen_srv = seen.clone();
+            let granted_srv = granted.clone();
+
+            let server = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let seen_conn = seen_srv.clone();
+                    let granted_conn = granted_srv.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            let mut raw = Vec::new();
+                            let mut buf = [0_u8; 4096];
+                            let header_end = loop {
+                                let Ok(n) = stream.read(&mut buf).await else {
+                                    return;
+                                };
+                                if n == 0 {
+                                    return;
+                                }
+                                raw.extend_from_slice(&buf[..n]);
+                                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    break pos + 4;
+                                }
+                            };
+                            let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                            let content_length: usize = head
+                                .lines()
+                                .find_map(|line| {
+                                    let (k, v) = line.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse().ok())?
+                                })
+                                .unwrap_or(0);
+                            while raw.len() < header_end + content_length {
+                                let Ok(n) = stream.read(&mut buf).await else {
+                                    return;
+                                };
+                                if n == 0 {
+                                    break;
+                                }
+                                raw.extend_from_slice(&buf[..n]);
+                            }
+                            let first_line = head.lines().next().unwrap_or("").to_owned();
+                            seen_conn.lock().unwrap().push(first_line.clone());
+
+                            let (status, body) = if first_line.starts_with("GET /oauth2/tokens ") {
+                                if granted_conn.load(Ordering::SeqCst) {
+                                    (
+                                        "200 OK",
+                                        r#"[{"id":"grant-99","application":{"id":"123456789012345678"}}]"#,
+                                    )
+                                } else {
+                                    ("200 OK", "[]")
+                                }
+                            } else if first_line.starts_with("POST /oauth2/authorize?") {
+                                granted_conn.store(true, Ordering::SeqCst);
+                                (
+                                    "200 OK",
+                                    r#"{"location":"https://123456789012345678.discordsays.com/?code=code_abc"}"#,
+                                )
+                            } else if first_line
+                                .starts_with("POST /applications/123456789012345678/proxy-ticket ")
+                            {
+                                ("200 OK", r#"{"ticket":"ticket_xyz"}"#)
+                            } else if first_line.starts_with("POST /.proxy/acf/authorize ") {
+                                ("200 OK", r#"{"token":"jwt.tok.ok"}"#)
+                            } else if first_line.starts_with("POST /.proxy/acf/quest/progress ") {
+                                ("200 OK", r#"{"status":"ok"}"#)
+                            } else if first_line.starts_with("DELETE /oauth2/tokens/grant-99 ") {
+                                ("204 No Content", "")
+                            } else {
+                                ("404 Not Found", r#"{"error":"unexpected"}"#)
+                            };
+                            let reply = format!(
+                                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                                body.len()
+                            );
+                            if stream.write_all(reply.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+
+            let client = Client::new(Token::new("fixture"), Identity::new())
+                .unwrap()
+                .with_api_base(base.clone());
+            let result = quest_activity_complete_flow(
+                &client,
+                "987654321098765432",
+                "123456789012345678",
+                10,
+                Some(&base),
+            )
+            .await;
+            assert_eq!(result["ok"], true, "{result}");
+            server.abort();
+
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 7, "{calls:?}");
+            assert!(calls[0].starts_with("GET /oauth2/tokens "));
+            assert!(calls[1].starts_with("POST /oauth2/authorize?"));
+            assert!(calls[2].starts_with("POST /applications/123456789012345678/proxy-ticket "));
+            assert!(calls[3].starts_with("POST /.proxy/acf/authorize "));
+            assert!(calls[4].starts_with("POST /.proxy/acf/quest/progress "));
+            assert!(calls[5].starts_with("GET /oauth2/tokens "));
+            assert!(calls[6].starts_with("DELETE /oauth2/tokens/grant-99 "));
+        });
     }
 }

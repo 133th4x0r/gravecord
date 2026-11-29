@@ -365,9 +365,10 @@ impl Root {
         let channel = self.channel?;
         let state = self.stores.window(channel);
         let forced = DETACHED.with(|set| set.borrow().contains(&channel));
-        // `hasMoreAfter && ready`.
+        // `hasMoreAfter && ready`, or BetterBackreading's early Jump To Present while scrolled >= 5 messages up.
         let detached = forced || (state.has_more_after && state.ready);
-        if !has_more_after(detached, self.list.is_scrolled_to_end() == Some(false)) {
+        let sooner = !detached && self.better_backreading_show_jump_sooner(channel);
+        if !has_more_after(detached, self.list.is_scrolled_to_end() == Some(false)) && !sooner {
             return None;
         }
         // A jump from a reply keeps the message the reply was on: the bar offers it (`ks.REPLY`, module 383055).
@@ -418,6 +419,10 @@ impl Root {
                                 if let Some(channel) = this.channel {
                                     this.jump_to_message_id(channel, message, true, None);
                                 }
+                                cx.notify();
+                            }
+                            None if sooner => {
+                                this.list.scroll_to_end();
                                 cx.notify();
                             }
                             None => this.jump_to_present(cx),

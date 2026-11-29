@@ -344,6 +344,7 @@ PORTED = {
                     'colour but draw the plain disk; the mobile phone stays (the original leaves it too).',
     'CopyUserURLs': 'context_menu.rs: "Copy User URL" at the end of user and DM menus; copies '
                     '`<https://discord.com/users/ID>` (angle brackets, as the original).',
+    'Questify': 'plugins/questify.rs + plugin_hooks/questify.rs + home.rs + discover.rs + quests.rs + quest_bar.rs + quest_activity_header.rs + quest_menu.rs + quest_promoted.rs + profile.rs + orb_wallet.rs + net.rs + dc-http: hides Quest promos, tabs, banners, bars, and profile badges; adds the server-rail Quest button with badge/pill indicators and context menu, Quest status grouping/sorting/hiding, sort/filter memory, tile restyling, claim deadlines, Orbs balance formatting, completion/new-quest notifications and alert sounds, and opt-in auto-complete (all off by default) for video, play, stream, and Activity achievement quests (`<app_id>.discordsays.com` via the Chromium client). `disableFriendsListPromo` and `disableMembersListPromo` are registered and kept idle until the main app renders Friends/Members list Quest promos.',
     'QuickMention': 'hover_bar.rs: an @ button after the quick reactions and before Add Reaction, where you may write; '
                     'inserts `<@ID> ` in the composer (shown as text: the composer draws no mention pill for typed '
                     'syntax).',
@@ -469,6 +470,7 @@ PORTED = {
     'VoiceJoinMessages': 'plugins/voice_join_messages.rs + plugin_hooks/voice_join_messages.rs + ui.rs: emits local ephemeral DM notices when filtered friends join voice channels with optional channel member lists and counts.',
     'VoiceRejoin': 'plugins/voice_rejoin.rs + plugin_hooks/voice_rejoin.rs + voice.rs + ui.rs: persists active voice channel state across abrupt disconnects or restarts (`rejoinDelay`, `rejoinTimeout`, `applyOnlyToDms`, `preventReconnectIfCallEnded`) and automatically rejoins when eligible.',
     'AutoJumpToMessage': 'plugin_hooks/auto_jump_to_message.rs + notifications.rs: opens the channel from desktop notifications on unmuted channels when `onlyWhenUnfocused` allows.',
+    'BetterBackreading': 'plugins/better_backreading.rs + plugin_hooks/better_backreading.rs + jump.rs + unread.rs + message_window.rs: configures `messageLoadBuffer` for edge history fetching, `imageScrollMargin` for preloading cached edge attachment images, custom `messageCount` / `useDiscordMessageCount` fetch & window truncation bounds, per-account saved channel scroll position & oldest-unread opening (`channelOpenScrollMode`, `maximumLastReadAge`), earlier Jump To Present bar (`showJumpToPresentSooner`, scrolling to bottom without replacing loaded messages), `addChatbarButton` opening-position radio menu, and `Clear Saved History` on the plugin card.',
     'BetterBanReasons': 'plugins/better_ban_reasons.rs + plugin_hooks/better_ban_reasons.rs + member_actions.rs: adds custom ban `reasons` presets, per-reason history deletion defaults, and `isTextInputDefault` in the ban dialog.',
     'ClickableRoles': 'plugin_hooks/clickable_roles.rs + profile_other.rs + ui.rs: clicking role pills in profile popouts or role headers in the member list opens the role members popout.',
     'DiscordDevBanner': 'plugins/discord_dev_banner.rs + plugin_hooks/discord_dev_banner.rs + ui.rs: draws a slim developer banner across the top of the window formatted from `format`.',
@@ -699,6 +701,7 @@ TESTS = {
                           'plugins-off plus-click',
     'ColorSighted': 'frames cs-on/cs-off; plugins-off dm-list, chat',
     'CopyUserURLs': '`copy_user_urls_and_quick_mention_write_what_the_originals_write`; frame url-on; plugins-off user-menu',
+    'Questify': '`plugins::questify::tests` (8), `plugin_hooks::questify::tests` (3), `dc_http::tests::quest_activity_complete_*` (2), `net::tests::quest_activity_complete_flow_*` (1), `inert::tests` (quest/activity deny checks)',
     'QuickMention': '`quick_mention_sits_before_add_reaction`; frames qm-on, qm-click; plugins-off hover-bar',
     'AlwaysTrust': '`always_trust_needs_its_domain_setting`, `always_trust_deletes_servers_by_its_two_settings`; '
                    'frames trust-off/on, trust-settings',
@@ -800,6 +803,7 @@ TESTS = {
     'VoiceJoinMessages': '`plugins::voice_join_messages::tests` (1), `plugin_hooks::voice_join_messages::tests` (1)',
     'VoiceRejoin': '`plugins::voice_rejoin::tests` (1), `plugin_hooks::voice_rejoin::tests` (1)',
     'AutoJumpToMessage': '`plugin_hooks::auto_jump_to_message::tests` (1)',
+    'BetterBackreading': '`plugins::better_backreading::tests` (3), `plugin_hooks::better_backreading::tests` (1), `ui::jump::tests` (issue #14 anchors intact), before/after replay pixel diff (plugins off)',
     'BetterBanReasons': '`plugins::better_ban_reasons::tests` (1), `plugin_hooks::better_ban_reasons::tests` (1)',
     'ClickableRoles': '`plugin_hooks::clickable_roles::tests` (1)',
     'DiscordDevBanner': '`plugins::discord_dev_banner::tests` (1), `plugin_hooks::discord_dev_banner::tests` (1)',
@@ -1039,6 +1043,25 @@ SKIPPED_SETTINGS = {
     },
     'CustomSounds': {
         'overrides': 'ported as the plugin card\'s own section (`custom_sounds_settings`, storage key `plugin-custom-sounds`), not a setting.',
+    },
+    'BetterBackreading': {
+        'clearSavedHistory': 'ported as the plugin card\'s Clear Saved History button (`better_backreading_settings`), not a setting.',
+    },
+    'Questify': {
+        'migrationVersion': 'internal Equicord settings migration marker; not a user setting.',
+        'acknowledgedNotices': 'internal Equicord one-time notice state; replaced by the inline notice in `questify_settings`.',
+        'settingsSearch': 'UI section component (`OptionType.COMPONENT`); gravecord\'s Plugins page provides built-in settings search.',
+        'questFeatures': 'UI section component (`OptionType.COMPONENT`); its underlying boolean settings are exposed directly.',
+        'questButton': 'UI section component (`OptionType.COMPONENT`); ported as `questify_settings` preview plus the `questButton*` settings.',
+        'questButtonBadgeCount': 'internal cached badge count; computed live from `QuestStore`.',
+        'questNotifications': 'UI section component (`OptionType.COMPONENT`); its underlying notification and sound settings are exposed directly.',
+        'questTiles': 'UI section component (`OptionType.COMPONENT`); its underlying tile color, gradient, and preload settings are exposed directly.',
+        'reorderQuests': 'UI section component (`OptionType.COMPONENT`); ported as the status order and visibility editor in `questify_settings`.',
+        'isOnQuestsPage': 'internal page state flag; tracked directly by `Root::quests_active()`.',
+        'lastQuestPageSort': 'kept apart from settings (storage key `plugin-questify-last-sort`), written by the Quests sort menu.',
+        'lastQuestPageFilters': 'kept apart from settings (storage key `plugin-questify-last-filters`), written by the Quests filter menu.',
+        'ignoredQuestIDs': 'kept apart from settings (storage key `plugin-questify-ignored-ids`), written by the Quest tile and rail button menus.',
+        'resumeQuestIDs': 'kept apart from settings (storage key `plugin-questify-resume-ids`), written by the auto-complete queue.',
     },
     'ChannelTabs': {
         'tabSet': 'ported as persisted browser-style tabs (`plugin-channel-tabs`) managed directly in the tab bar and its context menus, not a setting.',

@@ -48,13 +48,15 @@ pub fn set_public_live(live: bool) {
     PUBLIC_LIVE.store(live, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The registrable domains of Discord's own hosts (as `dc_http::plain::DISCORD_DOMAINS`).
+/// The registrable domains of Discord's own hosts (plus `discordsays.com` for Embedded App activities so replay
+/// never lets activity quest traffic escape to the live host even when `PUBLIC_LIVE=1`).
 const DISCORD_DOMAINS: &[&str] = &[
     "discord.com",
     "discordapp.com",
     "discordapp.net",
     "discord.gg",
     "discord.media",
+    "discordsays.com",
 ];
 
 /// Whether `url`'s host is one of [`DISCORD_DOMAINS`] or a subdomain of one.
@@ -366,6 +368,14 @@ mod tests {
         assert_eq!(
             rewrite_onto(base, "https://cdn.discordapp.com/a.png").as_deref(),
             Some("http://127.0.0.1:4000/cdn.discordapp.com/a.png")
+        );
+        assert_eq!(
+            rewrite_onto(
+                base,
+                "https://123456789012345678.discordsays.com/.proxy/acf/authorize"
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:4000/123456789012345678.discordsays.com/.proxy/acf/authorize")
         );
         set_public_live(false);
     }
