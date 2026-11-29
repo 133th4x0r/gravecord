@@ -136,7 +136,10 @@ impl Root {
     }
 
     pub(super) fn home_tile(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.guild.is_none() && !self.discover.open && !self.in_favorites();
+        let selected = self.guild.is_none()
+            && !self.discover.open
+            && !self.in_favorites()
+            && !self.questify_disguises_home_button();
         let requests = self.home_badge_count();
         // Hovered, the tile takes the selected colors and a 20px pill, as the rail's guild tiles do.
         let row_key = "home";

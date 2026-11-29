@@ -883,7 +883,11 @@ impl Root {
                                                             .line_height(px(28.))
                                                             .font_weight(FontWeight(700.))
                                                             .text_color(color("--text-strong"))
-                                                            .child(balance_val.to_string()),
+                                                            .child(
+                                                                super::plugin_hooks::questify::formats_orbs_balance(
+                                                                    balance_val,
+                                                                ),
+                                                            ),
                                                     )
                                                     .children(wallet.next_nitro_orbs_days.map(
                                                         |(orbs, days)| {

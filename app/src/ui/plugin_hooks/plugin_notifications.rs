@@ -49,6 +49,8 @@ pub(in crate::ui) enum Action {
     OpenProfile(Id),
     /// `transitionTo("/channels/<guild>/<channel>/<message>")`.
     JumpTo(Id, Id),
+    /// Opens the Quests page (`/quest-home`).
+    OpenQuests,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +205,9 @@ impl Root {
                     self.jump_to_message_id(channel, message, true, None);
                 }
                 cx.notify();
+            }
+            Action::OpenQuests => {
+                self.open_quests(cx);
             }
             Action::None => {}
         }

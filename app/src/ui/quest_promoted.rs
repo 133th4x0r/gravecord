@@ -736,6 +736,13 @@ impl Root {
                 .into_any_element()
         };
 
+        let tile_theme = super::plugin_hooks::questify::tile_theme_for(quest, now_ms);
+        let card_border = tile_theme
+            .map(|t| rgba(t.button_normal.to_rgba(0xff)))
+            .unwrap_or_else(|| color("--border-muted"));
+        let card_bg = tile_theme
+            .map(|t| rgba(t.base.to_rgba(0xff)))
+            .unwrap_or_else(|| color("--background-surface-high"));
         div()
             .id(SharedString::from(format!("{id_prefix}-card-{qid}")))
             .min_w(px(336.))
@@ -743,8 +750,8 @@ impl Root {
             .w(px(400.))
             .rounded(px(10.))
             .border_1()
-            .border_color(color("--border-muted"))
-            .bg(color("--background-surface-high"))
+            .border_color(card_border)
+            .bg(card_bg)
             .overflow_hidden()
             .flex()
             .flex_col()

@@ -1194,6 +1194,7 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "CustomSounds"
             | "NewPluginsManager"
             | "ProfileSets"
+            | "Questify"
             | "QuickThemeSwitcher"
             | "StartupTimings"
     )
@@ -1274,6 +1275,7 @@ impl super::Root {
             "CustomSounds" => Some(self.custom_sounds_settings(cx)),
             "NewPluginsManager" => Some(self.new_plugins_settings(cx)),
             "ProfileSets" => Some(self.profile_sets_settings(cx)),
+            "Questify" => Some(self.questify_settings(cx)),
             "QuickThemeSwitcher" => Some(self.quick_theme_switcher_settings(cx)),
             "StartupTimings" => Some(self.startup_timings_settings(cx)),
             "SearchFix" => Some(

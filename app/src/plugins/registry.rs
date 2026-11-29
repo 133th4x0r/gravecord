@@ -296,15 +296,29 @@ impl Setting {
                     return Some(Value::Array(out));
                 }
                 if let (Some(key_name), Some(map)) = (*object_key, value.as_object()) {
-                    if !map.values().all(Value::is_object) {
+                    let all_objects = map.values().all(Value::is_object);
+                    let all_bools = map.values().all(Value::is_boolean)
+                        && fields.iter().any(|field| field.key == "enabled");
+                    if !all_objects && !all_bools {
                         return None;
                     }
+                    let as_entry = |entry: &Value| -> Option<serde_json::Map<String, Value>> {
+                        if let Some(obj) = entry.as_object() {
+                            Some(obj.clone())
+                        } else if let Some(on) = entry.as_bool() {
+                            let mut obj = serde_json::Map::new();
+                            obj.insert("enabled".to_owned(), Value::Bool(on));
+                            Some(obj)
+                        } else {
+                            None
+                        }
+                    };
                     if defaults.is_empty() {
                         let mut keys: Vec<&String> = map.keys().collect();
                         keys.sort();
                         let mut out = Vec::with_capacity(keys.len());
                         for key in keys {
-                            let mut merged = map[key].as_object()?.clone();
+                            let mut merged = as_entry(&map[key])?;
                             merged.insert(key_name.to_owned(), Value::from(key.as_str()));
                             out.push(normalize_list_row(fields, &merged, &[])?);
                         }
@@ -318,8 +332,8 @@ impl Setting {
                                 _ => None,
                             },
                         )?;
-                        let row = match map.get(preset_key).and_then(Value::as_object) {
-                            Some(entry) => normalize_list_row(fields, entry, preset)?,
+                        let row = match map.get(preset_key).and_then(as_entry) {
+                            Some(entry) => normalize_list_row(fields, &entry, preset)?,
                             None => Value::Object(default_list_row(fields, preset)),
                         };
                         out.push(row);
@@ -1148,6 +1162,118 @@ const CONTENT_WARNING_FIELDS: &[ListField] = &[ListField {
 }];
 
 /// Every plugin, in the order the Plugins page lists them (by name).
+const QUESTIFY_BUTTON_DISPLAY_OPTIONS: &[(&str, Lit)] = &[
+    ("Always", Lit::Str("always")),
+    ("Unclaimed", Lit::Str("unclaimed")),
+    ("Never", Lit::Str("never")),
+];
+
+const QUESTIFY_BUTTON_INDICATOR_OPTIONS: &[(&str, Lit)] = &[
+    ("Pill", Lit::Str("pill")),
+    ("Badge", Lit::Str("badge")),
+    ("Both", Lit::Str("both")),
+    ("None", Lit::Str("none")),
+];
+
+const QUESTIFY_BUTTON_ACTION_OPTIONS: &[(&str, Lit)] = &[
+    ("Open Quests", Lit::Str("open-quests")),
+    ("Context Menu", Lit::Str("context-menu")),
+    ("Plugin Settings", Lit::Str("plugin-settings")),
+    ("Nothing", Lit::Str("nothing")),
+];
+
+const QUESTIFY_FETCH_INTERVAL_OPTIONS: &[(&str, Lit)] = &[
+    ("Disabled", Lit::Int(0)),
+    ("30 Minutes", Lit::Int(1800)),
+    ("45 Minutes", Lit::Int(2700)),
+    ("1 Hour", Lit::Int(3600)),
+    ("3 Hours", Lit::Int(10800)),
+    ("6 Hours", Lit::Int(21600)),
+    ("12 Hours", Lit::Int(43200)),
+];
+
+const QUESTIFY_GRADIENT_OPTIONS: &[(&str, Lit)] = &[
+    ("Intense Restyle Gradient", Lit::Str("intense")),
+    ("Default Restyle Gradient", Lit::Str("default")),
+    ("Subtle Black Gradient", Lit::Str("black")),
+    ("No Gradient", Lit::Str("hide")),
+];
+
+const QUESTIFY_UNCLAIMED_SUBSORT_OPTIONS: &[(&str, Lit)] = &[
+    ("Added (Newest)", Lit::Str("Recent DESC")),
+    ("Added (Oldest)", Lit::Str("Recent ASC")),
+    ("Expiring (Soonest)", Lit::Str("Expiring ASC")),
+    ("Expiring (Latest)", Lit::Str("Expiring DESC")),
+];
+
+const QUESTIFY_CLAIMED_SUBSORT_OPTIONS: &[(&str, Lit)] = &[
+    ("Added (Newest)", Lit::Str("Recent DESC")),
+    ("Added (Oldest)", Lit::Str("Recent ASC")),
+    ("Claimed (Most Recent)", Lit::Str("Claimed DESC")),
+    ("Claimed (Least Recent)", Lit::Str("Claimed ASC")),
+];
+
+const QUESTIFY_EXPIRED_SUBSORT_OPTIONS: &[(&str, Lit)] = &[
+    ("Added (Newest)", Lit::Str("Recent DESC")),
+    ("Added (Oldest)", Lit::Str("Recent ASC")),
+    ("Expired (Most Recent)", Lit::Str("Expiring DESC")),
+    ("Expired (Least Recent)", Lit::Str("Expiring ASC")),
+];
+
+const QUESTIFY_INCLUDED_TYPE_OPTIONS: &[(&str, Lit)] = &[
+    ("Watch Video", Lit::Str("WATCH_VIDEO")),
+    ("Watch Video on Mobile", Lit::Str("WATCH_VIDEO_ON_MOBILE")),
+    ("Achievement in Activity", Lit::Str("ACHIEVEMENT_IN_ACTIVITY")),
+    ("Achievement in Game", Lit::Str("ACHIEVEMENT_IN_GAME")),
+    ("Play Activity", Lit::Str("PLAY_ACTIVITY")),
+    ("Play on Desktop", Lit::Str("PLAY_ON_DESKTOP")),
+    ("Play on Desktop V2", Lit::Str("PLAY_ON_DESKTOP_V2")),
+    ("Stream on Desktop", Lit::Str("STREAM_ON_DESKTOP")),
+    ("Play on PlayStation", Lit::Str("PLAY_ON_PLAYSTATION")),
+    ("Play on Xbox", Lit::Str("PLAY_ON_XBOX")),
+    ("Reward Codes", Lit::Str("1")),
+    ("In-Game Items", Lit::Str("2")),
+    ("Profile Collectibles", Lit::Str("3")),
+    ("Orbs", Lit::Str("4")),
+    ("Nitro Codes", Lit::Str("5")),
+];
+
+const QUESTIFY_INCLUDED_TYPE_FIELDS: &[ListField] = &[
+    ListField {
+        key: "type",
+        label: "Quest or Reward Type",
+        description: "Task or reward type included in badge counts and alerts.",
+        kind: ListFieldKind::Select {
+            options: QUESTIFY_INCLUDED_TYPE_OPTIONS,
+            default: 0,
+        },
+    },
+    ListField {
+        key: "enabled",
+        label: "Included",
+        description: "Count and notify for Quests of this type.",
+        kind: ListFieldKind::Switch { default: true },
+    },
+];
+
+const QUESTIFY_INCLUDED_TYPE_DEFAULTS: &[&[(&str, Lit)]] = &[
+    &[("type", Lit::Str("WATCH_VIDEO")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("WATCH_VIDEO_ON_MOBILE")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("ACHIEVEMENT_IN_ACTIVITY")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("ACHIEVEMENT_IN_GAME")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("PLAY_ACTIVITY")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("PLAY_ON_DESKTOP")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("PLAY_ON_DESKTOP_V2")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("STREAM_ON_DESKTOP")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("PLAY_ON_PLAYSTATION")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("PLAY_ON_XBOX")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("1")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("2")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("3")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("4")), ("enabled", Lit::Bool(true))],
+    &[("type", Lit::Str("5")), ("enabled", Lit::Bool(true))],
+];
+
 pub(crate) const DEFS: &[Def] = &[
     Def {
         id: "AccountPanelServerProfile",
@@ -7039,6 +7165,283 @@ pub(crate) const DEFS: &[Def] = &[
                 key: "disableMembersListPromo",
                 label: "Disable Members list promo",
                 description: "Hide Quest icons on items in the server Members list.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "preventVideoQuestsPausing",
+                label: "Prevent video quests pausing",
+                description: "Keep the video quest player from pausing when the window loses focus.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "questButtonDisplay",
+                label: "Quest button visibility",
+                description: "When to display the Quest button above the server list.",
+                kind: Kind::Select {
+                    options: QUESTIFY_BUTTON_DISPLAY_OPTIONS,
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "questButtonIncludedTypes",
+                label: "Quest button included types",
+                description: "Which reward types and Quest task types count toward the Quest button badge and new-Quest alerts.",
+                kind: Kind::List {
+                    fields: QUESTIFY_INCLUDED_TYPE_FIELDS,
+                    defaults: QUESTIFY_INCLUDED_TYPE_DEFAULTS,
+                    trailing_empty: false,
+                    object_key: Some("type"),
+                },
+            },
+            Setting {
+                key: "questButtonIndicator",
+                label: "Quest button unclaimed indicator",
+                description: "Whether to show a pill, numeric badge, both, or neither on the Quest button.",
+                kind: Kind::Select {
+                    options: QUESTIFY_BUTTON_INDICATOR_OPTIONS,
+                    default: 2,
+                },
+            },
+            Setting {
+                key: "questButtonBadgeColor",
+                label: "Quest button badge color",
+                description: "Decimal RGB color for the Quest button unclaimed badge (0 to 16777215).",
+                kind: Kind::Number {
+                    default: 2_842_239.,
+                    min: 0.,
+                    max: 16_777_215.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "questButtonLeftClickAction",
+                label: "Quest button left-click action",
+                description: "Action when left-clicking the Quest button in the server list.",
+                kind: Kind::Select {
+                    options: QUESTIFY_BUTTON_ACTION_OPTIONS,
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "questButtonMiddleClickAction",
+                label: "Quest button middle-click action",
+                description: "Action when middle-clicking the Quest button in the server list.",
+                kind: Kind::Select {
+                    options: QUESTIFY_BUTTON_ACTION_OPTIONS,
+                    default: 2,
+                },
+            },
+            Setting {
+                key: "questButtonRightClickAction",
+                label: "Quest button right-click action",
+                description: "Action when right-clicking the Quest button in the server list.",
+                kind: Kind::Select {
+                    options: QUESTIFY_BUTTON_ACTION_OPTIONS,
+                    default: 1,
+                },
+            },
+            Setting {
+                key: "notifyOnQuestComplete",
+                label: "Notify on Quest complete",
+                description: "Show a notification when a Quest is completed.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "questCompletedAlertSound",
+                label: "Quest completed alert sound",
+                description: "Sound name to play when a Quest completes (leave empty to disable).",
+                kind: Kind::Text {
+                    default: "bop_message1",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "questCompletedAlertVolume",
+                label: "Quest completed alert volume",
+                description: "Volume (0-100) for the Quest completed alert sound.",
+                kind: Kind::Number {
+                    default: 100.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "notifyOnNewQuests",
+                label: "Notify on new Quests",
+                description: "Show a notification when new eligible Quests are detected.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "newQuestAlertSound",
+                label: "New Quest alert sound",
+                description: "Sound name to play when new Quests are detected (leave empty to disable).",
+                kind: Kind::Text {
+                    default: "discodo",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "newQuestAlertVolume",
+                label: "New Quest alert volume",
+                description: "Volume (0-100) for the new Quest alert sound.",
+                kind: Kind::Number {
+                    default: 100.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "notifyOnNewExcludedQuests",
+                label: "Notify on new excluded Quests",
+                description: "Show a notification when new excluded Quests appear.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "newExcludedQuestAlertSound",
+                label: "New excluded Quest alert sound",
+                description: "Sound name to play when new excluded Quests are detected (leave empty to disable).",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "newExcludedQuestAlertVolume",
+                label: "New excluded Quest alert volume",
+                description: "Volume (0-100) for the new excluded Quest alert sound.",
+                kind: Kind::Number {
+                    default: 100.,
+                    min: 0.,
+                    max: 100.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "questFetchInterval",
+                label: "Quest auto-fetch interval",
+                description: "How often to poll Discord for new Quests in the background.",
+                kind: Kind::Select {
+                    options: QUESTIFY_FETCH_INTERVAL_OPTIONS,
+                    default: 2,
+                },
+            },
+            Setting {
+                key: "questTileUnclaimedColor",
+                label: "Unclaimed tile tint color",
+                description: "Hex (#RRGGBB) or decimal color for unclaimed Quest tiles (empty disables tinting).",
+                kind: Kind::Text {
+                    default: "#2B5E7F",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "questTileClaimedColor",
+                label: "Claimed tile tint color",
+                description: "Hex (#RRGGBB) or decimal color for claimed Quest tiles (empty disables tinting).",
+                kind: Kind::Text {
+                    default: "#5D2B7F",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "questTileIgnoredColor",
+                label: "Ignored tile tint color",
+                description: "Hex (#RRGGBB) or decimal color for ignored Quest tiles (empty disables tinting).",
+                kind: Kind::Text {
+                    default: "#7F2B2C",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "questTileExpiredColor",
+                label: "Expired tile tint color",
+                description: "Hex (#RRGGBB) or decimal color for expired Quest tiles (empty disables tinting).",
+                kind: Kind::Text {
+                    default: "#242429",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "questTileGradient",
+                label: "Quest tile gradient style",
+                description: "Style of the overlay gradient applied to restyled Quest tiles.",
+                kind: Kind::Select {
+                    options: QUESTIFY_GRADIENT_OPTIONS,
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "questTilePreload",
+                label: "Preload Quest tile assets",
+                description: "Load all Quest banner and reward images when the Quests page opens.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "questOrder",
+                label: "Quest status sort order",
+                description: "Comma-separated status group order for Questify sort (UNCLAIMED, CLAIMED, IGNORED, EXPIRED).",
+                kind: Kind::Text {
+                    default: "UNCLAIMED,CLAIMED,IGNORED,EXPIRED",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "hiddenQuestStatuses",
+                label: "Hidden Quest statuses",
+                description: "Comma-separated Quest statuses to hide from the Quests page.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 64,
+                },
+            },
+            Setting {
+                key: "unclaimedSubsort",
+                label: "Unclaimed Quest subsort",
+                description: "Sort order inside the unclaimed Quest group.",
+                kind: Kind::Select {
+                    options: QUESTIFY_UNCLAIMED_SUBSORT_OPTIONS,
+                    default: 2,
+                },
+            },
+            Setting {
+                key: "claimedSubsort",
+                label: "Claimed Quest subsort",
+                description: "Sort order inside the claimed Quest group and Claimed Quests tab.",
+                kind: Kind::Select {
+                    options: QUESTIFY_CLAIMED_SUBSORT_OPTIONS,
+                    default: 2,
+                },
+            },
+            Setting {
+                key: "ignoredSubsort",
+                label: "Ignored Quest subsort",
+                description: "Sort order inside the ignored Quest group.",
+                kind: Kind::Select {
+                    options: QUESTIFY_UNCLAIMED_SUBSORT_OPTIONS,
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "expiredSubsort",
+                label: "Expired Quest subsort",
+                description: "Sort order inside the expired Quest group.",
+                kind: Kind::Select {
+                    options: QUESTIFY_EXPIRED_SUBSORT_OPTIONS,
+                    default: 2,
+                },
+            },
+            Setting {
+                key: "rememberQuestPageSort",
+                label: "Remember Quest page sort",
+                description: "Remember the last selected sort method on the Quests page.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "rememberQuestPageFilters",
+                label: "Remember Quest page filters",
+                description: "Remember the last selected filters on the Quests page.",
                 kind: Kind::Switch { default: true },
             },
         ],

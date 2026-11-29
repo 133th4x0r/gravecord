@@ -363,7 +363,8 @@ impl Root {
                 Arg::Str(std::borrow::Cow::Borrowed(&exp_date)),
             )],
         );
-        let title = bar_title(quest, active_screen, None);
+        let title = super::plugin_hooks::questify::normalized_bar_title(quest)
+            .unwrap_or_else(|| bar_title(quest, active_screen, None));
         let subtitle = bar_subtitle(quest, expanded, is_progressing, None, false, ctx);
         let show_header = expanded || completed;
         let platforms = quest.supported_platforms();

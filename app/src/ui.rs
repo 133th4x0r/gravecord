@@ -2529,6 +2529,7 @@ impl Root {
                 }
                 if name == "QUESTS_USER_STATUS_UPDATE" {
                     self.quests.store.apply_gateway_status(&data);
+                    self.questify_on_user_status_update(&data, cx);
                 }
                 // Capture only: `gw QUESTS_CAPTURE_CURRENT <body>` stands for the answer of the current-quests request.
                 #[cfg(feature = "capture")]
@@ -6819,6 +6820,9 @@ impl Root {
                 .items_center()
                 .gap(px(8.))
                 .child(self.home_tile(cx))
+                // Not in the pinned client: Questify rail button (`plugin_hooks/questify.rs`),
+                // placed ahead of Read All Messages as upstream does.
+                .children(self.questify_rail_button(cx))
                 // Not in the pinned client: ReadAllNotificationsButton (`plugin_hooks/read_all.rs`).
                 .children(self.read_all_button(cx))
                 // Not in the pinned client: ServerListIndicators (`plugin_hooks/server_list_indicators.rs`).
@@ -16088,6 +16092,7 @@ impl Render for Root {
             .children(self.legacy_chat_input_explanation_layer(cx))
             .children(self.quest_disclosure_and_alert_layer(cx))
             .children(self.quest_menu_layer(cx))
+            .children(self.questify_button_menu_layer(cx))
             .children(self.composer_ai_modal(cx))
             .children(self.friend_nickname_layer(window, cx))
             .children(self.favorite_nickname_layer(window, cx))
