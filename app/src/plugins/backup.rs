@@ -190,8 +190,14 @@ fn apply(
     }
     // A ported plugin keeps only what its settings can hold; other keys (settings this port does not have) are
     // kept too, unread, so nothing of the backup is lost.
+    let has_profiles = def.id == "PlatformIndicators" && settings.contains_key("profiles");
     let mut kept = Map::new();
-    for (key, value) in settings {
+    for (raw_key, value) in settings {
+        let key = if def.id == "PlatformIndicators" && raw_key == "badges" && !has_profiles {
+            "profiles".to_owned()
+        } else {
+            raw_key
+        };
         match def.setting(&key) {
             Some(setting) => match setting.normalize(&value) {
                 Some(normal) => {
@@ -338,5 +344,27 @@ mod tests {
         state.set_enabled("NoTypingAnimation", true);
         import(&mut state, &equicord_backup()).unwrap();
         assert!(state.is_on("NoTypingAnimation"));
+    }
+
+    #[test]
+    fn platform_indicators_migrates_legacy_badges_key_to_profiles() {
+        let mut state = State::default();
+        let legacy = json!({
+            "plugins": {
+                "PlatformIndicators": { "enabled": true, "badges": false }
+            }
+        });
+        let report = import(&mut state, &legacy).unwrap();
+        assert!(report.ported.contains(&"PlatformIndicators"));
+        assert!(state.is_on("PlatformIndicators"));
+        assert_eq!(state.value("PlatformIndicators", "profiles"), json!(false));
+
+        let both = json!({
+            "plugins": {
+                "PlatformIndicators": { "enabled": true, "badges": false, "profiles": true }
+            }
+        });
+        import(&mut state, &both).unwrap();
+        assert_eq!(state.value("PlatformIndicators", "profiles"), json!(true));
     }
 }
