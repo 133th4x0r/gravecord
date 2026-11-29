@@ -140,6 +140,14 @@ impl Root {
         if !self.can_in_channel(&channel, VIEW_CHANNEL) {
             return None;
         }
+        if super::equi_tweaks::hide_voice_indicator_for_muted_channels()
+            && self
+                .stores
+                .guild_settings
+                .channel_muted(guild, channel.id, chrono::Utc::now())
+        {
+            return None;
+        }
         let locked = !self.can_in_channel(&channel, CONNECT);
         Some(Spot {
             guild,

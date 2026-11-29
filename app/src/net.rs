@@ -328,6 +328,22 @@ pub enum Request {
         key: String,
         url: String,
     },
+    /// Not in the pinned client: FontLoader downloads Google Font CSS & font files off the UI thread and caches `.ttf` faces.
+    PluginFontLoad {
+        key: String,
+        family: String,
+    },
+    /// Not in the pinned client: RichPresence GET request to a configured local/external media endpoint.
+    PluginRichPresenceHttp {
+        key: String,
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+    /// Not in the pinned client: one-shot JSON read from a local tosu WebSocket endpoint.
+    PluginTosuOnce {
+        key: String,
+        url: String,
+    },
     /// Not in the pinned client: XSOverlay VR notification delivery over localhost UDP (`42069`) or WebSocket.
     PluginXSOverlay {
         prefer_udp: bool,
@@ -1122,6 +1138,9 @@ impl Request {
             Request::PluginRawService { .. } => "PluginRawService",
             Request::PluginAddAttachments { .. } => "PluginAddAttachments",
             Request::PluginFetchBytes { .. } => "PluginFetchBytes",
+            Request::PluginFontLoad { .. } => "PluginFontLoad",
+            Request::PluginRichPresenceHttp { .. } => "PluginRichPresenceHttp",
+            Request::PluginTosuOnce { .. } => "PluginTosuOnce",
             Request::PluginXSOverlay { .. } => "PluginXSOverlay",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
@@ -1169,6 +1188,9 @@ impl Request {
             | Request::FetchZip { .. }
             | Request::GifProvider { .. }
             | Request::PluginFetchBytes { .. }
+            | Request::PluginFontLoad { .. }
+            | Request::PluginRichPresenceHttp { .. }
+            | Request::PluginTosuOnce { .. }
             | Request::PluginTranslate { .. }
             | Request::PluginTranslateExt { .. }
             | Request::ResolveRedirect { .. }
@@ -3206,6 +3228,24 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
+            Request::PluginFontLoad { key, family } => {
+                tokio::spawn(async move {
+                    let body = load_google_font(&client, &family).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginRichPresenceHttp { key, url, headers } => {
+                tokio::spawn(async move {
+                    let body = fetch_rich_presence_json(&url, &headers).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginTosuOnce { key, url } => {
+                tokio::spawn(async move {
+                    let body = fetch_tosu_once(&url).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
             Request::PluginXSOverlay {
                 prefer_udp,
                 ws_port,
@@ -4691,6 +4731,110 @@ async fn send_xsoverlay(prefer_udp: bool, ws_port: u16, payload: String) {
         }
     })
     .await;
+}
+
+async fn load_google_font(client: &dc_http::Client, family: &str) -> Value {
+    use crate::plugins::font_loader;
+    let primary = font_loader::css2_url(family);
+    let fallback = font_loader::css2_fallback_url(family);
+    let mut urls = Vec::new();
+    for css_url in [primary, fallback] {
+        if let Ok(bytes) = client.fetch_public(&css_url).await
+            && let Ok(css) = std::str::from_utf8(&bytes)
+        {
+            urls = font_loader::extract_font_urls(css);
+            if !urls.is_empty() {
+                break;
+            }
+        }
+    }
+    if urls.is_empty() {
+        return json!({
+            "ok": false,
+            "family": family,
+            "error": "No font files returned by Google Fonts CSS."
+        });
+    }
+    let mut faces = Vec::new();
+    for file_url in urls.into_iter().take(4) {
+        if let Ok(raw) = client.fetch_public(&file_url).await
+            && let Some(decoded) = font_loader::decode_font_bytes(&raw)
+        {
+            faces.push(decoded);
+        }
+    }
+    if faces.is_empty() {
+        return json!({
+            "ok": false,
+            "family": family,
+            "error": "Failed to decode Google Font data."
+        });
+    }
+    font_loader::save_cached_faces(family, &faces);
+    json!({
+        "ok": true,
+        "family": family,
+        "count": faces.len()
+    })
+}
+
+async fn fetch_rich_presence_json(url: &str, headers: &[(String, String)]) -> Value {
+    let rewritten = dc_proto::replay::rewrite(url);
+    let mut req = dc_http::plain::client()
+        .get(rewritten.as_ref())
+        .header(reqwest::header::ACCEPT, "application/json");
+    for (k, v) in headers {
+        if !k.trim().is_empty() && !v.trim().is_empty() {
+            req = req.header(k.as_str(), v.as_str());
+        }
+    }
+    let res = match req.send().await {
+        Ok(res) => res,
+        Err(err) => {
+            return json!({"ok": false, "error": err.to_string()});
+        }
+    };
+    let status = res.status().as_u16();
+    let bytes = match res.bytes().await {
+        Ok(b) => b,
+        Err(err) => return json!({"ok": false, "status": status, "error": err.to_string()}),
+    };
+    if status >= 400 {
+        return json!({"ok": false, "status": status, "error": format!("HTTP {status}")});
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(parsed) => json!({"ok": true, "status": status, "data": parsed}),
+        Err(err) => json!({"ok": false, "status": status, "error": err.to_string()}),
+    }
+}
+
+async fn fetch_tosu_once(url: &str) -> Value {
+    let target = if url.trim().is_empty() {
+        "ws://127.0.0.1:24050/ws"
+    } else {
+        url.trim()
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+        use futures_util::StreamExt as _;
+        let (mut stream, _) = tokio_tungstenite::connect_async(target)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut parsed = Value::Null;
+        if let Some(Ok(msg)) = stream.next().await
+            && let tokio_tungstenite::tungstenite::Message::Text(text) = msg
+        {
+            parsed = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+        }
+        let _ = stream.close(None).await;
+        Ok::<Value, String>(parsed)
+    })
+    .await;
+    match result {
+        Ok(Ok(data)) if !data.is_null() => json!({"ok": true, "data": data}),
+        Ok(Ok(_)) => json!({"ok": false, "error": "No JSON frame received from tosu."}),
+        Ok(Err(err)) => json!({"ok": false, "error": err}),
+        Err(_) => json!({"ok": false, "error": "Timed out connecting to tosu WebSocket."}),
+    }
 }
 
 #[cfg(test)]

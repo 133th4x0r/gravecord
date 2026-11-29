@@ -419,6 +419,13 @@ impl Root {
         }
     }
 
+    /// Not in the pinned client: RichPresence hub's local activity (`u64::MAX - 2`).
+    pub(super) fn set_rich_presence_hub_activity(&mut self, activity: Option<serde_json::Value>) {
+        if self.detect.local.update(u64::MAX - 2, None, activity, None) {
+            self.refresh_own_presence();
+        }
+    }
+
     /// An event of the local RPC server: `LOCAL_ACTIVITY_UPDATE` and `RPC_APP_DISCONNECTED` change
     /// `LocalActivityStore`, and the account's presence follows (module 491009). `RPC_APP_CONNECTED` changes no
     /// activity.

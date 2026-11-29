@@ -77,7 +77,62 @@ impl Root {
             .mt(px(gap))
             .w_full()
             .max_w(relative(0.9))
-            .child(
+            .child({
+                let shiki = super::plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
+                let code_font: String = super::plugin_hooks::font_loader::active_code_font()
+                    .unwrap_or_else(|| super::MONO.to_owned());
+                let bg_color: gpui::Hsla = shiki
+                    .as_ref()
+                    .map(|t| t.background)
+                    .unwrap_or_else(|| color("--background-code").into());
+                let fg_color: gpui::Hsla = shiki
+                    .as_ref()
+                    .map(|t| t.foreground)
+                    .unwrap_or_else(|| color("--text-code").into());
+                let header = shiki.as_ref().and_then(|t| {
+                    use super::plugin_hooks::shiki_codeblocks::DeviconMode;
+                    let lang_label = language
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(|l| t.language_badge.map_or(l, |b| b.display_name))?;
+                    let mut row = div()
+                        .pb(px(4.))
+                        .mb(px(4.))
+                        .border_b_1()
+                        .border_color(color("--background-mod-subtle"))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.));
+                    if t.devicon_mode != DeviconMode::Disabled
+                        && let Some(badge) = t.language_badge
+                    {
+                        let badge_bg = if t.devicon_mode == DeviconMode::Color {
+                            gpui::rgb(badge.color)
+                        } else {
+                            gpui::rgb(0x6b7280)
+                        };
+                        row = row.child(
+                            div()
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .bg(badge_bg)
+                                .text_size(px(10.))
+                                .font_weight(FontWeight(700.))
+                                .text_color(gpui::white())
+                                .child(badge.short_code),
+                        );
+                    }
+                    Some(
+                        row.child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(fg_color)
+                                .child(lang_label.to_owned()),
+                        ),
+                    )
+                });
                 div()
                     .group(group)
                     .relative()
@@ -87,15 +142,16 @@ impl Root {
                     .rounded(px(4.))
                     .border_1()
                     .border_color(color("--background-mod-subtle"))
-                    .bg(color("--background-code"))
-                    .font_family(super::MONO)
+                    .bg(bg_color)
+                    .font_family(code_font)
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(FontWeight(400.))
-                    .text_color(color("--text-code"))
+                    .text_color(fg_color)
+                    .children(header)
                     .child(self.selectable_code(language, text, key))
-                    .child(button),
-            )
+                    .child(button)
+            })
             .into_any_element()
     }
 

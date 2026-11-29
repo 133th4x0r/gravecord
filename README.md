@@ -101,6 +101,9 @@ analytics service, so there is nothing of yours that we receive, keep or could s
 | `ws.audioscrobbler.com`, `api.listenbrainz.org` (or custom URL), `musicbrainz.org`, `coverartarchive.org` | MusicRichPresence plugin, to fetch your current scrobble and cover art | No, plugin only |
 | `raw.githubusercontent.com` (`VenPlugs/petpet`) | PetPet plugin, to download hand overlay frames when `/petpet` runs | No, plugin only |
 | `manti.vendicated.dev` | ReviewDB plugin, to read and post profile user reviews | No, plugin only |
+| `fonts.google.com`, `fonts.googleapis.com`, `fonts.gstatic.com` | FontLoader plugin, to search and load Google Fonts | No, plugin only |
+| User-configured servers (AudioBookShelf, Jellyfin, Plex, Navidrome, tosu), `api.stats.fm`, `gensokyoradio.net`, `ws.audioscrobbler.com` | RichPresence plugin, to poll active media and presence status | No, plugin only |
+| `cdn.jsdelivr.net` or configured `customTheme` URL | ShikiCodeblocks plugin, to download VS Code code block themes | No, plugin only |
 
 **Verifying what you run:**
 
@@ -142,12 +145,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 305 plugins are ported. 17 more are things gravecord already does without a plugin, and 25 are
+**Coverage:** 313 plugins are ported. 17 more are things gravecord already does without a plugin, and 17 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 305 ported plugins</b></summary>
+<summary><b>The 313 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -228,10 +231,12 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | DontRoundMyTimestamps | Vencord | Lexi | Rounds relative times down, so 7.6 years reads 7 years. |
 | DownloadAllAttachments | Equicord | dhopcs, sprxsheep | A hover bar button that saves every attachment of a message at once. |
 | DraftNavigator | Equicord | rot | Search unsent channel and DM drafts, preview text, and jump directly to them. |
+| Dragify | Equicord | justjxke | Drop users, channels, DMs, or servers into chat to insert mentions or invites. |
 | DuplicateCategory | Equicord | lethied | Duplicates a channel category along with optional permission overwrites from its context menu. |
 | EquibopStreamFixes | Equicord | creations | Unlocks Go Live quality and resolution caps, forces configured encoder sizes/fps, and raises bitrates and keyframe intervals. |
 | EquicordToolbox | Equicord | V, AutumnVN | Adds a header toolbox button with quick actions and live plugin toggles. |
 | Equissant † | Equicord | SomeAspy, thororen | Plays a croissant sound every N clicks inside the window. |
+| EquiTweaks | Equicord | thororen, verticalsync., hs50, Key, SerStars, mja00, omaw, Samwich, AutumnVN, August (auggeeo), secp192k1, tie, ItzMeShadow999, luqenov, lethied | Bundle of UI, gateway JSON mode, notification sound, spellcheck autocorrect, and activity tweaks. |
 | ExitSounds | Equicord | prism | Plays a soundboard sound when disconnecting from voice unless deafened. |
 | Experiments | Vencord | Megumin, V, Nickyux, BanTheNons, Nuckyz | Adds a Staff Only Experiments page where you can override experiment buckets and variants. |
 | ExportMessages | Equicord | veygax, dat_insanity | Saves messages to Downloads as text files and can export your friends list from the Friends header. |
@@ -246,6 +251,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | FixImagesQuality | Vencord | Nuckyz, V | Loads attachment pictures at their original resolution. |
 | FixYoutubeEmbeds | Vencord | coolelectronics, lillith <3, V, arHSM | Shows a YouTube embed's description, folded until clicked. |
 | FollowVoiceUser | Equicord | TheArmagan | Right-click a friend to follow their voice channel joins and moves automatically. |
+| FontLoader † | Equicord | vMohammad | Loads any Google Font for the client interface and optionally code blocks. |
 | FrequentQuickSwitcher | Equicord | Samwich | Sorts Quick Switcher results by descending channel usage frequency. |
 | FriendCodes | Equicord | HypedDomi | Lists, generates, copies, and revokes friend codes inside the Add Friend tab. |
 | FriendInvites | Vencord | afn, Dziurwa | Slash commands to create, view and revoke friend invite links. |
@@ -255,6 +261,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | FullVCPFP | Equicord | mochie | Makes avatars fill the whole call tile. |
 | GameActivityToggle | Vencord | Nuckyz, RuukuLada | A panel button that turns sharing your activity on and off. |
 | Ghosted | Equicord | Vei, sadan, justjxke, i am me | Highlights unanswered DMs with a server rail counter and DM badges. |
+| GifCollections | Equicord | creations | Organizes saved GIFs into custom collections inside the GIF picker. |
 | GifMaker | Equicord | Leon135, Benjii | Makes and captions GIFs from media in chat. |
 | GifPaste | Vencord | V | Picking a GIF puts its link in the message box instead of sending it. |
 | GifProviderSwitcher † | Vencord | Lunascape, V | Uses Tenor or Giphy for GIF search instead of Discord's provider. |
@@ -287,6 +294,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | JumpTo | Equicord | Samwich, thororen | Adds Jump To First Message and Jump To Last Message actions to channel, thread, and DM context menus. |
 | JumpToTop | Vencord | Kaerion | Adds a header toolbar button to jump to the first message in a channel. |
 | KeepCurrentChannel | Vencord | Nuckyz | Reopens your last active channel, DM, or favorite after launch or account switch. |
+| KeyboardNavigation | Equicord | Ethan | Opens a keyboard-first navigation and action palette on a configurable hotkey. |
 | KeyboardSounds † | Equicord | HypedDomi, Etorix | Plays OperaGX or osu! keypress sound effects while typing. |
 | KeywordNotify | Equicord | camila314, x3rt, benjas333 | Notifies you when a message matches your keywords or regexes. |
 | LastActive | Equicord | Crxa | Jumps to your own or another user's most recent message in a channel or server. |
@@ -365,6 +373,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ReverseImageSearch † | Vencord | V, Nuckyz | Search a picture with an image search engine, opened in your browser. |
 | ReviewDB † | Vencord | mantikafasi, V | Shows third-party community user reviews on profiles with interactive voting, reporting, and blocking. |
 | RichMagnetLinks | Equicord | cassie, mochie, secp192k1 | Renders magnet URIs as clickable inline chips showing filename and trackers. |
+| RichPresence † | Equicord | vMohammad, AutumnVN, Crxa, SerStars, ZcraftElite, qouesm, RyanCaoDev, Prince527, creations, Star123451, dev0xz02 | Unified Rich Presence hub for AudioBookShelf, osu!, stats.fm, Jellyfin, Plex, Navidrome, and Gensokyo Radio. |
 | RoleColorEverywhere | Vencord | King Fish, lewisakura, AutumnVN, Kyuuhachi, jamesbt365 | Uses role colours on mentions, role headers, voice channels and reaction lists. |
 | RPCEditor | Equicord | nyako, nin0dev | Overrides Rich Presence activity types, fields, and images per rule. |
 | SaveFavoriteGIFs | Equicord | thororen | Exports favorited GIF URLs and checks working links to a text file. |
@@ -377,6 +386,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ServerInfo | Vencord | V, Nuckyz, Z1xus | A Server Info dialog with friends, mutual, blocked and ignored members. |
 | ServerListIndicators | Vencord | rini, Panniku | Shows how many friends are online or how many servers you are in, under Home. |
 | ServerSearch | Equicord | camila314 | Adds a Search tile above the server list separator to open Quick Switcher. |
+| ShikiCodeblocks † | Vencord | Vap0r1ze | Adds VS Code color themes, headers, copy buttons, and devicon badges to code blocks. |
 | ShowAllMessageButtons | Vencord | Nuckyz | Shows every message button without holding Shift. |
 | ShowBadgesInChat | Equicord | Inbestigator, KrystalSkull | Renders Discord profile flag badges and cached Nitro badges beside message authors in chat headers. |
 | ShowConnections | Vencord | TheKodeToad | Shows people's connected accounts as icons in profiles. |
@@ -433,6 +443,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | USRBG † | Vencord | AutumnVN, katlyn, pylix, TheKodeToad | Shows profile banners from USRBG. |
 | ValidReply | Vencord | newwares | Hover a reply whose message could not be loaded to fetch it, or to see that it was deleted. |
 | ValidUser | Vencord | V, Dolfies | Fixes @unknown-user mentions when you hover them. |
+| VcNarrator | Vencord | V | Speaks voice channel joins, leaves, moves, mutes, and deafens via system TTS. |
 | VCPanelSettings | Equicord | nin0dev | Puts collapsible volume sliders and audio/camera selectors directly inside the voice panel. |
 | ViewIcons | Vencord | V, TheKodeToad, Nuckyz, verticalsync. | View avatars, banners, decorations and server icons at full size. |
 | ViewRaw | Vencord | King Fish, V, rad, lillith | Opens a modal with formatted raw JSON (and copy actions) for messages, channels, DMs, and servers. |

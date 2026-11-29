@@ -13,7 +13,7 @@ The list is every plugin of the Equicord checkout of 2026-11-14 (410): first the
 my Equicord backup of 2026-09-21, then the other 254, whose verdicts are in
 `tools/plugin-verdicts.tsv` (`src/plugins` is Vencord's, `src/equicordplugins` Equicord's).
 
-Totals: 305 ported, 17 native, 25 planned, 63 not applicable.
+Totals: 313 ported, 17 native, 17 planned, 63 not applicable.
 
 Status: **ported** works and has its proof; **native** is what gravecord already does without a plugin;
 **planned** is not built yet (an import keeps its settings for when it is); **not applicable** has nothing to
@@ -235,13 +235,13 @@ port in a native client, or was removed upstream.
 | DontRoundMyTimestamps | ported | plugins/dontRoundMyTimestamps/index.ts | Lexi | Always rounds relative timestamps down, so 7.6y becomes 7y instead of 8y | dc-intl `set_round_down`, ui.rs `relative_time`: relative times (`<t:R>` stamps, `humanize` durations) floor every unit instead of rounding it, `moment.relativeTimeRounding(Math.floor)`, while on. | `dont_round_my_timestamps_floors_relative_times`, `relative_time_follows_the_captured_wording`; frames 80-off/81-on (a <t:R> 2.6 hours ago reads 3 hours, then 2) |
 | DraftNavigator | ported | equicordplugins/draftNavigator/index.tsx | rot | Search unsent drafts, preview their text, and jump to the channel. | plugin_hooks/draft_navigator.rs + ui.rs: composer button and searchable dialog listing unsent channel and DM drafts (`DraftStore`) with 500-char previews and one-click navigation. | `off_state_and_preview_filtering_behave_cleanly` |
 | DragFavoriteEmotes | planned | equicordplugins/dragFavoriteEmotes/index.tsx | PWall | Adds the ability to change the order of your favorite emotes | usefulness 2/5. Reorder your favourite emojis by dragging them in the Favorites category of the emoji picker, saved back to the favourite emoji list. gravecord has its own picker (emoji_popout.rs) and favourites; the port adds drag reorder in that category. No settings. Needs base: drag reorder inside the picker grid (channel_drag.rs and rail_folders.rs have drag code for other lists). |  |
-| Dragify | planned | equicordplugins/dragify/index.tsx | justjxke | Drop users, channels, or servers into chat to insert mentions or invites. | usefulness 3/5. Drag a user, channel, DM or server onto the message box to insert a mention, ID or invite link. gravecord adds drag sources on member rows, channel list, DM list and server rail and a drop target on the composer. Keys: userOutput, channelOutput, inviteExpireAfter, inviteMaxUses, inviteTemporaryMembership, reuseExistingInvites, allowChatBodyDrop. Needs base: a composer/chat-body drop target for in-app drags (channel_drag.rs only reorders channels). |  |
+| Dragify | ported | equicordplugins/dragify/index.tsx | justjxke | Drop users, channels, or servers into chat to insert mentions or invites. | plugins/dragify.rs + plugin_hooks/dragify.rs + ui.rs + ui/channel_drag.rs: supports dragging members, channels, DMs, and servers to the composer (or chat body with `allowChatBodyDrop`) to insert `userOutput`, `channelOutput`, or REST-created/reused invites (`inviteExpireAfter`, `inviteMaxUses`, `inviteTemporaryMembership`, `reuseExistingInvites`). | `plugins::dragify::tests` (3), `plugin_hooks::dragify::tests` (1) |
 | DuplicateCategory | ported | equicordplugins/duplicateCategory/index.tsx | lethied | Adds an option to duplicate a category with the same permissions. | plugin_hooks/duplicate_category.rs + context_menu.rs + ui.rs: adds Duplicate Category to category context menus and opens a prefilled Create Category modal with optional permission overwrite cloning. | `plugin_hooks::duplicate_category::tests` (1) |
 | ElementHighlighter | not applicable | equicordplugins/elementHighlighter.dev/index.tsx | prism | Highlight and inspect elements easily. | Dev tool: highlights the hovered DOM element and shows its CSS classes, id, font, padding, margin, border radius, position and display. gravecord has no DOM or CSS. |  |
 | EquibopStreamFixes | ported | equicordplugins/equibopStreamFixes.equibop/index.tsx | creations | Tries to fix stream quality on Equibop by patching Discord's encoder and quality restrictions. | plugin_hooks/equibop_stream_fixes.rs, plugins/equibop_stream_fixes.rs, go_live.rs, dc-media `screen::{Settings, Overrides}`, `encode`, dc-voice `stream_conn.rs`: unlocks Go Live quality options (`unlockQualityOptions`, `removeResolutionCap` past 720p60), forces preset box dimensions (`forceEncoderSettings`) and unlocked resolution (`preventDownscale`), computes bpp-scaled target/raised max bitrates up to 40 Mbps (`bitsPerPixelPct`, `raiseBitrateCaps`, `minBitrate`), applies explicit GOP/periodic keyframe interval (`keyframeInterval`, 0 leaves encoder default), and disables pacer queue backpressure hold (`preventFramerateReduction`; gravecord already has no idle-silence framerate reduction). | plugins: `unlock_and_resolution_cap_switches_control_720p_vs_higher_60fps`, `bitrates_follow_bpp_and_raise_caps_only_when_enabled`, `screen_settings_force_preset_box_and_validate_raised_bitrate`, hooks `off_state_leaves_stream_unchanged_and_on_applies_overrides` |
 | EquicordToolbox | ported | equicordplugins/equicordToolbox/index.tsx | V, AutumnVN | Adds a button next to the inbox button in the channel header that houses Equicord quick actions | plugin_hooks/equicord_toolbox.rs + ui.rs: adds a header-bar toolbox button and popout with quick actions and an inline plugin toggle list (`showPluginMenu`). | `plugin_hooks::equicord_toolbox::tests` (1) |
 | Equissant | ported | equicordplugins/equissant/index.ts | SomeAspy, thororen | Crossant every specified amount of clicks :trolley: | plugin_hooks/equissant.rs + ui.rs + sounds.rs: plays a croissant sound through `sounds.rs` every `amount` window clicks. | `plugin_hooks::equissant::tests` (2) |
-| EquiTweaks | planned | equicordplugins/equiTweaks/index.tsx | thororen, verticalsync., hs50, Key, SerStars, mja00, omaw, Samwich, AutumnVN, August (auggeeo), secp192k1, tie, ItzMeShadow999, luqenov, lethied | A collection of small tweaks and fixes for Discord. | usefulness 2/5. Bundle of small fixes. Worth carrying: noMirroredCamera (camera preview not mirrored), removeActivitySection, showYourOwnActivityButtons, refreshSlashCommands (BetterCommands already has /refresh), forceRoleIcon in compact mode, accountStandingButton in the header bar, restoreFileDownloadButton, noBulletPoints, noModalAnimation, disableAdoptTagPrompt, disableHolidayNotifications (default sound pack, sounds/table.rs has the holiday ones), hideVoiceIndicatorForMutedChannels, noOnboarding, removeChannelSuggestions, showAllBadges, gifPickerTyping, enableAutoCorrect and autoCorrect (gravecord has spellcheck.rs). Dropped: jsonGateway (gravecord's gateway layer is its own). Needs base: a header-bar button for accountStandingButton. |  |
+| EquiTweaks | ported | equicordplugins/equiTweaks/index.tsx | thororen, verticalsync., hs50, Key, SerStars, mja00, omaw, Samwich, AutumnVN, August (auggeeo), secp192k1, tie, ItzMeShadow999, luqenov, lethied | A collection of small tweaks and fixes for Discord. | plugins/equi_tweaks.rs + plugin_hooks/equi_tweaks.rs + dc-gateway + ui.rs + editor.rs + dm_profile.rs + message_header.rs + settings.rs + favorites.rs + active_now.rs + member_onboarding.rs + user_voice_show.rs + files.rs + live_activity.rs + sounds.rs + motion/layers.rs + plugin_hooks/equicord_toolbox.rs: toggles `removeActivitySection`, `showYourOwnActivityButtons`, `refreshSlashCommands`, `forceRoleIcon`, `accountStandingButton`, `restoreFileDownloadButton`, `noBulletPoints`, `noModalAnimation`, `disableHolidayNotifications`, `jsonGateway` (live ETF/JSON switch in `dc-gateway`), `hideVoiceIndicatorForMutedChannels`, `noOnboarding`, `removeChannelSuggestions` (Favorites Suggested Channels), `showAllBadges`, `gifPickerTyping`, and `autoCorrect`/`enableAutoCorrect` via `spellcheck.rs`. GAP: `noMirroredCamera` and `disableAdoptTagPrompt` stay in settings/hooks without patch targets because Gravecord already renders camera tiles unmirrored and has no auto-shown adopt-tag coachmark. | `plugins::equi_tweaks::tests` (2), `plugin_hooks::equi_tweaks::tests` (1) |
 | ExitSounds | ported | equicordplugins/exitSounds/index.tsx | prism | Play soundboard sounds when you disconnect from voice. | plugin_hooks/exit_sounds.rs + context_menu.rs + voice.rs: adds "Set as global exit sound" to soundboard menus (`soundGuildId`, `soundId`) and plays the sound in channel before disconnecting unless deafened. | `plugin_hooks::exit_sounds::tests` (1) |
 | ExportMessages | ported | equicordplugins/exportMessages/index.tsx | veygax, dat_insanity | Allows you to export any message to a file | plugins/export_messages.rs + plugin_hooks/export_messages.rs + menu.rs + friends.rs: exports any message to Downloads (`openFileAfterExport`) via the message context menu and optionally adds an Export Contacts button (`exportContacts`) in the Friends header. | `plugins::export_messages::tests` (2), `plugin_hooks::export_messages::tests` (1) |
 | F8Break | not applicable | plugins/f8break/index.ts | lewisakura | Pause the client when you press F8 with DevTools (+ breakpoints) open. | Dev tool: runs a debugger statement when F8 is pressed with DevTools open. gravecord has no Chrome devtools. |  |
@@ -256,13 +256,13 @@ port in a native client, or was removed upstream.
 | FixFileExtensions | ported | equicordplugins/fixFileExtensions/index.tsx | thororen | Fixes file extensions by renaming them to a compatible supported format if possible | plugins/fix_file_extensions.rs + uploads.rs + plugin_hooks.rs: remaps unsupported attachment extensions (such as `.avi`, `.bmp`, `.ico`, `.aiff`) to previewable formats at upload time, yielding when `AnonymiseFileNames` is active. | plugins `remaps_unsupported_extensions_and_preserves_tar_and_unknown`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled` |
 | FixSpotifyEmbeds | planned | plugins/fixSpotifyEmbeds.desktop/index.tsx | V | Fixes spotify embeds being incredibly loud by letting you customise the volume | usefulness 2/5. Spotify embeds play at a chosen volume instead of full volume. gravecord already draws the official Spotify player in a web view (ui/web_frames.rs); the port sets the volume in that page. Key: volume (0 to 100, default 10). Needs base: running script in a web frame (dc-webhost has no eval or inject call yet). |  |
 | FollowVoiceUser | ported | equicordplugins/followVoiceUser/index.tsx | TheArmagan | Follow a friend in voice chat. | plugins/follow_voice_user.rs + plugin_hooks/follow_voice_user.rs + context_menu.rs + ui.rs: adds a "Follow User" checkbox to friend menus and follows their `VOICE_STATE_UPDATE` channel moves (`onlyWhenInVoice`, `leaveWhenUserLeaves`). | plugins `follows_friend_moves_and_respects_flags`, hooks `off_state_and_settings_follow_follow_voice_user` |
-| FontLoader | planned | equicordplugins/fontLoader/index.tsx | vMohammad | Loads any font from Google Fonts | usefulness 3/5. Pick any Google Font for the whole client and optionally for code blocks. gravecord loads gg sans from the official asset host (app/src/fonts.rs); the port downloads the chosen font into the same on-disk cache and uses it as the UI font. Keys: selectedFont, fontSearch (search field in the plugin settings), applyOnCodeBlocks. Needs base: a user font override in the text layer; fonts.rs only knows the pinned faces. |  |
+| FontLoader | ported | equicordplugins/fontLoader/index.tsx | vMohammad | Loads any font from Google Fonts | plugins/font_loader.rs + plugin_hooks/font_loader.rs + net.rs + fonts.rs + editor.rs + code_copy.rs + ui.rs: searches Google Fonts and loads CSS2/WOFF2 font files through `net::Request::PluginFontLoad` into the local font cache, applying `selectedFont` across the UI and optionally code blocks/editors (`applyOnCodeBlocks`). | `plugins::font_loader::tests` (3), `plugin_hooks::font_loader::tests` (1) |
 | FrequentQuickSwitcher | ported | equicordplugins/frequentQuickSwitcher/index.tsx | Samwich | Rewrites and filters the quick switcher results to be your most frequent channels | quickswitcher.rs + plugin_hooks.rs: ranks quick switcher results strictly by descending channel `total_uses` filtered by the search query. | quickswitcher `frequent_quick_switcher_sorts_by_total_uses_and_filters_by_query`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled` |
 | FriendCodes | ported | equicordplugins/friendCodes/index.tsx | HypedDomi | Generate FriendCodes to easily add friends | plugin_hooks/friend_codes.rs + friends.rs + ui.rs: lists, generates, copies, and revokes friend codes directly inside the Add Friend page. | `plugin_hooks::friend_codes::tests` (1) |
 | FriendshipRanks | ported | equicordplugins/friendshipRanks/index.tsx | Samwich, luca.beyer | Adds badges showcasing how long you have been friends with a user for | plugins/friendship_ranks.rs + plugin_hooks/friendship_ranks.rs + badge_modal.rs + message_header.rs + ui.rs: computes seven friendship milestone tiers from relationship `since` dates, adds clickable profile badges opening the rank modal, and optionally displays rank icons beside chat headers (`showFriendsInChat`). | `plugins::friendship_ranks::tests` (2), `plugin_hooks::friendship_ranks::tests` (1) |
 | FriendTags | ported | equicordplugins/friendTags/index.tsx | Samwich | Allows you to filter by custom tags in the quick switcher by starting a search with & | plugins/friend_tags.rs + plugin_hooks/friend_tags.rs + context_menu.rs + quickswitcher.rs: stores user-defined friend tag groups in `tagConfiguration` with user context menu toggles and `&tag` filtering in Quick Switcher. | `plugins::friend_tags::tests` (1), `plugin_hooks::friend_tags::tests` (1) |
 | Ghosted | ported | equicordplugins/ghosted/index.tsx | Vei, sadan, justjxke, i am me | A cute ghost will appear if you don't answer their DMs | plugins/ghosted.rs + plugin_hooks/ghosted.rs + ui.rs + home.rs + context_menu.rs: detects unanswered DMs with filters (`ignoreGroupDms`, `ignoreBots`, `exemptedChannels`, `maxInactiveTimeMs`), renders a rail counter (`showIndicator`) and DM badges (`showDmIcons`), adds Mark as Not Ghosted, and opens a Ghosted DMs modal. | `plugins::ghosted::tests` (1), `plugin_hooks::ghosted::tests` (1) |
-| GifCollections | planned | equicordplugins/gifCollections/index.tsx | creations | Allows you to create collections of gifs. | usefulness 3/5. Create named collections of GIFs and browse them as categories in the GIF picker, adding from the GIF context menu. gravecord has its own GIF picker (ui/gifs.rs, gif_tiles.rs) and a local data store, so collections are stored locally and shown as extra categories. Needs base: user categories in the picker's category row. |  |
+| GifCollections | ported | equicordplugins/gifCollections/index.tsx | creations | Allows you to create collections of gifs. | plugins/gif_collections.rs + plugin_hooks/gif_collections.rs + ui/gifs.rs + ui/context_menu.rs: persists named GIF collections (`collectionsSortType`, `collectionsSortOrder`, `itemPrefix`, `collectionPrefix`, `defaultEmptyCollectionImage`, `onlyShowCollections`, `stopWarnings`, `showCopyImageLink`, `preventDuplicates`), prepends collection cover tiles to the GIF picker with collection search, adds Add to Collection / Copy Image Link context menus, and provides Rename/Info/Delete/Move/Remove dialogs and JSON import/export/reset controls. | `plugins::gif_collections::tests` (2), `plugin_hooks::gif_collections::tests` (1) |
 | GitHubRepos | ported | equicordplugins/githubRepos/index.tsx | talhakf, Panniku, Benjii | Displays a user's public GitHub repositories in their profile | plugins/github_repos.rs + plugin_hooks/github_repos.rs + net.rs + ui/full_profile.rs + ui/profile_other.rs: displays public GitHub repositories in full profile tabs and profile popouts (`showStars`, `showLanguage`). | `plugins::github_repos::tests` (1), `plugin_hooks::github_repos::tests` (1) |
 | GoogleThat | ported | equicordplugins/googleThat/index.tsx | Samwich, krystalskullofficial | Adds a command to send a internet search link | plugins/google_that.rs + plugin_hooks/plugin_commands.rs: registers `/googlethat <input>` supporting `defaultEngine`, `customEngineURL`, `hyperlink`, and `embed` formatting. | `plugins::google_that::tests` (1) |
 | GuildPickerDumper | ported | equicordplugins/guildPickerDumper/index.tsx | Cortex, Samwich, synthxcx, thororen | Context menu to dump and download a server's emojis and stickers. | plugin_hooks/guild_picker_dumper.rs + context_menu.rs: adds server menu Download Emojis and Download Stickers actions that pack server assets into a ZIP in Downloads. | `plugin_hooks::guild_picker_dumper::tests` (1) |
@@ -289,7 +289,7 @@ port in a native client, or was removed upstream.
 | JumpTo | ported | equicordplugins/jumpTo/index.tsx | Samwich, thororen | Adds context menu options to jump to the start or bottom of a channel/DM. | plugin_hooks/jump_to.rs + menu.rs + context_menu.rs + ui.rs: adds Jump To First Message and Jump To Last Message to channel, thread, and DM menus using channel history fetches from ID `0` or present jumps. | `plugin_hooks::jump_to::tests` (1) |
 | JumpToTop | ported | plugins/jumpToTop/index.tsx | Kaerion | Adds a button to jump to the first message in a channel | plugin_hooks/jump_to_top.rs, jump.rs, ui.rs: adds a "Jump to Top" button to DM, group DM, and server channel header toolbars (excluding forum posts) that scrolls to the earliest message of the channel (`has_more_before` fetches around the channel id). | hooks: `off_state_adds_no_jump_to_top_button` |
 | KeepCurrentChannel | ported | plugins/keepCurrentChannel/index.ts | Nuckyz | Attempt to navigate to the channel you were in before switching accounts or loading Discord. | plugin_hooks/keep_current_channel.rs, plugins/keep_current_channel.rs, ui.rs, home.rs, favorites.rs: persists the active place (server channel, `@me` DM channel, or `@favorites`) in `KeepCurrentChannel_previousData` and restores it after `READY` across restarts and account switches. | plugins: `round_trips_saved_place_and_resolves_dm_guild_and_favorites`, hooks `off_state_disables_keep_current_channel_hooks` |
-| KeyboardNavigation | planned | equicordplugins/keyboardNavigation/index.tsx | Ethan | Allows you to navigate the UI with a keyboard. | usefulness 2/5. A command palette on its own hotkey (setting hotkey, allowMouseControl) that runs actions and goes anywhere by keyboard; gravecord has the Ctrl+K quick switcher (ui/quickswitcher.rs) for places but no list of actions, so the port is a palette of the app's actions beside it. |  |
+| KeyboardNavigation | ported | equicordplugins/keyboardNavigation/index.tsx | Ethan | Allows you to navigate the UI with a keyboard. | plugins/keyboard_navigation.rs + plugin_hooks/keyboard_navigation.rs + ui.rs + plugin_hooks/equicord_toolbox.rs: opens a keyboard-first navigation and action palette on the configured hotkey (`allowMouseControl` enables pointer wheel and click control) with navigation, mute/deafen/plugin toggles, debug copy, URL/fetch prompts, and card hotkey recorder. | `plugins::keyboard_navigation::tests` (2), `plugin_hooks::keyboard_navigation::tests` (1) |
 | KeyboardSounds | ported | equicordplugins/keyboardSounds/index.ts | HypedDomi, Etorix | Adds OperaGX or osu! sound effects when typing on your keyboard. | plugins/keyboard_sounds.rs + plugin_hooks/keyboard_sounds.rs + ui.rs + sounds.rs: plays OperaGX or osu! keypress audio (`volume`, `soundPack`) on global keystrokes. | `plugins::keyboard_sounds::tests` (2), `plugin_hooks::keyboard_sounds::tests` (1) |
 | KeywordNotify | ported | equicordplugins/keywordNotify/index.tsx | camila314, x3rt, benjas333 | Sends a notification if a given message matches certain keywords or regexes | plugin_hooks/keyword_notify.rs, plugins/keyword_notify.rs: a message that matches a keyword entry gets you added to its mentions before the client sees it (`m.mentions.push`), so the client's own mention path gives the mention highlight, the unread mention count and the desktop notification and sound by the notification settings; this for MESSAGE_CREATE and MESSAGE_UPDATE, and for loaded pages (LOAD_MESSAGES_SUCCESS: highlight only). An entry matches by its expression (Ignore Case adds `i`) on the content, then each embed's description, title, fields' values and names, through applyKeywordEntries' rules: the whitelist (channel, author or server id) lets only its ids through, the blacklist leaves its ids out, on both the List priority decides, Ignore Bots leaves bots out unless whitelisted; the older listIds/listType form is read as the original moves it, and entries without Ignore Bots take the hidden ignoreBots setting. A matching message by someone else is logged, newest first, at most amountToKeep, kept across restarts (storage plugin-keyword-notify-log, written once per event or loaded page and only when the log changed). The Inbox gets a Keywords tab after Scheduled: each logged message under its channel with Jump to Message and Mark As Read, its first match highlighted (`.highlight`, yellow 300 at 30%), and Clear All (the double check) in the header. The entries are edited in the card's own section (KeywordEntries): a Keyword Entry N fold per entry with its expression box and delete button, Ignore Case, Ignore Bots, Whitelist and Blacklist with Add ID and a box with delete per ID, List priority (Advanced), and Add Keyword Entry; stored as plugin-keyword-notify-entries. The original's Mark As Read only hides the message until the next start (its discardMessage is never called); here it leaves the stored log too. GAP: expressions run on Rust's linear-time `regex`, so look-around and back references match nothing. | plugins: `lists_follow_apply_keyword_entries`, `content_and_embeds_are_matched_with_the_flags`, `stored_entries_read_their_old_form_and_defaults`, `the_log_keeps_the_newest_once`; replay by use with injected messages: a matching message plain while off; with an entry (`deploy|fail`, Ignore Case) the mention highlight, the Keywords tab with its match highlighted, Jump and Mark As Read; the entry and the log kept after a restart; a matching DM raising the DM's mention badge while a bot's matching message stays plain; Mark As Read and Clear All. Not by use: the desktop notification itself (the fixture account is on Do Not Disturb), MESSAGE_UPDATE and loaded pages, the whitelist and blacklist boxes. |
 | LastActive | ported | equicordplugins/lastActive/index.tsx | Crxa | A plugin to jump to last active message from yourself or another user in a channel/server. | plugin_hooks/last_active.rs + context_menu.rs + menu.rs + ui.rs: adds "Your Last Message" and "User's Last Message" menu actions using channel message search to jump to the latest message. | `plugin_hooks::last_active::tests` (1) |
@@ -356,7 +356,7 @@ port in a native client, or was removed upstream.
 | ReplyTimestamp | ported | plugins/replyTimestamp/index.tsx | Kyuuhachi | Shows a timestamp on replied-message previews | plugin_hooks/reply_timestamp.rs: a loaded reply preview starts, after its spine, with the replied message's time in 12px `--text-muted` with an 8px gap: the time alone on the reply's day (`LT`), the calendar otherwise ("Yesterday at", `L LT`). | `the_same_day_shows_the_time_and_others_the_calendar`; frames chat-off/rt-pin-on |
 | ReviewDB | ported | plugins/reviewDB/index.tsx | mantikafasi, V | Review other users (Adds a new settings to profiles) | plugins/review_db.rs + plugin_hooks/review_db.rs + plugin_hooks/service_auth.rs + net.rs + ui/full_profile.rs + ui/profile_other.rs + ui/context_menu.rs + ui.rs: integrates ReviewDB OAuth sign-in, profile review sections, interactive review modal, voting, reporting, blocking, and unread review alerts. | `plugins::review_db::tests` (2), `plugin_hooks::review_db::tests` (1) |
 | RichMagnetLinks | ported | equicordplugins/richMagnetLinks/index.tsx | cassie, mochie, secp192k1 | Renders magnet links like message links | plugins/rich_magnet_links.rs + plugin_hooks/rich_magnet_links.rs + message_colors.rs: parses `magnet:?` links into clickable inline chips displaying the decoded filename (`dn`) and tracker count. | `plugins::rich_magnet_links::tests` (1), `plugin_hooks::rich_magnet_links::tests` (1) |
-| RichPresence | planned | equicordplugins/richPresence/index.tsx | vMohammad, AutumnVN, Crxa, SerStars, ZcraftElite, qouesm, RyanCaoDev, Prince527, creations, Star123451, dev0xz02 | Unified rich presence hub for AudioBookShelf, osu!, stats.fm, Jellyfin, Plex, Navidrome, and Gensokyo Radio. | usefulness 3/5. Rich presence from AudioBookShelf, osu!, stats.fm, Jellyfin, Plex, Navidrome and Gensokyo Radio set as the user's activity. gravecord has custom_rpc.rs and activity hooks, so each source is a provider feeding the existing RPC; keep each source's settings keys. |  |
+| RichPresence | ported | equicordplugins/richPresence/index.tsx | vMohammad, AutumnVN, Crxa, SerStars, ZcraftElite, qouesm, RyanCaoDev, Prince527, creations, Star123451, dev0xz02 | Unified rich presence hub for AudioBookShelf, osu!, stats.fm, Jellyfin, Plex, Navidrome, and Gensokyo Radio. | plugins/rich_presence.rs + plugin_hooks/rich_presence.rs + net.rs + ui/running_games.rs: polls enabled providers (AudioBookShelf, osu!/tosu local WebSocket, Stats.fm, Jellyfin, Plex, Navidrome + Last.fm art fallback, Gensokyo Radio) off the UI thread and updates dedicated slot `u64::MAX - 2` (`enablePresence`) with a tabbed provider settings panel. | `plugins::rich_presence::tests` (2), `plugin_hooks::rich_presence::tests` (1) |
 | RPCEditor | ported | equicordplugins/rpcEditor/index.tsx | nyako, nin0dev | Edit the type and content of any Rich Presence | plugins/rpc_editor.rs + plugin_hooks/rpc_editor.rs + running_games.rs: applies `replacedAppIds` override rules with placeholder expansion (`:name:`, `:details:`, `:state:`, `:large_image:`, `:large_text:`, `:small_image:`, `:small_text:`), `null` clearing, activity type changes, and asset/timestamp removal. | `plugins::rpc_editor::tests` (1), `plugin_hooks::rpc_editor::tests` (1) |
 | SaveFavoriteGIFs | ported | equicordplugins/saveFavoriteGIFs/index.tsx | thororen | Export favorited GIF urls | plugins/save_favorite_gifs.rs + plugin_hooks/save_favorite_gifs.rs + plugin_commands.rs + gifs.rs: exports favorite GIF URLs via native save dialog (`/savegifs`, `/saveworkinggifs`, `showToolboxButton`, and settings card actions). | `plugins::save_favorite_gifs::tests` (1), `plugin_hooks::save_favorite_gifs::tests` (1) |
 | ScheduledMessages | ported | equicordplugins/scheduledMessages/index.tsx | mmeta, prism | Schedule messages to be sent at a specific time or after a delay. | plugins/scheduled_messages.rs + plugin_hooks/scheduled_messages.rs + ui.rs: composer schedule toggle, time/delay modal, per-channel rate-limited background sender (`maxMessagesPerMinute`, `checkIntervalSeconds`), notifications, phantom chat rows, and queue manager dialog. | `rate_limit_caps_due_messages_per_channel`, `parses_relative_delays_and_minutes`, hooks `off_state_and_settings_validation` |
@@ -365,7 +365,7 @@ port in a native client, or was removed upstream.
 | SekaiStickers | planned | equicordplugins/sekaiStickers/index.tsx | Mai | Sekai Stickers built in discord originally from github.com/TheOriginalAyaka | usefulness 1/5. Picker to make Project Sekai character stickers with text and send them as images; setting AutoCloseModal. gravecord renders the image natively with bundled assets; needs base: sticker image assets and a chat bar button. |  |
 | SendTimestamps | ported | plugins/sendTimestamps/index.tsx | V, \\\\GGTyler\\\\, Grzesiek11 | Send timestamps easily via chat box button & text shortcuts. Read the extended description! | plugins/outgoing_text.rs: with `replaceMessageContents`, a time in backticks in a message being sent (`` `17:59` ``, `` `3:51 PM` ``, `` `0:13PM` ``) becomes `<t:unix:t>` for that time today, or tomorrow once it has passed (`parseTime`), before WriteUpperCase. The chat bar button (calendar, "Insert Timestamp", before SilentMessageToggle's) opens the Timestamp Picker (plugin_hooks/send_timestamps.rs): a date and time field typed as `YYYY-MM-DD HH:MM` (the original's `datetime-local` input; empty is now), the nine formats as stamps in a three-column grid, the raw markdown, Copy (with its toast) and Insert (into the message box, with a space).' | `backticked_times_become_stamps_of_their_next_occurrence` |
 | ServerSearch | ported | equicordplugins/serverSearch/index.tsx | camila314 | Navigate your servers better with a quick search button | plugin_hooks/server_search.rs, ui.rs: adds a Search button above the server rail separator (`ServerListRenderPosition.Above`) that opens the Quick Switcher. | hooks: `off_state_shows_no_server_search_button` |
-| ShikiCodeblocks | planned | plugins/shikiCodeblocks.desktop/index.tsx | Vap0r1ze | Brings vscode-style codeblocks into Discord, powered by Shiki | usefulness 3/5. VS Code style syntax highlighting with themes in message code blocks. gravecord has a highlighter in editor.rs and markup_preview.rs; the port gives chat code blocks more grammars and themes through the native highlighter, no Shiki or web view. |  |
+| ShikiCodeblocks | ported | plugins/shikiCodeblocks.desktop/index.tsx | Vap0r1ze | Brings vscode-style codeblocks into Discord, powered by Shiki | plugins/shiki_codeblocks.rs + plugin_hooks/shiki_codeblocks.rs + net.rs + ui/code_copy.rs + ui.rs: styles fenced code blocks with bundled VS Code themes or downloaded `customTheme` JSON files, language headers (`tryHljs`), Copy button, optional devicon badges (`useDevIcon`), and `ignoredLanguages` opt-out. | `plugins::shiki_codeblocks::tests` (2), `plugin_hooks::shiki_codeblocks::tests` (1) |
 | ShowAllMessageButtons | ported | plugins/showAllMessageButtons/index.ts | Nuckyz | Always show all message buttons no matter if you are holding the shift key or not. | plugin_hooks/show_all_message_buttons.rs, hover_bar.rs: the hover bar is the expanded one without Shift (`isExpanded` keeps its other conditions: no keyboard mode, no picker or menu of the bar open); `noShiftDelete` and `noShiftPin` make its Delete and Pin act at once, and `noQuickReacts` off keeps the quick reactions in it. | `the_bar_is_expanded_and_its_buttons_ask_nothing`; frames sam-off/sam-on |
 | ShowBadgesInChat | ported | equicordplugins/showBadgesInChat/index.tsx | Inbestigator, krystalskullofficial | Shows the message author's badges beside their name in chat. | plugin_hooks/show_badges_in_chat.rs + message_header.rs + ui.rs: renders Discord profile flag badges (`showDiscordProfile`) and cached Nitro badges (`showDiscordNitro`) ordered by position beside author names in chat headers, with visibility controls in the plugin card. | `off_state_and_flag_decoding_follow_show_badges_in_chat` |
 | ShowHiddenChannels | ported | plugins/showHiddenChannels/index.tsx | BigDuck, Average React Enjoyer, D3SOX, V, Nuckyz, Nickyux, rini, Oggetto | Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings. | plugin_hooks/show_hidden_channels.rs + ui/channel_browser.rs + ui.rs: keeps unviewable guild channels listed with lock/eye styles (`channelStyle`, `showMode`) and opens a hidden-channel details screen. | `plugin_hooks::show_hidden_channels::tests` (1) |
@@ -410,7 +410,7 @@ port in a native client, or was removed upstream.
 | UrlHighlighter | ported | equicordplugins/urlHighlighter/index.tsx | prism | Highlights URLs in messages that match your patterns. | plugins/url_highlighter.rs + plugin_hooks/url_highlighter.rs + embed.rs + ui.rs: highlights URLs matching glob `patterns` (`boldUrls`, `highlightEmbeds`). | `plugins::url_highlighter::tests` (1), `plugin_hooks::url_highlighter::tests` (1) |
 | UserpluginInstaller | not applicable | equicordplugins/userpluginInstaller.dev/index.tsx | nin0dev | Install userplugins with a simple button click | Installs Equicord userplugins (git-cloned JS source) from a channel button; gravecord plugins are compiled in Rust, so there is nothing to install or update at runtime. |  |
 | UserVoiceShow | ported | plugins/userVoiceShow/index.tsx | Nuckyz, LordElias, omaw | Shows an indicator when a user is in a Voice Channel | plugin_hooks/user_voice_show.rs: a speaker after the name of someone in a voice channel you may see, in the member list and the DM list (`showInMemberList`), message headers (`showInMessages`) and after the name in the DM sidebar's profile, the profile popout and the full profile (`showInUserProfileModal`): the locked speaker where you may not connect, else deafened, muted or plain by their state, 16px in `--interactive-icon-default` (hover `-hover`); its tooltip "In Voice Chat", the channel, the speaker and the avatars of who is in it (at most 13); a click opens the channel after 250 ms, a double click joins it (or "You cannot join the user's Voice Channel"). GAP: the Friends list button. | `places_follow_their_switches_and_the_glyph_its_state`; frames uvs-off/uvs-on |
-| VcNarrator | planned | plugins/vcNarrator/index.tsx | V | Announces when users join, leave, or move voice channels via narrator | usefulness 2/5. Speaks voice channel joins, leaves and moves aloud with text-to-speech. Carry over voice, volume, rate, sayOwnName, latinOnly and the join/leave/move/mute/unmute/deafen/undeafen message templates. Needs base: an OS text-to-speech call (Windows speech API through the native layer); none was found in app/src. |  |
+| VcNarrator | ported | plugins/vcNarrator/index.tsx | V | Announces when users join, leave, or move voice channels via narrator | plugins/vc_narrator.rs + plugin_hooks/vc_narrator.rs + speech.rs + ui/voice.rs: speaks voice join, leave, move, mute, unmute, deafen, and undeafen events via `speech.rs` (`Speech::speak_with` / `RefreshVoices`) with volume, rate, `sayOwnName`, `latinOnly`, custom message templates, and voice preview/refresh actions. | `plugins::vc_narrator::tests` (1), `plugin_hooks::vc_narrator::tests` (1) |
 | VCPanelSettings | ported | equicordplugins/vcPanelSettings/index.tsx | nin0dev | Control voice settings right from the voice panel | plugin_hooks/vc_panel_settings.rs + voice.rs: renders collapsible output/input volume sliders and output/input/camera selectors in the voice panel with configurable visibility, default collapse (`uncollapseSettingsByDefault`), and headers. | `off_state_and_defaults_follow_vc_panel_settings` |
 | VesktopPatches | not applicable | plugins/_core/vesktopPatches.vesktop.tsx | V | Contains patches for Vesktop and Equibop | Fixes for the Vesktop and Equibop Electron shells (title bar, Wayland, tray); gravecord is not those shells. |  |
 | ViewRaw | ported | plugins/viewRaw/index.tsx | King Fish, V, rad, lillith <3 | Copy and view the raw content/data of any message, channel or guild | plugins/view_raw.rs + plugin_hooks/view_raw.rs + hover_bar.rs + menu.rs + context_menu.rs + ui.rs: adds a modal raw-JSON inspector and copy actions for messages (`clickMethod`, `messageContextMenu`), channels, DMs, and servers (`sortKeys`, `stripSensitiveData`). | `plugins::view_raw::tests` (2), `plugin_hooks::view_raw::tests` (1) |
@@ -977,6 +977,13 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | Declutter | `removeInvisibleWarning` | BOOLEAN | `false` | ported |
 | DecodeBase64 | `clickMethod` | SELECT | `"Left"` | ported |
 | DiscordDevBanner | `format` | COMPONENT | `"{equicordIcon} Equicord {equicordVersion} ({equicordHash})"` | ported |
+| Dragify | `userOutput` | SELECT | `"mention"` | ported |
+| Dragify | `channelOutput` | SELECT | `"mention"` | ported |
+| Dragify | `inviteExpireAfter` | SELECT | `0` | ported |
+| Dragify | `inviteMaxUses` | SELECT | `0` | ported |
+| Dragify | `inviteTemporaryMembership` | BOOLEAN | `false` | ported |
+| Dragify | `reuseExistingInvites` | BOOLEAN | `false` | ported |
+| Dragify | `allowChatBodyDrop` | BOOLEAN | `false` | ported |
 | EquibopStreamFixes | `unlockQualityOptions` | BOOLEAN | `true` | ported |
 | EquibopStreamFixes | `removeResolutionCap` | BOOLEAN | `true` | ported |
 | EquibopStreamFixes | `forceEncoderSettings` | BOOLEAN | `true` | ported |
@@ -988,6 +995,25 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | EquibopStreamFixes | `bitsPerPixelPct` | NUMBER | `8` | ported |
 | EquicordToolbox | `showPluginMenu` | BOOLEAN | `true` | ported |
 | Equissant | `amount` | NUMBER | `10` | ported |
+| EquiTweaks | `noMirroredCamera` | BOOLEAN | `false` | ported |
+| EquiTweaks | `removeActivitySection` | BOOLEAN | `false` | ported |
+| EquiTweaks | `showYourOwnActivityButtons` | BOOLEAN | `false` | ported |
+| EquiTweaks | `refreshSlashCommands` | BOOLEAN | `false` | ported |
+| EquiTweaks | `forceRoleIcon` | BOOLEAN | `false` | ported |
+| EquiTweaks | `accountStandingButton` | BOOLEAN | `false` | ported |
+| EquiTweaks | `restoreFileDownloadButton` | BOOLEAN | `false` | ported |
+| EquiTweaks | `noBulletPoints` | BOOLEAN | `false` | ported |
+| EquiTweaks | `noModalAnimation` | BOOLEAN | `false` | ported |
+| EquiTweaks | `disableAdoptTagPrompt` | BOOLEAN | `false` | ported |
+| EquiTweaks | `disableHolidayNotifications` | BOOLEAN | `false` | ported |
+| EquiTweaks | `jsonGateway` | BOOLEAN | `false` | ported |
+| EquiTweaks | `hideVoiceIndicatorForMutedChannels` | BOOLEAN | `false` | ported |
+| EquiTweaks | `noOnboarding` | BOOLEAN | `false` | ported |
+| EquiTweaks | `removeChannelSuggestions` | BOOLEAN | `false` | ported |
+| EquiTweaks | `showAllBadges` | BOOLEAN | `false` | ported |
+| EquiTweaks | `gifPickerTyping` | BOOLEAN | `false` | ported |
+| EquiTweaks | `enableAutoCorrect` | BOOLEAN | `false` | ported |
+| EquiTweaks | `autoCorrect` | BOOLEAN | `false` | ported |
 | ExitSounds | `soundGuildId` | COMPONENT | `` | ported |
 | ExitSounds | `soundId` | COMPONENT | `` | ported |
 | ExportMessages | `openFileAfterExport` | BOOLEAN | `true` | ported |
@@ -1014,6 +1040,9 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | FindReply | `hideButtonIfNoReply` | BOOLEAN | `true` | ported |
 | FollowVoiceUser | `onlyWhenInVoice` | BOOLEAN | `true` | ported |
 | FollowVoiceUser | `leaveWhenUserLeaves` | BOOLEAN | `false` | ported |
+| FontLoader | `selectedFont` | STRING | `""` | ported |
+| FontLoader | `fontSearch` | COMPONENT | `` | ported as the searchable Google Fonts selector and reset controls in `font_loader_settings`, not a stored setting. |
+| FontLoader | `applyOnCodeBlocks` | BOOLEAN | `false` | ported |
 | FriendshipRanks | `showFriendsInChat` | BOOLEAN | `false` | ported |
 | FriendTags | `tagConfiguration` | COMPONENT | `` | ported |
 | Ghosted | `showIndicator` | BOOLEAN | `true` | ported |
@@ -1022,6 +1051,19 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | Ghosted | `exemptedChannels` | STRING | `""` | ported |
 | Ghosted | `ignoreBots` | BOOLEAN | `true` | ported |
 | Ghosted | `maxInactiveTimeMs` | SELECT | `0` | ported |
+| GifCollections | `itemPrefix` | STRING | `"gc-item:"` | ported |
+| GifCollections | `collectionPrefix` | STRING | `"gc:"` | ported |
+| GifCollections | `onlyShowCollections` | BOOLEAN | `false` | ported |
+| GifCollections | `stopWarnings` | BOOLEAN | `false` | ported |
+| GifCollections | `showCopyImageLink` | BOOLEAN | `false` | ported |
+| GifCollections | `preventDuplicates` | BOOLEAN | `false` | ported |
+| GifCollections | `defaultEmptyCollectionImage` | STRING | `"https://c.tenor.com/YEG33HsLEaIAAAAC/parksandrec-oops.gif"` | ported |
+| GifCollections | `collectionsSortType` | NUMBER | `SortingOptions.NAME` | ported |
+| GifCollections | `collectionsSortOrder` | STRING | `"asc"` | ported |
+| GifCollections | `collectionsSort` | COMPONENT | `` | not ported: UI placeholder in upstream settings; sorting uses `collectionsSortType` and `collectionsSortOrder` directly and card sort controls in `gif_collections_settings`. |
+| GifCollections | `importGifs` | COMPONENT | `` | ported as the Import GIFs JSON modal and button in `gif_collections_settings`, not a setting. |
+| GifCollections | `exportGifs` | COMPONENT | `` | ported as the Export JSON to Clipboard button in `gif_collections_settings`, not a setting. |
+| GifCollections | `resetCollections` | COMPONENT | `` | ported as the Reset Collections button in `gif_collections_settings`, not a setting. |
 | GitHubRepos | `showStars` | BOOLEAN | `true` | ported |
 | GitHubRepos | `showLanguage` | BOOLEAN | `true` | ported |
 | GoogleThat | `hyperlink` | BOOLEAN | `false` | ported |
@@ -1064,6 +1106,8 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | IrcColors | `memberListColors` | BOOLEAN | `true` | ported |
 | IrcColors | `applyColorOnlyToUsersWithoutColor` | BOOLEAN | `false` | ported |
 | IrcColors | `applyColorOnlyInDms` | BOOLEAN | `false` | ported |
+| KeyboardNavigation | `hotkey` | COMPONENT | `["Control"` | ported as the persistent hotkey recorder in `keyboard_navigation_settings` (`plugins::keyboard_navigation::hotkey`), not a setting. |
+| KeyboardNavigation | `allowMouseControl` | BOOLEAN | `true` | ported |
 | KeyboardSounds | `volume` | SLIDER | `100` | ported |
 | KeyboardSounds | `soundPack` | SELECT | `"operagx" as "operagx"` | ported |
 | KeywordNotify | `ignoreBots` | BOOLEAN | `true` | ported |
@@ -1252,6 +1296,66 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ReviewDB | `hideTimestamps` | BOOLEAN | `false` | ported |
 | ReviewDB | `hideBlockedUsers` | BOOLEAN | `true` | ported |
 | ReviewDB | `buttons` | COMPONENT | `` | ported as the plugin card's review management actions (`review_db_settings`), not a setting. |
+| RichPresence | `enabled` | BOOLEAN | `true` | ported |
+| RichPresence | `serviceSettings` | COMPONENT | `` | ported as the tabbed provider configuration controls in `rich_presence_settings`, editing each backend's settings directly. |
+| RichPresence | `abs_enabled` | BOOLEAN | `false` | ported |
+| RichPresence | `tosu_enabled` | BOOLEAN | `false` | ported |
+| RichPresence | `sfm_enabled` | BOOLEAN | `false` | ported |
+| RichPresence | `jf_enabled` | BOOLEAN | `false` | ported |
+| RichPresence | `gr_enabled` | BOOLEAN | `false` | ported |
+| RichPresence | `nd_enabled` | BOOLEAN | `false` | ported |
+| RichPresence | `px_enabled` | BOOLEAN | `false` | ported |
+| RichPresence | `abs_serverUrl` | STRING | `""` | ported |
+| RichPresence | `abs_username` | STRING | `""` | ported |
+| RichPresence | `abs_password` | STRING | `""` | ported |
+| RichPresence | `sfm_username` | STRING | `""` | ported |
+| RichPresence | `sfm_shareUsername` | BOOLEAN | `false` | ported |
+| RichPresence | `sfm_shareSong` | BOOLEAN | `true` | ported |
+| RichPresence | `sfm_hideWithSpotify` | BOOLEAN | `false` | ported |
+| RichPresence | `sfm_hideWithExternalRPC` | BOOLEAN | `false` | ported |
+| RichPresence | `sfm_statusName` | STRING | `"Stats.fm"` | ported |
+| RichPresence | `sfm_nameFormat` | SELECT | `NameFormat.StatusName` | ported |
+| RichPresence | `sfm_useListeningStatus` | BOOLEAN | `true` | ported |
+| RichPresence | `sfm_missingArt` | SELECT | `"StatsFmLogo"` | ported |
+| RichPresence | `sfm_showLogo` | BOOLEAN | `true` | ported |
+| RichPresence | `sfm_alwaysHideArt` | BOOLEAN | `false` | ported |
+| RichPresence | `tosu_serverUrl` | STRING | `""` | ported |
+| RichPresence | `tosu_privacyMode` | BOOLEAN | `false` | ported |
+| RichPresence | `jf_serverUrl` | STRING | `""` | ported |
+| RichPresence | `jf_apiKey` | STRING | `""` | ported |
+| RichPresence | `jf_userId` | STRING | `""` | ported |
+| RichPresence | `jf_nameDisplay` | SELECT | `"default"` | ported |
+| RichPresence | `jf_customName` | STRING | `""` | ported |
+| RichPresence | `jf_coverType` | SELECT | `"series"` | ported |
+| RichPresence | `jf_episodeFormat` | SELECT | `"long"` | ported |
+| RichPresence | `jf_showEpisodeName` | BOOLEAN | `false` | ported |
+| RichPresence | `jf_overrideType` | SELECT | `"off"` | ported |
+| RichPresence | `jf_showPausedState` | BOOLEAN | `true` | ported |
+| RichPresence | `jf_privacyMode` | BOOLEAN | `false` | ported |
+| RichPresence | `px_serverUrl` | STRING | `""` | ported |
+| RichPresence | `px_token` | STRING | `""` | ported |
+| RichPresence | `px_username` | STRING | `""` | ported |
+| RichPresence | `px_showEpisodeName` | BOOLEAN | `true` | ported |
+| RichPresence | `px_showCover` | BOOLEAN | `false` | ported |
+| RichPresence | `px_showPausedState` | BOOLEAN | `true` | ported |
+| RichPresence | `px_privacyMode` | BOOLEAN | `false` | ported |
+| RichPresence | `gr_refreshInterval` | SLIDER | `15` | ported |
+| RichPresence | `nd_serverUrl` | STRING | `""` | ported |
+| RichPresence | `nd_username` | STRING | `""` | ported |
+| RichPresence | `nd_password` | STRING | `""` | ported |
+| RichPresence | `nd_clientId` | STRING | `""` | ported |
+| RichPresence | `nd_showSmallImage` | BOOLEAN | `false` | ported |
+| RichPresence | `nd_showAlbum` | BOOLEAN | `true` | ported |
+| RichPresence | `nd_albumArtMode` | SELECT | `"none"` | ported |
+| RichPresence | `nd_lastfmApiKey` | STRING | `""` | ported |
+| RichPresence | `nd_refreshInterval` | SLIDER | `10` | ported |
+| RichPresence | `nd_activityType` | SELECT | `2` | ported |
+| RichPresence | `nd_nameString` | STRING | `"Navidrome"` | ported |
+| RichPresence | `nd_detailsString` | STRING | `"{song}"` | ported |
+| RichPresence | `nd_stateString` | STRING | `"{artist}"` | ported |
+| RichPresence | `nd_largeTextString` | STRING | `"{album}"` | ported |
+| RichPresence | `nd_statusDisplayType` | SELECT | `"artist"` | ported |
+| RichPresence | `nd_hideOnPause` | BOOLEAN | `true` | ported |
 | RPCEditor | `replacedAppIds` | COMPONENT | `` | ported |
 | SaveFavoriteGIFs | `showToolboxButton` | BOOLEAN | `true` | ported |
 | ScheduledMessages | `maxMessagesPerMinute` | SLIDER | `3` | ported |
@@ -1260,6 +1364,12 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ScheduledMessages | `showPhantomMessages` | BOOLEAN | `true` | ported |
 | SecretRingToneEnabler | `onlySnow` | BOOLEAN | `false` | ported |
 | SendTimestamps | `replaceMessageContents` | BOOLEAN | `true` | ported |
+| ShikiCodeblocks | `theme` | SELECT | `themes[themeName] === themes.DarkPlus` | ported |
+| ShikiCodeblocks | `customTheme` | STRING | `` | ported |
+| ShikiCodeblocks | `tryDiscordHighlighter` | SELECT | `HighlighterSetting.Secondary` | ported |
+| ShikiCodeblocks | `ignoredLanguages` | STRING | `"ansi"` | ported |
+| ShikiCodeblocks | `useDevIcon` | SELECT | `DeviconSetting.Greyscale` | ported |
+| ShikiCodeblocks | `bgOpacity` | SLIDER | `100` | ported |
 | ShowAllMessageButtons | `noShiftDelete` | BOOLEAN | `true` | ported |
 | ShowAllMessageButtons | `noShiftPin` | BOOLEAN | `true` | ported |
 | ShowAllMessageButtons | `noQuickReacts` | BOOLEAN | `true` | ported |
@@ -1410,6 +1520,18 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | UserVoiceShow | `showInUserProfileModal` | BOOLEAN | `true` | ported |
 | UserVoiceShow | `showInMemberList` | BOOLEAN | `true` | ported |
 | UserVoiceShow | `showInMessages` | BOOLEAN | `true` | ported |
+| VcNarrator | `voice` | COMPONENT | `` | ported as the OS TTS voice selector in `vc_narrator_settings` (`plugins::vc_narrator::selected_voice_id`), refreshed via `Speech::refresh_voices`. |
+| VcNarrator | `volume` | SLIDER | `1` | ported |
+| VcNarrator | `rate` | SLIDER | `1` | ported |
+| VcNarrator | `sayOwnName` | BOOLEAN | `false` | ported |
+| VcNarrator | `latinOnly` | BOOLEAN | `false` | ported |
+| VcNarrator | `joinMessage` | STRING | `"{{USER}} joined"` | ported |
+| VcNarrator | `leaveMessage` | STRING | `"{{USER}} left"` | ported |
+| VcNarrator | `moveMessage` | STRING | `"{{USER}} moved to {{CHANNEL}}"` | ported |
+| VcNarrator | `muteMessage` | STRING | `"{{USER}} muted"` | ported |
+| VcNarrator | `unmuteMessage` | STRING | `"{{USER}} unmuted"` | ported |
+| VcNarrator | `deafenMessage` | STRING | `"{{USER}} deafened"` | ported |
+| VcNarrator | `undeafenMessage` | STRING | `"{{USER}} undeafened"` | ported |
 | VCPanelSettings | `title1` | COMPONENT | `` | not ported: section heading in the upstream card UI; settings appear directly on VCPanelSettings. |
 | VCPanelSettings | `uncollapseSettingsByDefault` | BOOLEAN | `false` | ported |
 | VCPanelSettings | `title2` | COMPONENT | `` | not ported: section heading in the upstream card UI; settings appear directly on VCPanelSettings. |

@@ -42,7 +42,9 @@ pub(in crate::ui) mod declutter;
 pub(in crate::ui) mod decode_base64;
 pub(in crate::ui) mod discord_dev_banner;
 pub(in crate::ui) mod draft_navigator;
+pub(in crate::ui) mod dragify;
 pub(in crate::ui) mod duplicate_category;
+pub(in crate::ui) mod equi_tweaks;
 pub(in crate::ui) mod equicord_toolbox;
 pub(in crate::ui) mod equissant;
 pub(in crate::ui) mod exit_sounds;
@@ -51,8 +53,10 @@ pub(in crate::ui) mod fake_profile_themes;
 pub(in crate::ui) mod fast_delete_channels;
 pub(in crate::ui) mod find_reply;
 pub(in crate::ui) mod follow_voice_user;
+pub(in crate::ui) mod font_loader;
 pub(in crate::ui) mod friend_codes;
 pub(in crate::ui) mod ghosted;
+pub(in crate::ui) mod gif_collections;
 pub(in crate::ui) mod github_repos;
 pub(in crate::ui) mod guild_picker_dumper;
 pub(in crate::ui) mod hide_chat_buttons;
@@ -70,6 +74,7 @@ pub(in crate::ui) mod ingtoninator;
 pub(crate) use ingtoninator::ingtoninator_send;
 pub(in crate::ui) mod invisible_chat;
 mod irc_colors;
+pub(in crate::ui) mod keyboard_navigation;
 pub(in crate::ui) mod keyboard_sounds;
 pub(in crate::ui) mod last_active;
 pub(in crate::ui) mod loading_quotes;
@@ -109,9 +114,11 @@ pub(in crate::ui) mod repeat_messages;
 pub(in crate::ui) mod replace_google_search;
 pub(in crate::ui) mod review_db;
 pub(in crate::ui) mod rich_magnet_links;
+pub(in crate::ui) mod rich_presence;
 pub(in crate::ui) mod rpc_editor;
 pub(in crate::ui) mod save_favorite_gifs;
 pub(in crate::ui) mod scheduled_messages;
+pub(in crate::ui) mod shiki_codeblocks;
 mod show_badges_in_chat;
 pub(in crate::ui) mod show_hidden_channels;
 pub(in crate::ui) mod show_me_your_name;
@@ -139,8 +146,15 @@ pub(in crate::ui) mod unit_converter;
 pub(in crate::ui) mod universal_mention;
 pub(in crate::ui) mod unsuppress_embeds;
 pub(in crate::ui) mod url_highlighter;
+pub(in crate::ui) mod vc_narrator;
 mod vc_panel_settings;
 pub(in crate::ui) mod view_raw;
+pub(crate) use equi_tweaks::{
+    disable_holiday_notifications as equi_tweaks_disable_holiday,
+    json_gateway as equi_tweaks_json_gateway,
+    maybe_auto_correct_after_insert,
+};
+pub(crate) use font_loader::active_code_font;
 pub(in crate::ui) mod voice_channel_log;
 pub(in crate::ui) mod voice_chat_utilities;
 pub(in crate::ui) mod voice_messages_in_background;
@@ -1225,8 +1239,13 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "ToastNotifications"
             | "Translate"
             | "ChannelTabs"
+            | "FontLoader"
+            | "GifCollections"
+            | "KeyboardNavigation"
             | "MessageLinkEmbeds"
             | "ReviewDB"
+            | "RichPresence"
+            | "VcNarrator"
     )
 }
 
@@ -1313,8 +1332,13 @@ impl super::Root {
             "ToastNotifications" => Some(self.toast_notifications_settings(cx)),
             "Translate" => Some(self.translate_settings(cx)),
             "ChannelTabs" => Some(self.channel_tabs_settings(cx)),
+            "FontLoader" => Some(self.font_loader_settings(cx)),
+            "GifCollections" => Some(self.gif_collections_settings(cx)),
+            "KeyboardNavigation" => Some(self.keyboard_navigation_settings(cx)),
             "MessageLinkEmbeds" => Some(self.message_link_embeds_settings(cx)),
             "ReviewDB" => Some(self.review_db_settings(cx)),
+            "RichPresence" => Some(self.rich_presence_settings(cx)),
+            "VcNarrator" => Some(self.vc_narrator_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1349,6 +1373,9 @@ impl super::Root {
 pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor>> {
     let mut out = command_palette::editors();
     out.extend(draft_navigator::editors());
+    out.extend(font_loader::editors());
+    out.extend(gif_collections::editors());
+    out.extend(keyboard_navigation::editors());
     out.extend(scheduled_messages::editors());
     out.extend(show_me_your_name::card_editors());
     out.extend(review_db::editors());

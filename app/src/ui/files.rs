@@ -437,7 +437,13 @@ impl Root {
                 spread_radius: px(1.),
                 inset: false,
             }])
-            .opacity(0.)
+            .opacity(
+                if super::plugin_hooks::equi_tweaks::restore_file_download_button() {
+                    1.
+                } else {
+                    0.
+                },
+            )
             .group_hover(group.clone(), |style| style.opacity(1.))
             .hover(|style| style.opacity(1.));
         if own {

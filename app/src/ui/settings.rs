@@ -2178,11 +2178,30 @@ impl Root {
             .child(
                 div()
                     .pb(px(20.))
-                    .text_size(px(24.))
-                    .line_height(px(32.))
-                    .font_weight(FontWeight(500.))
-                    .text_color(color("--text-strong"))
-                    .child(dc_intl::tr("Account Status")),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(px(32.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--text-strong"))
+                            .child(dc_intl::tr("Account Status")),
+                    )
+                    .when(super::plugin_hooks::equi_tweaks::account_standing_button(), |hdr| {
+                        hdr.child(
+                            super::plugin_hooks::action_chip(
+                                "equitweaks-account-standing-btn",
+                                dc_intl::tr("Account Standing"),
+                                false,
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.account_panel_open(account_panels::Panel::Standing, cx);
+                            })),
+                        )
+                    }),
             )
             .child(div().relative().h(px(1.)).child(marker(2)))
             .child(

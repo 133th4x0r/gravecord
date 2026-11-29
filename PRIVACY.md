@@ -109,6 +109,9 @@ Every plugin below is off by default and contacts nothing until you switch it on
 | MusicRichPresence | Last.fm (`ws.audioscrobbler.com`), ListenBrainz (`api.listenbrainz.org` or configured instance), MusicBrainz (`musicbrainz.org`), Cover Art Archive (`coverartarchive.org`) | Your configured Last.fm/ListenBrainz username (and optional API key) to poll recent tracks, plus artist/album metadata lookups for cover art. No Discord token is sent. | While on, while polling tracks |
 | PetPet | `raw.githubusercontent.com` (`VenPlugs/petpet`) | Plain requests for the 10 petpet hand sprite frames (and chosen user/custom image URLs) | Only when you run `/petpet` |
 | ReviewDB | `manti.vendicated.dev` | After you sign in through Discord's consent screen: the sign-in code, then ReviewDB's token with user ids of viewed profiles and reviews/votes/reports/blocks you submit | While on |
+| FontLoader | `fonts.google.com`, `fonts.googleapis.com`, `fonts.gstatic.com` | Plain requests for Google Fonts metadata, CSS2 definitions, and WOFF2 font files (no Discord headers or token) | While on, when loading a font or refreshing the font list |
+| RichPresence | User-configured AudioBookShelf, Jellyfin, Plex, Navidrome servers, local tosu WebSocket, `api.stats.fm`, `gensokyoradio.net`, Last.fm (`ws.audioscrobbler.com`, if configured) | Provider queries and configured API tokens/credentials for those services only (no Discord headers or token) | While on, while polling enabled presence services |
+| ShikiCodeblocks | `cdn.jsdelivr.net` or configured `customTheme` URL | Plain HTTPS requests to download JSON TextMate/VS Code theme files (no Discord headers or token) | While on, when loading a theme URL |
 
 **Other plugins:**
 

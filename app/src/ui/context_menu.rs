@@ -216,6 +216,10 @@ pub(super) enum Target {
         app_id: Id,
         show_device_permissions: bool,
     },
+    /// Not in the pinned client: GifCollections collection tile right-click (`plugin_hooks/gif_collections.rs`).
+    PickerGifCollection,
+    /// Not in the pinned client: GifCollections GIF right-click inside a collection (`plugin_hooks/gif_collections.rs`).
+    PickerCollectionGif,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -595,13 +599,22 @@ pub(super) enum Act {
     PluginViewReviews,
     /// Not in the pinned client: ChannelTabs bookmark toggle (`plugin_hooks/channel_tabs.rs`).
     PluginBookmarkChannel,
+    /// Not in the pinned client: GifCollections context menu actions (`plugin_hooks/gif_collections.rs`).
+    PluginGcAddSub,
+    PluginGcCopyUrl,
+    PluginGcRenameCollection,
+    PluginGcCollectionInfo,
+    PluginGcDeleteCollection,
+    PluginGcGifInfo,
+    PluginGcMoveGif,
+    PluginGcRemoveGif,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 241] = [
+    pub(super) const ALL: [Act; 249] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -843,6 +856,14 @@ impl Act {
         Act::PluginSetTimezone,
         Act::PluginViewReviews,
         Act::PluginBookmarkChannel,
+        Act::PluginGcAddSub,
+        Act::PluginGcCopyUrl,
+        Act::PluginGcRenameCollection,
+        Act::PluginGcCollectionInfo,
+        Act::PluginGcDeleteCollection,
+        Act::PluginGcGifInfo,
+        Act::PluginGcMoveGif,
+        Act::PluginGcRemoveGif,
     ];
 
     #[cfg(test)]
@@ -1089,6 +1110,14 @@ impl Act {
             Act::PluginSetTimezone => 238,
             Act::PluginViewReviews => 239,
             Act::PluginBookmarkChannel => 240,
+            Act::PluginGcAddSub => 241,
+            Act::PluginGcCopyUrl => 242,
+            Act::PluginGcRenameCollection => 243,
+            Act::PluginGcCollectionInfo => 244,
+            Act::PluginGcDeleteCollection => 245,
+            Act::PluginGcGifInfo => 246,
+            Act::PluginGcMoveGif => 247,
+            Act::PluginGcRemoveGif => 248,
         }
     }
 }
@@ -1222,7 +1251,15 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginToggleWhitelistEmoji
         | Act::PluginVoiceChannelLog
         | Act::PluginViewReviews
-        | Act::PluginBookmarkChannel => Wired,
+        | Act::PluginBookmarkChannel
+        | Act::PluginGcAddSub
+        | Act::PluginGcCopyUrl
+        | Act::PluginGcRenameCollection
+        | Act::PluginGcCollectionInfo
+        | Act::PluginGcDeleteCollection
+        | Act::PluginGcGifInfo
+        | Act::PluginGcMoveGif
+        | Act::PluginGcRemoveGif => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::ViewAllActivity
@@ -4222,6 +4259,12 @@ pub(super) struct State {
     pub picker_emoji: Option<super::picker::Item>,
     /// The GIF whose menu is open: its link.
     pub gif_link: Option<String>,
+    /// GifCollections active collection name (`Target::PickerGifCollection`).
+    pub gc_collection: Option<String>,
+    /// GifCollections active item id (`Target::PickerCollectionGif`).
+    pub gc_item_id: Option<String>,
+    /// GifCollections pending GIF details `(url, src, width, height)`.
+    pub gc_gif: Option<(String, String, u32, u32)>,
     /// The sound whose menu is open, and the call's server it was opened for (`activeCallGuildId`).
     pub picker_sound: Option<(super::soundboard::Sound, Option<Id>)>,
     /// The open menu was opened in the overlay window (its Chat widget's rail): it is drawn there, not in the app.
@@ -5364,6 +5407,34 @@ impl Root {
                 rows
             }
             Target::PickerGif => gif_picker_items(),
+            Target::PickerGifCollection => {
+                let col_name = self.context.gc_collection.as_deref().unwrap_or("");
+                let confirming = self.gif_collections_confirming_delete(col_name);
+                let (rename_lbl, info_lbl, delete_lbl) =
+                    super::plugin_hooks::gif_collections::gif_collections_collection_labels(
+                        confirming,
+                    );
+                vec![
+                    Entry::Row(Row::new(Act::PluginGcRenameCollection, rename_lbl)),
+                    Entry::Row(Row::new(Act::PluginGcCollectionInfo, info_lbl)),
+                    Entry::Separator,
+                    Entry::Row(Row::new(Act::PluginGcDeleteCollection, delete_lbl).danger()),
+                ]
+            }
+            Target::PickerCollectionGif => {
+                let (info_lbl, copy_lbl, move_lbl, remove_lbl) =
+                    super::plugin_hooks::gif_collections::gif_collections_item_labels();
+                let mut rows = vec![
+                    Entry::Row(Row::new(Act::PluginGcGifInfo, info_lbl)),
+                    Entry::Row(Row::new(Act::PluginGcMoveGif, move_lbl)),
+                ];
+                if super::plugin_hooks::gif_collections::show_copy_image_link() {
+                    rows.insert(1, Entry::Row(Row::new(Act::PluginGcCopyUrl, copy_lbl)));
+                }
+                rows.push(Entry::Separator);
+                rows.push(Entry::Row(Row::new(Act::PluginGcRemoveGif, remove_lbl).danger()));
+                rows
+            }
             Target::PickerEmoji => {
                 let Some(item) = self.context.picker_emoji.clone() else {
                     return;
@@ -6271,6 +6342,8 @@ impl Root {
         let items = self.with_expression_manager_rows(items, target);
         // Not in the pinned client: GifMaker's row (`plugin_hooks/gif_maker.rs`).
         let items = self.with_gif_maker_row(items, target);
+        // Not in the pinned client: GifCollections' rows (`plugin_hooks/gif_collections.rs`).
+        let items = self.with_gif_collections_rows(items, target);
         // Not in the pinned client: IgnoreCalls' row (`plugin_hooks/ignore_calls.rs`).
         let items = self.with_ignore_calls_row(items, target);
         // Not in the pinned client: HideServers' row (`plugin_hooks/hide_servers.rs`).
@@ -6639,6 +6712,47 @@ impl Root {
             }
             // Not in the pinned client: GifMaker (`plugin_hooks/gif_maker.rs`).
             (Act::PluginMakeGif, target) => self.gif_maker_open_target(target, cx),
+            // Not in the pinned client: GifCollections (`plugin_hooks/gif_collections.rs`).
+            (Act::PluginGcAddSub, _) => {}
+            (Act::PluginGcCopyUrl, target) => {
+                if let Some((url, _, _, _)) = self.gc_target_gif(target) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    self.show_success_toast(
+                        super::plugin_hooks::gif_collections::gif_collections_copied_toast(),
+                        cx,
+                    );
+                }
+            }
+            (Act::PluginGcRenameCollection, Target::PickerGifCollection) => {
+                if let Some(col_name) = self.context.gc_collection.clone() {
+                    self.gif_collections_open_rename(col_name, cx);
+                }
+            }
+            (Act::PluginGcCollectionInfo, Target::PickerGifCollection) => {
+                if let Some(col_name) = self.context.gc_collection.clone() {
+                    self.gif_collections_open_info_collection(&col_name, cx);
+                }
+            }
+            (Act::PluginGcDeleteCollection, Target::PickerGifCollection) => {
+                if let Some(col_name) = self.context.gc_collection.clone() {
+                    self.gif_collections_delete_collection(&col_name, false, cx);
+                }
+            }
+            (Act::PluginGcGifInfo, Target::PickerCollectionGif) => {
+                if let Some(gif_id) = self.context.gc_item_id.clone() {
+                    self.gif_collections_open_info_gif(&gif_id, cx);
+                }
+            }
+            (Act::PluginGcMoveGif, Target::PickerCollectionGif) => {
+                if let Some(gif_id) = self.context.gc_item_id.clone() {
+                    self.gif_collections_open_move(gif_id, cx);
+                }
+            }
+            (Act::PluginGcRemoveGif, Target::PickerCollectionGif) => {
+                if let Some(gif_id) = self.context.gc_item_id.clone() {
+                    self.gif_collections_remove_gif(&gif_id, cx);
+                }
+            }
             (
                 Act::PluginLastActiveSelf,
                 Target::Channel(channel) | Target::Thread(channel) | Target::Dm(channel),
@@ -7686,6 +7800,8 @@ impl Root {
                     | Target::Link
                     | Target::TextSelection
                     | Target::ActivityPopoutOverflow { .. }
+                    | Target::PickerGifCollection
+                    | Target::PickerCollectionGif
                     | Target::InviteRoles => {
                         return;
                     }
@@ -8957,6 +9073,17 @@ impl Root {
                     Vec::new()
                 }
             }
+            Act::PluginGcAddSub => {
+                let url = self.gc_target_gif(target).map(|g| g.0);
+                super::plugin_hooks::gif_collections::gif_collections_sub_entries(url.as_deref())
+                    .into_iter()
+                    .map(|(label, on)| SubRow {
+                        label,
+                        on,
+                        ..SubRow::default()
+                    })
+                    .collect()
+            }
             Act::EditTags => match target {
                 Target::Thread(thread) => self
                     .post_tags(thread)
@@ -9185,6 +9312,11 @@ impl Root {
                         &url_prefix,
                         &text,
                     ));
+                }
+            }
+            Act::PluginGcAddSub => {
+                if let Some(gif) = self.gc_target_gif(target) {
+                    self.gif_collections_run_sub(index, gif, cx);
                 }
             }
             Act::EditTags => {

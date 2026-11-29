@@ -547,6 +547,14 @@ PORTED = {
     'PetPet': 'plugins/petpet.rs + plugin_hooks/petpet.rs + net.rs + ui/plugin_hooks/plugin_commands.rs + ui.rs: implements `/petpet` slash command downloading VenPlugs petpet frames, encoding an animated headpat GIF natively, and attaching it as an upload.',
     'ReviewDB': 'plugins/review_db.rs + plugin_hooks/review_db.rs + plugin_hooks/service_auth.rs + net.rs + ui/full_profile.rs + ui/profile_other.rs + ui/context_menu.rs + ui.rs: integrates ReviewDB OAuth sign-in, profile review sections, interactive review modal, voting, reporting, blocking, and unread review alerts.',
     'XSOverlay': 'plugins/xs_overlay.rs + plugin_hooks/xs_overlay.rs + net.rs + ui/notifications.rs + ui/incoming_call.rs: forwards DM, group, server, bot, and incoming call notifications to local XSOverlay VR over UDP or WebSocket.',
+    'Dragify': 'plugins/dragify.rs + plugin_hooks/dragify.rs + ui.rs + ui/channel_drag.rs: supports dragging members, channels, DMs, and servers to the composer (or chat body with `allowChatBodyDrop`) to insert `userOutput`, `channelOutput`, or REST-created/reused invites (`inviteExpireAfter`, `inviteMaxUses`, `inviteTemporaryMembership`, `reuseExistingInvites`).',
+    'EquiTweaks': 'plugins/equi_tweaks.rs + plugin_hooks/equi_tweaks.rs + dc-gateway + ui.rs + editor.rs + dm_profile.rs + message_header.rs + settings.rs + favorites.rs + active_now.rs + member_onboarding.rs + user_voice_show.rs + files.rs + live_activity.rs + sounds.rs + motion/layers.rs + plugin_hooks/equicord_toolbox.rs: toggles `removeActivitySection`, `showYourOwnActivityButtons`, `refreshSlashCommands`, `forceRoleIcon`, `accountStandingButton`, `restoreFileDownloadButton`, `noBulletPoints`, `noModalAnimation`, `disableHolidayNotifications`, `jsonGateway` (live ETF/JSON switch in `dc-gateway`), `hideVoiceIndicatorForMutedChannels`, `noOnboarding`, `removeChannelSuggestions` (Favorites Suggested Channels), `showAllBadges`, `gifPickerTyping`, and `autoCorrect`/`enableAutoCorrect` via `spellcheck.rs`. GAP: `noMirroredCamera` and `disableAdoptTagPrompt` stay in settings/hooks without patch targets because Gravecord already renders camera tiles unmirrored and has no auto-shown adopt-tag coachmark.',
+    'FontLoader': 'plugins/font_loader.rs + plugin_hooks/font_loader.rs + net.rs + fonts.rs + editor.rs + code_copy.rs + ui.rs: searches Google Fonts and loads CSS2/WOFF2 font files through `net::Request::PluginFontLoad` into the local font cache, applying `selectedFont` across the UI and optionally code blocks/editors (`applyOnCodeBlocks`).',
+    'GifCollections': 'plugins/gif_collections.rs + plugin_hooks/gif_collections.rs + ui/gifs.rs + ui/context_menu.rs: persists named GIF collections (`collectionsSortType`, `collectionsSortOrder`, `itemPrefix`, `collectionPrefix`, `defaultEmptyCollectionImage`, `onlyShowCollections`, `stopWarnings`, `showCopyImageLink`, `preventDuplicates`), prepends collection cover tiles to the GIF picker with collection search, adds Add to Collection / Copy Image Link context menus, and provides Rename/Info/Delete/Move/Remove dialogs and JSON import/export/reset controls.',
+    'KeyboardNavigation': 'plugins/keyboard_navigation.rs + plugin_hooks/keyboard_navigation.rs + ui.rs + plugin_hooks/equicord_toolbox.rs: opens a keyboard-first navigation and action palette on the configured hotkey (`allowMouseControl` enables pointer wheel and click control) with navigation, mute/deafen/plugin toggles, debug copy, URL/fetch prompts, and card hotkey recorder.',
+    'RichPresence': 'plugins/rich_presence.rs + plugin_hooks/rich_presence.rs + net.rs + ui/running_games.rs: polls enabled providers (AudioBookShelf, osu!/tosu local WebSocket, Stats.fm, Jellyfin, Plex, Navidrome + Last.fm art fallback, Gensokyo Radio) off the UI thread and updates dedicated slot `u64::MAX - 2` (`enablePresence`) with a tabbed provider settings panel.',
+    'ShikiCodeblocks': 'plugins/shiki_codeblocks.rs + plugin_hooks/shiki_codeblocks.rs + net.rs + ui/code_copy.rs + ui.rs: styles fenced code blocks with bundled VS Code themes or downloaded `customTheme` JSON files, language headers (`tryHljs`), Copy button, optional devicon badges (`useDevIcon`), and `ignoredLanguages` opt-out.',
+    'VcNarrator': 'plugins/vc_narrator.rs + plugin_hooks/vc_narrator.rs + speech.rs + ui/voice.rs: speaks voice join, leave, move, mute, unmute, deafen, and undeafen events via `speech.rs` (`Speech::speak_with` / `RefreshVoices`) with volume, rate, `sayOwnName`, `latinOnly`, custom message templates, and voice preview/refresh actions.',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -857,6 +865,14 @@ TESTS = {
     'PetPet': '`plugins::petpet::tests` (1)',
     'ReviewDB': '`plugins::review_db::tests` (2), `plugin_hooks::review_db::tests` (1)',
     'XSOverlay': '`plugins::xs_overlay::tests` (2), `plugin_hooks::xs_overlay::tests` (1)',
+    'Dragify': '`plugins::dragify::tests` (3), `plugin_hooks::dragify::tests` (1)',
+    'EquiTweaks': '`plugins::equi_tweaks::tests` (2), `plugin_hooks::equi_tweaks::tests` (1)',
+    'FontLoader': '`plugins::font_loader::tests` (3), `plugin_hooks::font_loader::tests` (1)',
+    'GifCollections': '`plugins::gif_collections::tests` (2), `plugin_hooks::gif_collections::tests` (1)',
+    'KeyboardNavigation': '`plugins::keyboard_navigation::tests` (2), `plugin_hooks::keyboard_navigation::tests` (1)',
+    'RichPresence': '`plugins::rich_presence::tests` (2), `plugin_hooks::rich_presence::tests` (1)',
+    'ShikiCodeblocks': '`plugins::shiki_codeblocks::tests` (2), `plugin_hooks::shiki_codeblocks::tests` (1)',
+    'VcNarrator': '`plugins::vc_narrator::tests` (1), `plugin_hooks::vc_narrator::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -1014,6 +1030,24 @@ SKIPPED_SETTINGS = {
     'ReviewDB': {
         'authorize': "ported as the plugin card's Log In / Log Out controls (`review_db_settings`), not a setting.",
         'buttons': "ported as the plugin card's review management actions (`review_db_settings`), not a setting.",
+    },
+    'FontLoader': {
+        'fontSearch': "ported as the searchable Google Fonts selector and reset controls in `font_loader_settings`, not a stored setting.",
+    },
+    'GifCollections': {
+        'collectionsSort': "UI placeholder in upstream settings; sorting uses `collectionsSortType` and `collectionsSortOrder` directly and card sort controls in `gif_collections_settings`.",
+        'importGifs': "ported as the Import GIFs JSON modal and button in `gif_collections_settings`, not a setting.",
+        'exportGifs': "ported as the Export JSON to Clipboard button in `gif_collections_settings`, not a setting.",
+        'resetCollections': "ported as the Reset Collections button in `gif_collections_settings`, not a setting.",
+    },
+    'KeyboardNavigation': {
+        'hotkey': "ported as the persistent hotkey recorder in `keyboard_navigation_settings` (`plugins::keyboard_navigation::hotkey`), not a setting.",
+    },
+    'RichPresence': {
+        'serviceSettings': "ported as the tabbed provider configuration controls in `rich_presence_settings`, editing each backend's settings directly.",
+    },
+    'VcNarrator': {
+        'voice': "ported as the OS TTS voice selector in `vc_narrator_settings` (`plugins::vc_narrator::selected_voice_id`), refreshed via `Speech::refresh_voices`.",
     },
 }
 

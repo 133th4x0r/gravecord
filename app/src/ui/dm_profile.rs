@@ -581,7 +581,12 @@ impl Root {
         // Module 567556 `e8`: `isTargetUserBot` (the user's `bot`) turns badge management off and `eJ` draws the list
         // without the `managed_IqWmhA` pill (`ea && !isTargetUserBot`): bare `container_IqWmhA` (`margin: 1px 0`).
         let bot = self.stores.users.get(&user).is_some_and(|known| known.bot);
-        let (shown, overflow) = managed_badges(badges.len(), self.badge_management() && !bot);
+        let (shown, overflow) = managed_badges(
+            badges.len(),
+            self.badge_management()
+                && !bot
+                && !super::plugin_hooks::equi_tweaks::show_all_badges(),
+        );
         badges.truncate(shown);
         let username = self
             .stores

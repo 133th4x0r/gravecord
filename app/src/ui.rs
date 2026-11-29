@@ -466,6 +466,10 @@ mod voice_marks;
 mod voice_blocked;
 mod voice_invite;
 mod voice_panel;
+pub(crate) use plugin_hooks::{
+    active_code_font, equi_tweaks_disable_holiday, equi_tweaks_json_gateway,
+    maybe_auto_correct_after_insert,
+};
 mod voice_sounds;
 mod voice_user_popout;
 mod voice_video;
@@ -3007,6 +3011,11 @@ impl Root {
                     || self.music_rich_presence_fetched(&key, &body, cx)
                     || self.petpet_fetched(&key, &body, cx)
                     || self.review_db_fetched(&key, &body, cx)
+                    || self.dragify_fetched(&key, &body, cx)
+                    || self.font_loader_fetched(&key, &body, cx)
+                    || self.keyboard_navigation_fetched(&key, &body, cx)
+                    || self.rich_presence_fetched(&key, &body, cx)
+                    || self.shiki_fetched(&key, &body, cx)
                 {
                     return;
                 }
@@ -4881,8 +4890,11 @@ impl Root {
                         cx,
                     );
                     let member_user = user.id;
-                    let item = div()
-                        .id(SharedString::from(format!("member-item-{member_user}")))
+                    let item = plugin_hooks::dragify::wrap_user_drag(
+                        div().id(SharedString::from(format!("member-item-{member_user}"))),
+                        member_user,
+                        name.clone(),
+                    )
                         .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                             this.nameplate_hover(member_user, *inside, cx)
                         }))
@@ -9715,8 +9727,8 @@ impl Root {
                     Kind::Role(id) if !deleted_role => {
                         let role_img = self.current_guild().and_then(|guild| {
                             let picture = guild.role_icons.get(&id)?;
-                            let shown =
-                                guild.features.iter().any(|feature| feature == "ROLE_ICONS");
+                            let shown = guild.features.iter().any(|feature| feature == "ROLE_ICONS")
+                                || plugin_hooks::equi_tweaks::force_role_icon();
                             if !shown && !picture.subscription {
                                 return None;
                             }
@@ -11356,9 +11368,15 @@ impl Root {
                         div()
                             .relative()
                             .mt(px(gap))
-                            .ml(px(indent))
+                            .ml(px(if plugin_hooks::equi_tweaks::no_bullet_points() {
+                                0.
+                            } else {
+                                indent
+                            }))
                             .min_h(px(22.))
-                            .child(marker)
+                            .when(!plugin_hooks::equi_tweaks::no_bullet_points(), |d| {
+                                d.child(marker)
+                            })
                             .child(self.spans(&spans, text, key))
                             .into_any_element()
                     }
@@ -13380,8 +13398,8 @@ impl Root {
             .children(self.find_reply_navigator_bar(cx))
             .children(self.guide_channel_action_bar(false, cx))
             .child(self.regions.composer_probe())
-            .child(
-                div()
+            .child({
+                let composer_box = div()
                     .parity_with_border("composer", 1.)
                     .relative()
                     .children(settings::client_theme::cover(8.))
@@ -13553,8 +13571,9 @@ impl Root {
                                     .children(send_button),
                             )
                             .into_any_element(),
-                    }),
-            )
+                    });
+                plugin_hooks::dragify::attach_drop_handlers(composer_box, cx)
+            })
     }
 }
 
@@ -13977,15 +13996,21 @@ fn plain_code_piece(code_font: &Font, color: Hsla, text: String) -> Piece {
 
 impl Root {
     fn selectable_code(&self, language: Option<&str>, text: &str, key: (u64, u32)) -> Inline {
-        let mut code_font: Font = font(MONO);
+        let code_family = plugin_hooks::font_loader::active_code_font()
+            .unwrap_or_else(|| MONO.to_owned());
+        let mut code_font: Font = font(code_family);
         code_font.features = kerning();
+        let shiki = plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
         let highlighted = highlight(language, text);
         let mut pieces: Vec<Piece> = Vec::new();
         for (line_ix, line) in text.lines().enumerate() {
             if line_ix > 0 {
                 pieces.push(plain_code_piece(
                     &code_font,
-                    hsla("--text-code"),
+                    shiki
+                        .as_ref()
+                        .map(|t| t.foreground)
+                        .unwrap_or_else(|| hsla("--text-code")),
                     "\n".to_owned(),
                 ));
             }
@@ -13996,9 +14021,14 @@ impl Root {
                 if end <= pos || !line.is_char_boundary(pos) || !line.is_char_boundary(end) {
                     continue;
                 }
+                let tok_color = shiki
+                    .as_ref()
+                    .filter(|t| t.use_shiki_tokens)
+                    .map(|t| plugin_hooks::shiki_codeblocks::token_hsla(t, token))
+                    .unwrap_or_else(|| hsla(token.css_name()));
                 pieces.push(plain_code_piece(
                     &code_font,
-                    hsla(token.css_name()),
+                    tok_color,
                     line[pos..end].to_owned(),
                 ));
                 pos = end;
@@ -14006,7 +14036,10 @@ impl Root {
             if pos < line.len() {
                 pieces.push(plain_code_piece(
                     &code_font,
-                    hsla("--text-code"),
+                    shiki
+                        .as_ref()
+                        .map(|t| t.foreground)
+                        .unwrap_or_else(|| hsla("--text-code")),
                     line[pos..].to_owned(),
                 ));
             }
@@ -14017,8 +14050,11 @@ impl Root {
 
 /// Each line as styled runs in the code font, colored from the official `--text-code-*` tokens.
 fn code_lines(language: Option<&str>, text: &str) -> Vec<AnyElement> {
-    let mut code_font: Font = font(MONO);
+    let code_family = plugin_hooks::font_loader::active_code_font()
+        .unwrap_or_else(|| MONO.to_owned());
+    let mut code_font: Font = font(code_family);
     code_font.features = kerning();
+    let shiki = plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
     text.lines()
         .zip(highlight(language, text))
         .map(|(line, spans)| {
@@ -14027,7 +14063,11 @@ fn code_lines(language: Option<&str>, text: &str) -> Vec<AnyElement> {
                 .map(|(len, token)| TextRun {
                     len,
                     font: code_font.clone(),
-                    color: hsla(token.css_name()),
+                    color: shiki
+                        .as_ref()
+                        .filter(|t| t.use_shiki_tokens)
+                        .map(|t| plugin_hooks::shiki_codeblocks::token_hsla(t, token))
+                        .unwrap_or_else(|| hsla(token.css_name())),
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -14191,6 +14231,10 @@ impl Render for Root {
         self.video_note_window(window, cx);
         // Not in the pinned client: VoiceStats follows its own switch (`plugin_hooks/voice_stats.rs`).
         self.voice_stats_observe(cx);
+        self.font_loader_ensure_registered(window);
+        self.shiki_ensure_custom_theme();
+        self.rich_presence_ensure_poller(cx);
+        dc_gateway::set_json_encoding(equi_tweaks_json_gateway());
         // Not in the pinned client: MuteChannelMentions keeps the read states' filter current
         // (`plugin_hooks/mute_channel_mentions.rs`).
         self.mute_channel_mentions_sync();
@@ -14552,6 +14596,7 @@ impl Render for Root {
                 }
                 if this.recent_dm_key_down(keys, cx)
                     || this.command_palette_key_down(keys, window, cx)
+                    || this.keyboard_navigation_key_down(keys, window, cx)
                     || this.quick_theme_key_down(keys, event.is_held, cx)
                     || this.random_voice_key_down(keys, event.is_held, cx)
                 {
@@ -14561,6 +14606,7 @@ impl Render for Root {
                 if keys.key == "escape"
                     && (this.draft_navigator_escape(cx)
                         || this.scheduled_messages_escape(cx)
+                        || plugin_hooks::gif_collections::close_modal()
                         || plugin_hooks::decode_base64::close()
                         || plugin_hooks::view_raw::close()
                         || plugin_hooks::custom_user_colors::close()
@@ -15720,7 +15766,9 @@ impl Render for Root {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(SANS)
+            .font_family(
+                plugin_hooks::font_loader::active_ui_font().unwrap_or_else(|| SANS.to_owned()),
+            )
             // The locale's `--font-primary` after gg sans (`crate::intl`).
             .map(|mut root| {
                 root.text_style().font_fallbacks = Some(crate::intl::font_fallbacks());
@@ -16040,6 +16088,9 @@ impl Render for Root {
                                         .flex_1()
                                         .min_w(px(0.))
                                         .h_full()
+                                        .when(plugin_hooks::dragify::allow_chat_body_drop(), |chat| {
+                                            plugin_hooks::dragify::attach_drop_handlers(chat, cx)
+                                        })
                                         // `.chat_z_gUBg`: a 1px top border.
                                         .border_t_1()
                                         .border_color(color("--background-mod-subtle"))
@@ -16277,6 +16328,8 @@ impl Render for Root {
             .children(self.draft_navigator_layer(cx))
             .children(self.scheduled_messages_layer(cx))
             .children(self.command_palette_layer(cx))
+            .children(self.keyboard_navigation_layer(cx))
+            .children(self.gif_collections_dialog(window, cx))
             .children(self.decode_base64_dialog(cx))
             .children(self.view_raw_dialog(cx))
             .children(self.in_role_modal(cx))

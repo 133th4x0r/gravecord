@@ -15,7 +15,15 @@ use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+static JSON_ENCODING: AtomicBool = AtomicBool::new(false);
+
+/// Switches gateway WebSocket encoding between ETF (default) and JSON on new connections.
+pub fn set_json_encoding(enabled: bool) {
+    JSON_ENCODING.store(enabled, Ordering::Relaxed);
+}
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -151,14 +159,21 @@ struct Session {
     /// the leave itself: a call left open at exit stays open on the service for minutes (a DM call's message then
     /// reads "lasted 2 minutes" for a call that ended at once).
     voice: Option<serde_json::Value>,
+    socket_json: bool,
+}
+
+fn gateway_url_for(base: &str, json: bool) -> String {
+    let encoding = if json { "json" } else { "etf" };
+    format!(
+        "{}/?encoding={}&v={}&compress=zstd-stream",
+        base.trim_end_matches('/'),
+        encoding,
+        pin::API_VERSION
+    )
 }
 
 pub fn gateway_url(base: &str) -> String {
-    format!(
-        "{}/?encoding=etf&v={}&compress=zstd-stream",
-        base.trim_end_matches('/'),
-        pin::API_VERSION
-    )
+    gateway_url_for(base, JSON_ENCODING.load(Ordering::Relaxed))
 }
 
 /// Runs on the current tokio runtime until `Shutdown` or an authentication failure.
@@ -185,6 +200,7 @@ pub fn spawn(
         resume_url: None,
         last_ack: None,
         voice: None,
+        socket_json: false,
     };
     tokio::spawn(session.run());
     (command_tx, event_rx)
@@ -275,9 +291,11 @@ impl Session {
 
     /// The socket the web app's page opens: Chromium's handshake and upgrade headers (`dc_http::chromium`), from
     /// the page's origin, with its user agent and language.
-    async fn connect(&self) -> Result<Socket, dc_http::chromium::SocketError> {
+    async fn connect(&mut self) -> Result<Socket, dc_http::chromium::SocketError> {
         let base = self.resume_url.as_deref().unwrap_or(pin::GATEWAY_ENDPOINT);
-        let url = gateway_url(base);
+        let json = JSON_ENCODING.load(Ordering::Relaxed);
+        self.socket_json = json;
+        let url = gateway_url_for(base, json);
         info!("gateway connecting to {base}");
         dc_proto::replay::record_gateway_send("connect", None, &Value::Null);
         let url = dc_proto::replay::rewrite(&url);
@@ -299,11 +317,17 @@ impl Session {
         op: Op,
         data: Value,
     ) -> Result<(), tungstenite::Error> {
-        let bytes = etf::pack(&json!({"op": op as u8, "d": data}));
+        let body = json!({"op": op as u8, "d": data});
+        let msg = if self.socket_json {
+            let text = serde_json::to_string(&body).unwrap_or_default();
+            Message::Text(text.into())
+        } else {
+            Message::Binary(etf::pack(&body).into())
+        };
         if dc_proto::replay::recording() {
             dc_proto::replay::record_gateway_send("send", Some(op as u64), &data);
         }
-        let sent = socket.send(Message::Binary(bytes.into())).await;
+        let sent = socket.send(msg).await;
         if op == Op::Identify {
             dc_proto::replay::stage("gw_identify_sent", Duration::ZERO);
         }
@@ -480,8 +504,41 @@ impl Session {
                     }
                 },
                 frame = socket.next() => {
-                    let bytes = match frame {
-                        Some(Ok(Message::Binary(bytes))) => bytes,
+                    let decoding = Instant::now();
+                    let mut inflated = None;
+                    let (payload, frame_bytes): (Value, usize) = match frame {
+                        Some(Ok(Message::Binary(bytes))) => {
+                            let frame_len = bytes.len();
+                            let res = inflater.feed(&bytes).map(|raw| {
+                                inflated = Some(Instant::now());
+                                if self.socket_json {
+                                    serde_json::from_slice::<Value>(&raw).map_err(|e| e.to_string())
+                                } else {
+                                    etf::unpack(&raw).map_err(|e| e.to_string())
+                                }
+                            });
+                            match res {
+                                Ok(Ok(payload)) => (payload, frame_len),
+                                Ok(Err(error)) => {
+                                    warn!("gateway payload did not decode: {error}");
+                                    return Next::Reconnect;
+                                }
+                                Err(error) => {
+                                    warn!("gateway decompression failed: {error}");
+                                    return Next::Reconnect;
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Text(text))) if self.socket_json => {
+                            let frame_len = text.len();
+                            match serde_json::from_str::<Value>(&text) {
+                                Ok(payload) => (payload, frame_len),
+                                Err(error) => {
+                                    warn!("gateway json text payload did not decode: {error}");
+                                    return Next::Reconnect;
+                                }
+                            }
+                        }
                         Some(Ok(Message::Close(frame))) => {
                             let (code, reason) = frame.map_or((1000, String::new()), |f| (u16::from(f.code), f.reason.to_string()));
                             return self.on_close(code, reason);
@@ -492,22 +549,6 @@ impl Session {
                             return Next::Reconnect;
                         }
                         None => return self.on_close(1006, "stream ended".to_owned()),
-                    };
-                    let decoding = Instant::now();
-                    let mut inflated = None;
-                    let payload = match inflater.feed(&bytes).map(|raw| {
-                        inflated = Some(Instant::now());
-                        etf::unpack(&raw)
-                    }) {
-                        Ok(Ok(payload)) => payload,
-                        Ok(Err(error)) => {
-                            warn!("gateway payload did not decode: {error}");
-                            return Next::Reconnect;
-                        }
-                        Err(error) => {
-                            warn!("gateway decompression failed: {error}");
-                            return Next::Reconnect;
-                        }
                     };
                     dc_proto::replay::record_gateway_recv(decoding, &payload);
                     if payload["t"] == "READY" {
@@ -580,8 +621,7 @@ impl Session {
                             let decode_ms = decoding.elapsed().as_millis();
                             if decode_ms >= 5 {
                                 debug!(
-                                    "gateway {name} decoded in {decode_ms} ms from {} compressed bytes",
-                                    bytes.len()
+                                    "gateway {name} decoded in {decode_ms} ms from {frame_bytes} compressed bytes",
                                 );
                             }
                             self.on_dispatch(&name, &data);
@@ -681,6 +721,7 @@ mod tests {
             immediate: false,
             established: false,
             voice: None,
+            socket_json: false,
         };
         session.backoff.fail(&mut rand::rng());
         commands_tx
@@ -734,6 +775,7 @@ mod tests {
             immediate: false,
             established: false,
             voice: None,
+            socket_json: false,
         };
         session.reset();
         session.reset();
@@ -752,6 +794,10 @@ mod tests {
         assert_eq!(
             gateway_url("wss://gateway-us-east1-d.discord.gg/"),
             "wss://gateway-us-east1-d.discord.gg/?encoding=etf&v=9&compress=zstd-stream"
+        );
+        assert_eq!(
+            gateway_url_for("wss://gateway-us-east1-d.discord.gg/", true),
+            "wss://gateway-us-east1-d.discord.gg/?encoding=json&v=9&compress=zstd-stream"
         );
     }
 
