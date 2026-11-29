@@ -644,34 +644,39 @@ impl Root {
         } else {
             div().h(px(32.)).child(name)
         };
-        // `usernameAndPronounsRow_C2XpHA` (9.33px apart, wrapping 4px apart): the handle and the pronouns, the server
-        // tag select (`uP`) and the badges (`eW.A`).
+        // `usernameAndPronounsRow_C2XpHA.hasPronouns_C2XpHA` (6px apart, wrapping 4px apart): the handle, `dotSpacer`
+        // (4px, 1px aside), the pronouns field that hugs its text (`hugContents_CJLDJI`: 5px of padding, `-5px`
+        // margin), the server tag select (`uP`) and the badges (`eW.A`).
+        let pronouns_width = pronouns.read(cx).hugged_width(window).ceil();
         let handle_row = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(9.33))
+            .gap_x(px(6.))
             .gap_y(px(4.))
             .when(!nitro, |this| this.min_h(px(24.)).mt(px(3.)))
+            .child(tinted_text(
+                username,
+                14.,
+                18.,
+                400.,
+                palette.token("--text-strong"),
+            ))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(tinted_text(
-                        username,
-                        14.,
-                        18.,
-                        400.,
-                        palette.token("--text-strong"),
-                    ))
-                    .child(
-                        div()
-                            .size(px(4.))
-                            .rounded_full()
-                            .bg(palette.token("--text-default")),
-                    )
-                    .child(div().min_w(px(80.)).child(pronouns)),
+                    .size(px(4.))
+                    .mx(px(1.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(palette.token("--text-default")),
+            )
+            .child(
+                div()
+                    .w(pronouns_width + px(10.))
+                    .max_w_full()
+                    .mx(px(-5.))
+                    .px(px(5.))
+                    .child(pronouns),
             )
             .children(server_tag)
             .children(badge_pill);
