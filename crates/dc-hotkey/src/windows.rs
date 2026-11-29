@@ -13,12 +13,13 @@
 //!   more than that.
 //! * A second thread takes the events off the ring, feeds each keybind's [`Matcher`] and calls its `on_change`.
 //!
-//! The hooks only read: every event is passed on with `CallNextHookEx`, so no key or button is swallowed. What the
-//! matchers keep is which keybind keys are down; no key, code or text is logged or stored.
+//! The hooks only read, with one opt-in exception: a keybind that is a lone middle, X1 or X2 button can ask to be
+//! hidden from other apps (see [`Swallow`]). Every other event is passed on with `CallNextHookEx`. What the matchers
+//! keep is which keybind keys are down; no key, code or text is logged or stored.
 
 use crate::matcher::{MOUSE_BUTTON, Matcher, Part};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, LRESULT, WPARAM};
@@ -44,6 +45,55 @@ const WM_SYNC_MOUSE_HOOK: u32 = WM_APP + 1;
 fn has_mouse_part(shortcut: &[Part]) -> bool {
     shortcut.iter().any(|&[kind, _, _]| kind == MOUSE_BUTTON)
 }
+
+/// The button bit a keybind asks to have hidden: a shortcut that is exactly one middle, X1 or X2 button (no keyboard
+/// key, no other part), as the bit of its native button number. Zero for any other shortcut.
+fn lone_button_bit(shortcut: &[Part]) -> u32 {
+    match shortcut {
+        &[[MOUSE_BUTTON, code @ 2..=4, _]] => 1 << code,
+        _ => 0,
+    }
+}
+
+/// Which mouse buttons the hook keeps from other apps, and which of their downs it has kept. Both are plain atomics
+/// (one bit per native button number), so the callback decides without a lock.
+///
+/// A down is kept only for a hidden button, and its up is kept exactly when its down was, however the setting or the
+/// shortcut changed in between: other apps never see an up without its down, or a down without its up.
+struct Swallow {
+    hidden: AtomicU32,
+    pending: AtomicU32,
+}
+
+impl Swallow {
+    const fn new() -> Self {
+        Self {
+            hidden: AtomicU32::new(0),
+            pending: AtomicU32::new(0),
+        }
+    }
+
+    /// Whether the event of button `code` is to be kept from other apps.
+    fn decide(&self, code: u32, down: bool) -> bool {
+        let bit = 1 << code;
+        if down {
+            if self.hidden.load(Ordering::Acquire) & bit == 0 {
+                return false;
+            }
+            self.pending.fetch_or(bit, Ordering::AcqRel);
+            true
+        } else {
+            self.pending.fetch_and(!bit, Ordering::AcqRel) & bit != 0
+        }
+    }
+
+    /// No down is waiting for its up (the mouse hook was installed or removed).
+    fn forget_pending(&self) {
+        self.pending.store(0, Ordering::Release);
+    }
+}
+
+static SWALLOW: Swallow = Swallow::new();
 
 /// The modifier virtual keys whose physical state is sampled with each key event, in bit order.
 const MODIFIER_VKS: [u32; 11] = [16, 17, 18, 91, 92, 160, 161, 162, 163, 164, 165];
@@ -178,6 +228,10 @@ static MOUSE_INSTALLED: AtomicBool = AtomicBool::new(false);
 struct Entry {
     state: Mutex<State>,
     want_mouse: AtomicBool,
+    /// [`lone_button_bit`] of the current shortcut.
+    lone_button: AtomicU32,
+    /// The user asked for the lone button to be hidden from other apps.
+    hide_button: AtomicBool,
     on_change: Box<dyn Fn(bool) + Send + Sync>,
 }
 
@@ -191,11 +245,22 @@ impl Entry {
     fn new(shortcut: Vec<Part>, on_change: Box<dyn Fn(bool) + Send + Sync>) -> Self {
         Self {
             want_mouse: AtomicBool::new(has_mouse_part(&shortcut)),
+            lone_button: AtomicU32::new(lone_button_bit(&shortcut)),
+            hide_button: AtomicBool::new(false),
             state: Mutex::new(State {
                 matcher: Matcher::new(shortcut),
                 closed: false,
             }),
             on_change,
+        }
+    }
+
+    /// The button bit this keybind has hidden from other apps now, if any.
+    fn hidden_bit(&self) -> u32 {
+        if self.hide_button.load(Ordering::Acquire) {
+            self.lone_button.load(Ordering::Acquire)
+        } else {
+            0
         }
     }
 
@@ -346,15 +411,30 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
+/// What a mouse message adds to the queue and whether the event is kept from other apps; nothing for a mouse move or
+/// any button that is not a keybind button.
+fn on_mouse(swallow: &Swallow, message: u32, mouse_data: u32) -> Option<(Input, bool)> {
+    let (code, down) = mouse_event(message, mouse_data)?;
+    Some((Input::Button { code, down }, swallow.decide(code, down)))
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // A mouse move, the only message that matters for speed, matches nothing here and goes straight on.
     if code == HC_ACTION as i32
         && lparam != 0
         // SAFETY: for HC_ACTION, lParam points at the MSLLHOOKSTRUCT of this event.
-        && let Some((button, down)) =
-            mouse_event(wparam as u32, unsafe { &*(lparam as *const MSLLHOOKSTRUCT) }.mouseData)
+        && let Some((input, swallowed)) = on_mouse(
+            &SWALLOW,
+            wparam as u32,
+            unsafe { &*(lparam as *const MSLLHOOKSTRUCT) }.mouseData,
+        )
     {
-        submit(Input::Button { code: button, down });
+        // The keybind sees the button either way.
+        submit(input);
+        if swallowed {
+            // A non-zero result keeps the event from the rest of the hook chain and from the window under the cursor.
+            return 1;
+        }
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
@@ -381,6 +461,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The buttons `entries` ask to hide from other apps.
+fn hidden_bits(entries: &[Arc<Entry>]) -> u32 {
+    entries
+        .iter()
+        .fold(0, |bits, entry| bits | entry.hidden_bit())
+}
+
+/// Hands the callbacks what the keybinds ask to hide. Called after any change to a shortcut or to the setting.
+fn refresh_hidden() {
+    let entries = lock(&ENTRIES);
+    SWALLOW
+        .hidden
+        .store(hidden_bits(&entries), Ordering::Release);
 }
 
 /// Whether any of `entries` has a mouse button in its keybind.
@@ -505,9 +600,12 @@ fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
         if wanted && mouse.is_null() {
             // SAFETY: `mouse_proc` matches HOOKPROC and lives as long as the process.
             *mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
+            SWALLOW.forget_pending();
         } else if !wanted && !mouse.is_null() {
             unhook(*mouse);
             *mouse = ptr::null_mut();
+            // The up of a kept down now reaches no hook, so nothing is waiting for it any more.
+            SWALLOW.forget_pending();
         }
         MOUSE_INSTALLED.store(!mouse.is_null(), Ordering::Release);
     };
@@ -535,6 +633,7 @@ fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
     }
     unhook(keyboard);
     unhook(mouse);
+    SWALLOW.forget_pending();
     MOUSE_INSTALLED.store(false, Ordering::Release);
 }
 
@@ -615,12 +714,24 @@ impl Hook {
     pub fn set_shortcut(&self, shortcut: Vec<Part>) {
         let want_mouse = has_mouse_part(&shortcut);
         let prev = self.entry.want_mouse.swap(want_mouse, Ordering::AcqRel);
+        self.entry
+            .lone_button
+            .store(lone_button_bit(&shortcut), Ordering::Release);
         self.entry.apply(|matcher| matcher.set_shortcut(shortcut));
+        refresh_hidden();
         if prev != want_mouse
             && let Some(service) = lock(&SERVICE).as_ref()
         {
             service.sync_mouse();
         }
+    }
+
+    /// Opt in (or out) of hiding this keybind's button from other apps. It takes effect only while the keybind is a
+    /// single middle, X1 or X2 button; a keybind with any keyboard key, or with the setting off, passes every event
+    /// on as before. A press that was hidden stays hidden until its release, whatever changes meanwhile.
+    pub fn set_hide_mouse_button(&self, hide: bool) {
+        self.entry.hide_button.store(hide, Ordering::Release);
+        refresh_hidden();
     }
 
     /// Removes the keybind and releases push to talk.
@@ -648,6 +759,7 @@ impl Hook {
                 service.sync_mouse();
             }
         }
+        refresh_hidden();
         // Whatever was down is forgotten, and a held push to talk ends.
         self.entry.close();
     }
@@ -891,6 +1003,141 @@ mod tests {
         entry.keyboard(WM_KEYDOWN, 135);
         entry.keyboard(WM_KEYUP, 135);
         assert_eq!(*log.lock().unwrap(), [true, false]);
+    }
+
+    fn hide_state(hidden: u32) -> Swallow {
+        let swallow = Swallow::new();
+        swallow.hidden.store(hidden, Ordering::Release);
+        swallow
+    }
+
+    const X1: u32 = 1 << 16;
+    const X2: u32 = 2 << 16;
+
+    #[test]
+    fn a_hidden_button_is_swallowed_down_and_up_and_still_reaches_the_keybind() {
+        let swallow = hide_state(1 << 3);
+        assert_eq!(
+            on_mouse(&swallow, WM_XBUTTONDOWN, X1),
+            Some((
+                Input::Button {
+                    code: 3,
+                    down: true
+                },
+                true
+            ))
+        );
+        assert_eq!(
+            on_mouse(&swallow, WM_XBUTTONUP, X1),
+            Some((
+                Input::Button {
+                    code: 3,
+                    down: false
+                },
+                true
+            ))
+        );
+        // Both ends are used up: a second press is decided afresh.
+        assert_eq!(swallow.pending.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn an_up_is_still_swallowed_after_the_setting_is_turned_off_mid_press() {
+        let swallow = hide_state(1 << 3);
+        assert!(on_mouse(&swallow, WM_XBUTTONDOWN, X1).unwrap().1);
+        swallow.hidden.store(0, Ordering::Release);
+        assert!(on_mouse(&swallow, WM_XBUTTONUP, X1).unwrap().1);
+        // Now the setting is off for good.
+        assert!(!on_mouse(&swallow, WM_XBUTTONDOWN, X1).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_XBUTTONUP, X1).unwrap().1);
+    }
+
+    #[test]
+    fn a_press_that_began_unhidden_ends_unhidden() {
+        let swallow = hide_state(0);
+        assert!(!on_mouse(&swallow, WM_XBUTTONDOWN, X1).unwrap().1);
+        swallow.hidden.store(1 << 3, Ordering::Release);
+        assert!(
+            !on_mouse(&swallow, WM_XBUTTONUP, X1).unwrap().1,
+            "the app saw the down, so it sees the up"
+        );
+    }
+
+    #[test]
+    fn everything_passes_through_with_the_setting_off() {
+        let swallow = hide_state(0);
+        for (message, data) in [
+            (WM_XBUTTONDOWN, X1),
+            (WM_XBUTTONUP, X1),
+            (WM_XBUTTONDOWN, X2),
+            (WM_XBUTTONUP, X2),
+            (WM_MBUTTONDOWN, 0),
+            (WM_MBUTTONUP, 0),
+            (WM_RBUTTONDOWN, 0),
+            (WM_RBUTTONUP, 0),
+        ] {
+            assert!(!on_mouse(&swallow, message, data).unwrap().1);
+        }
+        // A move and the left button are not queued, and never swallowed.
+        assert_eq!(on_mouse(&swallow, 0x0200, 0), None);
+        assert_eq!(on_mouse(&swallow, 0x0201, 0), None);
+    }
+
+    #[test]
+    fn only_the_hidden_button_is_swallowed_and_each_button_is_tracked_alone() {
+        let swallow = hide_state(1 << 3);
+        assert!(on_mouse(&swallow, WM_XBUTTONDOWN, X1).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_XBUTTONDOWN, X2).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_MBUTTONDOWN, 0).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_XBUTTONUP, X2).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_MBUTTONUP, 0).unwrap().1);
+        assert!(on_mouse(&swallow, WM_XBUTTONUP, X1).unwrap().1);
+    }
+
+    #[test]
+    fn only_a_lone_middle_or_side_button_can_be_hidden() {
+        assert_eq!(lone_button_bit(&[[MOUSE_BUTTON, 2, 1]]), 1 << 2);
+        assert_eq!(lone_button_bit(&[[MOUSE_BUTTON, 3, 1]]), 1 << 3);
+        assert_eq!(lone_button_bit(&[[MOUSE_BUTTON, 4, 1]]), 1 << 4);
+        // Right click is never taken from other apps; there is no keybind of nothing.
+        assert_eq!(lone_button_bit(&[[MOUSE_BUTTON, 1, 1]]), 0);
+        assert_eq!(lone_button_bit(&[]), 0);
+        // With a keyboard key in the shortcut, in either order, nothing is hidden.
+        assert_eq!(
+            lone_button_bit(&[[KEYBOARD_KEY, 162, 1], [MOUSE_BUTTON, 3, 1]]),
+            0
+        );
+        assert_eq!(
+            lone_button_bit(&[[MOUSE_BUTTON, 3, 1], [KEYBOARD_MODIFIER_KEY, 164, 1]]),
+            0
+        );
+        assert_eq!(lone_button_bit(&[[KEYBOARD_KEY, 120, 1]]), 0);
+    }
+
+    #[test]
+    fn the_setting_hides_a_button_only_for_a_lone_button_shortcut() {
+        let (lone, _) = entry(vec![[MOUSE_BUTTON, 3, 1]]);
+        let (combo, _) = entry(vec![[KEYBOARD_KEY, 162, 1], [MOUSE_BUTTON, 4, 1]]);
+        let (key, _) = entry(vec![[KEYBOARD_KEY, 120, 1]]);
+        let all = [lone.clone(), combo.clone(), key.clone()];
+        assert_eq!(hidden_bits(&all), 0, "off by default");
+        for entry in &all {
+            entry.hide_button.store(true, Ordering::Release);
+        }
+        assert_eq!(
+            hidden_bits(&all),
+            1 << 3,
+            "the combo and the key stay visible"
+        );
+        lone.hide_button.store(false, Ordering::Release);
+        assert_eq!(hidden_bits(&all), 0);
+        // A shortcut that gains a key stops hiding at once.
+        lone.hide_button.store(true, Ordering::Release);
+        lone.lone_button.store(
+            lone_button_bit(&[[KEYBOARD_KEY, 162, 1], [MOUSE_BUTTON, 3, 1]]),
+            Ordering::Release,
+        );
+        assert_eq!(hidden_bits(&all), 0);
     }
 
     /// The hooks share one thread, a second keybind runs beside the first with its own state, and stopping removes the
