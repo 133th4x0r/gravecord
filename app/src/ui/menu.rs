@@ -76,6 +76,8 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginInRole
             | Action::PluginShowMessageEmbed
             | Action::PluginAddAttachments
+            | Action::PluginRemixImage
+            | Action::PluginFileUpload
     ) {
         label
     } else {
@@ -271,6 +273,10 @@ pub(super) enum Action {
     PluginShowMessageEmbed,
     /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
     PluginAddAttachments,
+    /// Not in the pinned client: RemixRevived (`plugin_hooks/remix_revived.rs`).
+    PluginRemixImage,
+    /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
+    PluginFileUpload,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -372,6 +378,10 @@ pub(super) struct SavedState {
     )>,
     /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
     pub add_attachments: bool,
+    /// Not in the pinned client: RemixRevived (`plugin_hooks/remix_revived.rs`).
+    pub remix_image: bool,
+    /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
+    pub file_upload_media: bool,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -1020,6 +1030,22 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             false,
         ));
     }
+    if saved.remix_image {
+        pictures.push(Item::Entry(
+            "Remix",
+            "clips_pencil",
+            Action::PluginRemixImage,
+            false,
+        ));
+    }
+    if saved.file_upload_media {
+        pictures.push(Item::Entry(
+            "Re-Upload File",
+            "plugin_cloud_upload",
+            Action::PluginFileUpload,
+            false,
+        ));
+    }
     if saved.sensitive_media {
         pictures.push(Item::Entry(
             "Mark As Not Sensitive",
@@ -1460,6 +1486,16 @@ impl Root {
             }),
             search_image: matches!(&self.menu_extra.hit, Some(Hit::Media { .. }))
                 && super::plugin_hooks::reverse_image_search(),
+            remix_image: matches!(&self.menu_extra.hit, Some(Hit::Media { url, .. }) if can_save_image(url))
+                && super::plugin_hooks::remix_revived::on(),
+            file_upload_media: super::plugin_hooks::file_upload::on()
+                && match &self.menu_extra.hit {
+                    Some(Hit::Media { .. } | Hit::Video { .. } | Hit::Sticker { .. }) => true,
+                    Some(Hit::Link { url, .. }) => {
+                        url.starts_with("http://") || url.starts_with("https://")
+                    }
+                    _ => false,
+                },
             voice_file: found
                 .is_some_and(|known| known.is_voice_message() && !known.attachments.is_empty()),
             video: matches!(&self.menu_extra.hit, Some(Hit::Video { .. })),
@@ -1649,6 +1685,40 @@ impl Root {
             Action::PluginCopyRaw => self.copy_raw_message(&found, self.guild, cx),
             Action::PluginAddAttachments => {
                 self.add_attachments_pick_for(found.channel_id, message, cx);
+            }
+            Action::PluginRemixImage => {
+                if let Some(Hit::Media { url, .. }) = self.menu_extra.hit.clone() {
+                    self.open_remix_from_url(url, cx);
+                }
+            }
+            Action::PluginFileUpload => {
+                let target_url = match self.menu_extra.hit.clone() {
+                    Some(Hit::Media { url, .. } | Hit::Video { url, .. } | Hit::Link { url, .. }) => {
+                        Some(url)
+                    }
+                    Some(Hit::Sticker { id }) => {
+                        let format = self
+                            .stores
+                            .stickers
+                            .sticker(id)
+                            .map(|known| known.format_type)
+                            .or_else(|| {
+                                found
+                                    .sticker_items
+                                    .iter()
+                                    .find(|s| s.0 == id)
+                                    .map(|s| s.2)
+                            })
+                            .unwrap_or(1);
+                        Some(super::plugin_hooks::expression_sticker_url(
+                            id, format, 512,
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some(url) = target_url {
+                    self.file_upload_start_url(url, cx);
+                }
             }
             Action::PluginReplaceGoogleSearch => {}
             Action::PluginFindReply => self.find_reply_jump(&found, cx),

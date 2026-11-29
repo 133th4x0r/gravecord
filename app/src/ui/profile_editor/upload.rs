@@ -125,21 +125,29 @@ impl Root {
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
+        let mut pending_note: Option<(&'static str, String, String)> = None;
+        let guild_key = open.guild.map(|id| id.to_string()).unwrap_or_default();
         match result {
             Ok(prepared) => {
                 open.error = None;
+                let uri_copy = prepared.picked.image_uri.clone();
                 match target {
                     Target::Avatar => {
                         open.pending.avatar = Some(Some(prepared.picked));
                         open.avatar_image = Some(prepared.image);
+                        pending_note = Some(("AVATAR", guild_key, uri_copy));
                     }
                     Target::Banner => {
                         open.pending.banner = Some(Some(prepared.picked));
                         open.banner_image = Some(prepared.image);
+                        pending_note = Some(("BANNER", guild_key, uri_copy));
                     }
                 }
             }
             Err(message) => open.error = Some(message),
+        }
+        if let Some((kind_str, guild_key, uri)) = pending_note {
+            self.better_image_editor_note_pending(kind_str, &guild_key, Some(&uri));
         }
         cx.notify();
     }
@@ -203,9 +211,14 @@ impl Root {
 
     /// The delete button's click: the pending avatar becomes none (`rM(null, ...)`).
     pub(super) fn profile_editor_drop_avatar(&mut self, cx: &mut Context<Self>) {
+        let mut drop_guild_key = None;
         if let Some(open) = self.profile_editor.as_mut() {
             open.pending.avatar = Some(None);
             open.avatar_image = None;
+            drop_guild_key = Some(open.guild.map(|id| id.to_string()).unwrap_or_default());
+        }
+        if let Some(guild_key) = drop_guild_key {
+            self.better_image_editor_note_pending("AVATAR", &guild_key, None);
         }
         let user = self.profile_editor_user();
         let (key, url) = self.profile_editor_avatar_source(&user);

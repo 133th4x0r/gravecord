@@ -54,6 +54,8 @@ pub(super) enum Plus {
     PluginClipUpload,
     /// Not in the pinned client: ScreenRecorder's "Start Recording" / "Stop Recording" (`plugin_hooks/screen_recorder.rs`).
     PluginScreenRecorder,
+    /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
+    PluginFileUpload,
 }
 
 pub(super) struct PollForm {
@@ -141,6 +143,7 @@ impl Root {
             Plus::PluginVoiceMessage => self.voice_messages_open(cx),
             Plus::PluginClipUpload => self.clip_upload_open(cx),
             Plus::PluginScreenRecorder => self.screen_recorder_plus_clicked(cx),
+            Plus::PluginFileUpload => self.file_upload_pick_and_upload(cx),
             Plus::Schedule => {}
         }
         cx.notify();
@@ -328,6 +331,7 @@ impl Root {
             self.clip_upload_plus_label().map(|label| (label, false)),
             self.screen_recorder_plus_label()
                 .map(|label| (label, false)),
+            self.file_upload_plus_label().map(|label| (label, false)),
         ]
         .into_iter()
         .flatten()
@@ -524,6 +528,18 @@ impl Root {
                     "clips_screen",
                     label,
                     Some(Plus::PluginScreenRecorder),
+                    false,
+                    false,
+                    cx,
+                )
+            }))
+            // Not in the pinned client: FileUpload's row (`plugin_hooks/file_upload.rs`).
+            .children(self.file_upload_plus_label().map(|label| {
+                row(
+                    "plus-plugin-file-upload",
+                    "plugin_cloud_upload",
+                    label,
+                    Some(Plus::PluginFileUpload),
                     false,
                     false,
                     cx,

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
+pub(crate) mod file_upload;
 mod song_spotlight;
 
 pub enum Update {
@@ -393,6 +394,17 @@ pub enum Request {
         body: Option<Value>,
         if_modified_since: Option<String>,
         exchange: bool,
+    },
+    /// Not in the pinned client: FileUpload multi-host async upload batch via `plain::client` and `fetch_public`.
+    PluginFileUpload {
+        batch_id: u64,
+        sources: Vec<file_upload::UploadSource>,
+        config: Box<crate::plugins::file_upload::FileUploadConfig>,
+        force_send: bool,
+    },
+    /// Not in the pinned client: cancels an in-flight `FileUpload` batch.
+    PluginFileUploadCancel {
+        batch_id: u64,
     },
     /// Not in the pinned client: XSOverlay VR notification delivery over localhost UDP (`42069`) or WebSocket.
     PluginXSOverlay {
@@ -1199,6 +1211,8 @@ impl Request {
             Request::PluginSongSpotlightRender { .. } => "PluginSongSpotlightRender",
             Request::PluginSongSpotlightValidate { .. } => "PluginSongSpotlightValidate",
             Request::PluginSongSpotlightHttp { .. } => "PluginSongSpotlightHttp",
+            Request::PluginFileUpload { .. } => "PluginFileUpload",
+            Request::PluginFileUploadCancel { .. } => "PluginFileUploadCancel",
             Request::PluginXSOverlay { .. } => "PluginXSOverlay",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
@@ -1320,6 +1334,8 @@ impl Request {
             | Request::PluginRpcAssets { .. }
             | Request::PluginClipUpload { .. }
             | Request::PluginAddAttachments { .. }
+            | Request::PluginFileUpload { .. }
+            | Request::PluginFileUploadCancel { .. }
             | Request::PluginXSOverlay { .. }
             | Request::Edit { .. }
             | Request::Delete { .. }
@@ -1425,6 +1441,16 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
             let _ = updates.send(Update::Fetched {
                 key: key.clone(),
                 body: json!({"ok": false, "status": 0, "body": null, "refused": true}),
+            });
+        }
+        Request::PluginFileUpload {
+            batch_id,
+            force_send,
+            ..
+        } => {
+            let _ = updates.send(Update::Fetched {
+                key: format!("file-upload:done:{batch_id}"),
+                body: json!({"ok": false, "cancelled": false, "error": "refused in inert mode", "urls": [], "forceSend": force_send}),
             });
         }
         Request::PluginRpcAssets { key, keys, .. } => {
@@ -3380,6 +3406,29 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     .await;
                     let _ = updates.send(Update::Fetched { key, body: resp });
                 });
+            }
+            Request::PluginFileUpload {
+                batch_id,
+                sources,
+                config,
+                force_send,
+            } => {
+                let client = client.clone();
+                let updates = updates.clone();
+                tokio::spawn(async move {
+                    file_upload::run_upload_batch(
+                        client,
+                        updates,
+                        batch_id,
+                        sources,
+                        *config,
+                        force_send,
+                    )
+                    .await;
+                });
+            }
+            Request::PluginFileUploadCancel { batch_id } => {
+                file_upload::cancel_batch(batch_id);
             }
             Request::PluginLyricsFetch {
                 key,

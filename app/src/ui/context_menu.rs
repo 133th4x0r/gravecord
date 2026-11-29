@@ -613,13 +613,17 @@ pub(super) enum Act {
     /// Not in the pinned client: SidebarChat channel/DM/user menu (`plugin_hooks/sidebar_chat.rs`).
     PluginSidebarChatOpen,
     PluginSidebarChatPopout,
+    /// Not in the pinned client: RemixRevived (`plugin_hooks/remix_revived.rs`).
+    PluginRemixImage,
+    /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
+    PluginFileUpload,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 252] = [
+    pub(super) const ALL: [Act; 254] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -872,6 +876,8 @@ impl Act {
         Act::PluginFavoriteFile,
         Act::PluginSidebarChatOpen,
         Act::PluginSidebarChatPopout,
+        Act::PluginRemixImage,
+        Act::PluginFileUpload,
     ];
 
     #[cfg(test)]
@@ -1129,6 +1135,8 @@ impl Act {
             Act::PluginFavoriteFile => 249,
             Act::PluginSidebarChatOpen => 250,
             Act::PluginSidebarChatPopout => 251,
+            Act::PluginRemixImage => 252,
+            Act::PluginFileUpload => 253,
         }
     }
 }
@@ -1273,7 +1281,9 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginGcRemoveGif
         | Act::PluginFavoriteFile
         | Act::PluginSidebarChatOpen
-        | Act::PluginSidebarChatPopout => Wired,
+        | Act::PluginSidebarChatPopout
+        | Act::PluginRemixImage
+        | Act::PluginFileUpload => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::ViewAllActivity
@@ -7666,6 +7676,21 @@ impl Root {
                     self.show_app_toast(dc_intl::t("8Ve/S0"), cx);
                 }
             }
+            (Act::PluginRemixImage, Target::Image) => {
+                if let Some((url, _)) = self.context.image_target.take() {
+                    self.open_remix_from_url(url, cx);
+                }
+            }
+            (Act::PluginFileUpload, Target::Image) => {
+                if let Some((url, _)) = self.context.image_target.take() {
+                    self.file_upload_start_url(url, cx);
+                }
+            }
+            (Act::PluginFileUpload, Target::AttachmentLink) => {
+                if let Some((url, _)) = self.context.attachment_link.take() {
+                    self.file_upload_start_url(url, cx);
+                }
+            }
             (Act::CopyLink, Target::Image) => {
                 if let Some((url, _)) = self.context.image_target.clone() {
                     cx.write_to_clipboard(ClipboardItem::new_string(url));
@@ -10493,7 +10518,27 @@ impl super::Root {
                     )));
                 }
             }
+            Target::Image => {
+                let mut added_sep = false;
+                if super::plugin_hooks::remix_revived::on() {
+                    items.push(Entry::Separator);
+                    added_sep = true;
+                    items.push(Entry::Row(Row::new(Act::PluginRemixImage, "Remix")));
+                }
+                if super::plugin_hooks::file_upload::on()
+                    && self.context.image_target.is_some()
+                {
+                    if !added_sep {
+                        items.push(Entry::Separator);
+                    }
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginFileUpload,
+                        "Re-Upload File",
+                    )));
+                }
+            }
             Target::AttachmentLink => {
+                let mut added_sep = false;
                 if super::plugin_hooks::favorite_anything::on()
                     && let Some((url, _)) = self.context.attachment_link.as_ref()
                 {
@@ -10503,7 +10548,19 @@ impl super::Root {
                         "Favorite File"
                     };
                     items.push(Entry::Separator);
+                    added_sep = true;
                     items.push(Entry::Row(Row::new(Act::PluginFavoriteFile, label)));
+                }
+                if super::plugin_hooks::file_upload::on()
+                    && self.context.attachment_link.is_some()
+                {
+                    if !added_sep {
+                        items.push(Entry::Separator);
+                    }
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginFileUpload,
+                        "Re-Upload File",
+                    )));
                 }
             }
             _ => {}

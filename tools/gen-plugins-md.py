@@ -565,6 +565,9 @@ PORTED = {
     'PictureInPicture': 'plugins/picture_in_picture.rs + plugin_hooks/picture_in_picture.rs + ui/video_player.rs: adds a PiP toggle button next to video Download and controls, pausing inline playback and launching a resizable topmost GPUI floating PiP window with continuous looping (`loop`).',
     'SekaiStickers': 'plugins/sekai_stickers.rs + plugins/sekai_stickers_data.rs + plugin_hooks/sekai_stickers.rs + net.rs + ui.rs: adds the Kanade composer button and modal with 359 Project Sekai presets, `wuff` WOFF2-decompressed font and `tiny-skia`/`ttf-parser` stroked/curved text rendering, character picker, copy PNG, save PNG, and channel attach/send (`AutoCloseModal`).',
     'SongSpotlight': 'plugins/song_spotlight.rs + net.rs + net/song_spotlight.rs + plugin_hooks/song_spotlight.rs + plugin_hooks/service_auth.rs + ui/profile.rs + ui/profile_other.rs + ui/dm_profile.rs + ui/full_profile.rs + ui.rs: Discord OAuth2 sign-in and auto-refresh for `dc.songspotlight.nexpid.xyz`, native Spotify/Apple Music/SoundCloud/Tidal/song.link parsing and metadata cards, `dc-voice` audio preview playback, profile widgets, `Tab::SongSpotlight`, and song list manager (`collapseSongList`, `profileSongsLimit`, `previewVolume`).',
+    'BetterImageEditor': 'plugins/better_image_editor.rs + plugin_hooks/better_image_editor.rs + ui/image_crop.rs + ui/profile_editor.rs + ui/paste.rs + ui/uploads.rs + ui.rs: persistent local picture library with SHA-256 deduplication and PNG thumbnails, recent/pinned/cropped shelf inside image select & crop dialogs, remembered crop/zoom/rotation framing (`rememberCrop`), cropped-copy saving (`saveCropped`, `askBeforeSavingCropped`), applied history tracking, and v2 JSON export/import.',
+    'FileUpload': 'plugins/file_upload.rs + net/file_upload.rs + net.rs + plugin_hooks/file_upload.rs + ui/uploads.rs + ui/paste.rs + ui/composer_plus.rs + ui/context_menu.rs + ui/menu.rs + ui.rs: multi-provider file uploader (Zipline, Nest, E-Z Host, Catbox, Litterbox, Gofile, PixelVault, PixelDrain, EncryptingHost, WebDAV Nextcloud/OwnCloud/Generic, S3 SigV4, and ShareX `.sxcu` configs) with OS keyring secret storage (`dc-auth::credentials`), automatic size-limit bypass, APNG-to-GIF conversion, fallback chain, `discord.nfp.is` embed proxy, live progress bar with cancellation, and auto-copy/chat insertion.',
+    'RemixRevived': 'plugins/remix_revived.rs + plugin_hooks/remix_revived.rs + ui/uploads.rs + ui/lightbox.rs + ui/context_menu.rs + ui/menu.rs + ui.rs: native CPU pixel image markup editor (`Brush`, `Erase`, `Rectangle`, `Circle`, `Line`, `Arrow` with stroke/fill, interactive `Crop` overlay, color swatches & hex picker, size slider, and bounded undo) accessible from image menus, lightbox toolbar, and pending upload cards.',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -893,6 +896,9 @@ TESTS = {
     'PictureInPicture': '`plugins::picture_in_picture::tests` (1), `plugin_hooks::picture_in_picture::tests` (1)',
     'SekaiStickers': '`plugins::sekai_stickers::tests` (2), `plugin_hooks::sekai_stickers::tests` (1)',
     'SongSpotlight': '`plugins::song_spotlight::tests` (2), `plugin_hooks::song_spotlight::tests` (1)',
+    'BetterImageEditor': '`plugins::better_image_editor::tests` (1), `plugin_hooks::better_image_editor::tests` (1)',
+    'FileUpload': '`plugins::file_upload::tests` (3), `plugin_hooks::file_upload::tests` (1)',
+    'RemixRevived': '`plugins::remix_revived::tests` (1), `plugin_hooks::remix_revived::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -1086,6 +1092,28 @@ SKIPPED_SETTINGS = {
     },
     'SongSpotlight': {
         'manager': "ported as the Song Spotlight Manager controls and modal in `song_spotlight_settings` (`has_own_section`), not a stored setting.",
+    },
+    'BetterImageEditor': {
+        'forgetFraming': "ported as the Forget Framing action button with confirmation modal in `better_image_editor_settings` (`has_own_section`), not a stored setting.",
+        'transfer': "ported as the Export/Import library JSON controls in `better_image_editor_settings` (`has_own_section`), not a stored setting.",
+        'clearLibrary': "ported as the Clear Saved Pictures action button with confirmation modal in `better_image_editor_settings` (`has_own_section`), not a stored setting.",
+    },
+    'FileUpload': {
+        'ziplineToken': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-ziplineToken`), never stored in plain-text settings.",
+        'ezHostKey': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-ezHostKey`), never stored in plain-text settings.",
+        'nestToken': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-nestToken`), never stored in plain-text settings.",
+        'encryptingHostKey': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-encryptingHostKey`), never stored in plain-text settings.",
+        's3AccessKeyId': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-s3AccessKeyId`), never stored in plain-text settings.",
+        's3SecretAccessKey': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-s3SecretAccessKey`), never stored in plain-text settings.",
+        's3SessionToken': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-s3SessionToken`), never stored in plain-text settings.",
+        'catboxUserhash': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-catboxUserhash`), never stored in plain-text settings.",
+        'sharexConfig': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-sharexConfig`), never stored in plain-text settings.",
+        'gofileToken': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-gofileToken`), never stored in plain-text settings.",
+        'pixelVaultKey': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-pixelVaultKey`), never stored in plain-text settings.",
+        'pixelDrainKey': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-pixelDrainKey`), never stored in plain-text settings.",
+        'webdavPassword': "kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-webdavPassword`), never stored in plain-text settings.",
+        'corsProxyUrl': "dropped because the native client performs direct HTTP requests via `dc-http` with no browser CORS preflight restriction.",
+        'settingsComponent': "ported natively as the multi-provider configuration panel in `file_upload_settings` (`has_own_section`), not a stored setting.",
     },
 }
 

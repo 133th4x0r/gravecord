@@ -837,6 +837,24 @@ impl Root {
                 ),
                 cx,
             ))
+            .children((!item.is_video && super::plugin_hooks::remix_revived::on()).then(|| {
+                let remix_url = item.url.clone();
+                self.with_tip(
+                    "lightbox-remix-tip",
+                    super::tooltip::Tip::text("Remix Image", super::tooltip::Side::Bottom),
+                    self.lightbox_button(
+                        "lightbox-remix",
+                        "clips_pencil",
+                        move |this, _, cx| {
+                            let url = remix_url.clone();
+                            this.close_lightbox(cx);
+                            this.open_remix_from_url(url, cx);
+                        },
+                        cx,
+                    ),
+                    cx,
+                )
+            }))
             .child(self.with_tip(
                 "lightbox-open-tip",
                 super::tooltip::Tip::text(dc_intl::t("q5jLJB"), super::tooltip::Side::Bottom),

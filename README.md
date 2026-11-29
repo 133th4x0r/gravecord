@@ -108,6 +108,7 @@ analytics service, so there is nothing of yours that we receive, keep or could s
 | `lyrica.thororen.com`, `translate.googleapis.com`, local Tidal WebSocket | MusicControls plugin, for synced lyrics, translations, and TidaLuna controls | No, plugin only |
 | `st.ayaka.one`, `raw.githubusercontent.com` | SekaiStickers plugin | No, plugin only |
 | `dc.songspotlight.nexpid.xyz`, music preview APIs | SongSpotlight plugin (sign-in on request; public profile preview lookups) | No, plugin only |
+| User-chosen file host (Zipline, S3, WebDAV, Nest, E-Z Host, Gofile, Catbox, Litterbox, PixelDrain, PixelVault, custom/ShareX) and `discord.nfp.is` | FileUpload plugin, when uploading files outside Discord | No, plugin only |
 
 **Verifying what you run:**
 
@@ -149,12 +150,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 323 plugins are ported. 17 more are things gravecord already does without a plugin, and 7 are
+**Coverage:** 326 plugins are ported. 17 more are things gravecord already does without a plugin, and 4 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 323 ported plugins</b></summary>
+<summary><b>The 326 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -180,6 +181,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | BetterForwards | Equicord | thororen, sadan, nin0dev, VillainsRule, Davri | Lets you choose which attachments and embeds to forward, and shows where a forward came from. |
 | BetterGifAltText | Vencord | V | Gives GIFs without a description an alt text made from the words of their file name. |
 | BetterGifPicker | Vencord | Samwich | Opens the GIF picker on Favorites. |
+| BetterImageEditor | Equicord | heart_menace | Adds a persistent recent-pictures library shelf, crop memory, and cropped copy saving to the native image cropper. |
 | BetterInvites | Equicord | iamme, thororen | Shows invite expiration tooltips, inviter headers with profile click, and server preview on click for discoverable guilds. |
 | BetterMutualServers | Equicord | Z1xus | Shows join dates and role chips in profile Mutual Servers lists. |
 | BetterPlusReacts | Equicord | Joona | Each extra plus in `+:emoji:` reacts to a message one further back. |
@@ -251,6 +253,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | FastDeleteChannels | Equicord | thororen | Displays quick trash icons on channel rows while holding the configured hotkey. |
 | FavoriteAnything | Equicord | Davri, nin0dev | Favourite attachments and files via star buttons or context menus and browse them in a Files picker tab. |
 | FavoriteEmojiFirst | Vencord | Syncxv, V, justjxke | Puts your favourite emoji first in emoji autocomplete. |
+| FileUpload † | Equicord | creations, Key, ScattrdBlade | Uploads oversized or pasted files and re-uploaded media to Zipline, S3, WebDAV, Nest, E-Z Host, Gofile, Catbox, Litterbox, PixelDrain, PixelVault, ShareX, or custom hosts. |
 | FindReply | Equicord | newwares | Adds a hover button and menu action to jump to and step through replies to a message. |
 | FixCodeblockGap | Vencord | Grzesiek11 | Removes extra blank line gaps immediately after fenced code blocks. |
 | FixFileExtensions | Vencord | thororen | Renames unsupported attachment extensions to previewable formats at upload time. |
@@ -376,6 +379,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ReadAllNotificationsButton | Vencord | kemo, krystalskullofficial | A button that marks every server as read. |
 | RecentDMSwitcher | Equicord | mmeta | Cycles recently opened DMs and group DMs on Ctrl+Tab / Ctrl+Shift+Tab with an Alt+Tab style overlay or toast. |
 | RelationshipNotifier | Vencord | nick | Tells you when a friend, group DM or server removes you. |
+| RemixRevived | Equicord | MrDiamond, meowabyte | Adds a native Remix image markup editor (brush, eraser, shapes, crop, colors) to image menus, lightboxes, and pending uploads. |
 | RepeatMessages | Equicord | tolgchu, thororen | Resends any message from the hover bar or menu (Shift+click repeats as a reply). |
 | ReplaceGoogleSearch | Vencord | Moxxie, Ethan | Replaces the selected-text Search with Google entry with a configured search engine or multi-engine submenu. |
 | ReplyPingControl | Equicord | ant0n, MrDiamond, Key | Choose whether replies to your messages ping you, with allow and block lists. |

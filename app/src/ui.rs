@@ -3023,6 +3023,8 @@ impl Root {
                     || self.login_with_qr_fetched(&key, &body, cx)
                     || self.sekai_stickers_fetched(&key, &body, cx)
                     || self.song_spotlight_fetched(&key, &body, cx)
+                    || self.remix_fetched(&key, &body, cx)
+                    || self.file_upload_fetched(&key, &body, cx)
                 {
                     return;
                 }
@@ -13431,6 +13433,7 @@ impl Root {
                     .border_color(color("--background-mod-subtle"))
                     .flex()
                     .flex_col()
+                    .children(self.file_upload_progress_bar(cx))
                     .children(self.upload_area(cx))
                     .children(reply_bar)
                     .children(self.schedule_bar(cx))
@@ -16377,6 +16380,8 @@ impl Render for Root {
             .children(self.login_with_qr_dialog(window, cx))
             .children(self.sekai_stickers_dialog(window, cx))
             .children(self.song_spotlight_dialog(window, cx))
+            .children(self.better_image_editor_dialog(window, cx))
+            .children(self.remix_revived_dialog(window, cx))
             .children(self.not_friend_modal(cx))
             .children(self.favorites_full_modal(cx))
             .children(self.chat_alert_modal(cx))

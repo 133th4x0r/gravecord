@@ -13,7 +13,7 @@ The list is every plugin of the Equicord checkout of 2026-11-14 (410): first the
 my Equicord backup of 2026-09-21, then the other 254, whose verdicts are in
 `tools/plugin-verdicts.tsv` (`src/plugins` is Vencord's, `src/equicordplugins` Equicord's).
 
-Totals: 323 ported, 17 native, 7 planned, 63 not applicable.
+Totals: 326 ported, 17 native, 4 planned, 63 not applicable.
 
 Status: **ported** works and has its proof; **native** is what gravecord already does without a plugin;
 **planned** is not built yet (an import keeps its settings for when it is); **not applicable** has nothing to
@@ -190,7 +190,7 @@ port in a native client, or was removed upstream.
 | BetterBackreading | planned | equicordplugins/betterBackreading/index.tsx | Etorix | Improve backreading with earlier message loading and less rubberbanding. | usefulness 3/5. Loads a bigger window of history when a channel opens, restores scroll to the last read message if it is recent, and shows the jump-to-present bar sooner; gravecord would raise the initial fetch and scroll window and the last-read jump in ui/jump.rs and ui/unread.rs. Settings: messageCount, useDiscordMessageCount, channelOpenScrollMode, maximumLastReadAge, showJumpToPresentSooner, messageLoadBuffer, imageScrollMargin (map to prefetch distances of the native list), addChatbarButton, clearSavedHistory. |  |
 | BetterBanReasons | ported | equicordplugins/betterBanReasons/index.tsx | Inbestigator, yonn2222 | Create custom reasons to use in the Discord ban modal, and/or show a text input by default instead of the options. | plugins/better_ban_reasons.rs + plugin_hooks/better_ban_reasons.rs + member_actions.rs: adds custom ban `reasons` presets, per-reason history deletion defaults, and `isTextInputDefault` in the ban dialog. | `plugins::better_ban_reasons::tests` (1), `plugin_hooks::better_ban_reasons::tests` (1) |
 | BetterGifPicker | ported | plugins/betterGifPicker/index.ts | Samwich | Makes the gif picker open the favorite category by default | gifs.rs: opening the GIF picker shows Favorites (`state={resultType:"Favorites"}`) instead of the categories; a search typed before stays. | `switch_only_plugins_follow_their_switch_and_the_master`; frames bgp-off/bgp-on |
-| BetterImageEditor | planned | equicordplugins/betterImageEditor/index.tsx | heart_menace | Keeps a shelf of your pictures in the avatar and banner editor, and remembers how you cropped each one. | usefulness 2/5. Image attachment editor with a library of recent pictures, remembered crop and zoom, and optionally saving the cropped copy; gravecord would add crop and framing memory to its upload card image editor. Settings: librarySize, rememberCrop, forgetFraming, saveCropped, askBeforeSavingCropped. needs base: an image crop and edit step in the upload card (no crop surface found in app/src/ui/files.rs or uploads.rs). |  |
+| BetterImageEditor | ported | equicordplugins/betterImageEditor/index.tsx | heart_menace | Keeps a shelf of your pictures in the avatar and banner editor, and remembers how you cropped each one. | plugins/better_image_editor.rs + plugin_hooks/better_image_editor.rs + ui/image_crop.rs + ui/profile_editor.rs + ui/paste.rs + ui/uploads.rs + ui.rs: persistent local picture library with SHA-256 deduplication and PNG thumbnails, recent/pinned/cropped shelf inside image select & crop dialogs, remembered crop/zoom/rotation framing (`rememberCrop`), cropped-copy saving (`saveCropped`, `askBeforeSavingCropped`), applied history tracking, and v2 JSON export/import. | `plugins::better_image_editor::tests` (1), `plugin_hooks::better_image_editor::tests` (1) |
 | BetterInvites | ported | equicordplugins/betterInvites/index.tsx | i am me, thororen | See invites expiration date, view inviter profile and preview servers before joining by clicking the name | plugin_hooks/better_invites.rs + invite_embed.rs: shows invite expiration tooltips (`expires_at`), clickable inviter profile avatars & subtitles (`inviter`), and discoverable guild previews on server name click. | `off_state_disables_better_invites_and_formats_expiry` |
 | BetterMutualServers | ported | equicordplugins/betterMutualServers/index.tsx | Z1xus | Shows roles and join dates in the Mutual Servers list. | plugin_hooks/better_mutual_servers.rs + full_profile.rs + dm_profile.rs: displays member join dates and up to two sorted role chips (with a `+N` hidden roles tooltip) inside profile and DM sidebar mutual server rows. | `off_state_and_role_limits_follow_better_mutual_servers` |
 | BetterPollDetails | ported | equicordplugins/betterPollDetails/index.ts | lethied | Shows poll percentages and vote counts before voting or expiration without disabling the ability to vote | poll.rs: the model returns `canShowVoteCounts:true` after `canTapAnswers` is worked out, so an open poll shows its counts, percentages and bars before you vote while its radio buttons or checkboxes still take a vote; the Show results link (`tertiaryAction`) is gone. | `an_open_poll_before_voting_takes_clicks`; frames bpd-off/bpd-on |
@@ -249,7 +249,7 @@ port in a native client, or was removed upstream.
 | FakeProfileThemes | ported | plugins/fakeProfileThemes/index.tsx | Alyxia Sother, Remty | Allows profile theming by hiding the colors in your bio thanks to invisible 3y3 encoding | plugins/fake_profile_themes.rs + plugin_hooks/fake_profile_themes.rs + dm_profile.rs + profile_editor/panel.rs: encodes and decodes invisible 3y3 `[#rrggbb,#rrggbb]` profile themes in bios, arbitrates priority with `nitroFirst`, strips raw tag characters from displayed bios, and adds Copy 3y3 controls. | `plugins::fake_profile_themes::tests` (1), `plugin_hooks::fake_profile_themes::tests` (1) |
 | FastDeleteChannels | ported | equicordplugins/fastDeleteChannels/index.tsx | thororen | Adds a trash icon to delete channels | plugins/fast_delete_channels.rs + plugin_hooks/fast_delete_channels.rs + ui.rs: displays quick channel-delete trash icons on manageable rows while holding `keyBind` with `reqCtrl`, `reqShift`, and `reqAlt`. | `plugins::fast_delete_channels::tests` (2), `plugin_hooks::fast_delete_channels::tests` (1) |
 | FavoriteAnything | ported | equicordplugins/favoriteAnything/index.tsx | Davri, nin0dev | Favorite any image, video, or file attachment | plugins/favorite_anything.rs + plugin_hooks/favorite_anything.rs + ui/picker.rs + ui/media_image.rs + ui/files.rs + ui/context_menu.rs: toggles attachment/file favorites via hover stars or link context menus (`localThumbnails` renders media thumbnails locally) and adds a searchable `Files` tab in the expression picker to send or insert them. | `plugins::favorite_anything::tests` (2), `plugin_hooks::favorite_anything::tests` (1) |
-| FileUpload | planned | equicordplugins/fileUpload/index.tsx | creations, Key, ScattrdBlade | Upload files to hosting services like Zipline, Nest, S3, and WebDAV | usefulness 3/5. Upload files to your own host (Zipline, Nest, S3, WebDAV, Catbox, Litterbox, Gofile, ShareX configs) and post the link, also automatically for files over Discord's size limit. gravecord has an upload flow (upload_flow.rs, plugins/clip_upload.rs as a model), so the port adds service adapters through net.rs and a pre-send hook; tokens stay in the secret store. Keys: serviceType, serviceUrl, ziplineToken, ziplineStripExtension, ziplineOriginalName, folderId, ezHostKey, nestToken, encryptingHost* keys, litterboxExpiry, catboxUserhash, sharexConfig, disableFallbacks, autoSend, autoFormat, bypassDiscordUpload, bypassDiscordUploadOnlyOverLimit, customDiscordFileSizeLimitMB, gofileToken, fallbackOrder, pixelVaultKey, pixelDrainKey, uploadTimeoutMs, stripQueryParams, embedProxyEnabled, embedProxyService, apngToGif, autoCopy, autoUploadPastedFiles, webdav* keys, uploadAllowedFileTypes. corsProxyUrl is dropped (no CORS in a native client). Needs base: a plugin hook in the upload card flow. |  |
+| FileUpload | ported | equicordplugins/fileUpload/index.tsx | creations, Key, ScattrdBlade | Upload files to hosting services like Zipline, Nest, S3, and WebDAV | plugins/file_upload.rs + net/file_upload.rs + net.rs + plugin_hooks/file_upload.rs + ui/uploads.rs + ui/paste.rs + ui/composer_plus.rs + ui/context_menu.rs + ui/menu.rs + ui.rs: multi-provider file uploader (Zipline, Nest, E-Z Host, Catbox, Litterbox, Gofile, PixelVault, PixelDrain, EncryptingHost, WebDAV Nextcloud/OwnCloud/Generic, S3 SigV4, and ShareX `.sxcu` configs) with OS keyring secret storage (`dc-auth::credentials`), automatic size-limit bypass, APNG-to-GIF conversion, fallback chain, `discord.nfp.is` embed proxy, live progress bar with cancellation, and auto-copy/chat insertion. | `plugins::file_upload::tests` (3), `plugin_hooks::file_upload::tests` (1) |
 | FindReply | ported | equicordplugins/findReply/index.tsx | newwares | Jumps to the earliest reply to a message in a channel (lets you follow past conversations more easily). | plugin_hooks/find_reply.rs + hover_bar.rs + menu.rs + ui.rs: adds a Find Reply hover button (`hideButtonIfNoReply`) and menu entry that scans channel messages (`includePings`, `includeAuthor`), jumps to replies, and opens a composer reply navigator bar. | `plugin_hooks::find_reply::tests` (1) |
 | FixCodeblockGap | ported | plugins/fixCodeblockGap/index.ts | Grzesiek11 | Removes the gap between codeblocks and text below it | dc-markdown `parse_with` + ui.rs: consumes an extra trailing newline after closing a fenced code block so text right below has no extra blank gap. | dc-markdown `fix_codeblock_gap_swallows_extra_trailing_newline`, hooks `batch_e_switch_helpers_are_off_by_default_and_act_when_enabled` |
 | FixDiscordCss | not applicable | plugins/_core/fixDiscordCss.ts | V | Fixes Discord's css lag | Web-only: deletes a CSS rule (:has(.gameOption_)) that makes the browser style engine lag. gravecord has no CSS. Required (always on) in Vencord. |  |
@@ -349,7 +349,7 @@ port in a native client, or was removed upstream.
 | RandomVoice | ported | equicordplugins/randomVoice/index.tsx | xijexo, omaw, thororen | Adds a button near mute to join a random voice channel. | plugins/random_voice.rs + plugin_hooks/random_voice.rs + ui.rs: adds a user panel button and keybind (`keybind`, `keybindEnabled`) to join random voice channels matching user, slot, limit, server, and state filters, plus `leaveEmpty`. | `plugins::random_voice::tests` (2), `plugin_hooks::random_voice::tests` (1) |
 | ReactionTimestamps | ported | equicordplugins/reactionTimestamps/index.tsx | Kurt | Shows each reaction time in the reaction popout. | plugins/reaction_timestamps.rs + plugin_hooks/reaction_timestamps.rs + reactions_modal.rs + ui.rs: records live reaction timestamps from gateway dispatches and displays them in the reactions modal. | `plugins::reaction_timestamps::tests` (1), `plugin_hooks::reaction_timestamps::tests` (1) |
 | RecentDMSwitcher | ported | equicordplugins/recentDMSwitcher/index.tsx | mmeta | Ctrl+Tab between most recently used DMs (Ctrl+Shift+Tab reverse) | plugins/recent_dm_switcher.rs + plugin_hooks/recent_dm_switcher.rs + home.rs + ui.rs: cycles recently opened 1:1 and group DMs on Ctrl+Tab / Ctrl+Shift+Tab with Alt+Tab overlay or toast feedback (`visualStyle`, `overlayMode`, `amountOfUsers`, `overlayRowLength`, `overlayShowAvatars`, `toastDurationMs`) and Clear RDMS History button. | `promotes_deduplicates_and_bounds_dm_history`, hooks `off_state_and_step_wrapping_follow_recent_dm_switcher` |
-| RemixRevived | planned | equicordplugins/remix/index.tsx | MrDiamond, meowabyte | Revives Remix and brings it to Desktop | usefulness 2/5. Brings back the Remix button on images to edit and send a remix (drawing, stickers, text) from the image context menu. gravecord has its own image viewer and context menu; needs base: an image markup editor. |  |
+| RemixRevived | ported | equicordplugins/remix/index.tsx | MrDiamond, meowabyte | Revives Remix and brings it to Desktop | plugins/remix_revived.rs + plugin_hooks/remix_revived.rs + ui/uploads.rs + ui/lightbox.rs + ui/context_menu.rs + ui/menu.rs + ui.rs: native CPU pixel image markup editor (`Brush`, `Erase`, `Rectangle`, `Circle`, `Line`, `Arrow` with stroke/fill, interactive `Crop` overlay, color swatches & hex picker, size slider, and bounded undo) accessible from image menus, lightbox toolbar, and pending upload cards. | `plugins::remix_revived::tests` (1), `plugin_hooks::remix_revived::tests` (1) |
 | RepeatMessages | ported | equicordplugins/repeatMessages/index.tsx | ✨Tolgchu✨, thororen | Allows you to repeat messages quickly. If you hold shift while clicking the Repeat option, it will reply to the message. | plugin_hooks/repeat_messages.rs + hover_bar.rs + menu.rs + ui.rs: adds Repeat hover button and context menu entry (Shift+click repeats as reply) with suppressed mentions. | `plugin_hooks::repeat_messages::tests` (1) |
 | ReplaceGoogleSearch | ported | plugins/replaceGoogleSearch/index.tsx | Moxxie, Ethan | Replaces the Google search with different Engine(s) | plugins/replace_google_search.rs + plugin_hooks/replace_google_search.rs + actions.rs + menu.rs + context_menu.rs: replaces selected-text Search with Google with a configured search engine or multi-engine submenu (`replacementEngine`, `customEngineName`, `customEngineURL`). | `plugins::replace_google_search::tests` (1), `plugin_hooks::replace_google_search::tests` (1) |
 | ReplyPingControl | ported | equicordplugins/replyPingControl/index.ts | ant0n, MrDiamond, Key | Control whether to always or never get pinged on message replies, with whitelist and blacklist features | plugin_hooks/reply_ping_control.rs: a new message (`MESSAGE_CREATE`) that someone else wrote in reply to a message of yours the store holds pings you or not by the plugin's rules: never from `replyPingBlacklist`, always from `replyPingWhitelist` or with `alwaysPingOnReply`, otherwise never (you join or leave its `mentions`). The original changes the message as the MessageStore receives it; here the event is changed before every store takes it, so the highlight, the badges and the notification agree. The whitelist box is not greyed out while `alwaysPingOnReply` is on (`disabled`). | `replies_ping_by_the_lists_and_the_switch`, `you_join_or_leave_the_mentions_once` |
@@ -786,6 +786,13 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | BannersEverywhere | `preferNameplate` | BOOLEAN | `false` | ported |
 | BetterBanReasons | `reasons` | COMPONENT | `[] as BanReason[]` | ported |
 | BetterBanReasons | `isTextInputDefault` | BOOLEAN | `` | ported |
+| BetterImageEditor | `librarySize` | SLIDER | `24` | ported |
+| BetterImageEditor | `rememberCrop` | BOOLEAN | `true` | ported |
+| BetterImageEditor | `forgetFraming` | COMPONENT | `` | ported as the Forget Framing action button with confirmation modal in `better_image_editor_settings` (`has_own_section`), not a stored setting. |
+| BetterImageEditor | `saveCropped` | BOOLEAN | `true` | ported |
+| BetterImageEditor | `askBeforeSavingCropped` | BOOLEAN | `false` | ported |
+| BetterImageEditor | `transfer` | COMPONENT | `` | ported as the Export/Import library JSON controls in `better_image_editor_settings` (`has_own_section`), not a stored setting. |
+| BetterImageEditor | `clearLibrary` | COMPONENT | `` | ported as the Clear Saved Pictures action button with confirmation modal in `better_image_editor_settings` (`has_own_section`), not a stored setting. |
 | BetterSessions | `backgroundCheck` | BOOLEAN | `false` | ported |
 | BetterSessions | `checkInterval` | NUMBER | `20` | ported |
 | BlockKeywords | `blockedWords` | STRING | `""` | ported |
@@ -1036,6 +1043,59 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | FastDeleteChannels | `reqShift` | BOOLEAN | `true` | ported |
 | FastDeleteChannels | `reqAlt` | BOOLEAN | `false` | ported |
 | FavoriteAnything | `localThumbnails` | BOOLEAN | `false` | ported |
+| FileUpload | `serviceType` | SELECT | `` | ported |
+| FileUpload | `serviceUrl` | STRING | `""` | ported |
+| FileUpload | `ziplineToken` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-ziplineToken`), never stored in plain-text settings. |
+| FileUpload | `ziplineStripExtension` | BOOLEAN | `false` | ported |
+| FileUpload | `ziplineOriginalName` | BOOLEAN | `false` | ported |
+| FileUpload | `folderId` | STRING | `""` | ported |
+| FileUpload | `ezHostKey` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-ezHostKey`), never stored in plain-text settings. |
+| FileUpload | `nestToken` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-nestToken`), never stored in plain-text settings. |
+| FileUpload | `encryptingHostKey` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-encryptingHostKey`), never stored in plain-text settings. |
+| FileUpload | `encryptingHostUrlStyle` | SELECT | `"query"` | ported |
+| FileUpload | `encryptingHostDomains` | STRING | `"[\"offensive\"]"` | ported |
+| FileUpload | `encryptingHostTitle` | STRING | `""` | ported |
+| FileUpload | `encryptingHostColor` | STRING | `""` | ported |
+| FileUpload | `encryptingHostFakelink` | STRING | `""` | ported |
+| FileUpload | `s3Endpoint` | STRING | `""` | ported |
+| FileUpload | `s3Bucket` | STRING | `""` | ported |
+| FileUpload | `s3Region` | STRING | `"auto"` | ported |
+| FileUpload | `s3AccessKeyId` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-s3AccessKeyId`), never stored in plain-text settings. |
+| FileUpload | `s3SecretAccessKey` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-s3SecretAccessKey`), never stored in plain-text settings. |
+| FileUpload | `s3SessionToken` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-s3SessionToken`), never stored in plain-text settings. |
+| FileUpload | `s3PublicUrl` | STRING | `""` | ported |
+| FileUpload | `s3Prefix` | STRING | `""` | ported |
+| FileUpload | `s3ForcePathStyle` | BOOLEAN | `true` | ported |
+| FileUpload | `litterboxExpiry` | SELECT | `"24h"` | ported |
+| FileUpload | `catboxUserhash` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-catboxUserhash`), never stored in plain-text settings. |
+| FileUpload | `sharexConfig` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-sharexConfig`), never stored in plain-text settings. |
+| FileUpload | `disableFallbacks` | BOOLEAN | `false` | ported |
+| FileUpload | `autoSend` | BOOLEAN | `false` | ported |
+| FileUpload | `autoFormat` | BOOLEAN | `false` | ported |
+| FileUpload | `bypassDiscordUpload` | BOOLEAN | `true` | ported |
+| FileUpload | `bypassDiscordUploadOnlyOverLimit` | BOOLEAN | `true` | ported |
+| FileUpload | `customDiscordFileSizeLimitMB` | NUMBER | `0` | ported |
+| FileUpload | `gofileToken` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-gofileToken`), never stored in plain-text settings. |
+| FileUpload | `fallbackOrder` | STRING | `defaultFallbackOrder` | ported |
+| FileUpload | `pixelVaultKey` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-pixelVaultKey`), never stored in plain-text settings. |
+| FileUpload | `pixelDrainKey` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-pixelDrainKey`), never stored in plain-text settings. |
+| FileUpload | `uploadTimeoutMs` | NUMBER | `300000` | ported |
+| FileUpload | `stripQueryParams` | BOOLEAN | `false` | ported |
+| FileUpload | `embedProxyEnabled` | BOOLEAN | `false` | ported |
+| FileUpload | `embedProxyService` | SELECT | `"nfp"` | ported |
+| FileUpload | `corsProxyUrl` | STRING | `""` | not ported: dropped because the native client performs direct HTTP requests via `dc-http` with no browser CORS preflight restriction. |
+| FileUpload | `apngToGif` | BOOLEAN | `false` | ported |
+| FileUpload | `preserveOriginalFilename` | BOOLEAN | `true` | ported |
+| FileUpload | `autoCopy` | BOOLEAN | `true` | ported |
+| FileUpload | `autoUploadPastedFiles` | BOOLEAN | `false` | ported |
+| FileUpload | `webdavUrl` | STRING | `""` | ported |
+| FileUpload | `webdavUsername` | STRING | `""` | ported |
+| FileUpload | `webdavPassword` | STRING | `""` | not ported: kept in Windows Credential Manager via `dc-auth::credentials::Store` (`gravecord-plugins` / `file-upload-webdavPassword`), never stored in plain-text settings. |
+| FileUpload | `webdavDirectory` | STRING | `""` | ported |
+| FileUpload | `webdavServerType` | SELECT | `"nextcloud"` | ported |
+| FileUpload | `webdavShareType` | SELECT | `"share-page"` | ported |
+| FileUpload | `uploadAllowedFileTypes` | STRING | `""` | ported |
+| FileUpload | `settingsComponent` | COMPONENT | `` | not ported: ported natively as the multi-provider configuration panel in `file_upload_settings` (`has_own_section`), not a stored setting. |
 | FindReply | `includePings` | BOOLEAN | `false` | ported |
 | FindReply | `includeAuthor` | BOOLEAN | `false` | ported |
 | FindReply | `hideButtonIfNoReply` | BOOLEAN | `true` | ported |

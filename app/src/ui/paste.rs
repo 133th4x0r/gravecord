@@ -85,6 +85,53 @@ impl Root {
         item: &ClipboardItem,
         cx: &mut Context<Self>,
     ) -> bool {
+        if super::plugin_hooks::better_image_editor::on()
+            && let Some(purpose) = self
+                .image_crop
+                .crop
+                .as_ref()
+                .map(|crop| crop.purpose)
+                .or_else(|| self.image_crop.select.as_ref().map(|select| select.purpose))
+        {
+            for entry in item.entries() {
+                match entry {
+                    ClipboardEntry::Image(picture) => {
+                        if let Some((bytes, extension)) =
+                            picture_file(picture.format, &picture.bytes)
+                        {
+                            self.better_image_editor_take_bytes(
+                                purpose,
+                                format!("{PASTED_IMAGE}.{extension}"),
+                                bytes,
+                                cx,
+                            );
+                            return true;
+                        }
+                    }
+                    ClipboardEntry::ExternalPaths(paths) => {
+                        for path in paths.paths() {
+                            let ext = path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(str::to_ascii_lowercase)
+                                .unwrap_or_default();
+                            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+                                && let Ok(bytes) = std::fs::read(path)
+                            {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("pasted.png")
+                                    .to_owned();
+                                self.better_image_editor_take_bytes(purpose, name, bytes, cx);
+                                return true;
+                            }
+                        }
+                    }
+                    ClipboardEntry::String(_) => {}
+                }
+            }
+        }
         let mut files: Vec<PathBuf> = Vec::new();
         for entry in item.entries() {
             match entry {
@@ -104,6 +151,10 @@ impl Root {
         }
         if files.is_empty() {
             return false;
+        }
+        if super::plugin_hooks::file_upload::auto_upload_pasted_enabled() {
+            self.file_upload_start_paths(files, false, cx);
+            return true;
         }
         self.attach_files(files, cx);
         true

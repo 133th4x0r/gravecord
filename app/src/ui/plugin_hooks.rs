@@ -16,6 +16,7 @@ pub(in crate::ui) mod better_ban_reasons;
 mod better_folders;
 mod better_forwards;
 mod better_gif_alt_text;
+pub(in crate::ui) mod better_image_editor;
 pub(in crate::ui) mod better_invites;
 pub(in crate::ui) mod better_mutual_servers;
 pub(in crate::ui) mod better_sessions;
@@ -53,6 +54,7 @@ pub(in crate::ui) mod export_messages;
 pub(in crate::ui) mod fake_profile_themes;
 pub(in crate::ui) mod fast_delete_channels;
 pub(in crate::ui) mod favorite_anything;
+pub(in crate::ui) mod file_upload;
 pub(in crate::ui) mod find_reply;
 pub(in crate::ui) mod fix_spotify_embeds;
 pub(in crate::ui) mod follow_voice_user;
@@ -118,6 +120,7 @@ pub(in crate::ui) mod quick_theme_switcher;
 pub(in crate::ui) mod random_voice;
 pub(in crate::ui) mod reaction_timestamps;
 mod recent_dm_switcher;
+pub(in crate::ui) mod remix_revived;
 pub(in crate::ui) mod repeat_messages;
 pub(in crate::ui) mod replace_google_search;
 pub(in crate::ui) mod review_db;
@@ -1261,6 +1264,8 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "MusicControls"
             | "LoginWithQR"
             | "SongSpotlight"
+            | "BetterImageEditor"
+            | "FileUpload"
     )
 }
 
@@ -1358,6 +1363,8 @@ impl super::Root {
             "MusicControls" => Some(self.music_controls_settings(cx)),
             "LoginWithQR" => Some(self.login_with_qr_settings(cx)),
             "SongSpotlight" => Some(self.song_spotlight_settings(cx)),
+            "BetterImageEditor" => Some(self.better_image_editor_settings(cx)),
+            "FileUpload" => Some(self.file_upload_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1404,6 +1411,9 @@ pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor
     out.extend(login_with_qr::editors());
     out.extend(sekai_stickers::editors());
     out.extend(song_spotlight::editors());
+    out.extend(better_image_editor::editors());
+    out.extend(file_upload::editors());
+    out.extend(remix_revived::editors());
     out
 }
 

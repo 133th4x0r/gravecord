@@ -1516,6 +1516,7 @@ impl Root {
             pronouns.update(cx, |editor, _| editor.set_text(&saved_pronouns));
             bio.update(cx, |editor, _| editor.set_text(&saved_bio));
         }
+        self.better_image_editor_profile_discarded();
         cx.notify();
     }
 }
