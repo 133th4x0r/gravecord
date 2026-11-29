@@ -24,8 +24,8 @@ use std::time::Duration;
 mod crawl;
 mod grab;
 mod hitch;
-mod pace;
 pub(crate) mod native;
+mod pace;
 mod settle;
 mod ticks;
 
@@ -316,7 +316,8 @@ pub async fn run(
             }
             // `toast forwarded` / `toast reminder-removed`: the toasts of `design/golden/windows/toasts`.
             ["toast", kind] => {
-                let result = cx.update(|cx| root.update(cx, |root, cx| root.script_toast(kind, cx)));
+                let result =
+                    cx.update(|cx| root.update(cx, |root, cx| root.script_toast(kind, cx)));
                 let _ = writeln!(output, "toast: {result}");
             }
             ["nickname", "open"] => {
@@ -2538,7 +2539,9 @@ pub async fn run(
             // What the shortcuts and Escape act on (`Root::script_keys_state`).
             ["keys", "state", label @ ..] => {
                 let report = window
-                    .update(cx, |_, window, cx| root.read(cx).script_keys_state(window, cx))
+                    .update(cx, |_, window, cx| {
+                        root.read(cx).script_keys_state(window, cx)
+                    })
                     .unwrap_or_else(|_| "window closed".to_owned());
                 let _ = writeln!(output, "keys {}: {report}", label.join(" "));
             }
@@ -2916,6 +2919,51 @@ pub async fn run(
                     let _ = writeln!(
                         output,
                         "frames scroll {}: {}",
+                        label.join(" "),
+                        crate::perf::summary(&mut samples, 16.7)
+                    );
+                }
+            }
+            // `frames wheel <x> <y> <lines> <count> <label>`: `count` discrete mouse-wheel notches (`ScrollDelta::Lines`,
+            // negative = scroll down) spaced 120 ms apart while pacing 60 Hz frames so smooth wheel scrolling is measured
+            // end to end (every animated frame drawn while gliding).
+            ["frames", "wheel", x, y, lines, count, label @ ..] => {
+                if let (Some(position), Ok(lines), Ok(count)) =
+                    (at(x, y), lines.parse::<f32>(), count.parse::<usize>())
+                {
+                    let mut samples = Vec::new();
+                    cx.update(|cx| dispatch(cx, window, moved(position, None)));
+                    for tick in 0..count {
+                        cx.update(|cx| {
+                            dispatch(
+                                cx,
+                                window,
+                                PlatformInput::Scroll(ScrollEvent {
+                                    position,
+                                    delta: ScrollDelta::Lines(point(0.0, lines)),
+                                    modifiers: Modifiers::default(),
+                                    touch_phase: TouchPhase::Moved,
+                                    source: ScrollSource::Pointer,
+                                }),
+                            );
+                        });
+                        // Let the smooth-scroll glide run across ~6 frames between notches (and ~16 frames after last).
+                        let subframes = if tick + 1 == count { 16 } else { 6 };
+                        for _ in 0..subframes {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(16))
+                                .await;
+                            let started = std::time::Instant::now();
+                            cx.update(|cx| {
+                                let _ =
+                                    window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+                            });
+                            samples.push(started.elapsed().as_secs_f64() * 1000.);
+                        }
+                    }
+                    let _ = writeln!(
+                        output,
+                        "frames wheel {}: {}",
                         label.join(" "),
                         crate::perf::summary(&mut samples, 16.7)
                     );

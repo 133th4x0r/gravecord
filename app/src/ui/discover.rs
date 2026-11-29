@@ -22,7 +22,7 @@ use crate::{
 use dc_state::Id;
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, ScrollHandle, SharedString,
-    Subscription, Window, canvas, div, fill, img, point, prelude::*, px, size,
+    Subscription, Window, div, img, point, prelude::*, px,
 };
 use std::sync::Arc;
 
@@ -982,27 +982,7 @@ impl Root {
 
 /// The scroller's 8px gutter with a 4px thumb (`--scrollbar-auto-thumb`).
 pub(super) fn gutter_scrollbar(handle: ScrollHandle) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let max = handle.max_offset().y;
-            if max <= px(0.) {
-                return;
-            }
-            let viewport = bounds.size.height;
-            let content = viewport + max;
-            let thumb = (viewport * (viewport / content)).max(px(40.));
-            let scrolled = -handle.offset().y;
-            let top = bounds.top() + (viewport - thumb) * (scrolled / max);
-            let area = gpui::Bounds::new(point(bounds.right() - px(6.), top), size(px(4.), thumb));
-            window.paint_quad(fill(area, color("--scrollbar-auto-thumb")).corner_radii(px(2.)));
-        },
-    )
-    .absolute()
-    .top_0()
-    .right_0()
-    .w(px(GUTTER))
-    .h_full()
+    super::scrollbar::gutter_vertical(handle)
 }
 
 #[cfg(test)]

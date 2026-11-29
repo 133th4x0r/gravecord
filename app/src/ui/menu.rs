@@ -153,29 +153,7 @@ const NOT_QUICK: [&str; 5] = [
 /// it is 4px wide and starts 2px below the top; the thumb's length, border included, is the viewport's share of the
 /// content (read from the pixels of `design/golden/windows/message-menu/link-own-dm` and `member-menu/user-guild`).
 pub(super) fn menu_scrollbar(handle: gpui::ScrollHandle) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let max = handle.max_offset().y;
-            if max <= px(0.) {
-                return;
-            }
-            let viewport = bounds.size.height;
-            let thumb = (viewport * (viewport / (viewport + max))).max(px(40.));
-            let top = bounds.top() + (viewport - thumb) * (-handle.offset().y / max);
-            let area = gpui::Bounds::new(
-                gpui::point(bounds.right() - px(6.), top + px(2.)),
-                gpui::size(px(4.), thumb - px(4.)),
-            );
-            window
-                .paint_quad(gpui::fill(area, color("--scrollbar-thin-thumb")).corner_radii(px(2.)));
-        },
-    )
-    .absolute()
-    .top_0()
-    .right_0()
-    .w(px(8.))
-    .h_full()
+    super::scrollbar::thin_vertical(handle)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -291,6 +291,7 @@ pub(crate) struct ServerSettings {
     pub(super) welcome: super::server_welcome::WelcomeState,
     pub(super) landing: super::server_landing::LandingState,
     pub(super) scroll: gpui::ScrollHandle,
+    pub(super) sidebar_scroll: gpui::ScrollHandle,
     /// Members' `settingsHorizontalScroller_mg3aTC`.
     pub(super) members_hscroll: gpui::ScrollHandle,
     /// Bots and Apps' search box and what it holds.
@@ -485,6 +486,7 @@ impl Root {
             welcome: Default::default(),
             landing: Default::default(),
             scroll: Default::default(),
+            sidebar_scroll: Default::default(),
             members_hscroll: Default::default(),
             apps_search: None,
             apps_query: String::new(),
@@ -1730,19 +1732,28 @@ impl Root {
                     .flex()
                     .child(
                         div()
-                            .id("server-settings-sidebar")
+                            .relative()
                             .flex_grow(1.)
                             .flex_shrink_0()
                             .flex_basis(px(264.))
                             .min_w(px(264.))
                             .h_full()
-                            .pr(px(8.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .justify_end()
-                            // Not stretched, or the list could never be taller than the window and scroll.
-                            .items_start()
-                            .child(nav),
+                            .child(
+                                div()
+                                    .id("server-settings-sidebar")
+                                    .size_full()
+                                    .pr(px(8.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&open.sidebar_scroll)
+                                    .flex()
+                                    .justify_end()
+                                    // Not stretched, or the list could never be taller than the window and scroll.
+                                    .items_start()
+                                    .child(nav),
+                            )
+                            .child(super::scrollbar::thin_vertical_fade(
+                                open.sidebar_scroll.clone(),
+                            )),
                     )
                     .child(
                         div()
@@ -1754,6 +1765,11 @@ impl Root {
                             .h_full()
                             .bg(color("--background-base-low"))
                             .child(body)
+                            .when(!raw, |this| {
+                                this.child(super::scrollbar::auto_vertical_fade(
+                                    open.scroll.clone(),
+                                ))
+                            })
                             // The preview card and ESC hold their place while the page scrolls, clamped inside the pane.
                             .children(preview.map(|preview| {
                                 let preview_left = 495_f32.min((pane_w - 316.).max(200.));

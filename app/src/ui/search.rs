@@ -1057,21 +1057,32 @@ impl Root {
                 )
                 .child(
                     div()
-                        .id("search-results")
+                        .relative()
                         .flex_1()
                         .min_h(px(0.))
-                        .overflow_y_scroll()
-                        .track_scroll(&search.scroll)
-                        // `scroller_QHVbp3`: 16px padding, plus the `thin` scroller's stable 8px gutter at the end.
-                        .pl(px(16.))
-                        .pr(px(24.))
-                        .pt(px(16.))
-                        // `w && !s.isSearching`: the 400-page warning over the results.
-                        .when(page_warning, |this| this.child(self.search_page_warning()))
-                        .children(groups)
-                        .children((blocked > 0 || ignored > 0).then(|| {
-                            self.blocked_results_line(blocked, ignored, search.show_blocked, cx)
-                        })),
+                        .child(
+                            div()
+                                .id("search-results")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&search.scroll)
+                                // `scroller_QHVbp3`: 16px padding, plus the `thin` scroller's stable 8px gutter at the end.
+                                .pl(px(16.))
+                                .pr(px(24.))
+                                .pt(px(16.))
+                                // `w && !s.isSearching`: the 400-page warning over the results.
+                                .when(page_warning, |this| this.child(self.search_page_warning()))
+                                .children(groups)
+                                .children((blocked > 0 || ignored > 0).then(|| {
+                                    self.blocked_results_line(
+                                        blocked,
+                                        ignored,
+                                        search.show_blocked,
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .child(super::scrollbar::thin_vertical_fade(search.scroll.clone())),
                 )
                 .children(self.search_pager(pager_total, search.offset, cx))
                 .into_any_element(),

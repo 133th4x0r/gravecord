@@ -65,6 +65,7 @@ pub(crate) struct ChannelSettings {
     archive: u64,
     saved: Values,
     pub(super) open_select: Option<Select>,
+    pub(super) scroll: gpui::ScrollHandle,
     pub(super) confirm_delete: bool,
     /// Advanced permissions: the role or member shown, and overwrites changed but not saved (allow, deny, type).
     pub(super) perm_target: Option<Id>,
@@ -194,6 +195,7 @@ impl Root {
             archive: saved.archive,
             saved,
             open_select: None,
+            scroll: gpui::ScrollHandle::new(),
             confirm_delete: false,
             perm_target: None,
             perm_edits: std::collections::HashMap::new(),
@@ -1061,6 +1063,7 @@ impl Root {
                     .w_full()
                     .h_full()
                     .overflow_y_scroll()
+                    .track_scroll(&open.scroll)
                     .flex()
                     // Stretched, the page would be exactly as tall as the scroller and never scroll.
                     .items_start()
@@ -1074,6 +1077,7 @@ impl Root {
                             .child(page),
                     ),
             )
+            .child(super::scrollbar::auto_vertical_fade(open.scroll.clone()))
             // ESC holds its place while the page scrolls, clamped inside the right pane on narrow windows.
             .child(
                 div()

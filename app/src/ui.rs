@@ -323,6 +323,8 @@ mod role_subscription_card;
 mod rtc_channel;
 mod running_game_panel;
 mod running_games;
+mod scrollbar;
+mod smooth_scroll;
 mod safety_notice;
 mod safety_tools;
 mod saved;
@@ -820,6 +822,10 @@ pub struct Root {
     notification_focused: bool,
     /// Middle-button autoscroll (`autoscroll.rs`).
     autoscroll: autoscroll::Shared,
+    /// Smooth wheel scrolling (`smooth_scroll.rs`).
+    smooth_scroll: smooth_scroll::Shared,
+    /// Cached sidebar and content views for User Settings (`settings.rs`).
+    settings_views: settings::Views,
     notification_sounds: crate::notifications::SoundThrottle,
     rows: Vec<Row>,
     list: ListState,
@@ -1677,6 +1683,8 @@ impl Root {
             capture_friend_nickname: false,
             notification_focused: false,
             autoscroll: autoscroll::Shared::default(),
+            smooth_scroll: smooth_scroll::Shared::default(),
+            settings_views: settings::Views::default(),
             notification_sounds: Default::default(),
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
@@ -5081,6 +5089,7 @@ impl Root {
             .when(settings::client_theme::active().is_none(), |panel| {
                 panel.bg(color("--background-base-lower"))
             })
+            .relative()
             .flex()
             .flex_col()
             .child(
@@ -5103,6 +5112,9 @@ impl Root {
                         this.child(div().flex_none().h(px(below)))
                     }),
             )
+            .child(scrollbar::thin_vertical_fade(
+                self.member_window.scroll.clone(),
+            ))
     }
 
     /// One member-list loading placeholder row (module 295160 `h`, stylesheet 141504 `ks3kJR`): 32px circular
@@ -7830,6 +7842,7 @@ impl Root {
                             .children(rows)
                             .child(div().flex_none().h(px(16.))),
                     )
+                    .child(scrollbar::thin_vertical_fade(self.sidebar_scroll.clone()))
                     .children(self.sidebar_unread_pill(
                         "sidebar-unread-top",
                         self.guild.unwrap_or(0),
@@ -13899,6 +13912,7 @@ impl Render for Root {
         self.streamer_apply(window);
         self.sync_window_title(window);
         motion::begin_view(cx.entity_id());
+        smooth_scroll::begin_frame();
         self.regions.ensure(&cx.entity(), cx);
         regions::begin_frame(window.window_handle().window_id().as_u64());
         if !regions::is_reused(regions::Kind::Messages) {
@@ -15531,6 +15545,10 @@ impl Render for Root {
                 .size_0()
             })
             .child(autoscroll::layer(self.autoscroll.clone(), self.viewport))
+            .child(smooth_scroll::layer(
+                self.smooth_scroll.clone(),
+                self.lightbox.is_some(),
+            ))
             .children(self.theme_preview_panel(cx))
             .children(self.custom_theme_panel(cx))
             .children(self.settings_layer(window, cx))

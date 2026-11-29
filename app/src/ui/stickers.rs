@@ -16,9 +16,8 @@ use dc_state::stickers::{
     Category, CategoryInputs, CategoryKind, Format, SendContext, Sendability, Sticker,
 };
 use gpui::{
-    AnyElement, Bounds, Context, Entity, Focusable, FontWeight, IntoElement, ListAlignment,
-    ListOffset, ListState, SharedString, Subscription, Window, canvas, div, fill, img, list, point,
-    prelude::*, px, size, svg,
+    AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, ListAlignment, ListOffset,
+    ListState, SharedString, Subscription, Window, div, img, list, prelude::*, px, svg,
 };
 use std::collections::HashSet;
 
@@ -1462,45 +1461,39 @@ impl Root {
         .into_any_element()
     }
 
-    /// The thin scroll bar over the list's right edge (`thin_tqapBM`): a 4px thumb 2px from the edge, at least 36px
-    /// tall, inset 2px from the top and bottom.
+    /// The thin scroll bar over the list's right edge (`thin_tqapBM`): a 4px thumb 2px from the edge, draggable and
+    /// track-clickable.
     fn sticker_scrollbar(&self) -> impl IntoElement {
-        let (heights, offset) = self
-            .sticker_ui
-            .picker
-            .as_ref()
-            .map(|picker| {
-                let top = picker.list.logical_scroll_top();
-                let before: f32 = picker.rows[..top.item_ix.min(picker.rows.len())]
-                    .iter()
-                    .map(row_height)
-                    .sum();
-                let total: f32 = picker.rows.iter().map(row_height).sum();
-                (total, before + f32::from(top.offset_in_item))
-            })
-            .unwrap_or_default();
-        canvas(
-            |_, _, _| {},
-            move |bounds: Bounds<gpui::Pixels>, _, window, _| {
-                let view = f32::from(bounds.size.height);
-                let max = heights - view;
-                if max <= 1. {
+        let Some(picker) = self.sticker_ui.picker.as_ref() else {
+            return div().into_any_element();
+        };
+        let heights: Vec<f32> = picker.rows.iter().map(row_height).collect();
+        let top = picker.list.logical_scroll_top();
+        let before: f32 = heights[..top.item_ix.min(heights.len())].iter().sum();
+        let total: f32 = heights.iter().sum();
+        let offset = before + f32::from(top.offset_in_item);
+        let list_for_jump = picker.list.clone();
+        let scroll_to_px: std::rc::Rc<dyn Fn(f32)> = std::rc::Rc::new(move |target: f32| {
+            let mut acc = 0.0f32;
+            for (ix, &h) in heights.iter().enumerate() {
+                if acc + h > target || ix + 1 == heights.len() {
+                    list_for_jump.scroll_to(ListOffset {
+                        item_ix: ix,
+                        offset_in_item: px((target - acc).max(0.)),
+                    });
                     return;
                 }
-                let track = view - 4.;
-                let thumb = (track * view / heights).max(36.);
-                let top = 2. + (offset / max).clamp(0., 1.) * (track - thumb);
-                let area = Bounds::new(
-                    point(bounds.right() - px(6.), bounds.top() + px(top)),
-                    size(px(4.), px(thumb)),
-                );
-                window.paint_quad(fill(area, color("--scrollbar-thin-thumb")).corner_radii(px(2.)));
-            },
+                acc += h;
+            }
+        });
+        super::scrollbar::list_vertical(
+            picker.list.clone(),
+            super::scrollbar::PICKER_THIN,
+            false,
+            Some((total, offset)),
+            Some(scroll_to_px),
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+        .into_any_element()
     }
 
     /// The tab's panel under the tab bar: the search field, the rail, the list and the inspector.
