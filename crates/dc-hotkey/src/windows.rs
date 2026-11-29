@@ -309,7 +309,7 @@ impl Drop for Hook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::matcher::{KEYBOARD_KEY, MOUSE_BUTTON};
+    use crate::matcher::{KEYBOARD_KEY, KEYBOARD_MODIFIER_KEY, MOUSE_BUTTON};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn shared(shortcut: Vec<Part>) -> (Arc<Shared>, Arc<Mutex<Vec<bool>>>) {
@@ -334,6 +334,37 @@ mod tests {
         shared.keyboard(WM_KEYDOWN, 120);
         shared.keyboard(WM_KEYUP, 120);
         shared.keyboard(0x0102, 65); // WM_CHAR is not a key event.
+        assert_eq!(*log.lock().unwrap(), [true, false, true, false]);
+    }
+
+    #[test]
+    fn a_modifier_bounce_under_a_held_key_fires_the_combo_once() {
+        let (shared, log) = shared(vec![[KEYBOARD_MODIFIER_KEY, 164, 1], [KEYBOARD_KEY, 67, 1]]);
+        shared.keyboard(WM_SYSKEYDOWN, 164);
+        shared.keyboard(WM_SYSKEYDOWN, 67);
+        shared.keyboard(WM_SYSKEYUP, 164);
+        shared.keyboard(WM_SYSKEYDOWN, 164);
+        shared.keyboard(WM_SYSKEYUP, 67);
+        assert_eq!(*log.lock().unwrap(), [true, false]);
+    }
+
+    #[test]
+    fn auto_repeat_of_the_main_key_does_not_fire_again() {
+        let (shared, log) = shared(vec![[KEYBOARD_MODIFIER_KEY, 164, 1], [KEYBOARD_KEY, 67, 1]]);
+        shared.keyboard(WM_SYSKEYDOWN, 164);
+        for _ in 0..4 {
+            shared.keyboard(WM_SYSKEYDOWN, 67);
+        }
+        assert_eq!(*log.lock().unwrap(), [true]);
+    }
+
+    #[test]
+    fn a_modifier_only_keybind_is_held_with_its_modifier() {
+        let (shared, log) = shared(vec![[KEYBOARD_MODIFIER_KEY, 164, 1]]);
+        shared.keyboard(WM_SYSKEYDOWN, 164);
+        shared.keyboard(WM_SYSKEYUP, 164);
+        shared.keyboard(WM_SYSKEYDOWN, 164);
+        shared.keyboard(WM_SYSKEYUP, 164);
         assert_eq!(*log.lock().unwrap(), [true, false, true, false]);
     }
 
@@ -401,7 +432,10 @@ mod tests {
             {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert_eq!(hook.shared.mouse_installed.load(Ordering::Acquire), expected);
+            assert_eq!(
+                hook.shared.mouse_installed.load(Ordering::Acquire),
+                expected
+            );
         };
 
         assert!(!has_mouse_part(&[]));
