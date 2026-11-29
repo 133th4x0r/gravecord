@@ -10,6 +10,7 @@ mod model;
 mod panels;
 mod player;
 mod reminder;
+mod waveform;
 mod widgets;
 
 use super::*;

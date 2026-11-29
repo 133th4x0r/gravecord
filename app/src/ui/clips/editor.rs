@@ -6,6 +6,7 @@ use super::super::{Root, editor_style};
 use super::modal_size;
 use super::model::{self, Edit};
 use super::player::{self, Command, Player};
+use super::waveform;
 use crate::editor::{Editor as Field, EditorEvent};
 use dc_clips::Clip;
 use gpui::{
@@ -37,8 +38,8 @@ pub(super) struct Layout {
 pub(super) const SIDEBAR: f32 = 340.;
 /// Header 16 + 24 + 6 + 16 (title `heading-lg` line, gap, meta row).
 pub(super) const HEADER: f32 = 62.;
-/// Timeline card: 46 header, 16 padding, 24 ruler, 56 strip, 16 padding, 1 px borders.
-pub(super) const CARD: f32 = 46. + 16. + 24. + 56. + 16. + 2.;
+/// Timeline card: 46 header, 16 padding, 24 ruler, 32 waveform, 56 strip, 16 padding, 1 px borders.
+pub(super) const CARD: f32 = 46. + 16. + 24. + super::waveform::HEIGHT + 56. + 16. + 2.;
 pub(super) const STRIP_HEIGHT: f32 = 56.;
 
 pub(super) fn layout(modal: (f32, f32), aspect: f32) -> Layout {
@@ -94,6 +95,8 @@ pub(in crate::ui) struct Editor {
     pub shell: gpui::FocusHandle,
     pub refocus: Cell<bool>,
     pub audio_clip: Option<Arc<dc_voice::voice_player::Clip>>,
+    /// The waveform's bars and the row width (in whole pixels) they were computed for.
+    pub waveform: Option<(u32, Arc<Vec<f32>>)>,
     _title_events: Subscription,
 }
 
@@ -182,6 +185,7 @@ impl Editor {
             shell: cx.focus_handle(),
             refocus: Cell::new(true),
             audio_clip: None,
+            waveform: None,
             _title_events: events,
         }
     }
@@ -400,9 +404,9 @@ impl Editor {
     }
 
     /// Tells the player the size pictures are drawn at and asks for the strip's cells once both are known.
-    fn sizes(&mut self, modal: (f32, f32)) {
+    fn sizes(&mut self, modal: (f32, f32)) -> bool {
         if !self.loaded {
-            return;
+            return false;
         }
         let scale = self.scale.get();
         let aspect = self.aspect();
@@ -437,6 +441,28 @@ impl Editor {
                 .collect();
             self.player.send(Command::Thumbs { times, height });
         }
+        // The waveform is computed again when the row's width changes.
+        let row = layout.strip.floor() as u32;
+        if self.waveform.as_ref().is_none_or(|(width, _)| *width != row) {
+            let voice: Vec<&[f32]> = self
+                .player
+                .shared
+                .loaded
+                .get()
+                .map(|loaded| {
+                    loaded
+                        .audio_tracks
+                        .iter()
+                        .filter(|(name, _)| waveform::is_voice(name))
+                        .map(|(_, samples)| samples.as_slice())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let found = waveform::bars(&voice, layout.strip);
+            self.waveform = Some((row, Arc::new(found)));
+            return true;
+        }
+        false
     }
 }
 
@@ -504,8 +530,8 @@ impl Root {
                             return false;
                         }
                         let changed = editor.poll(cx);
-                        editor.sizes(modal);
-                        if changed {
+                        let resized = editor.sizes(modal);
+                        if changed || resized {
                             cx.notify();
                         }
                         true

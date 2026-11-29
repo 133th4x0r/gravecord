@@ -5,6 +5,7 @@ use super::editor::{
     CARD, Drag, Editor, HEADER, Layout, SIDEBAR, STRIP_HEIGHT, layout, thumb_cells,
 };
 use super::model;
+use super::waveform;
 use super::widgets::{self, Size};
 use crate::parity::Parity;
 use gpui::{
@@ -164,7 +165,7 @@ impl Root {
             .into_any_element()
     }
 
-    /// The timeline card: the header with the clock and the transport buttons, the ruler and the strip.
+    /// The timeline card: the header with the clock and the transport buttons, the ruler, the waveform and the strip.
     fn clips_timeline(
         &self,
         editor: &Editor,
@@ -393,9 +394,10 @@ impl Root {
         let playhead = div()
             .absolute()
             .left(px(at(editor.position) - 1.))
-            .top(px(-32.))
+            // `.playhead_wUYaqe{top:-50px;bottom:0}` over the strip.
+            .top(px(-50.))
             .w(px(2.))
-            .h(px(32. + STRIP_HEIGHT))
+            .h(px(50. + STRIP_HEIGHT))
             .bg(color("--red-430"));
         let body = div()
             .relative()
@@ -403,6 +405,10 @@ impl Root {
             .flex()
             .flex_col()
             .child(ruler)
+            .child(waveform::row(
+                editor.waveform.as_ref().map(|(_, bars)| bars.clone()),
+                strip_w,
+            ))
             .child(div().relative().child(strip).child(playhead));
         div()
             .parity("clips-editor-timeline")

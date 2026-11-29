@@ -66,6 +66,7 @@ mod carousel;
 #[cfg(feature = "capture")]
 mod ch_fixture;
 mod channel_drag;
+mod channel_guild_icon;
 mod channel_icon;
 mod channel_mention;
 pub(crate) mod channel_notice;
