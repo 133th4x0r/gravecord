@@ -32,6 +32,8 @@ pub const RATE_LIMIT_WINDOW_MS: f64 = 5000.;
 /// How long a recorded arrival is kept. A run takes 300 ms; one whose row stopped being drawn (a channel switch) or
 /// never was is forgotten after this, so it cannot replay later.
 const FORGET_MS: f64 = 2000.;
+/// How long confirmed message ids and local send nonces are remembered so late echoes never replay an arrival.
+const CONFIRMED_FORGET_MS: f64 = 30_000.;
 
 #[derive(Clone, Copy)]
 struct Arrival {
@@ -49,6 +51,10 @@ struct Arrivals {
     heights: HashMap<u64, f32>,
     /// Timestamps of recent incoming arrival events on the motion clock, for the busy-channel limiter.
     recent: VecDeque<f64>,
+    /// Message ids whose arrival already started, finished, or replaced a local pending row.
+    confirmed: HashMap<Id, f64>,
+    /// Nonces of local sends so their confirmation echoes never count as fresh incoming arrivals.
+    local_nonces: HashMap<String, f64>,
 }
 
 thread_local! {
@@ -65,11 +71,36 @@ fn prune_stale(arrivals: &mut Arrivals, now: f64) {
         .retain(|_, arrival| now - arrival.recorded < FORGET_MS);
     let live: Vec<u64> = arrivals.by_message.values().map(|a| a.key).collect();
     arrivals.heights.retain(|key, _| live.contains(key));
+    arrivals
+        .confirmed
+        .retain(|_, &mut recorded| now - recorded < CONFIRMED_FORGET_MS);
+    arrivals
+        .local_nonces
+        .retain(|_, &mut recorded| now - recorded < CONFIRMED_FORGET_MS);
 }
 
 /// Clears all in-flight arrivals and rate-limiter history (called on channel switches).
 pub fn clear() {
     with(|arrivals| *arrivals = Arrivals::default());
+}
+
+/// Remembers the nonce of a local send so its server confirmation echo never replays an arrival.
+pub fn remember_nonce(nonce: &str) {
+    let now = super::now();
+    with(|arrivals| {
+        prune_stale(arrivals, now);
+        arrivals.local_nonces.insert(nonce.to_owned(), now);
+    });
+}
+
+/// Whether `nonce` belongs to a recent local send in the open channel.
+pub fn is_local_nonce(nonce: &str) -> bool {
+    with(|arrivals| arrivals.local_nonces.contains_key(nonce))
+}
+
+/// Whether `message` already finished or replaced a local pending row and must not start a new arrival.
+pub fn is_confirmed(message: Id) -> bool {
+    with(|arrivals| arrivals.confirmed.contains_key(&message))
 }
 
 /// Records that the row of `message` (a local send) arrives now.
@@ -98,6 +129,8 @@ pub fn begin_incoming(channel: Id, ids: &[Id], at_present: bool, channel_ready: 
             arrivals.by_message.clear();
             arrivals.heights.clear();
             arrivals.recent.clear();
+            arrivals.confirmed.clear();
+            arrivals.local_nonces.clear();
         }
         arrivals.channel = Some(channel);
         while arrivals
@@ -109,7 +142,9 @@ pub fn begin_incoming(channel: Id, ids: &[Id], at_present: bool, channel_ready: 
         }
         let fresh_count = ids
             .iter()
-            .filter(|id| !arrivals.by_message.contains_key(id))
+            .filter(|id| {
+                !arrivals.by_message.contains_key(id) && !arrivals.confirmed.contains_key(id)
+            })
             .count();
         if fresh_count == 0 {
             return false;
@@ -122,7 +157,9 @@ pub fn begin_incoming(channel: Id, ids: &[Id], at_present: bool, channel_ready: 
         prune_stale(arrivals, now);
         let mut started = false;
         for &message in ids {
-            if arrivals.by_message.contains_key(&message) {
+            if arrivals.by_message.contains_key(&message)
+                || arrivals.confirmed.contains_key(&message)
+            {
                 continue;
             }
             arrivals.by_message.insert(
@@ -138,12 +175,16 @@ pub fn begin_incoming(channel: Id, ids: &[Id], at_present: bool, channel_ready: 
     })
 }
 
-/// The server's message `to` took the place of the local row `from`: the run goes on under the new id.
+/// The server's message `to` took the place of the local row `from`: an in-flight run goes on under the new id, and
+/// `to` is marked confirmed so a late echo after the local animation finished never replays it.
 pub fn replaced(from: Id, to: Id) {
+    let now = super::now();
     with(|arrivals| {
+        prune_stale(arrivals, now);
         if let Some(arrival) = arrivals.by_message.remove(&from) {
             arrivals.by_message.insert(to, arrival);
         }
+        arrivals.confirmed.insert(to, now);
     });
 }
 
@@ -158,9 +199,11 @@ pub fn progress(message: Id) -> Option<f32> {
     let arrival = with(|arrivals| arrivals.by_message.get(&message).copied())?;
     let t = value_from(arrival.key, 0., 1., ARRIVAL);
     if t >= 1. {
+        let now = super::now();
         with(|arrivals| {
             arrivals.by_message.remove(&message);
             arrivals.heights.remove(&arrival.key);
+            arrivals.confirmed.insert(message, now);
         });
         return None;
     }
@@ -452,5 +495,65 @@ mod tests {
         clear();
         assert!(!is_arriving(99));
         assert_eq!(progress(99), None);
+    }
+
+    #[test]
+    fn confirmed_swap_after_local_arrival_finished_does_not_replay() {
+        reset_motion();
+        reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        frame(0., false);
+        remember_nonce("nonce-1");
+        begin(10);
+        assert_eq!(progress(10), Some(0.));
+        frame(150., false);
+        assert!(progress(10).is_some_and(|t| (t - 0.5).abs() < 0.01));
+        // Local pending animation finishes at 300 ms and is removed from active arrivals.
+        frame(300., false);
+        assert_eq!(progress(10), None);
+        assert!(!is_arriving(10));
+        // Server confirms the send at 350 ms with its real snowflake id.
+        frame(350., false);
+        replaced(10, 99);
+        assert!(is_confirmed(99));
+        assert!(is_local_nonce("nonce-1"));
+        assert!(!begin_incoming(300, &[99], true, true));
+        assert!(!is_arriving(99));
+        assert_eq!(progress(99), None);
+        // A later duplicate confirmation does not replay either.
+        frame(500., false);
+        assert!(!begin_incoming(300, &[99], true, true));
+        assert_eq!(progress(99), None);
+    }
+
+    #[test]
+    fn confirmed_swap_when_local_row_did_not_animate_still_suppresses_echo() {
+        reset_motion();
+        reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        frame(0., false);
+        remember_nonce("nonce-2");
+        // Local send made while scrolled away from present: begin() was not called.
+        frame(100., false);
+        replaced(20, 200);
+        assert!(is_confirmed(200));
+        assert!(!begin_incoming(300, &[200], true, true));
+        assert!(!is_arriving(200));
+    }
+
+    #[test]
+    fn finished_incoming_arrival_does_not_replay_for_same_message_id() {
+        reset_motion();
+        reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        frame(0., false);
+        assert!(begin_incoming(300, &[77], true, true));
+        assert_eq!(progress(77), Some(0.));
+        frame(300., false);
+        assert_eq!(progress(77), None);
+        assert!(is_confirmed(77));
+        frame(350., false);
+        assert!(!begin_incoming(300, &[77], true, true));
+        assert!(!is_arriving(77));
     }
 }
