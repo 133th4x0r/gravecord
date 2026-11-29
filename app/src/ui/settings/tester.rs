@@ -189,22 +189,25 @@ impl Root {
         let state = updater::state();
         let status = updater::status();
         let (title, description) = status_text(&state, &status);
-        let action = match state {
-            State::Ready { .. } => {
+        let check = |cx: &mut Context<Self>| {
+            pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
+                .when(status.checking, |this| this.opacity(0.5))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    updater::request_check();
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        // A ready update keeps the check beside the restart: it can still be replaced by a newer one.
+        let actions = match state {
+            State::Ready { .. } => vec![
                 pressable("updates-restart", "Restart to Update", ButtonKind::Primary)
                     .on_click(cx.listener(|this, _, _, cx| this.update_clicked(cx)))
-                    .into_any_element()
-            }
-            State::Downloading { .. } => div().into_any_element(),
-            State::NotAvailable => {
-                pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
-                    .when(status.checking, |this| this.opacity(0.5))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        updater::request_check();
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }
+                    .into_any_element(),
+                check(cx),
+            ],
+            State::Downloading { .. } => vec![div().into_any_element()],
+            State::NotAvailable => vec![check(cx)],
         };
         let version = div()
             .flex()
@@ -254,7 +257,7 @@ impl Root {
                 .flex_col()
                 .gap(px(24.))
                 .child(version)
-                .child(row(title, description, vec![action]))
+                .child(row(title, description, actions))
                 .into_any_element(),
             divider(),
             heading("Channel"),
