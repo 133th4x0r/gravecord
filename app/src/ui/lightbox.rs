@@ -395,7 +395,8 @@ impl Root {
         };
         let proxy = format!("{url}{}", if url.contains('?') { "&" } else { "?" });
         let filename = filename_of(&original);
-        let animated = filename.to_ascii_lowercase().ends_with(".gif");
+        let animated =
+            filename.to_ascii_lowercase().ends_with(".gif") || url.contains("animated=true");
         let favorite = animated.then(|| super::gifs::FavoriteTarget {
             url: original.clone(),
             src: url.clone(),
