@@ -675,28 +675,23 @@ impl Root {
                             .object_fit(gpui::ObjectFit::Cover)
                             .opacity(0.6)
                     }))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon("clips_play", 20., "--white")),
-                    )
                     .when(extra > 0, |tile| {
+                        // `overflowCount_N34jMW`: 16px, 8px corners, `--background-mod-strong`, `body-xs/semibold`.
                         tile.child(
                             div()
                                 .absolute()
-                                .right(px(4.))
-                                .bottom(px(4.))
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(gpui::rgba(0x000000cc))
-                                .text_size(px(11.))
-                                .font_weight(FontWeight(700.))
-                                .text_color(gpui::rgba(0xffffffff))
+                                .right_0()
+                                .bottom_0()
+                                .size(px(16.))
+                                .rounded(px(8.))
+                                .bg(color("--background-mod-strong"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(color("--text-default"))
                                 .child(format!("+{extra}")),
                         )
                     }),

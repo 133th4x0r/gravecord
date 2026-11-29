@@ -24,8 +24,10 @@ pub(in crate::ui) struct Crop {
 }
 
 impl Crop {
-    /// The initial state from a clip's `editMetadata`: `start` 0 and `end` 0 mean the whole clip; the playhead starts at
-    /// the crop start of a cropped clip and in the middle of an uncropped one. Returns the crop and that playhead.
+    /// The initial state from a clip's `editMetadata`: `start` 0 and `end` 0 mean the whole clip. Returns the crop and
+    /// the playhead. Module 923904 seeks to `initialCurrentTime` (the crop start of a cropped clip, the middle of an
+    /// uncropped one) when the video's metadata loads, and the player (module 423699 `onLoadedData`) seeks to
+    /// `cropStart` once its first picture has loaded, which comes after it; the playhead settles on the range's start.
     pub(super) fn initial(meta: &ClipMetadata, duration: f64) -> (Self, f64) {
         let edit = meta.edit_metadata.as_ref();
         let start = edit
@@ -36,13 +38,12 @@ impl Crop {
             .and_then(|edit| edit.get("end"))
             .and_then(Value::as_f64)
             .unwrap_or(0.);
-        let cropped = start != 0. || (end != 0. && end != duration);
         let crop = Self {
             start,
             end: if end == 0. { duration } else { end },
             duration,
         };
-        (crop, if cropped { start } else { duration / 2. })
+        (crop, start)
     }
 
     /// `setCropStart`: clamped to `[0, end - 1]`. Returns the start that was set (the playhead goes there).
@@ -369,17 +370,17 @@ mod tests {
     }
 
     #[test]
-    fn a_new_clip_opens_in_the_middle_and_a_cropped_one_at_its_start() {
+    fn a_clip_opens_at_the_start_of_its_range() {
         let (crop, playhead) = Crop::initial(&meta(), 40.);
-        assert_eq!((crop.start, crop.end, playhead), (0., 40., 20.));
+        assert_eq!((crop.start, crop.end, playhead), (0., 40., 0.));
         let mut cropped = meta();
         cropped.edit_metadata = Some(json!({"start": 4.5, "end": 12.0}));
         let (crop, playhead) = Crop::initial(&cropped, 40.);
         assert_eq!((crop.start, crop.end, playhead), (4.5, 12., 4.5));
-        // An end equal to the length with a zero start is not a crop.
+        // An end equal to the length with a zero start is the whole clip, which also opens at its start.
         let mut whole = meta();
         whole.edit_metadata = Some(json!({"start": 0.0, "end": 40.0}));
-        assert_eq!(Crop::initial(&whole, 40.).1, 20.);
+        assert_eq!(Crop::initial(&whole, 40.).1, 0.);
     }
 
     #[test]

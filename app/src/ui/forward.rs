@@ -1079,47 +1079,8 @@ impl Root {
                 let guild_picture = guild
                     .and_then(|guild| self.images.get(&format!("guild:{}", guild.id)).cloned());
                 let acronym = guild.map(dc_state::Guild::acronym).unwrap_or_default();
-                // The guild icon at 24px with the channel's type badged at its lower right.
-                let icon = div()
-                    .relative()
-                    .size(px(32.))
-                    .child(
-                        div()
-                            .size(px(24.))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(color("--background-base-lower"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(8.))
-                            .text_color(color("--text-default"))
-                            .when_some(guild_picture, |this, picture| {
-                                this.child(img(picture).size(px(24.)))
-                            })
-                            .child(acronym),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(12.))
-                            .top(px(12.))
-                            .size(px(20.))
-                            .p(px(4.))
-                            .rounded_full()
-                            .bg(color("--background-mod-strong"))
-                            .child(
-                                svg()
-                                    .path(if voice {
-                                        "icons/voice_channel.svg"
-                                    } else {
-                                        "icons/text_channel.svg"
-                                    })
-                                    .size(px(12.))
-                                    .text_color(color("--interactive-text-default")),
-                            ),
-                    )
-                    .into_any_element();
+                let icon =
+                    super::channel_guild_icon::channel_guild_icon(guild_picture, &acronym, voice);
                 (
                     icon,
                     known.map(|known| known.name.clone()).unwrap_or_default(),
@@ -1146,7 +1107,7 @@ impl Root {
         let detail = blocked.map_or(detail, str::to_owned);
         div()
             .id(SharedString::from(format!("forward-row-{index}")))
-            .h(px(48.))
+            .min_h(px(48.))
             .ml(px(-8.))
             .px(px(8.))
             .rounded(px(8.))
@@ -1176,9 +1137,13 @@ impl Root {
                             .child(icon),
                     )
                     .child(
+                        // `labels_dhbHaH`: a column with 4px above and below; both lines are `lineClamp1`.
                         div()
+                            .min_w(px(0.))
+                            .my(px(4.))
                             .flex()
                             .flex_col()
+                            .overflow_hidden()
                             .child(
                                 div()
                                     .text_size(px(16.))
@@ -1187,8 +1152,11 @@ impl Root {
                                     .text_color(color(if blocked.is_some() {
                                         "--text-muted"
                                     } else {
-                                        "--text-strong"
+                                        "--text-default"
                                     }))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
                                     .child(name),
                             )
                             .child(
@@ -1196,38 +1164,18 @@ impl Root {
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(color("--text-muted"))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
                                     .child(detail),
                             ),
                     ),
             )
             .child(
+                // `trailing_dhbHaH`: 16px from the labels; the indicator is module 658675's.
                 div()
                     .ml(px(16.))
-                    .size(px(20.))
-                    .when(blocked.is_some(), |this| this.opacity(0.5))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(if selected {
-                        color("--background-mod-subtle")
-                    } else {
-                        color("--checkbox-border-default")
-                    })
-                    .bg(if selected {
-                        color("--control-primary-background-default")
-                    } else {
-                        color("--checkbox-background-default")
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(selected, |this| {
-                        this.child(
-                            svg()
-                                .path("icons/theme_check.svg")
-                                .size(px(18.))
-                                .text_color(color("--white")),
-                        )
-                    }),
+                    .child(super::server_onboarding::checkbox(selected, blocked.is_some())),
             )
             .into_any_element()
     }
