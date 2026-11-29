@@ -50,7 +50,7 @@ pub(super) struct Games {
     /// for; a timer whose time is no longer the store's does nothing.
     pub(super) spotify_timers: [Option<i64>; 2],
     /// `LocalActivityStore`: the activities games set over the local RPC pipe.
-    local: dc_state::local_activity::LocalActivityStore,
+    pub(super) local: dc_state::local_activity::LocalActivityStore,
     connected: bool,
     /// The stored object as last written, so an unchanged scan writes nothing.
     saved: Value,
@@ -408,6 +408,13 @@ impl Root {
     /// (`plugin_hooks/custom_rpc.rs`).
     pub(super) fn set_plugin_activity(&mut self, activity: Option<serde_json::Value>) {
         if self.detect.local.update(u64::MAX, None, activity, None) {
+            self.refresh_own_presence();
+        }
+    }
+
+    /// Not in the pinned client: MusicRichPresence's local activity on a slot distinct from CustomRPC (`u64::MAX - 1`).
+    pub(super) fn set_music_plugin_activity(&mut self, activity: Option<serde_json::Value>) {
+        if self.detect.local.update(u64::MAX - 1, None, activity, None) {
             self.refresh_own_presence();
         }
     }

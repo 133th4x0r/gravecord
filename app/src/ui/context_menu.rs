@@ -591,13 +591,17 @@ pub(super) enum Act {
     PluginToggleWhitelistEmoji,
     /// Not in the pinned client: VoiceChannelLog (`plugin_hooks/voice_channel_log.rs`).
     PluginVoiceChannelLog,
+    /// Not in the pinned client: ReviewDB (`plugin_hooks/review_db.rs`).
+    PluginViewReviews,
+    /// Not in the pinned client: ChannelTabs bookmark toggle (`plugin_hooks/channel_tabs.rs`).
+    PluginBookmarkChannel,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 239] = [
+    pub(super) const ALL: [Act; 241] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -837,6 +841,8 @@ impl Act {
         Act::PluginToggleWhitelistEmoji,
         Act::PluginVoiceChannelLog,
         Act::PluginSetTimezone,
+        Act::PluginViewReviews,
+        Act::PluginBookmarkChannel,
     ];
 
     #[cfg(test)]
@@ -1081,6 +1087,8 @@ impl Act {
             Act::PluginToggleWhitelistEmoji => 236,
             Act::PluginVoiceChannelLog => 237,
             Act::PluginSetTimezone => 238,
+            Act::PluginViewReviews => 239,
+            Act::PluginBookmarkChannel => 240,
         }
     }
 }
@@ -1212,7 +1220,9 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginDumpGuildStickers
         | Act::PluginWhitelistGuildEmojis
         | Act::PluginToggleWhitelistEmoji
-        | Act::PluginVoiceChannelLog => Wired,
+        | Act::PluginVoiceChannelLog
+        | Act::PluginViewReviews
+        | Act::PluginBookmarkChannel => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::ViewAllActivity
@@ -5549,7 +5559,8 @@ impl Root {
                             && self.stores.stage_instances.get_by_channel(id).is_some(),
                         list_opt_in: self.list_opt_in_for(guild, &known),
                         rehide_spoiler: self.spoiler_rehide_shown(&known),
-                        channel_tabs_enabled: self.channel_tabs.enabled,
+                        channel_tabs_enabled: self.channel_tabs.enabled
+                            || super::plugin_hooks::channel_tabs::config().is_some(),
                     };
                     channel_items(facts, level)
                 }
@@ -6672,6 +6683,43 @@ impl Root {
             }
             (Act::PluginVoiceChannelLog, Target::Channel(channel)) => {
                 self.open_voice_channel_log(channel, cx);
+            }
+            (Act::PluginViewReviews, Target::User { user, .. }) => {
+                let name = self
+                    .stores
+                    .users
+                    .get(&user)
+                    .map(|u| u.display_name().to_owned())
+                    .unwrap_or_else(|| user.to_string());
+                self.open_review_db_modal(user, name, cx);
+            }
+            (Act::PluginViewReviews, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    let name = self
+                        .stores
+                        .users
+                        .get(&user)
+                        .map(|u| u.display_name().to_owned())
+                        .unwrap_or_else(|| user.to_string());
+                    self.open_review_db_modal(user, name, cx);
+                }
+            }
+            (Act::PluginViewReviews, Target::Guild(guild)) => {
+                let name = self
+                    .stores
+                    .guild(guild)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| guild.to_string());
+                self.open_review_db_modal(guild, name, cx);
+            }
+            (Act::PluginBookmarkChannel, Target::Channel(channel)) => {
+                if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id) {
+                    let gid = self.guild_of_channel(channel);
+                    super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
+                        acc, gid, channel, true,
+                    );
+                    cx.notify();
+                }
             }
             // Not in the pinned client: IgnoreCalls (`plugin_hooks/ignore_calls.rs`).
             (Act::PluginIgnoreCalls, target) => self.ignore_calls_toggle(target, cx),
@@ -8415,10 +8463,20 @@ impl Root {
             (Act::OpenInNewTab, Target::Channel(id)) => {
                 let guild = self.guild_of_channel(id);
                 self.channel_tabs.open_channel(guild, id);
-                if let Some(gid) = guild {
-                    self.guild = Some(gid);
+                let mut auto_switch = true;
+                if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id)
+                    && super::plugin_hooks::channel_tabs::config().is_some()
+                {
+                    auto_switch = super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
+                        acc, guild, id, false,
+                    );
                 }
-                self.channel = Some(id);
+                if auto_switch {
+                    if let Some(gid) = guild {
+                        self.guild = Some(gid);
+                    }
+                    self.channel = Some(id);
+                }
                 cx.notify();
             }
             // Pinning also opts the channel in (`jA` of module 816662); unpinning only clears the pin.
@@ -10108,19 +10166,33 @@ impl super::Root {
                     )));
                 }
             }
-            Target::Dm(id) => {
-                if self.is_dm_ghosted_here(id) {
+            Target::User { .. } => {
+                if super::plugin_hooks::review_db::config().is_some() {
                     items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                }
+            }
+            Target::Dm(id) => {
+                let rdb_on = super::plugin_hooks::review_db::config().is_some();
+                let unghost = self.is_dm_ghosted_here(id);
+                if unghost || rdb_on {
+                    items.push(Entry::Separator);
+                }
+                if unghost {
                     items.push(Entry::Row(Row::new(
                         Act::PluginUnghostDm,
                         "Mark as Not Ghosted",
                     )));
                 }
+                if rdb_on {
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                }
             }
             Target::Guild(_) => {
                 let dump_on = super::plugin_hooks::guild_picker_dumper::on();
                 let wl_on = super::plugin_hooks::whitelisted_emojis::on();
-                if dump_on || wl_on {
+                let rdb_on = super::plugin_hooks::review_db::config().is_some();
+                if dump_on || wl_on || rdb_on {
                     items.push(Entry::Separator);
                 }
                 if dump_on {
@@ -10139,6 +10211,9 @@ impl super::Root {
                         "Whitelist Server Emojis",
                     )));
                 }
+                if rdb_on {
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                }
             }
             Target::PickerEmoji => {
                 if super::plugin_hooks::whitelisted_emojis::on()
@@ -10156,26 +10231,36 @@ impl super::Root {
                     items.push(Entry::Row(Row::new(Act::PluginToggleWhitelistEmoji, label)));
                 }
             }
-            Target::Channel(id)
-                if super::plugin_hooks::voice_channel_log::on()
-                    && self
-                        .stores
-                        .guilds
-                        .iter()
-                        .flat_map(|g| &g.channels)
-                        .find(|c| c.id == id)
-                        .is_some_and(|c| {
-                            matches!(
-                                c.kind,
-                                dc_state::ChannelKind::Voice | dc_state::ChannelKind::Other(13)
-                            )
-                        }) =>
-            {
-                items.push(Entry::Separator);
-                items.push(Entry::Row(Row::new(
-                    Act::PluginVoiceChannelLog,
-                    "View Voice Channel Logs",
-                )));
+            Target::Channel(id) => {
+                let is_voice = self
+                    .stores
+                    .guilds
+                    .iter()
+                    .flat_map(|g| &g.channels)
+                    .find(|c| c.id == id)
+                    .is_some_and(|c| {
+                        matches!(
+                            c.kind,
+                            dc_state::ChannelKind::Voice | dc_state::ChannelKind::Other(13)
+                        )
+                    });
+                let vcl = is_voice && super::plugin_hooks::voice_channel_log::on();
+                let ct = super::plugin_hooks::channel_tabs::config().is_some();
+                if vcl || ct {
+                    items.push(Entry::Separator);
+                }
+                if vcl {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginVoiceChannelLog,
+                        "View Voice Channel Logs",
+                    )));
+                }
+                if ct {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginBookmarkChannel,
+                        "Open in Tab",
+                    )));
+                }
             }
             _ => {}
         }

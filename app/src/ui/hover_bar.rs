@@ -190,6 +190,8 @@ pub(super) struct Caps {
     pub unit_converter: bool,
     /// Not in the pinned client: Husk (`plugin_hooks/husk.rs`).
     pub husk: bool,
+    /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+    pub add_attachments: bool,
 }
 
 /// One button of the bar, in its order.
@@ -237,6 +239,8 @@ pub(super) enum Button {
     UnitConverter,
     /// Not in the pinned client: Husk (`plugin_hooks/husk.rs`).
     Husk,
+    /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+    AddAttachments,
 }
 
 /// The buttons of `nA`, left to right. The expanded bar (Shift held) leads with the shortcuts and drops the quick
@@ -277,6 +281,9 @@ pub(super) fn buttons(caps: Caps) -> Vec<Button> {
     // Vencord's message popover buttons sit between the quick reactions and Add Reaction, in plugin order.
     if caps.download_all {
         out.push(Button::DownloadAll);
+    }
+    if caps.add_attachments {
+        out.push(Button::AddAttachments);
     }
     if caps.clear_history {
         out.push(Button::ClearHistory);
@@ -480,6 +487,7 @@ impl Root {
             unit_converter: super::plugin_hooks::unit_converter::is_enabled()
                 && !message.content.trim().is_empty(),
             husk: super::plugin_hooks::husk::on() && can_react,
+            add_attachments: self.can_add_attachments_to(message),
         }
     }
 }
@@ -530,6 +538,7 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::FindReply => ("Jump to Reply", "menu_reply"),
         Button::UnitConverter => ("Convert Units", "system_refresh"),
         Button::Husk => ("Husk", "msg_react"),
+        Button::AddAttachments => ("Add Attachments", "attach"),
     }
 }
 

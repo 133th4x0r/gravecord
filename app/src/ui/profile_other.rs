@@ -574,7 +574,26 @@ impl Root {
                                 .child(pronouns)
                         })
                         .children(self.badge_pill("popout", id, &palette, cx))
-                        .children(self.timezones_profile_badge(format!("tz-pop-{id}"), id, cx)),
+                        .children(self.timezones_profile_badge(format!("tz-pop-{id}"), id, cx))
+                        .when(super::plugin_hooks::review_db::config().is_some(), |row| {
+                            let name = display_name.clone();
+                            row.child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("rdb-pop-{id}")))
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(super::color("--background-mod-subtle"))
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .text_color(super::color("--text-link"))
+                                    .child("Reviews")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.profile = None;
+                                        this.open_review_db_modal(id, name.clone(), cx);
+                                    })),
+                            )
+                        }),
                 )
                 .into_any_element()
         };

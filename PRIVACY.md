@@ -106,6 +106,9 @@ Every plugin below is off by default and contacts nothing until you switch it on
 | TidalEmbeds | `embed.tidal.com` | Opening the embedded TIDAL player frame | When you load a TIDAL embed while TidalEmbeds is on |
 | Timezones | `timezone.creations.works` (or configured database URL) | Database lookups for user timezones | When the timezone database sync option is enabled |
 | Translate | Google Translate (`translate.googleapis.com`), DeepL (`api-free.deepl.com` / `api.deepl.com`), Kagi (`translate.kagi.com`) | Message text, selected language pair, and any configured DeepL API key or Kagi session | When you translate a message or auto-translate outgoing text |
+| MusicRichPresence | Last.fm (`ws.audioscrobbler.com`), ListenBrainz (`api.listenbrainz.org` or configured instance), MusicBrainz (`musicbrainz.org`), Cover Art Archive (`coverartarchive.org`) | Your configured Last.fm/ListenBrainz username (and optional API key) to poll recent tracks, plus artist/album metadata lookups for cover art. No Discord token is sent. | While on, while polling tracks |
+| PetPet | `raw.githubusercontent.com` (`VenPlugs/petpet`) | Plain requests for the 10 petpet hand sprite frames (and chosen user/custom image URLs) | Only when you run `/petpet` |
+| ReviewDB | `manti.vendicated.dev` | After you sign in through Discord's consent screen: the sign-in code, then ReviewDB's token with user ids of viewed profiles and reviews/votes/reports/blocks you submit | While on |
 
 **Other plugins:**
 

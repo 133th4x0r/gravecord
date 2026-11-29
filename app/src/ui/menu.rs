@@ -75,6 +75,7 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginLastActive
             | Action::PluginInRole
             | Action::PluginShowMessageEmbed
+            | Action::PluginAddAttachments
     ) {
         label
     } else {
@@ -268,6 +269,8 @@ pub(super) enum Action {
     PluginInRole,
     /// Not in the pinned client: ShowMessageEmbeds (`plugin_hooks/show_message_embeds.rs`).
     PluginShowMessageEmbed,
+    /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+    PluginAddAttachments,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -367,6 +370,8 @@ pub(super) struct SavedState {
         &'static str,
         super::plugin_hooks::show_message_embeds::MenuAction,
     )>,
+    /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+    pub add_attachments: bool,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -695,6 +700,14 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             "Edit Message",
             "menu_edit_message",
             Action::Edit,
+            false,
+        ));
+    }
+    if saved.add_attachments {
+        compose.push(Item::Entry(
+            "Add Attachments",
+            "attach",
+            Action::PluginAddAttachments,
             false,
         ));
     }
@@ -1397,6 +1410,7 @@ impl Root {
             },
             show_message_embed: found
                 .and_then(super::plugin_hooks::show_message_embeds::menu_action),
+            add_attachments: found.is_some_and(|known| self.can_add_attachments_to(known)),
             jump_to: found.is_some()
                 && self.guild.is_some()
                 && super::plugin_hooks::jump_to::is_enabled(),
@@ -1633,6 +1647,9 @@ impl Root {
             Action::PluginUnsuppressEmbeds => self.toggle_suppress_embeds(&found, cx),
             Action::PluginViewRaw => self.open_view_raw_message(&found, self.guild, cx),
             Action::PluginCopyRaw => self.copy_raw_message(&found, self.guild, cx),
+            Action::PluginAddAttachments => {
+                self.add_attachments_pick_for(found.channel_id, message, cx);
+            }
             Action::PluginReplaceGoogleSearch => {}
             Action::PluginFindReply => self.find_reply_jump(&found, cx),
             Action::PluginUnitConverter => {

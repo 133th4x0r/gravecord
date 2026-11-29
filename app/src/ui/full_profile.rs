@@ -3598,7 +3598,14 @@ impl Root {
                                 d.child(section(Some(dc_intl::t!("3fe7U5"))).child(conns))
                             })
                             // `ry`: the note shows on every profile, your own included.
-                            .child(section(Some(dc_intl::t!("mQKv+v"))).child(note_field)),
+                            .child(section(Some(dc_intl::t!("mQKv+v"))).child(note_field))
+                            // Not in the pinned client: ReviewDB (`plugin_hooks/review_db.rs`).
+                            .children(self.review_db_profile_section(
+                                id,
+                                user.display_name(),
+                                strong.into(),
+                                cx,
+                            )),
                     ),
             )
             .children(effect);

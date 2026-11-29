@@ -162,7 +162,7 @@ fn mime_of(path: &std::path::Path) -> Option<&'static str> {
 pub(crate) struct Pending {
     pub path: PathBuf,
     pub name: String,
-    kind: &'static str,
+    pub(crate) kind: &'static str,
     preview: Option<Arc<Image>>,
     /// The picture's own size, for fitting it into the card.
     picture: Option<(u32, u32)>,

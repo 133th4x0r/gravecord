@@ -1,6 +1,7 @@
 //! Where the built-in plugins (`crate::plugins`) act on the chat. Not part of the pinned client.
 
 mod account_panel;
+pub(in crate::ui) mod add_attachments;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
 pub(in crate::ui) mod always_animate;
@@ -72,15 +73,19 @@ mod irc_colors;
 pub(in crate::ui) mod keyboard_sounds;
 pub(in crate::ui) mod last_active;
 pub(in crate::ui) mod loading_quotes;
+pub(in crate::ui) mod markdown_tables;
 pub(in crate::ui) mod media_playback_speed;
 pub(in crate::ui) mod mention_avatars;
 pub(in crate::ui) mod message_burst;
 pub(in crate::ui) mod message_fetch_timer;
 pub(in crate::ui) mod message_latency;
+pub(in crate::ui) mod message_link_embeds;
+pub(in crate::ui) mod message_link_tooltip;
 pub(in crate::ui) mod message_notifier;
 pub(in crate::ui) mod message_translate;
 pub(in crate::ui) mod mic_loopback_tester;
 pub(in crate::ui) mod moyai;
+pub(in crate::ui) mod music_rich_presence;
 pub(in crate::ui) mod mutual_group_dms;
 pub(in crate::ui) mod new_plugins_manager;
 pub(in crate::ui) mod no_mosaic;
@@ -90,6 +95,7 @@ pub(in crate::ui) mod no_rpc;
 pub(crate) use no_rpc::disabled as no_rpc_disabled;
 pub(in crate::ui) mod override_forum_defaults;
 pub(in crate::ui) mod party_mode;
+pub(in crate::ui) mod petpet;
 mod ping_notifications;
 pub(in crate::ui) mod plain_folder_icon;
 mod polish_wording;
@@ -101,6 +107,7 @@ pub(in crate::ui) mod reaction_timestamps;
 mod recent_dm_switcher;
 pub(in crate::ui) mod repeat_messages;
 pub(in crate::ui) mod replace_google_search;
+pub(in crate::ui) mod review_db;
 pub(in crate::ui) mod rich_magnet_links;
 pub(in crate::ui) mod rpc_editor;
 pub(in crate::ui) mod save_favorite_gifs;
@@ -141,6 +148,7 @@ pub(in crate::ui) mod wait_for_slot;
 pub(in crate::ui) mod whitelisted_emojis;
 pub(in crate::ui) mod whos_watching;
 pub(in crate::ui) mod wiggly_text;
+pub(in crate::ui) mod xs_overlay;
 pub(in crate::ui) use better_gif_alt_text::better_gif_alt_text;
 mod better_plus_reacts;
 pub(in crate::ui) use better_forwards::{
@@ -161,9 +169,11 @@ mod bypass_status;
 pub(in crate::ui) use block_keywords::block_keywords_blocks;
 mod call_timer;
 pub(in crate::ui) mod channel_badges;
+pub(in crate::ui) mod channel_tabs;
 mod character_counter;
 mod clip_upload;
 pub(in crate::ui) mod clips_enhancements;
+pub(in crate::ui) mod collapsible_ui;
 mod custom_idle;
 pub(in crate::ui) use custom_idle::custom_idle_limit;
 mod custom_rpc;
@@ -1214,6 +1224,9 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "Timezones"
             | "ToastNotifications"
             | "Translate"
+            | "ChannelTabs"
+            | "MessageLinkEmbeds"
+            | "ReviewDB"
     )
 }
 
@@ -1299,6 +1312,9 @@ impl super::Root {
             "Timezones" => Some(self.timezones_settings(cx)),
             "ToastNotifications" => Some(self.toast_notifications_settings(cx)),
             "Translate" => Some(self.translate_settings(cx)),
+            "ChannelTabs" => Some(self.channel_tabs_settings(cx)),
+            "MessageLinkEmbeds" => Some(self.message_link_embeds_settings(cx)),
+            "ReviewDB" => Some(self.review_db_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1335,6 +1351,7 @@ pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor
     out.extend(draft_navigator::editors());
     out.extend(scheduled_messages::editors());
     out.extend(show_me_your_name::card_editors());
+    out.extend(review_db::editors());
     out
 }
 

@@ -339,6 +339,8 @@ impl Root {
         let body = self.notification_body(message);
         // The game overlay's text toast (module 348639 `MESSAGE_CREATE`), when the overlay is up.
         self.overlay_text_notice(channel, &author, title.clone(), body.clone(), cx);
+        // Not in the pinned client: XSOverlay VR notifications (`plugin_hooks/xs_overlay.rs`).
+        self.xs_overlay_on_message(message, channel, &author, &title, &body, cx);
         // Module 534765 passes the author's avatar with `isUserAvatar`, and module 119622 waits for it before it shows
         // the notification: the server avatar first, then the account's, then the default one.
         let guild = self

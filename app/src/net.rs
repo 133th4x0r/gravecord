@@ -305,6 +305,35 @@ pub enum Request {
         body: ServiceBody,
         exchange: bool,
     },
+    /// Not in the pinned client: a plugin service call whose `Authorization` header carries the raw service token
+    /// rather than a Bearer prefix (ReviewDB), or an empty auth header when unauthenticated.
+    PluginRawService {
+        key: String,
+        method: reqwest::Method,
+        url: String,
+        auth: Option<String>,
+        body: Option<Value>,
+        exchange: bool,
+    },
+    /// Not in the pinned client: AddAttachments uploads files and patches a sent message's attachment list.
+    PluginAddAttachments {
+        key: String,
+        channel: u64,
+        message: u64,
+        existing: Vec<Value>,
+        paths: Vec<std::path::PathBuf>,
+    },
+    /// Not in the pinned client: fetches public image/asset bytes over `fetch_public` (`Update::Fetched` `{ok, b64}`).
+    PluginFetchBytes {
+        key: String,
+        url: String,
+    },
+    /// Not in the pinned client: XSOverlay VR notification delivery over localhost UDP (`42069`) or WebSocket.
+    PluginXSOverlay {
+        prefer_udp: bool,
+        ws_port: u16,
+        payload: String,
+    },
     PluginTranslate {
         key: String,
         text: String,
@@ -1090,6 +1119,10 @@ impl Request {
             Request::PluginTranslate { .. } => "PluginTranslate",
             Request::PluginTranslateExt { .. } => "PluginTranslateExt",
             Request::PluginService { .. } => "PluginService",
+            Request::PluginRawService { .. } => "PluginRawService",
+            Request::PluginAddAttachments { .. } => "PluginAddAttachments",
+            Request::PluginFetchBytes { .. } => "PluginFetchBytes",
+            Request::PluginXSOverlay { .. } => "PluginXSOverlay",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
             Request::PluginClipUpload { .. } => "PluginClipUpload",
@@ -1135,6 +1168,7 @@ impl Request {
             | Request::FriendCloud { .. }
             | Request::FetchZip { .. }
             | Request::GifProvider { .. }
+            | Request::PluginFetchBytes { .. }
             | Request::PluginTranslate { .. }
             | Request::PluginTranslateExt { .. }
             | Request::ResolveRedirect { .. }
@@ -1167,6 +1201,9 @@ impl Request {
             // Not in the pinned client: a plugin service's reads pass; its writes and the token trade do not.
             Request::PluginService {
                 method, exchange, ..
+            }
+            | Request::PluginRawService {
+                method, exchange, ..
             } => {
                 if *method == reqwest::Method::GET && !exchange {
                     Inert::Allow
@@ -1192,6 +1229,8 @@ impl Request {
             | Request::PluginCloneSticker { .. }
             | Request::PluginRpcAssets { .. }
             | Request::PluginClipUpload { .. }
+            | Request::PluginAddAttachments { .. }
+            | Request::PluginXSOverlay { .. }
             | Request::Edit { .. }
             | Request::Delete { .. }
             | Request::Ack { .. }
@@ -3124,6 +3163,58 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
+            Request::PluginRawService {
+                key,
+                method,
+                url,
+                auth,
+                body,
+                ..
+            } => {
+                tokio::spawn(async move {
+                    let body = plugin_raw_service(method, &url, auth, body).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginAddAttachments {
+                key,
+                channel,
+                message,
+                existing,
+                paths,
+            } => {
+                tokio::spawn(async move {
+                    let body = add_attachments(&client, channel, message, existing, paths).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginFetchBytes { key, url } => {
+                tokio::spawn(async move {
+                    let body = match client.fetch_public(&url).await {
+                        Ok(bytes) => {
+                            use base64::Engine as _;
+                            json!({
+                                "ok": true,
+                                "b64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                            })
+                        }
+                        Err(error) => {
+                            warn!("plugin fetch bytes failed: {error}");
+                            json!({"ok": false})
+                        }
+                    };
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginXSOverlay {
+                prefer_udp,
+                ws_port,
+                payload,
+            } => {
+                tokio::spawn(async move {
+                    send_xsoverlay(prefer_udp, ws_port, payload).await;
+                });
+            }
             Request::PluginTranslate {
                 key,
                 text,
@@ -4478,6 +4569,128 @@ async fn translate_ext(
             Some(json!({"ok": true, "src": src, "text": out, "confidence": 1.0}))
         }
     }
+}
+
+async fn plugin_raw_service(
+    method: reqwest::Method,
+    url: &str,
+    auth: Option<String>,
+    body: Option<Value>,
+) -> Value {
+    if is_discord_url(url) || !url.starts_with("https://") {
+        warn!("plugin raw service call refused: not a service address");
+        return json!({"ok": false, "status": 0, "body": null});
+    }
+    let mut request = dc_http::plain::client()
+        .request(method, dc_proto::replay::rewrite(url).as_ref())
+        .header(reqwest::header::ACCEPT, "application/json, text/plain");
+    if let Some(auth) = auth
+        && !auth.is_empty()
+    {
+        request = request.header(reqwest::header::AUTHORIZATION, auth);
+    }
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    match request.send().await {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let ok = response.status().is_success();
+            let text = response.text().await.unwrap_or_default();
+            let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| {
+                if text.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(text)
+                }
+            });
+            json!({"ok": ok, "status": status, "body": parsed})
+        }
+        Err(error) => {
+            warn!("plugin raw service call failed: {error}");
+            json!({"ok": false, "status": 0, "body": null})
+        }
+    }
+}
+
+async fn add_attachments(
+    client: &Client,
+    channel: u64,
+    message: u64,
+    existing: Vec<Value>,
+    paths: Vec<std::path::PathBuf>,
+) -> Value {
+    let uploads: Vec<Upload> = paths
+        .into_iter()
+        .map(|path| Upload {
+            path,
+            name: String::new(),
+            description: None,
+        })
+        .collect();
+    if uploads.is_empty() {
+        return json!({"ok": false, "message": "No files selected."});
+    }
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    let report: crate::upload_flow::Report = Arc::new(|_, _, _| {});
+    let mut uploaded =
+        match crate::upload_flow::upload_files(client, channel, &uploads, report, cancel).await {
+            Ok(entries) => entries,
+            Err(_) => {
+                return json!({"ok": false, "message": "Failed to upload one or more attachments."});
+            }
+        };
+    let offset = existing.len();
+    for (idx, entry) in uploaded.iter_mut().enumerate() {
+        entry["id"] = json!((offset + idx).to_string());
+    }
+    let mut all = existing;
+    all.extend(uploaded);
+    let route = format!("/channels/{channel}/messages/{message}");
+    match client
+        .request(
+            reqwest::Method::PATCH,
+            &route,
+            Some(&json!({"attachments": all})),
+        )
+        .await
+    {
+        Ok(value) => json!({"ok": true, "body": value}),
+        Err(dc_http::Error::Status { status, body, .. }) => {
+            warn!("adding attachments failed: {status}");
+            let msg = body["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Failed to update message attachments ({status})."));
+            json!({"ok": false, "message": msg})
+        }
+        Err(error) => {
+            warn!("adding attachments failed: {error}");
+            json!({"ok": false, "message": "Failed to update message attachments."})
+        }
+    }
+}
+
+async fn send_xsoverlay(prefer_udp: bool, ws_port: u16, payload: String) {
+    if prefer_udp {
+        if let Ok(socket) = tokio::net::UdpSocket::bind("127.0.0.1:0").await {
+            let _ = socket.send_to(payload.as_bytes(), "127.0.0.1:42069").await;
+        }
+        return;
+    }
+    let url = format!("ws://127.0.0.1:{ws_port}/?client=gravecord");
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+        use futures_util::SinkExt as _;
+        if let Ok((mut stream, _)) = tokio_tungstenite::connect_async(&url).await {
+            let _ = stream
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    payload.into(),
+                ))
+                .await;
+            let _ = stream.close(None).await;
+        }
+    })
+    .await;
 }
 
 #[cfg(test)]

@@ -537,6 +537,16 @@ PORTED = {
     'Timezones': 'plugins/timezones.rs + plugin_hooks/timezones.rs + net.rs + ui.rs + ui/full_profile.rs + ui/profile_other.rs + ui/context_menu.rs: shows local times on message headers and profiles with database lookups and local per-user overrides (`showOwnTimezone`, `twentyFourHourFormat`, `showTimezoneInfo`, `showMessageHeaderTime`, `recipientTimezoneInDms`, `showProfileTime`, `useDatabase`, `preferDatabaseOverLocal`, `databaseUrl`, `showLocalTimezone`, `askedTimezone`).',
     'ToastNotifications': 'plugins/toast_notifications.rs + plugin_hooks/toast_notifications.rs + ui/notifications.rs + ui.rs: shows configurable in-window toast cards for DMs, groups, friends, and servers (`position`, `timeout`, `opacity`, `maxNotifications`, `disableInStreamerMode`, `respectDoNotDisturb`, `directMessages`, `groupMessages`, `friendServerNotifications`, `ignoreUsers`, `notifyFor`).',
     'Translate': 'plugins/translate_ext.rs + plugin_hooks/translate.rs + net.rs + ui/menu.rs + ui/hover_bar.rs + ui.rs: translates received messages on demand and outgoing composer text automatically (`service`, `deeplApiKey`, `kagiSession`, `receivedInput`, `receivedOutput`, `sentInput`, `sentOutput`, `autoTranslate`, `showAutoTranslateTooltip`).',
+    'AddAttachments': 'plugins/add_attachments.rs + plugin_hooks/add_attachments.rs + net.rs + ui/hover_bar.rs + ui/menu.rs + ui.rs: adds a toolbar, message menu, and edit-box attach button to upload and append files to your own edited messages.',
+    'ChannelTabs': 'plugins/channel_tabs.rs + plugin_hooks/channel_tabs.rs + ui/context_menu.rs + ui/settings/voice/extra.rs + ui/keyboard/focus.rs: browser-style top or bottom channel tab strip and bookmark bar with persisted tabs, folders, unread dots, keyboard shortcuts, and context menus.',
+    'CollapsibleUI': 'plugins/collapsible_ui.rs + plugin_hooks/collapsible_ui.rs + ui/settings/voice/extra.rs + ui.rs: adds header collapse buttons for server rail, channel list, members list, chat buttons, titlebar, header, and user panel with draggable detached user area.',
+    'MarkdownTables': 'plugins/markdown_tables.rs + plugin_hooks/markdown_tables.rs + ui.rs: parses GitHub-Flavored Markdown and loose pipe tables outside code blocks and renders native aligned tables with Table/Raw toggle (`hideToggle`).',
+    'MessageLinkEmbeds': 'plugins/message_links.rs + plugin_hooks/message_link_embeds.rs + ui.rs: fetches linked Discord message URLs with permission checks and displays rich or AutoMod-style message preview cards below messages (`messageBackgroundColor`, `automodEmbeds`, `listMode`, `idList`).',
+    'MessageLinkTooltip': 'plugins/message_links.rs + plugin_hooks/message_link_tooltip.rs + ui.rs: shows message preview tooltips when hovering message links, reply headers, and forwarded messages (`onLink`, `onReply`, `onForward`, `display`).',
+    'MusicRichPresence': 'plugins/music_rich_presence.rs + plugin_hooks/music_rich_presence.rs + net.rs + ui/running_games.rs + ui.rs: polls Last.fm or ListenBrainz with MusicBrainz/Cover Art Archive artwork lookup and sets Listening/Playing Discord Rich Presence in a dedicated activity slot.',
+    'PetPet': 'plugins/petpet.rs + plugin_hooks/petpet.rs + net.rs + ui/plugin_hooks/plugin_commands.rs + ui.rs: implements `/petpet` slash command downloading VenPlugs petpet frames, encoding an animated headpat GIF natively, and attaching it as an upload.',
+    'ReviewDB': 'plugins/review_db.rs + plugin_hooks/review_db.rs + plugin_hooks/service_auth.rs + net.rs + ui/full_profile.rs + ui/profile_other.rs + ui/context_menu.rs + ui.rs: integrates ReviewDB OAuth sign-in, profile review sections, interactive review modal, voting, reporting, blocking, and unread review alerts.',
+    'XSOverlay': 'plugins/xs_overlay.rs + plugin_hooks/xs_overlay.rs + net.rs + ui/notifications.rs + ui/incoming_call.rs: forwards DM, group, server, bot, and incoming call notifications to local XSOverlay VR over UDP or WebSocket.',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -837,6 +847,16 @@ TESTS = {
     'Timezones': '`plugins::timezones::tests` (2), `plugin_hooks::timezones::tests` (1)',
     'ToastNotifications': '`plugins::toast_notifications::tests` (1), `plugin_hooks::toast_notifications::tests` (1)',
     'Translate': '`plugins::translate_ext::tests` (1), `plugin_hooks::translate::tests` (1)',
+    'AddAttachments': '`plugins::add_attachments::tests` (2)',
+    'ChannelTabs': '`plugins::channel_tabs::tests` (2), `plugin_hooks::channel_tabs::tests` (1)',
+    'CollapsibleUI': '`plugins::collapsible_ui::tests` (1), `plugin_hooks::collapsible_ui::tests` (1)',
+    'MarkdownTables': '`plugins::markdown_tables::tests` (3), `plugin_hooks::markdown_tables::tests` (1)',
+    'MessageLinkEmbeds': '`plugins::message_links::tests` (2), `plugin_hooks::message_link_embeds::tests` (1)',
+    'MessageLinkTooltip': '`plugins::message_links::tests` (2), `plugin_hooks::message_link_tooltip::tests` (1)',
+    'MusicRichPresence': '`plugins::music_rich_presence::tests` (2), `plugin_hooks::music_rich_presence::tests` (1)',
+    'PetPet': '`plugins::petpet::tests` (1)',
+    'ReviewDB': '`plugins::review_db::tests` (2), `plugin_hooks::review_db::tests` (1)',
+    'XSOverlay': '`plugins::xs_overlay::tests` (2), `plugin_hooks::xs_overlay::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -981,6 +1001,19 @@ SKIPPED_SETTINGS = {
     },
     'CustomSounds': {
         'overrides': 'ported as the plugin card\'s own section (`custom_sounds_settings`, storage key `plugin-custom-sounds`), not a setting.',
+    },
+    'ChannelTabs': {
+        'tabSet': 'ported as persisted browser-style tabs (`plugin-channel-tabs`) managed directly in the tab bar and its context menus, not a setting.',
+        'bookmarks': 'ported as persistent bookmark folders and bookmarks (`plugin-channel-tabs`) managed in the bookmark bar and channel menus, not a setting.',
+        'keybindsSection': 'UI section heading in the upstream card UI; keybind toggles and keybind strings appear directly on ChannelTabs.',
+        'animations': 'UI section heading in the upstream card UI; animation toggles appear directly on ChannelTabs.',
+    },
+    'MessageLinkEmbeds': {
+        'clearMessageCache': "ported as the plugin card's Clear Message Cache button (`message_link_embeds_settings`), not a setting.",
+    },
+    'ReviewDB': {
+        'authorize': "ported as the plugin card's Log In / Log Out controls (`review_db_settings`), not a setting.",
+        'buttons': "ported as the plugin card's review management actions (`review_db_settings`), not a setting.",
     },
 }
 
