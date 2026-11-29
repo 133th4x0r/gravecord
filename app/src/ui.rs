@@ -3016,6 +3016,10 @@ impl Root {
                     || self.keyboard_navigation_fetched(&key, &body, cx)
                     || self.rich_presence_fetched(&key, &body, cx)
                     || self.shiki_fetched(&key, &body, cx)
+                    || self.favorite_anything_fetched(&key, &body, cx)
+                    || self.more_stickers_fetched(&key, &body, cx)
+                    || self.music_controls_fetched(&key, &body, cx)
+                    || self.sidebar_chat_dm_created(&key, &body, cx)
                 {
                     return;
                 }
@@ -8507,6 +8511,7 @@ impl Root {
             .children(self.quest_bar(cx))
             .children(self.activity_panel(cx))
             .children(self.clips_panels(cx))
+            .children(self.music_controls_panels(cx))
             .children(self.voice_panel(cx))
             .child(row)
     }
@@ -9030,6 +9035,7 @@ impl Root {
                         .children(self.voice_messages_background_bar(cx))
                         .children(self.voice_channel_log_toolbar_button(self.channel, cx))
                         .children(self.equicord_toolbox_button(cx))
+                        .children(self.sidebar_chat_header_button(cx))
                         .children(self.collapsible_ui_toolbar(cx))
                         .children(self.jump_to_top_toolbar(cx))
                         .child(
@@ -9128,6 +9134,7 @@ impl Root {
                                 .flatten(),
                         )
                         .children(self.equicord_toolbox_button(cx))
+                        .children(self.sidebar_chat_header_button(cx))
                         .children(self.collapsible_ui_toolbar(cx))
                         .children(self.jump_to_top_toolbar(cx))
                         .child(
@@ -9200,6 +9207,7 @@ impl Root {
                         .children(self.voice_messages_background_bar(cx))
                         .children(self.voice_channel_log_toolbar_button(self.channel, cx))
                         .children(self.equicord_toolbox_button(cx))
+                        .children(self.sidebar_chat_header_button(cx))
                         .children(self.collapsible_ui_toolbar(cx))
                         .children(self.jump_to_top_toolbar(cx))
                         .child(
@@ -14424,6 +14432,8 @@ impl Render for Root {
         self.activity_host_frame(window, cx);
         self.provider_player_frame(window, cx);
         self.web_frames_frame(window, cx);
+        self.music_controls_sync();
+        self.sidebar_chat_sync(cx);
         self.sync_voice_page(cx);
         let feed = (self.data_revision, self.guild, self.ready);
         let feed_changed = changed(&mut self.prepared.inventory, feed);
@@ -16246,6 +16256,7 @@ impl Render for Root {
                                 .children(self.new_thread_panel(cx))
                                 .children(self.thread_side_panel(cx))
                                 .children(self.mod_view_panel(cx))
+                                .children(self.sidebar_chat_panel(cx))
                                 .into_any_element()
                         };
                     motion::layers::faded(self.main_row(rail, sidebar, content, cx), base_opacity)

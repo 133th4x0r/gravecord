@@ -490,11 +490,17 @@ impl Root {
         ));
         div()
             .id(group.clone())
-            .group(group)
+            .group(group.clone())
             .relative()
             .w(px(432.))
             .max_w_full()
             .child(card)
+            .children(self.favorite_anything_star(
+                format!("file-fav-any-{}", attachment.id),
+                group,
+                attachment,
+                cx,
+            ))
             .child(buttons)
             .into_any_element()
     }

@@ -344,6 +344,23 @@ pub enum Request {
         key: String,
         url: String,
     },
+    /// Not in the pinned client: MoreStickers fetches LINE Sticker Store HTML via `plain::client`.
+    PluginLineStickerFetch {
+        key: String,
+        url: String,
+    },
+    /// Not in the pinned client: MusicControls fetches synced lyrics (and optional translation).
+    PluginLyricsFetch {
+        key: String,
+        artist: String,
+        title: String,
+        translate_to: Option<String>,
+    },
+    /// Not in the pinned client: MusicControls maintains or commands the local Tidal WebSocket.
+    PluginTidalCommand {
+        ws_url: String,
+        command: Option<String>,
+    },
     /// Not in the pinned client: XSOverlay VR notification delivery over localhost UDP (`42069`) or WebSocket.
     PluginXSOverlay {
         prefer_udp: bool,
@@ -1141,6 +1158,9 @@ impl Request {
             Request::PluginFontLoad { .. } => "PluginFontLoad",
             Request::PluginRichPresenceHttp { .. } => "PluginRichPresenceHttp",
             Request::PluginTosuOnce { .. } => "PluginTosuOnce",
+            Request::PluginLineStickerFetch { .. } => "PluginLineStickerFetch",
+            Request::PluginLyricsFetch { .. } => "PluginLyricsFetch",
+            Request::PluginTidalCommand { .. } => "PluginTidalCommand",
             Request::PluginXSOverlay { .. } => "PluginXSOverlay",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
@@ -1191,6 +1211,9 @@ impl Request {
             | Request::PluginFontLoad { .. }
             | Request::PluginRichPresenceHttp { .. }
             | Request::PluginTosuOnce { .. }
+            | Request::PluginLineStickerFetch { .. }
+            | Request::PluginLyricsFetch { .. }
+            | Request::PluginTidalCommand { .. }
             | Request::PluginTranslate { .. }
             | Request::PluginTranslateExt { .. }
             | Request::ResolveRedirect { .. }
@@ -3246,6 +3269,27 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
+            Request::PluginLineStickerFetch { key, url } => {
+                tokio::spawn(async move {
+                    let body = fetch_line_sticker_page(&url).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginLyricsFetch {
+                key,
+                artist,
+                title,
+                translate_to,
+            } => {
+                tokio::spawn(async move {
+                    let body =
+                        fetch_music_lyrics(&artist, &title, translate_to.as_deref()).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginTidalCommand { ws_url, command } => {
+                tidal_ws_dispatch(&updates, ws_url, command);
+            }
             Request::PluginXSOverlay {
                 prefer_udp,
                 ws_port,
@@ -4835,6 +4879,216 @@ async fn fetch_tosu_once(url: &str) -> Value {
         Ok(Err(err)) => json!({"ok": false, "error": err}),
         Err(_) => json!({"ok": false, "error": "Timed out connecting to tosu WebSocket."}),
     }
+}
+
+async fn fetch_line_sticker_page(url: &str) -> Value {
+    let rewritten = dc_proto::replay::rewrite(url);
+    let res = match dc_http::plain::client()
+        .get(rewritten.as_ref())
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        )
+        .send()
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return json!({"ok": false, "error": err.to_string()}),
+    };
+    let status = res.status().as_u16();
+    if status >= 400 {
+        return json!({"ok": false, "status": status, "error": format!("HTTP {status}")});
+    }
+    match res.text().await {
+        Ok(html) => json!({"ok": true, "html": html}),
+        Err(err) => json!({"ok": false, "error": err.to_string()}),
+    }
+}
+
+async fn fetch_music_lyrics(artist: &str, title: &str, translate_to: Option<&str>) -> Value {
+    let rewritten = dc_proto::replay::rewrite("https://lyrica.thororen.com/lyrics/");
+    let res = match dc_http::plain::client()
+        .get(rewritten.as_ref())
+        .query(&[
+            ("artist", artist),
+            ("song", title),
+            ("timestamps", "true"),
+        ])
+        .send()
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return json!({"ok": false, "error": err.to_string()}),
+    };
+    let status = res.status().as_u16();
+    if status >= 400 {
+        return json!({"ok": false, "status": status, "error": format!("HTTP {status}")});
+    }
+    let body: Value = match res.json().await {
+        Ok(v) => v,
+        Err(err) => return json!({"ok": false, "error": err.to_string()}),
+    };
+    let Some(lines) = crate::plugins::music_controls::parse_lyrica_response(&body) else {
+        return json!({"ok": false, "error": "No synced lyrics found."});
+    };
+    let mut translated: Option<Vec<Value>> = None;
+    if let Some(target_lang) = translate_to
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "auto")
+    {
+        let mut translated_lines = Vec::with_capacity(lines.len());
+        let gtx_url = dc_proto::replay::rewrite("https://translate.googleapis.com/translate_a/single");
+        let joined: String = lines
+            .iter()
+            .map(|l| l.text.as_deref().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.trim().is_empty()
+            && let Ok(tr_res) = dc_http::plain::client()
+                .get(gtx_url.as_ref())
+                .query(&[
+                    ("client", "gtx"),
+                    ("sl", "auto"),
+                    ("tl", target_lang),
+                    ("dt", "t"),
+                    ("q", &joined),
+                ])
+                .send()
+                .await
+            && tr_res.status().is_success()
+            && let Ok(tr_json) = tr_res.json::<Value>().await
+            && let Some(chunks) = tr_json.get(0).and_then(Value::as_array)
+        {
+            let full_tr: String = chunks
+                .iter()
+                .filter_map(|part| part.get(0).and_then(Value::as_str))
+                .collect();
+            let split_tr: Vec<&str> = full_tr.split('\n').collect();
+            for (idx, line) in lines.iter().enumerate() {
+                let tr_text = if line.text.is_some() {
+                    split_tr
+                        .get(idx)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| line.text.clone())
+                } else {
+                    None
+                };
+                translated_lines.push(json!({
+                    "time_secs": line.time_secs,
+                    "text": tr_text,
+                }));
+            }
+            translated = Some(translated_lines);
+        }
+    }
+    json!({
+        "ok": true,
+        "lines": lines,
+        "translated_lang": translate_to,
+        "translated": translated,
+    })
+}
+
+type TidalSessionSlot =
+    std::sync::OnceLock<std::sync::Mutex<Option<(String, tokio::sync::mpsc::UnboundedSender<String>)>>>;
+
+fn tidal_ws_dispatch(
+    updates: &tokio::sync::mpsc::UnboundedSender<Update>,
+    ws_url: String,
+    command: Option<String>,
+) {
+    static SESSION: TidalSessionSlot = std::sync::OnceLock::new();
+    let slot = SESSION.get_or_init(|| std::sync::Mutex::new(None));
+    let Ok(mut guard) = slot.lock() else {
+        return;
+    };
+    let trimmed = if ws_url.trim().is_empty() {
+        "ws://localhost:24123".to_owned()
+    } else {
+        ws_url.trim().to_owned()
+    };
+    if let Some((active_url, tx)) = guard.as_ref()
+        && active_url == &trimmed
+        && !tx.is_closed()
+    {
+        if let Some(cmd) = command {
+            let _ = tx.send(cmd);
+        }
+        return;
+    }
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    if let Some(cmd) = command {
+        let _ = cmd_tx.send(cmd);
+    }
+    *guard = Some((trimmed.clone(), cmd_tx));
+    let updates = updates.clone();
+    tokio::spawn(async move {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+        let mut backoff = std::time::Duration::from_secs(2);
+        loop {
+            if !crate::ui::plugin_hooks::music_controls_tidal_active() {
+                break;
+            }
+            match tokio_tungstenite::connect_async(&trimmed).await {
+                Ok((mut ws, _)) => {
+                    backoff = std::time::Duration::from_secs(2);
+                    let sub = serde_json::json!({
+                        "action": "subscribe",
+                        "all": true,
+                        "fields": ["currentTime"]
+                    })
+                    .to_string();
+                    if ws.send(Message::Text(sub.into())).await.is_err() {
+                        continue;
+                    }
+                    loop {
+                        if !crate::ui::plugin_hooks::music_controls_tidal_active() {
+                            let _ = ws.close(None).await;
+                            return;
+                        }
+                        tokio::select! {
+                            msg = ws.next() => match msg {
+                                Some(Ok(Message::Text(text))) => {
+                                    if let Ok(parsed) = serde_json::from_str::<Value>(&text)
+                                        && parsed["type"].as_str() == Some("update")
+                                    {
+                                        let _ = updates.send(Update::Fetched {
+                                            key: "music-controls:tidal".into(),
+                                            body: parsed,
+                                        });
+                                    }
+                                }
+                                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                                _ => {}
+                            },
+                            cmd = cmd_rx.recv() => match cmd {
+                                Some(payload) => {
+                                    if ws.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                None => return,
+                            }
+                        }
+                    }
+                    let _ = updates.send(Update::Fetched {
+                        key: "music-controls:tidal-disconnected".into(),
+                        body: json!({"disconnected": true}),
+                    });
+                }
+                Err(_) => {
+                    let _ = updates.send(Update::Fetched {
+                        key: "music-controls:tidal-disconnected".into(),
+                        body: json!({"disconnected": true}),
+                    });
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
+        }
+    });
 }
 
 #[cfg(test)]

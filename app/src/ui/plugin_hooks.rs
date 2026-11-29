@@ -41,6 +41,7 @@ pub(in crate::ui) mod dearrow;
 pub(in crate::ui) mod declutter;
 pub(in crate::ui) mod decode_base64;
 pub(in crate::ui) mod discord_dev_banner;
+pub(in crate::ui) mod drag_favorite_emotes;
 pub(in crate::ui) mod draft_navigator;
 pub(in crate::ui) mod dragify;
 pub(in crate::ui) mod duplicate_category;
@@ -51,7 +52,9 @@ pub(in crate::ui) mod exit_sounds;
 pub(in crate::ui) mod export_messages;
 pub(in crate::ui) mod fake_profile_themes;
 pub(in crate::ui) mod fast_delete_channels;
+pub(in crate::ui) mod favorite_anything;
 pub(in crate::ui) mod find_reply;
+pub(in crate::ui) mod fix_spotify_embeds;
 pub(in crate::ui) mod follow_voice_user;
 pub(in crate::ui) mod font_loader;
 pub(in crate::ui) mod friend_codes;
@@ -89,7 +92,10 @@ pub(in crate::ui) mod message_link_tooltip;
 pub(in crate::ui) mod message_notifier;
 pub(in crate::ui) mod message_translate;
 pub(in crate::ui) mod mic_loopback_tester;
+pub(in crate::ui) mod more_stickers;
 pub(in crate::ui) mod moyai;
+pub(in crate::ui) mod music_controls;
+pub(crate) use music_controls::tidal_active as music_controls_tidal_active;
 pub(in crate::ui) mod music_rich_presence;
 pub(in crate::ui) mod mutual_group_dms;
 pub(in crate::ui) mod new_plugins_manager;
@@ -124,6 +130,7 @@ pub(in crate::ui) mod show_hidden_channels;
 pub(in crate::ui) mod show_me_your_name;
 pub(in crate::ui) mod show_message_embeds;
 pub(in crate::ui) mod show_timeout_duration;
+pub(in crate::ui) mod sidebar_chat;
 pub(in crate::ui) mod signature;
 pub(crate) use signature::signature_send;
 pub(in crate::ui) mod silence_users;
@@ -1246,6 +1253,8 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "ReviewDB"
             | "RichPresence"
             | "VcNarrator"
+            | "MoreStickers"
+            | "MusicControls"
     )
 }
 
@@ -1339,6 +1348,8 @@ impl super::Root {
             "ReviewDB" => Some(self.review_db_settings(cx)),
             "RichPresence" => Some(self.rich_presence_settings(cx)),
             "VcNarrator" => Some(self.vc_narrator_settings(cx)),
+            "MoreStickers" => Some(self.more_stickers_settings(cx)),
+            "MusicControls" => Some(self.music_controls_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1379,6 +1390,9 @@ pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor
     out.extend(scheduled_messages::editors());
     out.extend(show_me_your_name::card_editors());
     out.extend(review_db::editors());
+    out.extend(favorite_anything::editors());
+    out.extend(more_stickers::editors());
+    out.extend(sidebar_chat::editors());
     out
 }
 

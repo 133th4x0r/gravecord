@@ -608,13 +608,18 @@ pub(super) enum Act {
     PluginGcGifInfo,
     PluginGcMoveGif,
     PluginGcRemoveGif,
+    /// Not in the pinned client: FavoriteAnything attachment menu (`plugin_hooks/favorite_anything.rs`).
+    PluginFavoriteFile,
+    /// Not in the pinned client: SidebarChat channel/DM/user menu (`plugin_hooks/sidebar_chat.rs`).
+    PluginSidebarChatOpen,
+    PluginSidebarChatPopout,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 249] = [
+    pub(super) const ALL: [Act; 252] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -864,6 +869,9 @@ impl Act {
         Act::PluginGcGifInfo,
         Act::PluginGcMoveGif,
         Act::PluginGcRemoveGif,
+        Act::PluginFavoriteFile,
+        Act::PluginSidebarChatOpen,
+        Act::PluginSidebarChatPopout,
     ];
 
     #[cfg(test)]
@@ -1118,6 +1126,9 @@ impl Act {
             Act::PluginGcGifInfo => 246,
             Act::PluginGcMoveGif => 247,
             Act::PluginGcRemoveGif => 248,
+            Act::PluginFavoriteFile => 249,
+            Act::PluginSidebarChatOpen => 250,
+            Act::PluginSidebarChatPopout => 251,
         }
     }
 }
@@ -1259,7 +1270,10 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginGcDeleteCollection
         | Act::PluginGcGifInfo
         | Act::PluginGcMoveGif
-        | Act::PluginGcRemoveGif => Wired,
+        | Act::PluginGcRemoveGif
+        | Act::PluginFavoriteFile
+        | Act::PluginSidebarChatOpen
+        | Act::PluginSidebarChatPopout => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::ViewAllActivity
@@ -6753,6 +6767,31 @@ impl Root {
                     self.gif_collections_remove_gif(&gif_id, cx);
                 }
             }
+            (Act::PluginFavoriteFile, Target::AttachmentLink) => {
+                if let Some((url, name)) = self.context.attachment_link.take() {
+                    self.favorite_anything_toggle_url(&url, Some(&name));
+                    cx.notify();
+                }
+            }
+            (Act::PluginSidebarChatOpen, Target::Channel(channel) | Target::Thread(channel)) => {
+                let gid = self.guild_of_channel(channel);
+                self.sidebar_chat_open(gid, channel, cx);
+            }
+            (Act::PluginSidebarChatOpen, Target::Dm(channel)) => {
+                self.sidebar_chat_open(None, channel, cx);
+            }
+            (Act::PluginSidebarChatOpen, Target::User { user, .. }) => {
+                self.sidebar_chat_open_user(user, false, cx);
+            }
+            (
+                Act::PluginSidebarChatPopout,
+                Target::Channel(channel) | Target::Thread(channel) | Target::Dm(channel),
+            ) => {
+                self.sidebar_chat_toggle_popout(channel, cx);
+            }
+            (Act::PluginSidebarChatPopout, Target::User { user, .. }) => {
+                self.sidebar_chat_open_user(user, true, cx);
+            }
             (
                 Act::PluginLastActiveSelf,
                 Target::Channel(channel) | Target::Thread(channel) | Target::Dm(channel),
@@ -10298,16 +10337,39 @@ impl super::Root {
                     )));
                 }
             }
-            Target::User { .. } => {
-                if super::plugin_hooks::review_db::config().is_some() {
+            Target::User { user, .. } => {
+                let rdb = super::plugin_hooks::review_db::config().is_some();
+                let sc = super::plugin_hooks::sidebar_chat::on()
+                    && self.stores.current_user.as_ref().is_none_or(|me| me.id != user);
+                if rdb || sc {
                     items.push(Entry::Separator);
+                }
+                if rdb {
                     items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                }
+                if sc {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatOpen,
+                        "Open Sidebar Chat",
+                    )));
+                    let existing_dm = self
+                        .stores
+                        .private_channels
+                        .iter()
+                        .find(|dm| dm.recipients == [user])
+                        .map(|dm| dm.id);
+                    let open = existing_dm.is_some_and(super::plugin_hooks::sidebar_chat::has_popout_open);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatPopout,
+                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                    )));
                 }
             }
             Target::Dm(id) => {
                 let rdb_on = super::plugin_hooks::review_db::config().is_some();
                 let unghost = self.is_dm_ghosted_here(id);
-                if unghost || rdb_on {
+                let sc_on = super::plugin_hooks::sidebar_chat::on();
+                if unghost || rdb_on || sc_on {
                     items.push(Entry::Separator);
                 }
                 if unghost {
@@ -10318,6 +10380,17 @@ impl super::Root {
                 }
                 if rdb_on {
                     items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                }
+                if sc_on {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatOpen,
+                        "Open Sidebar Chat",
+                    )));
+                    let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatPopout,
+                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                    )));
                 }
             }
             Target::Guild(_) => {
@@ -10378,7 +10451,8 @@ impl super::Root {
                     });
                 let vcl = is_voice && super::plugin_hooks::voice_channel_log::on();
                 let ct = super::plugin_hooks::channel_tabs::config().is_some();
-                if vcl || ct {
+                let sc = super::plugin_hooks::sidebar_chat::on();
+                if vcl || ct || sc {
                     items.push(Entry::Separator);
                 }
                 if vcl {
@@ -10392,6 +10466,44 @@ impl super::Root {
                         Act::PluginBookmarkChannel,
                         "Open in Tab",
                     )));
+                }
+                if sc {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatOpen,
+                        "Open Sidebar Chat",
+                    )));
+                    let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatPopout,
+                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                    )));
+                }
+            }
+            Target::Thread(id) => {
+                if super::plugin_hooks::sidebar_chat::on() {
+                    items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatOpen,
+                        "Open Sidebar Chat",
+                    )));
+                    let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatPopout,
+                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                    )));
+                }
+            }
+            Target::AttachmentLink => {
+                if super::plugin_hooks::favorite_anything::on()
+                    && let Some((url, _)) = self.context.attachment_link.as_ref()
+                {
+                    let label = if crate::plugins::favorite_anything::is_favorited(url) {
+                        "Unfavorite File"
+                    } else {
+                        "Favorite File"
+                    };
+                    items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(Act::PluginFavoriteFile, label)));
                 }
             }
             _ => {}

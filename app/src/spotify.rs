@@ -23,13 +23,28 @@ pub enum Operation {
     Play(dc_state::spotify::Play),
     Premium(String),
     Pause(String),
+    Resume { account: String, device: Option<String> },
+    Next { account: String, device: Option<String> },
+    Previous { account: String, device: Option<String> },
+    Seek { account: String, position_ms: i64, device: Option<String> },
+    Shuffle { account: String, state: bool, device: Option<String> },
+    Repeat { account: String, state: String, device: Option<String> },
+    Volume { account: String, percent: u8, device: Option<String> },
 }
 
 impl Operation {
     fn account(&self) -> &str {
         match self {
             Self::Play(plan) => &plan.account_id,
-            Self::Premium(account) | Self::Pause(account) => account,
+            Self::Premium(account)
+            | Self::Pause(account)
+            | Self::Resume { account, .. }
+            | Self::Next { account, .. }
+            | Self::Previous { account, .. }
+            | Self::Seek { account, .. }
+            | Self::Shuffle { account, .. }
+            | Self::Repeat { account, .. }
+            | Self::Volume { account, .. } => account,
         }
     }
 }
@@ -39,6 +54,7 @@ pub enum Reply {
     Played,
     Premium(bool),
     Paused,
+    Controlled,
     Failed,
     Refused,
 }
@@ -380,6 +396,38 @@ async fn perform(
                 dispatch(&updates, "SPOTIFY_PLAYER_PAUSE", json!({}));
                 Reply::Paused
             }),
+            Operation::Resume { device, .. } => api
+                .resume(device.as_deref())
+                .await
+                .map(|()| Reply::Controlled),
+            Operation::Next { device, .. } => api
+                .next(device.as_deref())
+                .await
+                .map(|()| Reply::Controlled),
+            Operation::Previous { device, .. } => api
+                .previous(device.as_deref())
+                .await
+                .map(|()| Reply::Controlled),
+            Operation::Seek {
+                position_ms,
+                device,
+                ..
+            } => api
+                .seek(position_ms, device.as_deref())
+                .await
+                .map(|()| Reply::Controlled),
+            Operation::Shuffle { state, device, .. } => api
+                .shuffle(state, device.as_deref())
+                .await
+                .map(|()| Reply::Controlled),
+            Operation::Repeat { state, device, .. } => api
+                .repeat(&state, device.as_deref())
+                .await
+                .map(|()| Reply::Controlled),
+            Operation::Volume { percent, device, .. } => api
+                .volume(percent, device.as_deref())
+                .await
+                .map(|()| Reply::Controlled),
         };
         reply(
             &updates,

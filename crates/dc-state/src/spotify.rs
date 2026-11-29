@@ -56,7 +56,10 @@ pub fn player_event(account: &str, state: &Value) -> Value {
     json!({"accountId": account, "track": track, "device": device,
         "volumePercent": state["device"]["volume_percent"].as_i64().unwrap_or_default(),
         "isPlaying": state["is_playing"].as_bool().unwrap_or(false),
-        "repeat": !state.is_null() && state["repeat_state"] != "off", "position": state["progress_ms"].as_i64().unwrap_or_default(),
+        "repeat": !state.is_null() && state["repeat_state"] != "off",
+        "actualRepeat": state["repeat_state"].as_str().unwrap_or("off"),
+        "shuffle": state["shuffle_state"].as_bool().unwrap_or(false),
+        "position": state["progress_ms"].as_i64().unwrap_or_default(),
         "context": null})
 }
 
@@ -238,6 +241,20 @@ pub struct Player {
     pub context_uri: Option<String>,
 }
 
+/// Snapshot of the last seen Spotify playback state (including paused state) for player controls.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlayerSnapshot {
+    pub account_id: String,
+    pub device_id: Option<String>,
+    pub track: Option<Track>,
+    pub is_playing: bool,
+    pub position_ms: i64,
+    pub updated_at_ms: i64,
+    pub repeat_state: String,
+    pub shuffle: bool,
+    pub volume_percent: u8,
+}
+
 /// `HS` of module 272984: the party id prefix of a Spotify activity.
 pub const PARTY_PREFIX: &str = "spotify:";
 /// `p` of module 913659: Spotify album art is sent as `spotify:` and the part of its URL after this.
@@ -373,9 +390,13 @@ pub struct SpotifyStore {
     track_end: Option<(String, i64)>,
     /// `Y` of module 655116: when a listen-along whose own playback stopped ends, and the account to clear then.
     listen_along_stop: Option<(String, i64)>,
+    last_snapshot: Option<PlayerSnapshot>,
 }
 
 impl SpotifyStore {
+    pub fn snapshot(&self) -> Option<&PlayerSnapshot> {
+        self.last_snapshot.as_ref()
+    }
     pub fn accounts(&self) -> &[Account] {
         &self.accounts
     }
@@ -710,6 +731,30 @@ impl SpotifyStore {
             .position(|player| player.account_id == account);
         let position = data["position"].as_i64().unwrap_or(0);
         let playing = data["isPlaying"] == true;
+        if let Some(raw_track) = Track::from_value(&data["track"]) {
+            let repeat_state = data["actualRepeat"]
+                .as_str()
+                .filter(|s| matches!(*s, "off" | "track" | "context"))
+                .unwrap_or_else(|| if data["repeat"] == true { "context" } else { "off" })
+                .to_owned();
+            self.last_snapshot = Some(PlayerSnapshot {
+                account_id: account.to_owned(),
+                device_id: data["device"]["id"].as_str().map(str::to_owned),
+                track: Some(raw_track),
+                is_playing: playing,
+                position_ms: position.max(0),
+                updated_at_ms: now_ms,
+                repeat_state,
+                shuffle: data["shuffle"].as_bool().unwrap_or(false),
+                volume_percent: data["volumePercent"].as_u64().unwrap_or(100).min(100) as u8,
+            });
+        } else if self
+            .last_snapshot
+            .as_ref()
+            .is_some_and(|s| s.account_id == account)
+        {
+            self.last_snapshot = None;
+        }
         // A paused player has no track (`o ? … : u = null`): the activity goes at once, there is no pause grace.
         let track = Track::from_value(&data["track"]).filter(|_| playing);
         // A device's zero-position stopped snapshot during handoff does not erase listen-along state (`N`).

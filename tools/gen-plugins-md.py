@@ -555,6 +555,12 @@ PORTED = {
     'RichPresence': 'plugins/rich_presence.rs + plugin_hooks/rich_presence.rs + net.rs + ui/running_games.rs: polls enabled providers (AudioBookShelf, osu!/tosu local WebSocket, Stats.fm, Jellyfin, Plex, Navidrome + Last.fm art fallback, Gensokyo Radio) off the UI thread and updates dedicated slot `u64::MAX - 2` (`enablePresence`) with a tabbed provider settings panel.',
     'ShikiCodeblocks': 'plugins/shiki_codeblocks.rs + plugin_hooks/shiki_codeblocks.rs + net.rs + ui/code_copy.rs + ui.rs: styles fenced code blocks with bundled VS Code themes or downloaded `customTheme` JSON files, language headers (`tryHljs`), Copy button, optional devicon badges (`useDevIcon`), and `ignoredLanguages` opt-out.',
     'VcNarrator': 'plugins/vc_narrator.rs + plugin_hooks/vc_narrator.rs + speech.rs + ui/voice.rs: speaks voice join, leave, move, mute, unmute, deafen, and undeafen events via `speech.rs` (`Speech::speak_with` / `RefreshVoices`) with volume, rate, `sayOwnName`, `latinOnly`, custom message templates, and voice preview/refresh actions.',
+    'DragFavoriteEmotes': 'plugins/drag_favorite_emotes.rs + plugin_hooks/drag_favorite_emotes.rs + ui/picker.rs: drags favorite emojis inside the Favorites category of the emoji picker to reorder and persist them via `favoriteEmojis` frecency updates.',
+    'FavoriteAnything': 'plugins/favorite_anything.rs + plugin_hooks/favorite_anything.rs + ui/picker.rs + ui/media_image.rs + ui/files.rs + ui/context_menu.rs: toggles attachment/file favorites via hover stars or link context menus (`localThumbnails` renders media thumbnails locally) and adds a searchable `Files` tab in the expression picker to send or insert them.',
+    'FixSpotifyEmbeds': 'plugins/fix_spotify_embeds.rs + plugin_hooks/fix_spotify_embeds.rs + ui/web_frames.rs: injects an idempotent `_vcVolume` Audio playback override via `WebHost::evaluate` onto `open.spotify.com/embed/` web frames using the configured `volume` percentage.',
+    'MoreStickers': 'plugins/more_stickers.rs + plugin_hooks/more_stickers.rs + net.rs + ui/picker.rs: imports LINE Sticker Store packs by URL/ID and custom URL sticker packs into local storage, adds a `Stickers+` picker tab with pack rail and search, and uploads or inserts picked stickers respecting `promptToUpload`. GAP: animated APNG-to-GIF FFmpeg transcoding is not bundled; animated stickers upload or link as their source image.',
+    'MusicControls': 'plugins/music_controls.rs + plugin_hooks/music_controls.rs + dc-state/spotify.rs + dc-http/spotify.rs + spotify.rs + net.rs + ui.rs: renders Spotify and TidaLuna WebSocket (`websocketURL`) playback cards above the user panel (`showSpotifyControls`, `showTidalControls`, `hoverControls`, `useSpotifyUris`, `previousButtonRestartsTrack`) alongside cached synced lyrics (`lyrica.thororen.com`) with `lyricsPosition`, `lyricDelay`, `showMusicNoteOnNoLyrics`, `showFailedToasts`, and `translateTo` / `lyricsConversion`. GAP: Romanized conversion falls back to original lines when only translation is fetched.',
+    'SidebarChat': 'plugins/sidebar_chat.rs + plugin_hooks/sidebar_chat.rs + ui/context_menu.rs + ui.rs: opens any channel, thread, DM, or user DM in a docked resizable secondary chat sidebar or native floating popout window (`persistSidebar`, `persistPopoutWindows`, `popoutAlwaysOnTop`) with Swap, Popout, and inline messaging.',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -873,6 +879,12 @@ TESTS = {
     'RichPresence': '`plugins::rich_presence::tests` (2), `plugin_hooks::rich_presence::tests` (1)',
     'ShikiCodeblocks': '`plugins::shiki_codeblocks::tests` (2), `plugin_hooks::shiki_codeblocks::tests` (1)',
     'VcNarrator': '`plugins::vc_narrator::tests` (1), `plugin_hooks::vc_narrator::tests` (1)',
+    'DragFavoriteEmotes': '`plugins::drag_favorite_emotes::tests` (2), `plugin_hooks::drag_favorite_emotes::tests` (1)',
+    'FavoriteAnything': '`plugins::favorite_anything::tests` (2), `plugin_hooks::favorite_anything::tests` (1)',
+    'FixSpotifyEmbeds': '`plugins::fix_spotify_embeds::tests` (2), `plugin_hooks::fix_spotify_embeds::tests` (1)',
+    'MoreStickers': '`plugins::more_stickers::tests` (3), `plugin_hooks::more_stickers::tests` (1)',
+    'MusicControls': '`plugins::music_controls::tests` (2), `plugin_hooks::music_controls::tests` (1)',
+    'SidebarChat': '`plugins::sidebar_chat::tests` (1), `plugin_hooks::sidebar_chat::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -1048,6 +1060,18 @@ SKIPPED_SETTINGS = {
     },
     'VcNarrator': {
         'voice': "ported as the OS TTS voice selector in `vc_narrator_settings` (`plugins::vc_narrator::selected_voice_id`), refreshed via `Speech::refresh_voices`.",
+    },
+    'MoreStickers': {
+        'packs': "ported as the custom LINE & URL pack manager inside `more_stickers_settings` (`has_own_section`), stored in `more_stickers.json`.",
+    },
+    'MusicControls': {
+        'purgeLyricsCache': "ported as the Purge Cache button in `music_controls_settings` (`clear_lyrics_cache`).",
+        'spotifySectionTitle': "UI section heading in the upstream card UI; Spotify controls settings appear directly on MusicControls.",
+        'tdalSectionTitle': "UI section heading in the upstream card UI; Tidal controls settings appear directly on MusicControls.",
+        'installTidalWithWS': "ported as the TidaLuna installation note and guide button inside `music_controls_settings`.",
+    },
+    'SidebarChat': {
+        'persistedPopoutWindowIds': "hidden internal popout persistence list managed automatically in `sidebar_chat.json` when `persistPopoutWindows` is enabled.",
     },
 }
 
