@@ -1838,14 +1838,16 @@ impl Root {
         } else {
             None
         };
-        // `overlayTitle_7NOr2f.idle_7NOr2f{opacity:0}` and `overlayButtonContainer_7NOr2f.idle_7NOr2f{opacity:0}`
-        // (stylesheet 655282): the name and the buttons go while the call is idle (module 175203 reads the idle context).
+        // `overlayButtonContainer_7NOr2f.idle_7NOr2f{opacity:0}` (stylesheet 655282): the buttons go while the call is
+        // idle. Module 175203 leaves the stream icon and the name out of the title then but still pushes the mute or
+        // deafen mark, and `experimentOverlayTitle_7NOr2f:empty{opacity:0}` hides a title left with nothing.
         let idle = self.call_idle() && !self.vv.outside;
+        let mark = person.marks.tile().filter(|_| !stream_tile);
         let pill = div()
             .h(px(32.))
             .flex()
             .items_center()
-            .when(idle, |this| this.opacity(0.))
+            .when(idle && mark.is_none(), |this| this.opacity(0.))
             .child(
                 div()
                     .h(px(32.))
@@ -1859,18 +1861,15 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(rgba(0xffffffff))
-                    .when(stream_tile, |this| {
+                    .when(stream_tile && !idle, |this| {
                         this.child(icon("voice_view_stream", 16., "--white"))
                     })
-                    // `eb` of module 175203 (`titleIcon_7NOr2f`, size "xs" 16px, `currentColor`), user tiles only.
-                    .children(
-                        person
-                            .marks
-                            .tile()
-                            .filter(|_| !stream_tile)
-                            .map(|mark| icon(mark, 16., "--white")),
-                    )
-                    .child(person.user.display_name().to_owned()),
+                    // `eb` of module 175203 (`titleIcon_7NOr2f`, size "xs" 16px, `currentColor`), user tiles only, drawn
+                    // while idle too.
+                    .children(mark.map(|mark| icon(mark, 16., "--white")))
+                    .when(!idle, |this| {
+                        this.child(person.user.display_name().to_owned())
+                    }),
             );
         let options = div()
             .id(SharedString::from(format!("{tag}-options-{user_id}")))
