@@ -55,7 +55,13 @@ pub(super) fn display_badges(
         .into_iter()
         .flatten()
         .filter(move |_| server);
-    own.chain(scoped).collect()
+    own.chain(scoped)
+        .filter(|badge| {
+            badge["id"]
+                .as_str()
+                .is_none_or(|id| !super::plugin_hooks::questify::hides_profile_badge(id))
+        })
+        .collect()
 }
 
 impl Root {

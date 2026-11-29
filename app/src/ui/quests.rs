@@ -335,8 +335,10 @@ impl Root {
         self.quests.menu = Menu::None;
         self.quests.scroll.set_offset(point(px(0.), px(0.)));
         // `Qh` fetches with the "cache-and-network" policy: the quests are asked for on every visit.
-        self.quests_fetch(CURRENT_KEY, dc_state::quests::CURRENT_ROUTE);
-        self.quests.store.begin_current();
+        if !super::plugin_hooks::questify::blocks_quest_fetch() {
+            self.quests_fetch(CURRENT_KEY, dc_state::quests::CURRENT_ROUTE);
+            self.quests.store.begin_current();
+        }
         if !VIRTUAL_CURRENCY && !self.quests.hero_requested {
             self.quests.hero_requested = true;
             let _ = self.requests.send(Request::Image {
@@ -352,6 +354,11 @@ impl Root {
     }
 
     fn quests_fetch(&mut self, key: &str, route: &str) {
+        if super::plugin_hooks::questify::blocks_quest_fetch()
+            && (key == CURRENT_KEY || key == CLAIMED_KEY)
+        {
+            return;
+        }
         self.requested.remove(key);
         self.fetched.remove(key);
         self.requested.insert(key.to_owned());
@@ -1851,7 +1858,8 @@ impl Root {
         let loading = self.quests.store.is_fetching_current_quests && visible.is_empty();
         let tiles = self.quest_tiles(&visible, cx);
         let empty = visible.is_empty() && !loading;
-        let hero = self.quests_hero(cx);
+        let hide_hero = super::plugin_hooks::questify::hides_sponsored_banner();
+        let hero = (!hide_hero).then(|| self.quests_hero(cx));
         let controls = self.quests_heading_controls(window, cx);
         div()
             .w_full()
@@ -1859,11 +1867,11 @@ impl Root {
             .py(px(24.))
             .flex()
             .flex_col()
-            .child(hero)
+            .children(hero)
             .child(
                 div()
                     .parity("quests-heading")
-                    .mt(px(64.))
+                    .mt(px(if hide_hero { 0. } else { 64. }))
                     .h(px(32.))
                     .flex_none()
                     .flex()

@@ -106,7 +106,9 @@ impl Root {
     /// Active quest to show in the bottom-left Quest Bar (`wo` / `tH` of module 66246).
     /// Returns `None` whenever there are no eligible quests so default empty accounts pay zero cost.
     fn active_bar_quest(&self) -> Option<&Quest> {
-        if self.quests.store.quests.is_empty() {
+        if self.quests.store.quests.is_empty()
+            || super::plugin_hooks::questify::hides_entire_quest_bar()
+        {
             return None;
         }
         let now = chrono::Utc::now().timestamp_millis();
@@ -116,6 +118,11 @@ impl Root {
             .iter()
             .filter(|q| !self.quests.bar.dismissed_ids.contains(&q.id))
             .filter(|q| !q.is_claimed() && (!q.is_expired(now) || q.awaits_claim()))
+            .filter(|q| {
+                super::plugin_hooks::questify::allows_account_panel_quest(
+                    q.is_enrolled() || q.is_completed(),
+                )
+            })
             // Prefer enrolled/completed quests first, then the first active quest.
             .max_by_key(|q| (q.is_completed(), q.is_enrolled()))
     }
@@ -1456,6 +1463,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let card = self.quests.activity_panel_card.as_ref()?;
+        if !super::plugin_hooks::questify::allows_account_panel_quest(
+            card.enrolled || card.completed,
+        ) {
+            return None;
+        }
         let _tile_aria = dc_intl::format(
             "8QLQB+",
             &[("gameName", Arg::Str(card.game_name.as_str().into()))],

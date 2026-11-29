@@ -31,6 +31,7 @@ pub(crate) mod limitless_screenshare;
 pub(crate) mod message_logger_enhanced;
 pub(crate) mod more_user_tags;
 pub(crate) mod outgoing_text;
+pub(crate) mod questify;
 pub(crate) mod quoter;
 mod registry;
 pub(crate) mod screen_recorder;

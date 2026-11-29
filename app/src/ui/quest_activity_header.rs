@@ -50,6 +50,9 @@ pub(crate) fn enroll_quest_request(quest_id: &str) -> Request {
 impl Root {
     /// Renders the Quest Activity Header + Coachmark / Detail Popout overlay (`131862`).
     pub(super) fn quest_activity_header_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if super::plugin_hooks::questify::disables_everything() {
+            return None;
+        }
         let state = self.quest_activity_header.as_ref()?;
         let quest_id = state.quest_id.clone();
         let quest_id_claim = state.quest_id.clone();

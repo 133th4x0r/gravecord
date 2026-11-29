@@ -643,6 +643,16 @@ const CUSTOM_SOUNDPACKS: &[(&str, Lit)] = &[
 /// by the code (a test checks both ways), so a setting can never sit in the page doing nothing unnoticed.
 pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
     (
+        "Questify",
+        "disableFriendsListPromo",
+        "the Friends Active Now column does not draw game Quest promotion cards in the main app yet",
+    ),
+    (
+        "Questify",
+        "disableMembersListPromo",
+        "the server Members list does not draw active-Quest icons beside members in the main app yet",
+    ),
+    (
         "FakeNitro",
         "enableEmojiBypass",
         "only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet",
@@ -6973,6 +6983,65 @@ pub(crate) const DEFS: &[Def] = &[
                 step: 8.,
             },
         }],
+    },
+    Def {
+        id: "Questify",
+        name: "Questify",
+        description: "Enhance specific Quest features, disable annoyances, or completely remove Quests.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/questify/index.tsx",
+        authors: &["Etorix"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "disableQuestsEverything",
+                label: "Completely disable Quest functionality",
+                description: "Disable all Quest features, hide Quests across the client, and stop fetching Quest data.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "disableRelocationNotices",
+                label: "Disable Discovery relocation notices",
+                description: "Hide the Quests tab in the Discovery sidebar.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "disableSponsoredBanner",
+                label: "Disable sponsored banner",
+                description: "Hide the sponsored hero banner at the top of the Quests page.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "disableAccountPanelPromo",
+                label: "Disable account panel promo",
+                description: "Hide promoted unenrolled Quest popups above your account panel.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "disableAccountPanelQuestProgress",
+                label: "Disable account panel progress",
+                description: "Hide active and completed Quest progress above your account panel.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "disableOrbsAndQuestsBadges",
+                label: "Disable Quest and Orbs badges",
+                description: "Hide the Quest completed and Orbs badges on user profiles.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "disableFriendsListPromo",
+                label: "Disable Friends list promo",
+                description: "Hide Quest promotions in the Friends list Active Now column.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "disableMembersListPromo",
+                label: "Disable Members list promo",
+                description: "Hide Quest icons on items in the server Members list.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
     },
     Def {
         id: "QuickMention",

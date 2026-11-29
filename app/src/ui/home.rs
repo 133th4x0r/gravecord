@@ -1072,7 +1072,9 @@ impl Root {
                         }),
                     )
                     .children(
-                        (!super::plugin_hooks::declutter::hides_home_link("quests")).then(|| {
+                        (!super::plugin_hooks::declutter::hides_home_link("quests")
+                            && !super::plugin_hooks::questify::hides_home_quests_tab())
+                        .then(|| {
                             self.home_link(
                                 "quests",
                                 "home_quests",
