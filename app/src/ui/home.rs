@@ -53,6 +53,15 @@ impl gpui::Asset for RailIcon {
     }
 }
 
+thread_local! {
+    static HOME_SIDEBAR_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
+}
+
+/// The scroll handle of the home sidebar's list, shared with the code that asks which DM rows are in view.
+pub(super) fn home_sidebar_scroll() -> gpui::ScrollHandle {
+    HOME_SIDEBAR_SCROLL.with(Clone::clone)
+}
+
 impl Root {
     pub(super) fn select_home(&mut self, channel: Option<Id>) {
         if channel != self.channel {
@@ -853,10 +862,7 @@ impl Root {
                     ),
             )
             .child({
-                thread_local! {
-                    static SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
-                }
-                let scroll = SCROLL.with(Clone::clone);
+                let scroll = home_sidebar_scroll();
                 div()
                     .relative()
                     .flex_1()
@@ -869,6 +875,13 @@ impl Root {
                             .flex_col()
                             .overflow_y_scroll()
                             .track_scroll(&scroll)
+                            // Not in the pinned client: MessagePeek fetches the previews of the rows that scroll into
+                            // view (`plugin_hooks/message_peek.rs`).
+                            .on_scroll(cx.listener(|this, _, _, cx| {
+                                if this.message_peek_scroll_needs_refresh() {
+                                    cx.notify();
+                                }
+                            }))
                             .child(div().flex_none().h(px(8.)))
                             .child(
                                 self.home_link(
