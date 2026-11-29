@@ -87,6 +87,16 @@ pub(super) fn toggle_call_setting(key: &str) {
     storage::set(key, serde_json::json!(!call_setting(key)));
 }
 
+/// The glyph of the call bar's Full Screen button: `FullscreenExitIcon` while the call is full screen,
+/// `FullscreenEnterIcon` otherwise (module 423562).
+fn fullscreen_glyph(fullscreen: bool) -> &'static str {
+    if fullscreen {
+        "fullscreen_exit"
+    } else {
+        "voice_view_fullscreen"
+    }
+}
+
 /// The animated icon `id` of a call tray button in the call on `channel`: a call in another channel mounts its own.
 pub(super) fn tray_icon_id(name: &str, channel: Id) -> String {
     format!("tray-{name}-{channel}")
@@ -3941,23 +3951,26 @@ impl Root {
                                 )),
                                 cx,
                             ))
-                            .child(self.with_tip(
-                                "call-fullscreen-tip",
-                                Tip::text(
-                                    dc_intl::tr(if self.vv.fullscreen {
-                                        "Exit Full Screen"
-                                    } else {
-                                        "Full Screen"
-                                    }),
-                                    Side::Top,
+                            .child(
+                                self.with_tip(
+                                    "call-fullscreen-tip",
+                                    Tip::text(
+                                        dc_intl::tr(if self.vv.fullscreen {
+                                            "Exit Full Screen"
+                                        } else {
+                                            "Full Screen"
+                                        }),
+                                        Side::Top,
+                                    ),
+                                    // `FullscreenExitIcon` while the document is in fullscreen, `FullscreenEnterIcon`
+                                    // otherwise (module 423562).
+                                    tray("call-fullscreen", fullscreen_glyph(self.vv.fullscreen))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_call_fullscreen(window, cx)
+                                        })),
+                                    cx,
                                 ),
-                                tray("call-fullscreen", "voice_view_fullscreen").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.toggle_call_fullscreen(window, cx)
-                                    }),
-                                ),
-                                cx,
-                            ))
+                            )
                         }),
                 ),
             )
@@ -5344,6 +5357,16 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_full_screen_button_swaps_its_glyph_with_the_state() {
+        assert_eq!(fullscreen_glyph(false), "voice_view_fullscreen");
+        assert_eq!(fullscreen_glyph(true), "fullscreen_exit");
+        for name in ["voice_view_fullscreen", "fullscreen_exit"] {
+            let path = format!("{}/assets/icons/{name}.svg", env!("CARGO_MANIFEST_DIR"));
+            assert!(std::path::Path::new(&path).exists(), "{path}");
+        }
+    }
+
     #[test]
     fn the_invite_ring_asks_for_frames_only_while_seen_and_running() {
         assert!(invite_ring_wants_frame(0.3, true, true, false));
