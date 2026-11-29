@@ -1162,6 +1162,17 @@ const CONTENT_WARNING_FIELDS: &[ListField] = &[ListField {
 }];
 
 /// Every plugin, in the order the Plugins page lists them (by name).
+const BETTER_BACKREADING_SCROLL_MODE_OPTIONS: &[(&str, Lit)] = &[
+    ("Saved Position > Latest Message", Lit::Str("savedLatest")),
+    (
+        "Saved Position > Oldest Unread > Latest Message",
+        Lit::Str("saved"),
+    ),
+    ("Oldest Unread > Latest Message", Lit::Str("unread")),
+    ("Latest Message", Lit::Str("bottom")),
+    ("Discord Default", Lit::Str("default")),
+];
+
 const QUESTIFY_BUTTON_DISPLAY_OPTIONS: &[(&str, Lit)] = &[
     ("Always", Lit::Str("always")),
     ("Unclaimed", Lit::Str("unclaimed")),
@@ -1775,6 +1786,80 @@ pub(crate) const DEFS: &[Def] = &[
                     default: "33, 150, 243",
                     max_len: 32,
                 },
+            },
+        ],
+    },
+    Def {
+        id: "BetterBackreading",
+        name: "BetterBackreading",
+        description: "Improves scrolling through older messages with larger buffers, custom fetch counts, saved channel scroll positions, and an earlier Jump To Present button.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/betterBackreading/index.tsx",
+        authors: &["Etorix"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "imageScrollMargin",
+                label: "Image Preload Distance",
+                description: "How far ahead to load images, in pixels (300-3000).",
+                kind: Kind::Text {
+                    default: "1500",
+                    max_len: 4,
+                },
+            },
+            Setting {
+                key: "messageLoadBuffer",
+                label: "Message Load Buffer",
+                description: "How far ahead to fetch more messages, in pixels (500-3000).",
+                kind: Kind::Text {
+                    default: "1500",
+                    max_len: 4,
+                },
+            },
+            Setting {
+                key: "useDiscordMessageCount",
+                label: "Use Discord's Dynamic Message Count",
+                description: "Let Discord choose how many messages to fetch based on your window and chat settings.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "messageCount",
+                label: "Custom Message Count",
+                description: "How many messages to fetch per history request when the dynamic count is disabled (30-100).",
+                kind: Kind::Text {
+                    default: "50",
+                    max_len: 3,
+                },
+            },
+            Setting {
+                key: "channelOpenScrollMode",
+                label: "Channel Opening Position",
+                description: "Where in the chat history to open channels (Saved Position, Oldest Unread, Latest Message, or Discord Default).",
+                kind: Kind::Select {
+                    options: BETTER_BACKREADING_SCROLL_MODE_OPTIONS,
+                    default: 1,
+                },
+            },
+            Setting {
+                key: "maximumLastReadAge",
+                label: "Maximum Last-Read Age",
+                description: "Maximum age of your last-read message, in minutes, to use the Oldest Unread fallback. Set to 0 for unlimited.",
+                kind: Kind::Text {
+                    default: "10080",
+                    max_len: 7,
+                },
+            },
+            Setting {
+                key: "showJumpToPresentSooner",
+                label: "Show Jump To Present Button Sooner",
+                description: "Shows the Jump To Present button when scrolled 5 or more messages above the latest.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "addChatbarButton",
+                label: "Add Chatbar Button",
+                description: "Adds a chatbar button to quickly switch channel opening position.",
+                kind: Kind::Switch { default: false },
             },
         ],
     },

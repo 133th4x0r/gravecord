@@ -11,6 +11,7 @@ pub(in crate::ui) mod auto_jump_to_message;
 pub(in crate::ui) mod auto_zipper;
 mod better_activities;
 mod better_audio_player;
+pub(in crate::ui) mod better_backreading;
 pub(in crate::ui) mod better_ban_reasons;
 mod better_folders;
 mod better_forwards;
@@ -1194,6 +1195,7 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "CustomSounds"
             | "NewPluginsManager"
             | "ProfileSets"
+            | "BetterBackreading"
             | "Questify"
             | "QuickThemeSwitcher"
             | "StartupTimings"
@@ -1275,6 +1277,7 @@ impl super::Root {
             "CustomSounds" => Some(self.custom_sounds_settings(cx)),
             "NewPluginsManager" => Some(self.new_plugins_settings(cx)),
             "ProfileSets" => Some(self.profile_sets_settings(cx)),
+            "BetterBackreading" => Some(self.better_backreading_settings(cx)),
             "Questify" => Some(self.questify_settings(cx)),
             "QuickThemeSwitcher" => Some(self.quick_theme_switcher_settings(cx)),
             "StartupTimings" => Some(self.startup_timings_settings(cx)),

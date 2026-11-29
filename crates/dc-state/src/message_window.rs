@@ -193,6 +193,10 @@ pub struct FetchSpec {
     pub jump: Option<Jump>,
     /// `truncate: true` on scroll loads and reloads.
     pub truncate: bool,
+    /// Optional override for [`TRUNCATE_LIMIT`] (used by BetterBackreading when custom message count is active).
+    pub truncate_limit: Option<usize>,
+    /// Optional override for [`TRUNCATE_KEEP`] (used by BetterBackreading to preserve more loaded history).
+    pub truncate_keep: Option<usize>,
     /// The channel's newest message (`lastMessageId`), to tell when an `around` page reaches the present.
     pub last_message_id: Option<Id>,
     /// When the request started, in Unix milliseconds (`requestStartTime`).
@@ -411,13 +415,25 @@ impl<T: Windowed> ChannelWindow<T> {
 
     /// `truncate(bottom, top)`.
     pub fn truncate(&mut self, array: &mut Vec<T>, bottom: bool, top: bool) {
-        if array.len() <= TRUNCATE_LIMIT {
+        self.truncate_with(array, bottom, top, TRUNCATE_LIMIT, TRUNCATE_KEEP);
+    }
+
+    /// `truncate(bottom, top)` with explicit threshold and retained count.
+    pub fn truncate_with(
+        &mut self,
+        array: &mut Vec<T>,
+        bottom: bool,
+        top: bool,
+        limit: usize,
+        keep: usize,
+    ) {
+        if array.len() <= limit {
             return;
         }
         if bottom {
-            self.truncate_bottom(array, TRUNCATE_KEEP);
+            self.truncate_bottom(array, keep);
         } else if top {
-            self.truncate_top(array, TRUNCATE_KEEP);
+            self.truncate_top(array, keep);
         }
     }
 

@@ -2406,6 +2406,7 @@ impl Root {
                 self.message_logger_after(&name, &data);
                 // Not in the pinned client: Streaks reports a DM message's day (`plugin_hooks/streaks.rs`).
                 self.streaks_dispatch(&name, &data, cx);
+                self.better_backreading_on_dispatch(&name, &data);
                 self.unread_notice_event(&name, &data);
                 match name.as_str() {
                     "READY" => crate::start_trace::took("dur_ready_dispatch", dispatching),
@@ -4097,6 +4098,7 @@ impl Root {
     fn select(&mut self, guild: Id, channel: Option<Id>) {
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         if channel != self.channel {
+            self.better_backreading_save_current();
             self.thread_side = None;
             motion::arrival::clear();
             motion::reactions::clear();
@@ -13240,6 +13242,7 @@ impl Root {
                                             // Not in the pinned client: SendTimestamps' button
                                             // (`plugin_hooks/send_timestamps.rs`).
                                             .children(self.send_timestamps_button(cx))
+                                            .children(self.better_backreading_chatbar_button(cx))
                                             .children(self.draft_navigator_button(cx))
                                             .children(self.scheduled_messages_button(cx))
                                             .children(silent_button)
@@ -16097,6 +16100,7 @@ impl Render for Root {
             .children(self.quest_disclosure_and_alert_layer(cx))
             .children(self.quest_menu_layer(cx))
             .children(self.questify_button_menu_layer(cx))
+            .children(self.better_backreading_menu_layer(cx))
             .children(self.composer_ai_modal(cx))
             .children(self.friend_nickname_layer(window, cx))
             .children(self.favorite_nickname_layer(window, cx))

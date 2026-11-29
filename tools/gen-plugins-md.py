@@ -470,6 +470,7 @@ PORTED = {
     'VoiceJoinMessages': 'plugins/voice_join_messages.rs + plugin_hooks/voice_join_messages.rs + ui.rs: emits local ephemeral DM notices when filtered friends join voice channels with optional channel member lists and counts.',
     'VoiceRejoin': 'plugins/voice_rejoin.rs + plugin_hooks/voice_rejoin.rs + voice.rs + ui.rs: persists active voice channel state across abrupt disconnects or restarts (`rejoinDelay`, `rejoinTimeout`, `applyOnlyToDms`, `preventReconnectIfCallEnded`) and automatically rejoins when eligible.',
     'AutoJumpToMessage': 'plugin_hooks/auto_jump_to_message.rs + notifications.rs: opens the channel from desktop notifications on unmuted channels when `onlyWhenUnfocused` allows.',
+    'BetterBackreading': 'plugins/better_backreading.rs + plugin_hooks/better_backreading.rs + jump.rs + unread.rs + message_window.rs: configures `messageLoadBuffer` for edge history fetching, `imageScrollMargin` for preloading cached edge attachment images, custom `messageCount` / `useDiscordMessageCount` fetch & window truncation bounds, per-account saved channel scroll position & oldest-unread opening (`channelOpenScrollMode`, `maximumLastReadAge`), earlier Jump To Present bar (`showJumpToPresentSooner`, scrolling to bottom without replacing loaded messages), `addChatbarButton` opening-position radio menu, and `Clear Saved History` on the plugin card.',
     'BetterBanReasons': 'plugins/better_ban_reasons.rs + plugin_hooks/better_ban_reasons.rs + member_actions.rs: adds custom ban `reasons` presets, per-reason history deletion defaults, and `isTextInputDefault` in the ban dialog.',
     'ClickableRoles': 'plugin_hooks/clickable_roles.rs + profile_other.rs + ui.rs: clicking role pills in profile popouts or role headers in the member list opens the role members popout.',
     'DiscordDevBanner': 'plugins/discord_dev_banner.rs + plugin_hooks/discord_dev_banner.rs + ui.rs: draws a slim developer banner across the top of the window formatted from `format`.',
@@ -757,6 +758,7 @@ TESTS = {
     'VoiceJoinMessages': '`plugins::voice_join_messages::tests` (1), `plugin_hooks::voice_join_messages::tests` (1)',
     'VoiceRejoin': '`plugins::voice_rejoin::tests` (1), `plugin_hooks::voice_rejoin::tests` (1)',
     'AutoJumpToMessage': '`plugin_hooks::auto_jump_to_message::tests` (1)',
+    'BetterBackreading': '`plugins::better_backreading::tests` (3), `plugin_hooks::better_backreading::tests` (1), `ui::jump::tests` (issue #14 anchors intact), before/after replay pixel diff (plugins off)',
     'BetterBanReasons': '`plugins::better_ban_reasons::tests` (1), `plugin_hooks::better_ban_reasons::tests` (1)',
     'ClickableRoles': '`plugin_hooks::clickable_roles::tests` (1)',
     'DiscordDevBanner': '`plugins::discord_dev_banner::tests` (1), `plugin_hooks::discord_dev_banner::tests` (1)',
@@ -936,6 +938,9 @@ SKIPPED_SETTINGS = {
     },
     'CustomSounds': {
         'overrides': 'ported as the plugin card\'s own section (`custom_sounds_settings`, storage key `plugin-custom-sounds`), not a setting.',
+    },
+    'BetterBackreading': {
+        'clearSavedHistory': 'ported as the plugin card\'s Clear Saved History button (`better_backreading_settings`), not a setting.',
     },
     'Questify': {
         'migrationVersion': 'internal Equicord settings migration marker; not a user setting.',

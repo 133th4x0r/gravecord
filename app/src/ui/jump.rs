@@ -82,7 +82,12 @@ pub(super) enum EdgeLoadPlan {
 /// The list only measures items inside the viewport plus overdraw, so unmeasured skeleton rows
 /// contribute zero height to the scrollbar metrics. Checking the last real row's measured distance
 /// from the viewport bottom avoids falsely treating unmeasured trailing content as within `TRIGGER`.
+#[cfg(test)]
 pub(super) fn edge_to_load(query: EdgeQuery) -> Option<EdgeLoad> {
+    edge_to_load_with(query, TRIGGER)
+}
+
+pub(super) fn edge_to_load_with(query: EdgeQuery, trigger: f32) -> Option<EdgeLoad> {
     if query.viewport_height <= 0. {
         return None;
     }
@@ -95,10 +100,10 @@ pub(super) fn edge_to_load(query: EdgeQuery) -> Option<EdgeLoad> {
         false
     } else if first_real > 0 {
         query.top_ix < first_real
-            || (query.top_ix == first_real && query.top_offset_in_item <= TRIGGER)
+            || (query.top_ix == first_real && query.top_offset_in_item <= trigger)
             || query.top_ix <= first_real + BEFORE_TRIGGER_ROWS
     } else {
-        query.scroll_into <= TRIGGER
+        query.scroll_into <= trigger
     };
     let near_after = if !query.has_more_after {
         false
@@ -107,7 +112,7 @@ pub(super) fn edge_to_load(query: EdgeQuery) -> Option<EdgeLoad> {
     } else {
         query
             .last_real_distance_from_viewport_bottom
-            .is_some_and(|distance| distance <= TRIGGER)
+            .is_some_and(|distance| distance <= trigger)
     };
     if near_before {
         Some(EdgeLoad::Before)
@@ -119,24 +124,39 @@ pub(super) fn edge_to_load(query: EdgeQuery) -> Option<EdgeLoad> {
 }
 
 /// Guards an edge load from truncating away the message currently anchored at the top of the view.
+#[cfg(test)]
 pub(super) fn edge_load_plan(
     direction: EdgeLoad,
     loaded_len: usize,
     limit: usize,
     anchor_msg_index: Option<usize>,
 ) -> EdgeLoadPlan {
+    edge_load_plan_with(
+        direction,
+        loaded_len,
+        limit,
+        anchor_msg_index,
+        message_window::TRUNCATE_LIMIT,
+        message_window::TRUNCATE_KEEP,
+    )
+}
+
+pub(super) fn edge_load_plan_with(
+    direction: EdgeLoad,
+    loaded_len: usize,
+    limit: usize,
+    anchor_msg_index: Option<usize>,
+    truncate_limit: usize,
+    truncate_keep: usize,
+) -> EdgeLoadPlan {
     let projected = loaded_len.saturating_add(limit);
-    if projected <= message_window::TRUNCATE_LIMIT {
+    if projected <= truncate_limit {
         return EdgeLoadPlan::Load { truncate: true };
     }
     let anchor_survives = match (direction, anchor_msg_index) {
         (_, None) => true,
-        (EdgeLoad::Before, Some(index)) => {
-            index.saturating_add(limit) < message_window::TRUNCATE_KEEP
-        }
-        (EdgeLoad::After, Some(index)) => {
-            index >= projected.saturating_sub(message_window::TRUNCATE_KEEP)
-        }
+        (EdgeLoad::Before, Some(index)) => index.saturating_add(limit) < truncate_keep,
+        (EdgeLoad::After, Some(index)) => index >= projected.saturating_sub(truncate_keep),
     };
     if anchor_survives {
         EdgeLoadPlan::Load { truncate: true }
@@ -304,6 +324,9 @@ impl Root {
         if self.jump.route.is_some_and(|(routed, _)| routed == channel) {
             return;
         }
+        if self.better_backreading_open_channel(channel) {
+            return;
+        }
         // 123363 `P` on `CHANNEL_SELECT`: a channel whose messages are loading, or loaded and kept current by the
         // gateway since this session opened (`ready`; READY makes every window stale), is not fetched again.
         if !self
@@ -373,9 +396,14 @@ impl Root {
             }
             self.jump.route = None;
         }
+        if flash {
+            super::plugin_hooks::better_backreading::clear_opening_offset(channel);
+        }
         let spec = FetchSpec {
             channel,
-            limit: message_window::JUMP_PAGE,
+            limit: super::plugin_hooks::better_backreading::message_count(
+                message_window::JUMP_PAGE,
+            ),
             jump: Some(Jump::to_message(message, flash, return_to)),
             last_message_id: self.stores.read_states.latest.get(&channel).copied(),
             started_ms: now_ms(),
@@ -425,6 +453,10 @@ impl Root {
     }
 
     /// `fetchMessages`: the store decides whether the window can answer, else the request goes out.
+    pub(super) fn fetch_window_spec(&mut self, spec: FetchSpec) {
+        self.fetch(spec);
+    }
+
     fn fetch(&mut self, spec: FetchSpec) {
         let channel = spec.channel;
         if self.stores.fetch_messages(&spec) {
@@ -603,6 +635,7 @@ impl Root {
             return;
         }
         self.load_when_near_the_edge(channel);
+        self.better_backreading_on_pump(channel);
     }
 
     /// The scroll of a jump: first the target's row goes to the top of the list, which makes the list measure it,
@@ -647,6 +680,19 @@ impl Root {
         };
         pending.message = target_id;
         if !pending.anchored {
+            if let Some(saved_offset) =
+                super::plugin_hooks::better_backreading::take_opening_offset(
+                    pending.channel,
+                    pending.message,
+                )
+            {
+                self.list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(saved_offset),
+                });
+                self.finish_jump(&pending);
+                return;
+            }
             self.list.scroll_to(ListOffset {
                 item_ix: row,
                 offset_in_item: px(0.),
@@ -748,21 +794,27 @@ impl Root {
             .and_then(|row| self.list.bounds_for_item(row))
             .map(|bounds| f32::from(bounds.bottom() - viewport.bottom()));
         let history_blocked = self.impersonate_history_cutoff(channel).is_some();
-        let Some(direction) = edge_to_load(EdgeQuery {
-            has_more_before: state.has_more_before,
-            has_more_after: state.has_more_after,
-            history_blocked,
-            viewport_height,
-            top_ix: top.item_ix,
-            top_offset_in_item: f32::from(top.offset_in_item),
-            scroll_into: into,
-            first_real_row,
-            last_real_row,
-            last_real_distance_from_viewport_bottom,
-        }) else {
+        let trigger = super::plugin_hooks::better_backreading::load_buffer().unwrap_or(TRIGGER);
+        let Some(direction) = edge_to_load_with(
+            EdgeQuery {
+                has_more_before: state.has_more_before,
+                has_more_after: state.has_more_after,
+                history_blocked,
+                viewport_height,
+                top_ix: top.item_ix,
+                top_offset_in_item: f32::from(top.offset_in_item),
+                scroll_into: into,
+                first_real_row,
+                last_real_row,
+                last_real_distance_from_viewport_bottom,
+            },
+            trigger,
+        ) else {
             return;
         };
-        let limit = message_window::load_more_limit(self.page());
+        let limit = super::plugin_hooks::better_backreading::message_count(
+            message_window::load_more_limit(self.page()),
+        );
         let anchor_msg_index = self
             .rows
             .iter()
@@ -771,9 +823,20 @@ impl Root {
                 Row::Message { index, .. } => Some(*index),
                 _ => None,
             });
-        let EdgeLoadPlan::Load { truncate } =
-            edge_load_plan(direction, messages.len(), limit as usize, anchor_msg_index)
-        else {
+        let projected = messages.len().saturating_add(limit as usize);
+        let custom_bounds = super::plugin_hooks::better_backreading::truncate_bounds(projected);
+        let (truncate_limit, truncate_keep) = custom_bounds.unwrap_or((
+            message_window::TRUNCATE_LIMIT,
+            message_window::TRUNCATE_KEEP,
+        ));
+        let EdgeLoadPlan::Load { truncate } = edge_load_plan_with(
+            direction,
+            messages.len(),
+            limit as usize,
+            anchor_msg_index,
+            truncate_limit,
+            truncate_keep,
+        ) else {
             return;
         };
         let (before, after) = match direction {
@@ -786,6 +849,8 @@ impl Root {
             after,
             limit,
             truncate,
+            truncate_limit: custom_bounds.map(|(l, _)| l),
+            truncate_keep: custom_bounds.map(|(_, k)| k),
             started_ms: now_ms(),
             ..FetchSpec::default()
         };

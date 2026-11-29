@@ -13,7 +13,7 @@ The list is every plugin of the Equicord checkout of 2026-11-14 (410): first the
 my Equicord backup of 2026-09-21, then the other 254, whose verdicts are in
 `tools/plugin-verdicts.tsv` (`src/plugins` is Vencord's, `src/equicordplugins` Equicord's).
 
-Totals: 282 ported, 17 native, 48 planned, 63 not applicable.
+Totals: 283 ported, 17 native, 47 planned, 63 not applicable.
 
 Status: **ported** works and has its proof; **native** is what gravecord already does without a plugin;
 **planned** is not built yet (an import keeps its settings for when it is); **not applicable** has nothing to
@@ -187,7 +187,7 @@ port in a native client, or was removed upstream.
 | AutoJumpToMessage | ported | equicordplugins/autoJumpToMessage/index.ts | k304 | Automatically opens the channel from new messages. | plugin_hooks/auto_jump_to_message.rs + notifications.rs: opens the channel from desktop notifications on unmuted channels when `onlyWhenUnfocused` allows. | `plugin_hooks::auto_jump_to_message::tests` (1) |
 | AutoZipper | ported | equicordplugins/autoZipper/index.ts | Snowy | Automatically zips specified file types and folders before uploading to Discord | plugins/auto_zipper.rs + plugin_hooks/auto_zipper.rs + upload_area.rs + uploads.rs: packs files matching `extensions` and dropped folders into temporary store-only `.zip` archives using `plugins::zip::stored`. | `parses_extensions_and_matches_filenames`, `zips_targeted_files_and_folders_using_store_zip`, hooks `off_state_leaves_paths_untouched_and_reads_extensions` |
 | BannersEverywhere | ported | equicordplugins/bannersEverywhere/index.tsx | lillith <3, AutumnVN | Displays banners in the member list  | plugins/banners_everywhere.rs + plugin_hooks/banners_everywhere.rs + ui.rs + home.rs: draws cached profile or USRBG banners behind member list and DM rows, stripping animated extensions when `animate` is false and respecting `preferNameplate`. | `plugins::banners_everywhere::tests` (1), `plugin_hooks::banners_everywhere::tests` (1) |
-| BetterBackreading | planned | equicordplugins/betterBackreading/index.tsx | Etorix | Improve backreading with earlier message loading and less rubberbanding. | usefulness 3/5. Loads a bigger window of history when a channel opens, restores scroll to the last read message if it is recent, and shows the jump-to-present bar sooner; gravecord would raise the initial fetch and scroll window and the last-read jump in ui/jump.rs and ui/unread.rs. Settings: messageCount, useDiscordMessageCount, channelOpenScrollMode, maximumLastReadAge, showJumpToPresentSooner, messageLoadBuffer, imageScrollMargin (map to prefetch distances of the native list), addChatbarButton, clearSavedHistory. |  |
+| BetterBackreading | ported | equicordplugins/betterBackreading/index.tsx | Etorix | Improve backreading with earlier message loading and less rubberbanding. | plugins/better_backreading.rs + plugin_hooks/better_backreading.rs + jump.rs + unread.rs + message_window.rs: configures `messageLoadBuffer` for edge history fetching, `imageScrollMargin` for preloading cached edge attachment images, custom `messageCount` / `useDiscordMessageCount` fetch & window truncation bounds, per-account saved channel scroll position & oldest-unread opening (`channelOpenScrollMode`, `maximumLastReadAge`), earlier Jump To Present bar (`showJumpToPresentSooner`, scrolling to bottom without replacing loaded messages), `addChatbarButton` opening-position radio menu, and `Clear Saved History` on the plugin card. | `plugins::better_backreading::tests` (3), `plugin_hooks::better_backreading::tests` (1), `ui::jump::tests` (issue #14 anchors intact), before/after replay pixel diff (plugins off) |
 | BetterBanReasons | ported | equicordplugins/betterBanReasons/index.tsx | Inbestigator, yonn2222 | Create custom reasons to use in the Discord ban modal, and/or show a text input by default instead of the options. | plugins/better_ban_reasons.rs + plugin_hooks/better_ban_reasons.rs + member_actions.rs: adds custom ban `reasons` presets, per-reason history deletion defaults, and `isTextInputDefault` in the ban dialog. | `plugins::better_ban_reasons::tests` (1), `plugin_hooks::better_ban_reasons::tests` (1) |
 | BetterGifPicker | ported | plugins/betterGifPicker/index.ts | Samwich | Makes the gif picker open the favorite category by default | gifs.rs: opening the GIF picker shows Favorites (`state={resultType:"Favorites"}`) instead of the categories; a search typed before stays. | `switch_only_plugins_follow_their_switch_and_the_master`; frames bgp-off/bgp-on |
 | BetterImageEditor | planned | equicordplugins/betterImageEditor/index.tsx | heart_menace | Keeps a shelf of your pictures in the avatar and banner editor, and remembers how you cropped each one. | usefulness 2/5. Image attachment editor with a library of recent pictures, remembered crop and zoom, and optionally saving the cropped copy; gravecord would add crop and framing memory to its upload card image editor. Settings: librarySize, rememberCrop, forgetFraming, saveCropped, askBeforeSavingCropped. needs base: an image crop and edit step in the upload card (no crop surface found in app/src/ui/files.rs or uploads.rs). |  |
@@ -784,6 +784,15 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | AutoZipper | `extensions` | STRING | `".psd` | ported |
 | BannersEverywhere | `animate` | BOOLEAN | `false` | ported |
 | BannersEverywhere | `preferNameplate` | BOOLEAN | `false` | ported |
+| BetterBackreading | `imageScrollMargin` | STRING | `"1500"` | ported |
+| BetterBackreading | `messageLoadBuffer` | STRING | `"1500"` | ported |
+| BetterBackreading | `useDiscordMessageCount` | BOOLEAN | `true` | ported |
+| BetterBackreading | `messageCount` | STRING | `"50"` | ported |
+| BetterBackreading | `channelOpenScrollMode` | SELECT | `"saved"` | ported |
+| BetterBackreading | `maximumLastReadAge` | STRING | `"10080"` | ported |
+| BetterBackreading | `showJumpToPresentSooner` | BOOLEAN | `true` | ported |
+| BetterBackreading | `addChatbarButton` | BOOLEAN | `false` | ported |
+| BetterBackreading | `clearSavedHistory` | COMPONENT | `` | ported as the plugin card's Clear Saved History button (`better_backreading_settings`), not a setting. |
 | BetterBanReasons | `reasons` | COMPONENT | `[] as BanReason[]` | ported |
 | BetterBanReasons | `isTextInputDefault` | BOOLEAN | `` | ported |
 | BetterSessions | `backgroundCheck` | BOOLEAN | `false` | ported |
