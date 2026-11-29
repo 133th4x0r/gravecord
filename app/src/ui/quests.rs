@@ -980,7 +980,9 @@ impl Root {
         let pct = quest
             .third_party_task_details()
             .map_or(details.percent_complete, |d| d.percent_complete);
-        let pct_int = (pct * 100.).floor().clamp(0., 100.) as u64;
+        let pct_int = self
+            .questify_tile_progress_override(quest)
+            .unwrap_or_else(|| (pct * 100.).floor().clamp(0., 100.) as u64);
         let heading = dc_intl::format(
             "EAYZAr",
             &[(
@@ -1131,7 +1133,15 @@ impl Root {
                             ),
                     ),
             )
-            .child(self.quest_tile_footer(quest, now, cx));
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(self.quest_tile_footer(quest, now, cx))
+                    .children(self.questify_tile_auto_complete_cta(quest, now, cx)),
+            );
 
         let card_border = tile_theme
             .map(|t| {

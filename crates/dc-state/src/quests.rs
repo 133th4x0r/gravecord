@@ -409,6 +409,10 @@ pub struct QuestConfig {
     pub quest_name: String,
     pub game_title: String,
     pub game_publisher: String,
+    /// `config.application.id`, when present.
+    pub application_id: Option<String>,
+    /// `config.task_config_v2.join_operator` (`"or"` / `"and"`), when present.
+    pub task_join_operator: Option<String>,
     /// The keys of `task_config_v2.tasks`.
     pub tasks: BTreeSet<String>,
     /// Decoded tasks keyed by task type (`task_config_v2.tasks`).
@@ -457,6 +461,8 @@ impl QuestConfig {
             quest_name: text(&value["messages"]["quest_name"]),
             game_title: text(&value["messages"]["game_title"]),
             game_publisher: text(&value["messages"]["game_publisher"]),
+            application_id: opt_text(&value["application"]["id"]),
+            task_join_operator: opt_text(&value["task_config_v2"]["join_operator"]),
             tasks: task_details.keys().cloned().collect(),
             task_details,
             reward_types: rewards.iter().map(|r| r.kind).collect(),
@@ -1418,6 +1424,29 @@ pub fn heartbeat_request(
             "executable_path": null,
             "executable_fingerprint": null,
         })),
+    }
+}
+
+/// Progress of a desktop play, console, stream, or activity task with an explicit `terminal` flag:
+/// `POST /quests/{id}/heartbeat`.
+pub fn heartbeat_request_with_terminal(
+    quest_id: &str,
+    stream_key: Option<&str>,
+    application_id: Option<&str>,
+    terminal: bool,
+) -> QuestRequest {
+    let mut body = serde_json::Map::new();
+    if let Some(stream_key) = stream_key.filter(|s| !s.is_empty()) {
+        body.insert("stream_key".to_owned(), Value::from(stream_key));
+    }
+    if let Some(application_id) = application_id.filter(|s| !s.is_empty()) {
+        body.insert("application_id".to_owned(), Value::from(application_id));
+    }
+    body.insert("terminal".to_owned(), Value::Bool(terminal));
+    QuestRequest {
+        method: "POST",
+        route: format!("/quests/{quest_id}/heartbeat"),
+        body: Some(Value::Object(body)),
     }
 }
 

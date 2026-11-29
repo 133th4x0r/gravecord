@@ -365,7 +365,11 @@ impl Root {
         );
         let title = super::plugin_hooks::questify::normalized_bar_title(quest)
             .unwrap_or_else(|| bar_title(quest, active_screen, None));
-        let subtitle = bar_subtitle(quest, expanded, is_progressing, None, false, ctx);
+        let bar_override = self.questify_bar_override(quest);
+        let pct_int = bar_override.as_ref().map_or(pct_int, |(p, _)| *p);
+        let subtitle = bar_override
+            .map(|(_, s)| s)
+            .unwrap_or_else(|| bar_subtitle(quest, expanded, is_progressing, None, false, ctx));
         let show_header = expanded || completed;
         let platforms = quest.supported_platforms();
         let can_go_back = platforms.len() > 1 && pct_int == 0 && !is_progressing;
@@ -1001,7 +1005,23 @@ impl Root {
                     cx,
                 );
             }
-            CtaAction::OpenGameLink | CtaAction::WatchOnMobile | CtaAction::LaunchActivity => {
+            CtaAction::WatchOnMobile => {
+                let compat = self
+                    .quests
+                    .store
+                    .quests
+                    .iter()
+                    .find(|q| q.id == quest_id)
+                    .is_some_and(super::plugin_hooks::questify::mobile_video_desktop_compatible);
+                if compat {
+                    self.handle_quest_cta_action(quest_id, cta_link, CtaAction::WatchVideo, cx);
+                } else if !cta_link.is_empty() {
+                    cx.open_url(cta_link);
+                } else {
+                    self.open_quests(cx);
+                }
+            }
+            CtaAction::OpenGameLink | CtaAction::LaunchActivity => {
                 if !cta_link.is_empty() {
                     cx.open_url(cta_link);
                 } else {

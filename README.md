@@ -133,12 +133,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 281 plugins are ported. 17 more are things gravecord already does without a plugin, and 49 are
+**Coverage:** 282 plugins are ported. 17 more are things gravecord already does without a plugin, and 48 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 281 ported plugins</b></summary>
+<summary><b>The 282 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -324,6 +324,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | PolishWording | Equicord | Samwich, WKoA | Cleans up outgoing messages with apostrophes, contraction expansion, capitalization, and punctuation. |
 | PreviewMessage | Vencord | Syncxv | Shows your message as it will look before you send it. |
 | ProfileSets | Equicord | omaw, justjxke | Saves and loads local profile presets inside Edit Profiles. |
+| Questify † | Equicord | Etorix | Hide Quest promos/tabs/badges, add a rail Quest button with sorting, tile restyling, and notifications, plus opt-in Quest auto-complete. |
 | QuickMention | Vencord | kemo | A hover bar button that mentions the message's author. |
 | QuickReply | Vencord | fawn, V, pylix | Reply and edit with Ctrl+Up and Ctrl+Down. |
 | QuickThemeSwitcher | Equicord | prism | Cycles through built-in, preset, and local custom themes via keyboard shortcuts. |

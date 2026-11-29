@@ -13,7 +13,7 @@ The list is every plugin of the Equicord checkout of 2026-11-14 (410): first the
 my Equicord backup of 2026-09-21, then the other 254, whose verdicts are in
 `tools/plugin-verdicts.tsv` (`src/plugins` is Vencord's, `src/equicordplugins` Equicord's).
 
-Totals: 281 ported, 17 native, 49 planned, 63 not applicable.
+Totals: 282 ported, 17 native, 48 planned, 63 not applicable.
 
 Status: **ported** works and has its proof; **native** is what gravecord already does without a plugin;
 **planned** is not built yet (an import keeps its settings for when it is); **not applicable** has nothing to
@@ -343,7 +343,7 @@ port in a native client, or was removed upstream.
 | PolishWording | ported | equicordplugins/polishWording/index.ts | Samwich, WKoA | Tweaks your messages to make them look nicer and have better grammar. See settings | plugins/polish_wording.rs + plugin_hooks/polish_wording.rs + plugins.rs: rewrites outgoing messages before send (`fixApostrophes`, `expandContractions`, `fixCapitalization`, `fixPunctuation`, `fixPunctuationFrequency`, `blockedWords`, `quickDisable`) while keeping code spans, mentions, and URLs intact. | `plugins::polish_wording::tests` (2), `plugin_hooks::polish_wording::tests` (1) |
 | ProfileCollectionsAPI | not applicable | equicordplugins/_api/profileCollections.ts | thororen | API to add collections to the user profile panel like discords game collection. | Internal API so other plugins can add collection sections to the profile panel; nothing user-visible by itself. Ports that need such a section add it in their own code. |  |
 | ProfileSets | ported | equicordplugins/profileSets/index.tsx | omaw, justjxke | Allows you to save and load different profile presets. | plugins/profile_sets.rs + plugin_hooks/profile_sets.rs + profile_editor.rs + profile_editor/panel.rs: saves and restores local profile presets (name, pronouns, bio, colors, avatar, banner) inside Edit Profiles (`avatarSize`). | `plugins::profile_sets::tests` (1), `plugin_hooks::profile_sets::tests` (1) |
-| Questify | planned | equicordplugins/questify/index.tsx | Etorix | Enhance specific Quest features, disable annoyances, or completely remove Quests. | usefulness 3/5. Quest controls: hide quest promos and the Quests surfaces, optionally auto-complete quests. gravecord has no Quests page today (only deep_link and games references), so the user mostly gets the hide side and the rest needs base: a Quests page; no top-level settings in the source, keep the context menu toggles. |  |
+| Questify | ported | equicordplugins/questify/index.tsx | Etorix | Enhance specific Quest features, disable annoyances, or completely remove Quests. | plugins/questify.rs + plugin_hooks/questify.rs + home.rs + discover.rs + quests.rs + quest_bar.rs + quest_activity_header.rs + quest_menu.rs + quest_promoted.rs + profile.rs + orb_wallet.rs + net.rs + dc-http: hides Quest promos, tabs, banners, bars, and profile badges; adds the server-rail Quest button with badge/pill indicators and context menu, Quest status grouping/sorting/hiding, sort/filter memory, tile restyling, claim deadlines, Orbs balance formatting, completion/new-quest notifications and alert sounds, and opt-in auto-complete (all off by default) for video, play, stream, and Activity achievement quests (`<app_id>.discordsays.com` via the Chromium client). `disableFriendsListPromo` and `disableMembersListPromo` are registered and kept idle until the main app renders Friends/Members list Quest promos. | `plugins::questify::tests` (8), `plugin_hooks::questify::tests` (3), `dc_http::tests::quest_activity_complete_*` (2), `net::tests::quest_activity_complete_flow_*` (1), `inert::tests` (quest/activity deny checks) |
 | QuickReply | ported | plugins/quickReply/index.ts | fawn, V, pylix | Reply to (ctrl + up/down) and edit (ctrl + shift + up/down) messages via keybinds | plugin_hooks/quick_reply.rs, keyboard/focus.rs: Ctrl+Up and Ctrl+Down (Cmd on a Mac; not with Alt or the Windows key) reply to the previous or next message of the open channel and Ctrl+Shift+Up/Down edit the previous or next of your own, through the key layer before the official table (also while the composer has focus; left alone under a modal or settings layer). The first press takes the newest message, each next one steps from the message being replied to or edited (a reply or edit started another way counts too); past the newest the reply is cancelled or the edit ended. Deleted (MessageLogger), not replyable, ephemeral and unsent messages are passed over, and with ignoreBlockedAndIgnored those of blocked or ignored people. shouldMention sets the reply's mention (its Follow NoReplyMention choice mentions, as the original without that plugin, which is not built in). The composer takes focus for a reply, the edit box for an edit, and the list scrolls only when the message is out of view, without a flash. In a server channel where you cannot send, the key does nothing. | `the_keys_follow_the_original`, `steps_start_at_the_newest_and_end_past_either_side`, `should_mention_follows_its_three_choices`; replay by use with three injected messages: Ctrl+Up does nothing off; on it replies to the newest and then the one before, two Ctrl+Down cancel past the newest, Ctrl+Shift+Up edits your own message, shouldMention Disabled replies without the mention; the settings kept after a restart. Not by use: skipping blocked or ignored people's messages, the key in a channel without Send Messages. |
 | QuickThemeSwitcher | ported | equicordplugins/quickThemeSwitcher.discordDesktop/index.tsx | prism | Quickly switch between themes using keyboard shortcuts. | plugins/quick_theme_switcher.rs + plugin_hooks/quick_theme_switcher.rs + settings/theme_state.rs + ui.rs: cycles built-in themes, client presets, and local JSON themes via Ctrl+Shift+Arrows (`includeLocal`, `includeOnline`, `sortOrder`, `autoRefresh`, `showNotifications`). | `plugins::quick_theme_switcher::tests` (2), `plugin_hooks::quick_theme_switcher::tests` (1) |
 | RandomVoice | ported | equicordplugins/randomVoice/index.tsx | xijexo, omaw, thororen | Adds a button near mute to join a random voice channel. | plugins/random_voice.rs + plugin_hooks/random_voice.rs + ui.rs: adds a user panel button and keybind (`keybind`, `keybindEnabled`) to join random voice channels matching user, slot, limit, server, and state filters, plus `leaveEmpty`. | `plugins::random_voice::tests` (2), `plugin_hooks::random_voice::tests` (1) |
@@ -1083,6 +1083,69 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | PolishWording | `fixPunctuation` | BOOLEAN | `false` | ported |
 | PolishWording | `fixPunctuationFrequency` | SLIDER | `100` | ported |
 | ProfileSets | `avatarSize` | SLIDER | `56` | ported |
+| Questify | `migrationVersion` | NUMBER | `MIGRATION_TARGET` | not ported: internal Equicord settings migration marker; not a user setting. |
+| Questify | `acknowledgedNotices` | CUSTOM | `{ ...defaultAcknowledgedNotices }` | not ported: internal Equicord one-time notice state; replaced by the inline notice in `questify_settings`. |
+| Questify | `settingsSearch` | COMPONENT | `` | not ported: UI section component (`OptionType.COMPONENT`); gravecord's Plugins page provides built-in settings search. |
+| Questify | `questFeatures` | COMPONENT | `` | not ported: UI section component (`OptionType.COMPONENT`); its underlying boolean settings are exposed directly. |
+| Questify | `disableQuestsEverything` | BOOLEAN | `defaultDisableQuestsEverything` | ported |
+| Questify | `disableRelocationNotices` | BOOLEAN | `defaultDisableRelocationNotices` | ported |
+| Questify | `disableSponsoredBanner` | BOOLEAN | `defaultDisableSponsoredBanner` | ported |
+| Questify | `disableAccountPanelPromo` | BOOLEAN | `defaultDisableAccountPanelPromo` | ported |
+| Questify | `disableAccountPanelQuestProgress` | BOOLEAN | `defaultDisableAccountPanelQuestProgress` | ported |
+| Questify | `disableOrbsAndQuestsBadges` | BOOLEAN | `defaultDisableOrbsAndQuestsBadges` | ported |
+| Questify | `disableFriendsListPromo` | BOOLEAN | `defaultDisableFriendsListPromo` | nothing to act on yet: the Friends Active Now column does not draw game Quest promotion cards in the main app yet |
+| Questify | `disableMembersListPromo` | BOOLEAN | `defaultDisableMembersListPromo` | nothing to act on yet: the server Members list does not draw active-Quest icons beside members in the main app yet |
+| Questify | `allowChangingDangerousSettings` | BOOLEAN | `defaultAllowChangingDangerousSettings` | ported |
+| Questify | `resumeInterruptedQuests` | BOOLEAN | `defaultResumeInterruptedQuests` | ported |
+| Questify | `makeMobileVideoQuestsDesktopCompatible` | BOOLEAN | `defaultMakeMobileVideoQuestsDesktopCompatible` | ported |
+| Questify | `hideNonAutoCompletableQuests` | BOOLEAN | `defaultHideNonAutoCompletableQuests` | ported |
+| Questify | `autoEnrollQuests` | BOOLEAN | `defaultAutoEnrollQuests` | ported |
+| Questify | `autoCompleteQuests` | BOOLEAN | `defaultAutoCompleteQuests` | ported |
+| Questify | `autoCompleteQuestsSimultaneously` | BOOLEAN | `defaultAutoCompleteQuestsSimultaneously` | ported |
+| Questify | `completeVideoQuestsQuicker` | BOOLEAN | `defaultCompleteVideoQuestsQuicker` | ported |
+| Questify | `preventVideoQuestsPausing` | BOOLEAN | `defaultPreventVideoQuestsPausing` | ported |
+| Questify | `autoCompleteQuestTypes` | CUSTOM | `defaultAutoCompleteQuestTypes` | ported |
+| Questify | `questButton` | COMPONENT | `` | not ported: UI section component (`OptionType.COMPONENT`); ported as `questify_settings` preview plus the `questButton*` settings. |
+| Questify | `questButtonDisplay` | CUSTOM | `defaultQuestButtonDisplay as QuestButtonDisplayMode` | ported |
+| Questify | `questButtonIncludedTypes` | CUSTOM | `defaultQuestButtonIncludedTypes as QuestButtonIncludedTypes` | ported |
+| Questify | `questButtonIndicator` | CUSTOM | `defaultQuestButtonIndicator as QuestButtonIndicatorMode` | ported |
+| Questify | `questButtonBadgeCount` | NUMBER | `defaultQuestButtonBadgeCount` | not ported: internal cached badge count; computed live from `QuestStore`. |
+| Questify | `questButtonBadgeColor` | NUMBER | `defaultQuestButtonBadgeColor as number | null` | ported |
+| Questify | `questButtonLeftClickAction` | CUSTOM | `defaultLeftClickAction as QuestButtonAction` | ported |
+| Questify | `questButtonMiddleClickAction` | CUSTOM | `defaultMiddleClickAction as QuestButtonAction` | ported |
+| Questify | `questButtonRightClickAction` | CUSTOM | `defaultRightClickAction as QuestButtonAction` | ported |
+| Questify | `questNotifications` | COMPONENT | `` | not ported: UI section component (`OptionType.COMPONENT`); its underlying notification and sound settings are exposed directly. |
+| Questify | `notifyOnQuestComplete` | BOOLEAN | `defaultNotifyOnQuestComplete` | ported |
+| Questify | `notifyOnNewQuests` | BOOLEAN | `defaultNotifyOnNewQuests` | ported |
+| Questify | `notifyOnNewExcludedQuests` | BOOLEAN | `defaultNotifyOnNewExcludedQuests` | ported |
+| Questify | `questCompletedAlertSound` | STRING | `defaultQuestCompletedAlertSound as string | null` | ported |
+| Questify | `questCompletedAlertVolume` | NUMBER | `defaultQuestCompletedAlertVolume` | ported |
+| Questify | `questFetchInterval` | NUMBER | `defaultQuestFetchInterval` | ported |
+| Questify | `newQuestAlertSound` | STRING | `defaultNewQuestAlertSound as string | null` | ported |
+| Questify | `newQuestAlertVolume` | NUMBER | `defaultNewQuestAlertVolume` | ported |
+| Questify | `newExcludedQuestAlertSound` | STRING | `defaultNewExcludedQuestAlertSound as string | null` | ported |
+| Questify | `newExcludedQuestAlertVolume` | NUMBER | `defaultNewExcludedQuestAlertVolume` | ported |
+| Questify | `questTiles` | COMPONENT | `` | not ported: UI section component (`OptionType.COMPONENT`); its underlying tile color, gradient, and preload settings are exposed directly. |
+| Questify | `questTileUnclaimedColor` | CUSTOM | `{ ...defaultQuestTileUnclaimedColorSetting }` | ported |
+| Questify | `questTileClaimedColor` | CUSTOM | `{ ...defaultQuestTileClaimedColorSetting }` | ported |
+| Questify | `questTileIgnoredColor` | CUSTOM | `{ ...defaultQuestTileIgnoredColorSetting }` | ported |
+| Questify | `questTileExpiredColor` | CUSTOM | `{ ...defaultQuestTileExpiredColorSetting }` | ported |
+| Questify | `questTileGradient` | STRING | `defaultQuestTileGradient` | ported |
+| Questify | `questTilePreload` | BOOLEAN | `defaultQuestTilePreload` | ported |
+| Questify | `reorderQuests` | COMPONENT | `` | not ported: UI section component (`OptionType.COMPONENT`); ported as the status order and visibility editor in `questify_settings`. |
+| Questify | `questOrder` | CUSTOM | `Array.from(defaultQuestOrder) as QuestOrderStatus[]` | ported |
+| Questify | `hiddenQuestStatuses` | CUSTOM | `Array.from(defaultHiddenQuestStatuses)` | ported |
+| Questify | `unclaimedSubsort` | STRING | `defaultUnclaimedSubsort` | ported |
+| Questify | `claimedSubsort` | STRING | `defaultClaimedSubsort` | ported |
+| Questify | `ignoredSubsort` | STRING | `defaultIgnoredSubsort` | ported |
+| Questify | `expiredSubsort` | STRING | `defaultExpiredSubsort` | ported |
+| Questify | `isOnQuestsPage` | BOOLEAN | `defaultIsOnQuestsPage` | not ported: internal page state flag; tracked directly by `Root::quests_active()`. |
+| Questify | `rememberQuestPageSort` | BOOLEAN | `defaultRememberQuestPageSort` | ported |
+| Questify | `rememberQuestPageFilters` | BOOLEAN | `defaultRememberQuestPageFilters` | ported |
+| Questify | `lastQuestPageSort` | STRING | `defaultLastQuestPageSort` | not ported: kept apart from settings (storage key `plugin-questify-last-sort`), written by the Quests sort menu. |
+| Questify | `lastQuestPageFilters` | CUSTOM | `defaultLastQuestPageFilters` | not ported: kept apart from settings (storage key `plugin-questify-last-filters`), written by the Quests filter menu. |
+| Questify | `ignoredQuestIDs` | CUSTOM | `defaultIgnoredQuestIDs` | not ported: kept apart from settings (storage key `plugin-questify-ignored-ids`), written by the Quest tile and rail button menus. |
+| Questify | `resumeQuestIDs` | CUSTOM | `defaultResumeQuestIDs` | not ported: kept apart from settings (storage key `plugin-questify-resume-ids`), written by the auto-complete queue. |
 | QuickReply | `shouldMention` | SELECT | `MentionOptions.NO_REPLY_MENTION_PLUGIN` | ported |
 | QuickReply | `ignoreBlockedAndIgnored` | BOOLEAN | `true` | ported |
 | QuickThemeSwitcher | `includeLocal` | BOOLEAN | `true` | ported |

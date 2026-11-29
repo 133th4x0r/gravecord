@@ -1274,6 +1274,46 @@ const QUESTIFY_INCLUDED_TYPE_DEFAULTS: &[&[(&str, Lit)]] = &[
     &[("type", Lit::Str("5")), ("enabled", Lit::Bool(true))],
 ];
 
+const QUESTIFY_AUTOCOMPLETE_TYPE_OPTIONS: &[(&str, Lit)] = &[
+    ("Watch Video (Desktop)", Lit::Str("WATCH_VIDEO")),
+    ("Watch Video (Mobile)", Lit::Str("WATCH_VIDEO_ON_MOBILE")),
+    ("Achievement in Activity", Lit::Str("ACHIEVEMENT_IN_ACTIVITY")),
+    ("Play Activity", Lit::Str("PLAY_ACTIVITY")),
+    ("Play on Desktop", Lit::Str("PLAY_ON_DESKTOP")),
+    ("Stream on Desktop", Lit::Str("STREAM_ON_DESKTOP")),
+    ("Play on PlayStation", Lit::Str("PLAY_ON_PLAYSTATION")),
+    ("Play on Xbox", Lit::Str("PLAY_ON_XBOX")),
+];
+
+const QUESTIFY_AUTOCOMPLETE_TYPE_FIELDS: &[ListField] = &[
+    ListField {
+        key: "type",
+        label: "Quest Task Type",
+        description: "Task type eligible for background auto-complete.",
+        kind: ListFieldKind::Select {
+            options: QUESTIFY_AUTOCOMPLETE_TYPE_OPTIONS,
+            default: 0,
+        },
+    },
+    ListField {
+        key: "enabled",
+        label: "Auto-complete",
+        description: "Allow auto-completing Quests of this task type.",
+        kind: ListFieldKind::Switch { default: false },
+    },
+];
+
+const QUESTIFY_AUTOCOMPLETE_TYPE_DEFAULTS: &[&[(&str, Lit)]] = &[
+    &[("type", Lit::Str("WATCH_VIDEO")), ("enabled", Lit::Bool(false))],
+    &[("type", Lit::Str("WATCH_VIDEO_ON_MOBILE")), ("enabled", Lit::Bool(false))],
+    &[("type", Lit::Str("ACHIEVEMENT_IN_ACTIVITY")), ("enabled", Lit::Bool(false))],
+    &[("type", Lit::Str("PLAY_ACTIVITY")), ("enabled", Lit::Bool(false))],
+    &[("type", Lit::Str("PLAY_ON_DESKTOP")), ("enabled", Lit::Bool(false))],
+    &[("type", Lit::Str("STREAM_ON_DESKTOP")), ("enabled", Lit::Bool(false))],
+    &[("type", Lit::Str("PLAY_ON_PLAYSTATION")), ("enabled", Lit::Bool(false))],
+    &[("type", Lit::Str("PLAY_ON_XBOX")), ("enabled", Lit::Bool(false))],
+];
+
 pub(crate) const DEFS: &[Def] = &[
     Def {
         id: "AccountPanelServerProfile",
@@ -7443,6 +7483,65 @@ pub(crate) const DEFS: &[Def] = &[
                 label: "Remember Quest page filters",
                 description: "Remember the last selected filters on the Quests page.",
                 kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "allowChangingDangerousSettings",
+                label: "Allow auto-complete and automation settings",
+                description: "Unlock Quest auto-complete, mobile video compatibility, and automatic enrollment controls. Off by default.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "autoCompleteQuestTypes",
+                label: "Auto-complete Quest types",
+                description: "Which Quest task types can be auto-completed in the background (all off by default).",
+                kind: Kind::List {
+                    fields: QUESTIFY_AUTOCOMPLETE_TYPE_FIELDS,
+                    defaults: QUESTIFY_AUTOCOMPLETE_TYPE_DEFAULTS,
+                    trailing_empty: false,
+                    object_key: Some("type"),
+                },
+            },
+            Setting {
+                key: "autoEnrollQuests",
+                label: "Auto-enroll eligible Quests",
+                description: "Automatically enroll in eligible unclaimed Quests after successful fetches.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "autoCompleteQuests",
+                label: "Auto-complete eligible Quests",
+                description: "Automatically enroll in and auto-complete eligible Quests with enabled task types after successful fetches.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "autoCompleteQuestsSimultaneously",
+                label: "Complete Quests simultaneously",
+                description: "Run all queued Quest auto-completes concurrently instead of one at a time.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "resumeInterruptedQuests",
+                label: "Resume interrupted Quests",
+                description: "Resume auto-completing Quests that were running or queued before a restart (expires after 1 hour).",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "makeMobileVideoQuestsDesktopCompatible",
+                label: "Make mobile video Quests desktop compatible",
+                description: "Allow mobile-only Video Quests to be watched or auto-completed on desktop.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "completeVideoQuestsQuicker",
+                label: "Complete video Quests quicker",
+                description: "Use Discord's 24-second progress leeway and elapsed enrollment time during Video Quest auto-completion.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "hideNonAutoCompletableQuests",
+                label: "Hide non-auto-completable Quests",
+                description: "Hide incomplete Quests that do not have an enabled auto-complete task type.",
+                kind: Kind::Switch { default: false },
             },
         ],
     },

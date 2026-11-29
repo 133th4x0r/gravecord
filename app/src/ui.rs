@@ -3455,6 +3455,10 @@ impl Root {
                     self.activity_join_answered(&key, &body, cx);
                     return;
                 }
+                if key.starts_with(plugin_hooks::questify::ACTIVITY_RESULT_PREFIX) {
+                    self.questify_on_activity_result(&key, &body, cx);
+                    return;
+                }
                 if key.starts_with(quests::FETCH_PREFIX) {
                     self.fetched.insert(key.clone(), body.clone());
                     self.quests_fetched(&key, cx);

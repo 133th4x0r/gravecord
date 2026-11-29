@@ -5,7 +5,7 @@
 use chrono::{DateTime, Datelike, Timelike};
 use dc_state::quests::{ClaimedQuest, Quest};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) const ID: &str = "Questify";
 
@@ -729,10 +729,12 @@ fn compare_subsort(a: &Quest, b: &Quest, subsort: QuestSubsort) -> std::cmp::Ord
     }
 }
 
-/// Applies Questify's status hiding and (when `apply_questify_sort` is true) group + subsort ordering (`sortQuests`).
+/// Applies Questify's status hiding, `hideNonAutoCompletableQuests`, and (when `apply_questify_sort` is true)
+/// group + subsort ordering (`sortQuests`).
 pub(crate) fn sort_quests<'a>(
     quests: &[&'a Quest],
     settings: &UiSettings,
+    auto: &AutoCompleteSettings,
     ignored_ids: &[String],
     now_ms: i64,
     apply_questify_sort: bool,
@@ -744,6 +746,7 @@ pub(crate) fn sort_quests<'a>(
         .iter()
         .copied()
         .filter(|q| !settings.is_status_hidden(get_quest_status(q, ignored_ids, now_ms, true)))
+        .filter(|q| !should_hide_non_auto_completable(q, auto, now_ms))
         .collect();
     if !apply_questify_sort {
         return filtered;
@@ -961,6 +964,301 @@ pub(crate) fn completed_quest_notification_text(quest_name: &str) -> (String, St
     )
 }
 
+/// Progress leeway Discord grants for Video Quests (`videoQuestLeeway` in `utils/completion.ts`).
+pub(crate) const VIDEO_QUEST_LEEWAY_SECS: f64 = 24.0;
+/// Persisted interrupted auto-complete queue expiry (1 hour, `resumeExpiryMs`).
+pub(crate) const RESUME_EXPIRY_MS: i64 = 60 * 60 * 1000;
+
+pub(crate) const AUTO_COMPLETE_TASK_TYPES: &[&str] = &[
+    "WATCH_VIDEO",
+    "WATCH_VIDEO_ON_MOBILE",
+    "ACHIEVEMENT_IN_ACTIVITY",
+    "PLAY_ACTIVITY",
+    "PLAY_ON_DESKTOP",
+    "STREAM_ON_DESKTOP",
+    "PLAY_ON_PLAYSTATION",
+    "PLAY_ON_XBOX",
+];
+
+/// Enabled auto-complete task types (`autoCompleteQuestTypes`), all `false` by default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AutoCompleteTypes {
+    pub tasks: BTreeMap<String, bool>,
+}
+
+impl Default for AutoCompleteTypes {
+    fn default() -> Self {
+        let mut tasks = BTreeMap::new();
+        for key in AUTO_COMPLETE_TASK_TYPES {
+            tasks.insert((*key).to_owned(), false);
+        }
+        Self { tasks }
+    }
+}
+
+impl AutoCompleteTypes {
+    pub(crate) fn from_value(value: &Value) -> Self {
+        let mut out = Self::default();
+        if let Some(arr) = value.as_array() {
+            for item in arr {
+                let Some(key) = item["type"].as_str() else {
+                    continue;
+                };
+                if out.tasks.contains_key(key) {
+                    out.tasks
+                        .insert(key.to_owned(), item["enabled"].as_bool().unwrap_or(false));
+                }
+            }
+        } else if let Some(map) = value.as_object() {
+            for (key, val) in map {
+                if out.tasks.contains_key(key.as_str()) {
+                    out.tasks
+                        .insert(key.clone(), val.as_bool().unwrap_or(false));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn is_enabled(&self, task_type: &str) -> bool {
+        self.tasks.get(task_type).copied().unwrap_or(false)
+    }
+}
+
+/// All Slice 3 auto-complete & automation settings (every switch defaults to `false`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AutoCompleteSettings {
+    pub allow_changing_dangerous_settings: bool,
+    pub types: AutoCompleteTypes,
+    pub auto_enroll_quests: bool,
+    pub auto_complete_quests: bool,
+    pub simultaneously: bool,
+    pub resume_interrupted: bool,
+    pub make_mobile_video_desktop_compatible: bool,
+    pub complete_video_quicker: bool,
+    pub hide_non_auto_completable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoCompleteKind {
+    Watch,
+    Play,
+    Stream,
+    Achievement,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ResolvedAutoCompleteTask {
+    pub kind: AutoCompleteKind,
+    pub task_type: String,
+    pub target_raw: f64,
+    pub target_adjusted: f64,
+    pub app_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum QuestCompletionState {
+    Completing { remaining_secs: f64 },
+    Queued { position: usize },
+    Accepted { remaining_secs: f64 },
+    Unenrolled { remaining_secs: f64 },
+}
+
+/// Resolves the best enabled auto-complete task for `quest`, or `None` if auto-complete is disabled/ineligible.
+pub(crate) fn resolve_auto_complete_task(
+    quest: &Quest,
+    settings: &AutoCompleteSettings,
+    now_ms: i64,
+) -> Option<ResolvedAutoCompleteTask> {
+    if !settings.allow_changing_dangerous_settings {
+        return None;
+    }
+    if quest.is_completed() || quest.is_claimed() || quest.is_expired(now_ms) {
+        return None;
+    }
+    // Multi-task AND quests require completing every task; Questify does not auto-complete them.
+    if quest.config.task_details.len() > 1
+        && quest
+            .config
+            .task_join_operator
+            .as_deref()
+            .is_some_and(|op| op.eq_ignore_ascii_case("and"))
+    {
+        return None;
+    }
+
+    for task_type in AUTO_COMPLETE_TASK_TYPES {
+        if !settings.types.is_enabled(task_type) {
+            continue;
+        }
+        let Some(task) = quest.config.task_details.get(*task_type) else {
+            continue;
+        };
+        if task.target <= 0.0 {
+            continue;
+        }
+        let kind = match *task_type {
+            "WATCH_VIDEO" | "WATCH_VIDEO_ON_MOBILE" => AutoCompleteKind::Watch,
+            "ACHIEVEMENT_IN_ACTIVITY" => AutoCompleteKind::Achievement,
+            "STREAM_ON_DESKTOP" => AutoCompleteKind::Stream,
+            _ => AutoCompleteKind::Play,
+        };
+        let app_id = task
+            .applications
+            .first()
+            .cloned()
+            .or_else(|| quest.config.application_id.clone());
+        if matches!(kind, AutoCompleteKind::Achievement)
+            && app_id.as_deref().is_none_or(|id| {
+                !(17..=22).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit())
+            })
+        {
+            continue;
+        }
+        let target_raw = task.target;
+        let target_adjusted = if kind == AutoCompleteKind::Watch && settings.complete_video_quicker
+        {
+            (target_raw - VIDEO_QUEST_LEEWAY_SECS).max(1.0)
+        } else {
+            target_raw
+        };
+        return Some(ResolvedAutoCompleteTask {
+            kind,
+            task_type: (*task_type).to_owned(),
+            target_raw,
+            target_adjusted,
+            app_id,
+        });
+    }
+    None
+}
+
+/// True when `hideNonAutoCompletableQuests` should hide `quest` from Quest Home.
+pub(crate) fn should_hide_non_auto_completable(
+    quest: &Quest,
+    settings: &AutoCompleteSettings,
+    now_ms: i64,
+) -> bool {
+    if !settings.allow_changing_dangerous_settings || !settings.hide_non_auto_completable {
+        return false;
+    }
+    if quest.is_completed() || quest.is_claimed() || quest.is_expired(now_ms) {
+        return false;
+    }
+    resolve_auto_complete_task(quest, settings, now_ms).is_none()
+}
+
+/// True when a mobile-only Video Quest should be treated as desktop-compatible.
+pub(crate) fn is_mobile_video_desktop_compatible(
+    quest: &Quest,
+    settings: &AutoCompleteSettings,
+) -> bool {
+    settings.allow_changing_dangerous_settings
+        && settings.make_mobile_video_desktop_compatible
+        && quest.config.tasks.contains("WATCH_VIDEO_ON_MOBILE")
+        && !quest.config.tasks.contains("WATCH_VIDEO")
+}
+
+/// Stored progress for a specific task type on `quest`.
+pub(crate) fn stored_task_progress(quest: &Quest, task_type: &str) -> f64 {
+    quest
+        .user_status
+        .as_ref()
+        .and_then(|s| s.progress.get(task_type))
+        .map(|p| p.value.max(0.0))
+        .unwrap_or(0.0)
+}
+
+/// Initial playback progress for a Video Quest auto-complete run.
+pub(crate) fn video_initial_progress(
+    quest: &Quest,
+    task_type: &str,
+    quicker: bool,
+    now_ms: i64,
+) -> f64 {
+    let stored = stored_task_progress(quest, task_type);
+    if !quicker {
+        return stored;
+    }
+    let elapsed_secs = quest
+        .user_status
+        .as_ref()
+        .and_then(|s| s.enrolled_at.as_deref())
+        .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+        .map(|dt| ((now_ms - dt.timestamp_millis()) as f64 / 1000.0).max(1.0))
+        .unwrap_or(0.0);
+    stored.max(elapsed_secs)
+}
+
+/// Formats seconds as `M:SS` or `H:MM:SS` (`formatQuestTime` in `utils/completion.ts`).
+pub(crate) fn format_quest_time(seconds: f64) -> String {
+    let total = seconds.max(0.0).ceil() as u64;
+    let hours = total / 3600;
+    let mins = (total % 3600) / 60;
+    let secs = total % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
+}
+
+/// Label for the Questify auto-complete CTA button (`getQuestCompletionState` / `getQuestButtonText`).
+pub(crate) fn auto_complete_button_label(
+    kind: AutoCompleteKind,
+    state: QuestCompletionState,
+    progress_secs: f64,
+) -> String {
+    match state {
+        QuestCompletionState::Completing { remaining_secs } => {
+            if kind == AutoCompleteKind::Achievement {
+                "Completing...".to_owned()
+            } else {
+                format!("Completing ({})", format_quest_time(remaining_secs))
+            }
+        }
+        QuestCompletionState::Queued { position } => format!("Queued (#{position})"),
+        QuestCompletionState::Accepted { remaining_secs } => {
+            if kind == AutoCompleteKind::Achievement {
+                "Complete Now".to_owned()
+            } else if progress_secs > 0.5 {
+                format!("Resume ({})", format_quest_time(remaining_secs))
+            } else {
+                format!("Complete ({})", format_quest_time(remaining_secs))
+            }
+        }
+        QuestCompletionState::Unenrolled { remaining_secs } => {
+            if kind == AutoCompleteKind::Achievement {
+                "Accept & Complete".to_owned()
+            } else {
+                format!("Complete ({})", format_quest_time(remaining_secs))
+            }
+        }
+    }
+}
+
+/// Filters persisted resume IDs to those saved within `RESUME_EXPIRY_MS` (1 hour).
+pub(crate) fn valid_resume_ids(
+    saved_timestamp_ms: i64,
+    ids: &[String],
+    now_ms: i64,
+) -> Vec<String> {
+    if now_ms.saturating_sub(saved_timestamp_ms) > RESUME_EXPIRY_MS
+        || saved_timestamp_ms > now_ms + 60_000
+    {
+        return Vec::new();
+    }
+    ids.to_vec()
+}
+
+/// True when any running game matches `app_id` (so play/stream auto-complete yields to the real game).
+pub(crate) fn running_game_conflicts(running_app_ids: &[&str], task_app_id: Option<&str>) -> bool {
+    let Some(app_id) = task_app_id.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    running_app_ids.contains(&app_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1124,18 +1422,32 @@ mod tests {
         ];
         let ignored_ids = vec!["5".to_owned()];
         let settings = UiSettings::default();
-        let ordered: Vec<&str> = sort_quests(&all, &settings, &ignored_ids, now_ms, true)
-            .into_iter()
-            .map(|q| q.id.as_str())
-            .collect();
+        let ordered: Vec<&str> = sort_quests(
+            &all,
+            &settings,
+            &AutoCompleteSettings::default(),
+            &ignored_ids,
+            now_ms,
+            true,
+        )
+        .into_iter()
+        .map(|q| q.id.as_str())
+        .collect();
         assert_eq!(ordered, ["1", "2", "3", "4", "5", "6"]);
 
         let mut hidden = settings.clone();
         hidden.hidden_statuses = vec![QuestOrderStatus::Expired, QuestOrderStatus::Ignored];
-        let filtered: Vec<&str> = sort_quests(&all, &hidden, &ignored_ids, now_ms, true)
-            .into_iter()
-            .map(|q| q.id.as_str())
-            .collect();
+        let filtered: Vec<&str> = sort_quests(
+            &all,
+            &hidden,
+            &AutoCompleteSettings::default(),
+            &ignored_ids,
+            now_ms,
+            true,
+        )
+        .into_iter()
+        .map(|q| q.id.as_str())
+        .collect();
         assert_eq!(filtered, ["1", "2", "3", "4"]);
     }
 
@@ -1254,5 +1566,151 @@ mod tests {
             toggle_hidden_status(&[], QuestOrderStatus::Expired),
             vec![QuestOrderStatus::Expired]
         );
+    }
+
+    #[test]
+    fn auto_complete_is_off_by_default_and_resolves_tasks_correctly() {
+        let now_ms = DateTime::parse_from_rfc3339("2026-11-15T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let mut quest = sample_quest(
+            "100",
+            "Video Quest",
+            "2026-11-01T00:00:00Z",
+            "2026-12-01T00:00:00Z",
+            None,
+            None,
+        );
+        quest.config.task_details.insert(
+            "WATCH_VIDEO".to_owned(),
+            dc_state::quests::QuestTask {
+                kind: "WATCH_VIDEO".to_owned(),
+                target: 90.0,
+                ..Default::default()
+            },
+        );
+        let mut auto = AutoCompleteSettings::default();
+        assert!(resolve_auto_complete_task(&quest, &auto, now_ms).is_none());
+
+        auto.allow_changing_dangerous_settings = true;
+        // Still none until task type is explicitly enabled
+        assert!(resolve_auto_complete_task(&quest, &auto, now_ms).is_none());
+
+        auto.types.tasks.insert("WATCH_VIDEO".to_owned(), true);
+        let resolved = resolve_auto_complete_task(&quest, &auto, now_ms).expect("video task");
+        assert_eq!(resolved.kind, AutoCompleteKind::Watch);
+        assert_eq!(resolved.target_raw, 90.0);
+        assert_eq!(resolved.target_adjusted, 90.0);
+
+        auto.complete_video_quicker = true;
+        let quicker = resolve_auto_complete_task(&quest, &auto, now_ms).expect("quicker");
+        assert_eq!(quicker.target_adjusted, 66.0);
+
+        // Multi-task AND quests must be refused
+        quest.config.task_details.insert(
+            "PLAY_ON_DESKTOP".to_owned(),
+            dc_state::quests::QuestTask {
+                kind: "PLAY_ON_DESKTOP".to_owned(),
+                target: 900.0,
+                ..Default::default()
+            },
+        );
+        quest.config.task_join_operator = Some("and".to_owned());
+        assert!(resolve_auto_complete_task(&quest, &auto, now_ms).is_none());
+        quest.config.task_join_operator = Some("or".to_owned());
+        assert!(resolve_auto_complete_task(&quest, &auto, now_ms).is_some());
+    }
+
+    #[test]
+    fn activity_achievement_requires_valid_app_snowflake_and_labels_format_cleanly() {
+        let now_ms = DateTime::parse_from_rfc3339("2026-11-15T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let mut quest = sample_quest(
+            "200",
+            "Activity Quest",
+            "2026-11-01T00:00:00Z",
+            "2026-12-01T00:00:00Z",
+            None,
+            None,
+        );
+        quest.config.tasks.clear();
+        quest
+            .config
+            .tasks
+            .insert("ACHIEVEMENT_IN_ACTIVITY".to_owned());
+        quest.config.task_details.insert(
+            "ACHIEVEMENT_IN_ACTIVITY".to_owned(),
+            dc_state::quests::QuestTask {
+                kind: "ACHIEVEMENT_IN_ACTIVITY".to_owned(),
+                target: 5.0,
+                applications: vec!["not-valid".to_owned()],
+                ..Default::default()
+            },
+        );
+        let mut auto = AutoCompleteSettings {
+            allow_changing_dangerous_settings: true,
+            ..Default::default()
+        };
+        auto.types
+            .tasks
+            .insert("ACHIEVEMENT_IN_ACTIVITY".to_owned(), true);
+        assert!(resolve_auto_complete_task(&quest, &auto, now_ms).is_none());
+
+        quest
+            .config
+            .task_details
+            .get_mut("ACHIEVEMENT_IN_ACTIVITY")
+            .unwrap()
+            .applications = vec!["123456789012345678".to_owned()];
+        let resolved = resolve_auto_complete_task(&quest, &auto, now_ms).expect("activity");
+        assert_eq!(resolved.kind, AutoCompleteKind::Achievement);
+        assert_eq!(resolved.app_id.as_deref(), Some("123456789012345678"));
+
+        assert_eq!(format_quest_time(90.0), "1:30");
+        assert_eq!(format_quest_time(3661.0), "1:01:01");
+        assert_eq!(
+            auto_complete_button_label(
+                AutoCompleteKind::Watch,
+                QuestCompletionState::Completing {
+                    remaining_secs: 45.0
+                },
+                15.0,
+            ),
+            "Completing (0:45)"
+        );
+        assert_eq!(
+            auto_complete_button_label(
+                AutoCompleteKind::Achievement,
+                QuestCompletionState::Accepted {
+                    remaining_secs: 0.0
+                },
+                0.0,
+            ),
+            "Complete Now"
+        );
+        assert_eq!(
+            auto_complete_button_label(
+                AutoCompleteKind::Play,
+                QuestCompletionState::Queued { position: 2 },
+                0.0,
+            ),
+            "Queued (#2)"
+        );
+        assert_eq!(
+            valid_resume_ids(now_ms - 1000, &["1".to_owned()], now_ms),
+            vec!["1".to_owned()]
+        );
+        assert!(
+            valid_resume_ids(now_ms - RESUME_EXPIRY_MS - 1, &["1".to_owned()], now_ms).is_empty()
+        );
+        assert!(running_game_conflicts(
+            &["123456789012345678"],
+            Some("123456789012345678")
+        ));
+        assert!(!running_game_conflicts(
+            &["999"],
+            Some("123456789012345678")
+        ));
     }
 }

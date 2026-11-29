@@ -99,6 +99,7 @@ Every plugin below is off by default and contacts nothing until you switch it on
 | SaveFavoriteGIFs | Hosts of your saved Favorite GIFs | Plain reachability checks with no Discord identity headers | Only when you export working GIFs |
 | Animalese, Equissant, KeyboardSounds, Moyai | `github.com/Equicord/Equibored` (`raw.githubusercontent.com`) | Plain sound file downloads cached locally (no Discord headers) | Only when those plugins are enabled and play a sound |
 | ReverseImageSearch | Google Lens, Yandex, SauceNAO, IQDB, Bing, TinEye, ImgOps | Nothing from the app. It opens your browser with the picture's address. | When you choose it from the menu |
+| Questify | Discord (`discord.com`) and, for Activity achievement quests, `<app_id>.discordsays.com` (through the Chromium client, without your Discord `Authorization` header) | When auto-complete is explicitly unlocked and started (all auto-complete switches are off by default): Quest enrollment (`POST /quests/{id}/enroll`), video progress (`POST /quests/{id}/video-progress`), play/stream heartbeats (`POST /quests/{id}/heartbeat`), and for Activity achievement quests a temporary OAuth2 code (`POST /oauth2/authorize`), activity JWT exchange (`/.proxy/acf/authorize`), progress (`/.proxy/acf/quest/progress`), and grant revocation (`DELETE /oauth2/tokens/{id}`). | Only when Questify is enabled and you unlock and run auto-complete or auto-enrollment |
 
 **Other plugins:**
 

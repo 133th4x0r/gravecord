@@ -909,6 +909,200 @@ impl Client {
     pub async fn post(&self, route: &str, body: &Value) -> Result<Value, Error> {
         self.request(Method::POST, route, Some(body)).await
     }
+
+    /// Questify: completes an `ACHIEVEMENT_IN_ACTIVITY` quest on `https://{app_id}.discordsays.com` through the
+    /// pinned Chromium client (official TLS/HTTP2 profile and headers, no Discord `Authorization` header, no
+    /// redirects): exchanges `auth_code` at `/.proxy/acf/authorize` for a short-lived activity JWT and posts
+    /// `{"progress": target, "quest_id": quest_id}` to `/.proxy/acf/quest/progress`.
+    pub async fn quest_activity_complete(
+        &self,
+        app_id: &str,
+        quest_id: &str,
+        auth_code: &str,
+        target: u64,
+        proxy_ticket: Option<&str>,
+    ) -> Result<Value, String> {
+        if !is_quest_snowflake(app_id) {
+            return Err("Invalid application ID.".to_owned());
+        }
+        let origin = format!("https://{app_id}.discordsays.com");
+        self.quest_activity_complete_at(&origin, app_id, quest_id, auth_code, target, proxy_ticket)
+            .await
+    }
+
+    /// Same as [`Client::quest_activity_complete`] against an explicit origin (used by mock tests).
+    pub async fn quest_activity_complete_at(
+        &self,
+        base_origin: &str,
+        app_id: &str,
+        quest_id: &str,
+        auth_code: &str,
+        target: u64,
+        proxy_ticket: Option<&str>,
+    ) -> Result<Value, String> {
+        if !is_quest_snowflake(app_id) {
+            return Err("Invalid application ID.".to_owned());
+        }
+        if !is_quest_snowflake(quest_id) {
+            return Err("Invalid quest ID.".to_owned());
+        }
+        if !is_quest_auth_code(auth_code) {
+            return Err("Invalid authorization code.".to_owned());
+        }
+        if target == 0 {
+            return Err("Invalid progress target.".to_owned());
+        }
+        let proxy_ticket = match proxy_ticket {
+            Some(ticket) if !ticket.is_empty() => {
+                if !is_quest_proxy_ticket(ticket) {
+                    return Err("Invalid proxy ticket.".to_owned());
+                }
+                Some(ticket)
+            }
+            _ => None,
+        };
+
+        let mut headers = fixed_headers(&self.identity).map_err(|e| e.to_string())?;
+        headers.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            HeaderValue::from_static(chromium::ACCEPT_ENCODING),
+        );
+        let http = chromium::builder()
+            .default_headers(headers)
+            .redirect(wreq::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| redact_activity_error(&e.to_string(), auth_code, None, proxy_ticket))?;
+
+        let origin = base_origin.trim_end_matches('/');
+        let referer = proxy_ticket.map(|ticket| {
+            format!(
+                "{origin}/?instance_id=example-cl-instance&platform=desktop&discord_proxy_ticket={ticket}"
+            )
+        });
+
+        let auth_url = dc_proto::replay::rewrite(&format!("{origin}/.proxy/acf/authorize"))
+            .into_owned();
+        let mut auth_req = http
+            .post(&auth_url)
+            .header("origin", origin)
+            .header("x-auth-token", "")
+            .header("x-discord-quest-id", quest_id);
+        if let Some(ref referer) = referer {
+            auth_req = auth_req.header("referer", referer.as_str());
+        }
+        let auth_resp = auth_req
+            .json(&serde_json::json!({ "code": auth_code }))
+            .send()
+            .await
+            .map_err(|e| redact_activity_error(&e.to_string(), auth_code, None, proxy_ticket))?;
+        let auth_status = auth_resp.status();
+        if auth_status.is_redirection() {
+            return Err(format!(
+                "Activity authorization redirect refused ({auth_status})."
+            ));
+        }
+        let auth_text = auth_resp
+            .text()
+            .await
+            .map_err(|e| redact_activity_error(&e.to_string(), auth_code, None, proxy_ticket))?;
+        if !auth_status.is_success() {
+            return Err(redact_activity_error(
+                &format!("Activity authorization failed ({auth_status}): {auth_text}"),
+                auth_code,
+                None,
+                proxy_ticket,
+            ));
+        }
+        let auth_json: Value = serde_json::from_str(&auth_text)
+            .map_err(|_| "Activity authorization returned invalid JSON.".to_owned())?;
+        let token = auth_json["token"]
+            .as_str()
+            .filter(|t| is_quest_jwt_token(t))
+            .ok_or_else(|| "Activity authorization did not return a valid token.".to_owned())?;
+
+        let progress_url =
+            dc_proto::replay::rewrite(&format!("{origin}/.proxy/acf/quest/progress")).into_owned();
+        let mut progress_req = http
+            .post(&progress_url)
+            .header("origin", origin)
+            .header("x-auth-token", token)
+            .header("x-discord-quest-id", quest_id);
+        if let Some(ref referer) = referer {
+            progress_req = progress_req.header("referer", referer.as_str());
+        }
+        let progress_resp = progress_req
+            .json(&serde_json::json!({ "progress": target, "quest_id": quest_id }))
+            .send()
+            .await
+            .map_err(|e| {
+                redact_activity_error(&e.to_string(), auth_code, Some(token), proxy_ticket)
+            })?;
+        let progress_status = progress_resp.status();
+        if progress_status.is_redirection() {
+            return Err(format!(
+                "Activity progress redirect refused ({progress_status})."
+            ));
+        }
+        let progress_text = progress_resp.text().await.map_err(|e| {
+            redact_activity_error(&e.to_string(), auth_code, Some(token), proxy_ticket)
+        })?;
+        if !progress_status.is_success() {
+            return Err(redact_activity_error(
+                &format!("Activity progress failed ({progress_status}): {progress_text}"),
+                auth_code,
+                Some(token),
+                proxy_ticket,
+            ));
+        }
+        let progress_json: Value = serde_json::from_str(&progress_text)
+            .map_err(|_| "Activity progress returned invalid JSON.".to_owned())?;
+        if progress_json["status"].as_str() != Some("ok") {
+            return Err("Activity progress did not return status ok.".to_owned());
+        }
+        Ok(progress_json)
+    }
+}
+
+fn is_quest_snowflake(value: &str) -> bool {
+    (17..=22).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_quest_auth_code(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
+}
+
+fn is_quest_jwt_token(value: &str) -> bool {
+    (1..=4096).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn is_quest_proxy_ticket(value: &str) -> bool {
+    (1..=4096).contains(&value.len())
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+        })
+}
+
+fn redact_activity_error(
+    text: &str,
+    auth_code: &str,
+    token: Option<&str>,
+    proxy_ticket: Option<&str>,
+) -> String {
+    let mut out = text.replace(auth_code, "[redacted]");
+    if let Some(token) = token {
+        out = out.replace(token, "[redacted]");
+    }
+    if let Some(ticket) = proxy_ticket {
+        out = out.replace(ticket, "[redacted]");
+    }
+    out
 }
 
 /// `X-Context-Properties`: the request's context as base64 of its JSON (module 620632).
@@ -1591,5 +1785,167 @@ mod tests {
         };
         assert_eq!(retry_after, Some(0.01));
         assert_eq!(server.await.unwrap(), MAX_RATE_LIMIT_RETRIES + 1);
+    }
+
+    #[tokio::test]
+    async fn quest_activity_complete_sends_official_headers_and_never_sends_authorization() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_requests = captured.clone();
+
+        let server = tokio::spawn(async move {
+            let mut handled = 0;
+            while handled < 2 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                loop {
+                    let mut raw = Vec::new();
+                    let mut buf = [0_u8; 4096];
+                    let header_end = loop {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            break None;
+                        };
+                        if n == 0 {
+                            break None;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    };
+                    let Some(header_end) = header_end else {
+                        break;
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                    let content_length: usize = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + content_length {
+                        let n = stream.read(&mut buf).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let req_text = String::from_utf8_lossy(&raw).to_string();
+                    seen_requests.lock().unwrap().push(req_text.clone());
+                    let body = if head.starts_with("POST /.proxy/acf/authorize ") {
+                        r#"{"token":"eyJ.activity.jwt"}"#
+                    } else if head.starts_with("POST /.proxy/acf/quest/progress ") {
+                        r#"{"status":"ok"}"#
+                    } else {
+                        r#"{"error":"unexpected"}"#
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                    handled += 1;
+                    if handled >= 2 {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let client = Client::new(Token::new("SECRET_DISCORD_TOKEN"), Identity::new()).unwrap();
+        let result = client
+            .quest_activity_complete_at(
+                &format!("http://{address}"),
+                "123456789012345678",
+                "987654321098765432",
+                "oauth_code_123",
+                15,
+                Some("proxy-ticket-xyz"),
+            )
+            .await
+            .expect("activity complete succeeds against mock server");
+        assert_eq!(result["status"], "ok");
+        server.await.unwrap();
+
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for req in requests.iter() {
+            let lower = req.to_ascii_lowercase();
+            assert!(
+                !lower.contains("\r\nauthorization:"),
+                "must never leak Discord Authorization header: {req}"
+            );
+            assert!(
+                !req.contains("SECRET_DISCORD_TOKEN"),
+                "must never leak Discord token: {req}"
+            );
+            assert!(lower.contains("sec-ch-ua:"));
+            assert!(lower.contains("x-discord-locale:"));
+            assert!(lower.contains("x-discord-timezone:"));
+            assert!(lower.contains("x-discord-quest-id: 987654321098765432"));
+            assert!(lower.contains("discord_proxy_ticket=proxy-ticket-xyz"));
+        }
+        assert!(requests[0].contains(r#""code":"oauth_code_123""#));
+        assert!(
+            requests[1]
+                .to_ascii_lowercase()
+                .contains("x-auth-token: eyj.activity.jwt")
+        );
+        assert!(requests[1].contains(r#""progress":15"#));
+        assert!(requests[1].contains(r#""quest_id":"987654321098765432""#));
+    }
+
+    #[tokio::test]
+    async fn quest_activity_complete_rejects_redirects_and_invalid_inputs() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let client = Client::new(Token::new("fixture"), Identity::new()).unwrap();
+        assert!(
+            client
+                .quest_activity_complete_at("http://127.0.0.1:1", "not-a-snowflake", "987654321098765432", "code", 1, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .quest_activity_complete_at("http://127.0.0.1:1", "123456789012345678", "987654321098765432", "bad code!", 1, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .quest_activity_complete_at("http://127.0.0.1:1", "123456789012345678", "987654321098765432", "code", 0, None)
+                .await
+                .is_err()
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let reply = "HTTP/1.1 302 Found\r\nlocation: https://evil.example/steal\r\ncontent-length: 0\r\n\r\n";
+            let _ = stream.write_all(reply.as_bytes()).await;
+        });
+
+        let err = client
+            .quest_activity_complete_at(
+                &format!("http://{address}"),
+                "123456789012345678",
+                "987654321098765432",
+                "secret_auth_code",
+                5,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("redirect refused"), "{err}");
+        assert!(!err.contains("secret_auth_code"));
+        server.await.unwrap();
     }
 }
