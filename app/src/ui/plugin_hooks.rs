@@ -1,6 +1,7 @@
 //! Where the built-in plugins (`crate::plugins`) act on the chat. Not part of the pinned client.
 
 mod account_panel;
+pub(in crate::ui) mod add_attachments;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
 pub(in crate::ui) mod always_animate;
@@ -16,6 +17,7 @@ pub(in crate::ui) mod better_ban_reasons;
 mod better_folders;
 mod better_forwards;
 mod better_gif_alt_text;
+pub(in crate::ui) mod better_image_editor;
 pub(in crate::ui) mod better_invites;
 pub(in crate::ui) mod better_mutual_servers;
 pub(in crate::ui) mod better_sessions;
@@ -28,6 +30,7 @@ mod content_warning;
 pub(in crate::ui) mod copy_file_contents;
 pub(in crate::ui) mod copy_profile_colors;
 pub(in crate::ui) mod copy_status_urls;
+pub(in crate::ui) mod cursor_buddy;
 pub(in crate::ui) mod custom_folder_icons;
 pub(crate) mod custom_sounds;
 pub(in crate::ui) mod custom_status_timeouts;
@@ -36,21 +39,31 @@ pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_tim
 pub(in crate::ui) mod banners_everywhere;
 pub(in crate::ui) mod client_theme;
 pub(in crate::ui) mod custom_user_colors;
+pub(in crate::ui) mod dearrow;
 pub(in crate::ui) mod declutter;
 pub(in crate::ui) mod decode_base64;
 pub(in crate::ui) mod discord_dev_banner;
+pub(in crate::ui) mod drag_favorite_emotes;
 pub(in crate::ui) mod draft_navigator;
+pub(in crate::ui) mod dragify;
 pub(in crate::ui) mod duplicate_category;
+pub(in crate::ui) mod equi_tweaks;
 pub(in crate::ui) mod equicord_toolbox;
 pub(in crate::ui) mod equissant;
 pub(in crate::ui) mod exit_sounds;
 pub(in crate::ui) mod export_messages;
 pub(in crate::ui) mod fake_profile_themes;
 pub(in crate::ui) mod fast_delete_channels;
+pub(in crate::ui) mod favorite_anything;
+pub(in crate::ui) mod file_upload;
 pub(in crate::ui) mod find_reply;
+pub(in crate::ui) mod fix_spotify_embeds;
 pub(in crate::ui) mod follow_voice_user;
+pub(in crate::ui) mod font_loader;
 pub(in crate::ui) mod friend_codes;
 pub(in crate::ui) mod ghosted;
+pub(in crate::ui) mod gif_collections;
+pub(in crate::ui) mod github_repos;
 pub(in crate::ui) mod guild_picker_dumper;
 pub(in crate::ui) mod hide_chat_buttons;
 pub(in crate::ui) mod hide_media;
@@ -61,20 +74,33 @@ pub(in crate::ui) mod husk;
 pub(in crate::ui) mod i_remember_you;
 pub(in crate::ui) mod idle_auto_restart;
 mod ignore_calls;
+pub(in crate::ui) mod implicit_relationships;
 pub(in crate::ui) mod in_role;
 pub(in crate::ui) mod ingtoninator;
 pub(crate) use ingtoninator::ingtoninator_send;
+pub(in crate::ui) mod invisible_chat;
 mod irc_colors;
+pub(in crate::ui) mod keyboard_navigation;
 pub(in crate::ui) mod keyboard_sounds;
 pub(in crate::ui) mod last_active;
 pub(in crate::ui) mod loading_quotes;
+pub(in crate::ui) mod login_with_qr;
+pub(in crate::ui) mod markdown_tables;
 pub(in crate::ui) mod media_playback_speed;
 pub(in crate::ui) mod mention_avatars;
 pub(in crate::ui) mod message_burst;
 pub(in crate::ui) mod message_fetch_timer;
 pub(in crate::ui) mod message_latency;
+pub(in crate::ui) mod message_link_embeds;
+pub(in crate::ui) mod message_link_tooltip;
 pub(in crate::ui) mod message_notifier;
+pub(in crate::ui) mod message_translate;
+pub(in crate::ui) mod mic_loopback_tester;
+pub(in crate::ui) mod more_stickers;
 pub(in crate::ui) mod moyai;
+pub(in crate::ui) mod music_controls;
+pub(crate) use music_controls::tidal_active as music_controls_tidal_active;
+pub(in crate::ui) mod music_rich_presence;
 pub(in crate::ui) mod mutual_group_dms;
 pub(in crate::ui) mod new_plugins_manager;
 pub(in crate::ui) mod no_mosaic;
@@ -84,6 +110,8 @@ pub(in crate::ui) mod no_rpc;
 pub(crate) use no_rpc::disabled as no_rpc_disabled;
 pub(in crate::ui) mod override_forum_defaults;
 pub(in crate::ui) mod party_mode;
+pub(in crate::ui) mod petpet;
+pub(in crate::ui) mod picture_in_picture;
 mod ping_notifications;
 pub(in crate::ui) mod plain_folder_icon;
 mod polish_wording;
@@ -94,19 +122,29 @@ pub(in crate::ui) mod quick_theme_switcher;
 pub(in crate::ui) mod random_voice;
 pub(in crate::ui) mod reaction_timestamps;
 mod recent_dm_switcher;
+pub(in crate::ui) mod remix_revived;
 pub(in crate::ui) mod repeat_messages;
 pub(in crate::ui) mod replace_google_search;
+pub(in crate::ui) mod review_db;
 pub(in crate::ui) mod rich_magnet_links;
+pub(in crate::ui) mod rich_presence;
 pub(in crate::ui) mod rpc_editor;
 pub(in crate::ui) mod save_favorite_gifs;
 pub(in crate::ui) mod scheduled_messages;
+pub(in crate::ui) mod sekai_stickers;
+pub(in crate::ui) mod shiki_codeblocks;
 mod show_badges_in_chat;
+pub(in crate::ui) mod show_hidden_channels;
 pub(in crate::ui) mod show_me_your_name;
 pub(in crate::ui) mod show_message_embeds;
 pub(in crate::ui) mod show_timeout_duration;
+pub(in crate::ui) mod sidebar_chat;
 pub(in crate::ui) mod signature;
 pub(crate) use signature::signature_send;
 pub(in crate::ui) mod silence_users;
+pub(in crate::ui) mod snowfall;
+pub(in crate::ui) mod song_link;
+pub(in crate::ui) mod song_spotlight;
 pub(in crate::ui) mod startup_timings;
 mod status_presets;
 pub(in crate::ui) use status_presets::status_presets_on;
@@ -115,13 +153,24 @@ pub(in crate::ui) mod sticker_paste;
 pub(in crate::ui) mod streamer_mode_on;
 pub(in crate::ui) mod talk_in_reverse;
 pub(crate) use talk_in_reverse::talk_in_reverse_send;
+pub(in crate::ui) mod tidal_embeds;
+pub(in crate::ui) mod timezones;
+pub(in crate::ui) mod toast_notifications;
 pub(in crate::ui) mod toggle_video_bind;
+pub(in crate::ui) mod translate;
 pub(in crate::ui) mod unit_converter;
 pub(in crate::ui) mod universal_mention;
 pub(in crate::ui) mod unsuppress_embeds;
 pub(in crate::ui) mod url_highlighter;
+pub(in crate::ui) mod vc_narrator;
 mod vc_panel_settings;
 pub(in crate::ui) mod view_raw;
+pub(crate) use equi_tweaks::{
+    disable_holiday_notifications as equi_tweaks_disable_holiday,
+    json_gateway as equi_tweaks_json_gateway,
+    maybe_auto_correct_after_insert,
+};
+pub(crate) use font_loader::active_code_font;
 pub(in crate::ui) mod voice_channel_log;
 pub(in crate::ui) mod voice_chat_utilities;
 pub(in crate::ui) mod voice_messages_in_background;
@@ -129,6 +178,7 @@ pub(in crate::ui) mod wait_for_slot;
 pub(in crate::ui) mod whitelisted_emojis;
 pub(in crate::ui) mod whos_watching;
 pub(in crate::ui) mod wiggly_text;
+pub(in crate::ui) mod xs_overlay;
 pub(in crate::ui) use better_gif_alt_text::better_gif_alt_text;
 mod better_plus_reacts;
 pub(in crate::ui) use better_forwards::{
@@ -149,9 +199,11 @@ mod bypass_status;
 pub(in crate::ui) use block_keywords::block_keywords_blocks;
 mod call_timer;
 pub(in crate::ui) mod channel_badges;
+pub(in crate::ui) mod channel_tabs;
 mod character_counter;
 mod clip_upload;
 pub(in crate::ui) mod clips_enhancements;
+pub(in crate::ui) mod collapsible_ui;
 mod custom_idle;
 pub(in crate::ui) use custom_idle::custom_idle_limit;
 mod custom_rpc;
@@ -170,7 +222,7 @@ pub(crate) use expression_manager::sticker_url as expression_sticker_url;
 pub(in crate::ui) use fake_nitro::fake_nitro_stream_quality;
 mod fix_youtube_embeds;
 pub(in crate::ui) use fix_youtube_embeds::{
-    VideoDescription, toggle_video_description, video_description,
+    VideoDescription, toggle_video_description, video_description, youtube_embed_policy,
 };
 mod full_search_context;
 pub(in crate::ui) use full_search_context::{full_search_context, full_search_context_items};
@@ -1199,6 +1251,25 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "Questify"
             | "QuickThemeSwitcher"
             | "StartupTimings"
+            | "CursorBuddy"
+            | "SongLink"
+            | "Timezones"
+            | "ToastNotifications"
+            | "Translate"
+            | "ChannelTabs"
+            | "FontLoader"
+            | "GifCollections"
+            | "KeyboardNavigation"
+            | "MessageLinkEmbeds"
+            | "ReviewDB"
+            | "RichPresence"
+            | "VcNarrator"
+            | "MoreStickers"
+            | "MusicControls"
+            | "LoginWithQR"
+            | "SongSpotlight"
+            | "BetterImageEditor"
+            | "FileUpload"
     )
 }
 
@@ -1281,6 +1352,25 @@ impl super::Root {
             "Questify" => Some(self.questify_settings(cx)),
             "QuickThemeSwitcher" => Some(self.quick_theme_switcher_settings(cx)),
             "StartupTimings" => Some(self.startup_timings_settings(cx)),
+            "CursorBuddy" => Some(self.cursor_buddy_settings(cx)),
+            "SongLink" => Some(self.song_link_settings(cx)),
+            "Timezones" => Some(self.timezones_settings(cx)),
+            "ToastNotifications" => Some(self.toast_notifications_settings(cx)),
+            "Translate" => Some(self.translate_settings(cx)),
+            "ChannelTabs" => Some(self.channel_tabs_settings(cx)),
+            "FontLoader" => Some(self.font_loader_settings(cx)),
+            "GifCollections" => Some(self.gif_collections_settings(cx)),
+            "KeyboardNavigation" => Some(self.keyboard_navigation_settings(cx)),
+            "MessageLinkEmbeds" => Some(self.message_link_embeds_settings(cx)),
+            "ReviewDB" => Some(self.review_db_settings(cx)),
+            "RichPresence" => Some(self.rich_presence_settings(cx)),
+            "VcNarrator" => Some(self.vc_narrator_settings(cx)),
+            "MoreStickers" => Some(self.more_stickers_settings(cx)),
+            "MusicControls" => Some(self.music_controls_settings(cx)),
+            "LoginWithQR" => Some(self.login_with_qr_settings(cx)),
+            "SongSpotlight" => Some(self.song_spotlight_settings(cx)),
+            "BetterImageEditor" => Some(self.better_image_editor_settings(cx)),
+            "FileUpload" => Some(self.file_upload_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))
@@ -1315,8 +1405,21 @@ impl super::Root {
 pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor>> {
     let mut out = command_palette::editors();
     out.extend(draft_navigator::editors());
+    out.extend(font_loader::editors());
+    out.extend(gif_collections::editors());
+    out.extend(keyboard_navigation::editors());
     out.extend(scheduled_messages::editors());
     out.extend(show_me_your_name::card_editors());
+    out.extend(review_db::editors());
+    out.extend(favorite_anything::editors());
+    out.extend(more_stickers::editors());
+    out.extend(sidebar_chat::editors());
+    out.extend(login_with_qr::editors());
+    out.extend(sekai_stickers::editors());
+    out.extend(song_spotlight::editors());
+    out.extend(better_image_editor::editors());
+    out.extend(file_upload::editors());
+    out.extend(remix_revived::editors());
     out
 }
 

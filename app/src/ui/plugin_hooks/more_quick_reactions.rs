@@ -163,6 +163,7 @@ impl Root {
         });
         div()
             .id("quick-react-grid")
+            .relative()
             .pt(px(4.))
             .px(px(1.))
             .pb(px(6.))
@@ -170,6 +171,14 @@ impl Root {
             .flex_col()
             .gap(px(4.))
             .children(rows)
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    |bounds, (), _, _| super::super::smooth_scroll::note_bypass(bounds),
+                )
+                .absolute()
+                .inset_0(),
+            )
             .on_scroll(cx.listener(move |_, event: &gpui::ScrollEvent, _, cx| {
                 let delta = match event.delta {
                     gpui::ScrollDelta::Lines(lines) => -lines.y,

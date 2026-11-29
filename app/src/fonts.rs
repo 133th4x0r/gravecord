@@ -28,7 +28,7 @@ const DEFERRED_FACES: [&str; 2] = [
     "f83f3e7b5185847e", // ABC Ginto Discord Nord 700 upright (the Discover hero)
 ];
 
-fn cache_dir() -> Result<PathBuf> {
+pub(crate) fn cache_dir() -> Result<PathBuf> {
     let dir = crate::storage::data_dir()
         .context("LOCALAPPDATA is not set")?
         .join("fonts");

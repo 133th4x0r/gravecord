@@ -437,7 +437,13 @@ impl Root {
                 spread_radius: px(1.),
                 inset: false,
             }])
-            .opacity(0.)
+            .opacity(
+                if super::plugin_hooks::equi_tweaks::restore_file_download_button() {
+                    1.
+                } else {
+                    0.
+                },
+            )
             .group_hover(group.clone(), |style| style.opacity(1.))
             .hover(|style| style.opacity(1.));
         if own {
@@ -484,11 +490,17 @@ impl Root {
         ));
         div()
             .id(group.clone())
-            .group(group)
+            .group(group.clone())
             .relative()
             .w(px(432.))
             .max_w_full()
             .child(card)
+            .children(self.favorite_anything_star(
+                format!("file-fav-any-{}", attachment.id),
+                group,
+                attachment,
+                cx,
+            ))
             .child(buttons)
             .into_any_element()
     }

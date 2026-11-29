@@ -429,6 +429,9 @@ impl Root {
                 cx,
             )
         });
+        let platform =
+            self.platform_icons(user.id, super::plugin_hooks::PlatformPlace::Profile, cx);
+        let has_platform = platform.is_some();
         let names = div()
             .flex()
             .flex_col()
@@ -475,7 +478,7 @@ impl Root {
                     .h(px(24.))
                     .flex()
                     .items_center()
-                    .gap(px(9.33))
+                    .gap(px(if has_platform { 6. } else { 9.33 }))
                     .child({
                         let (shown, concealed) = self.profile_username(&user);
                         let line = div()
@@ -505,6 +508,16 @@ impl Root {
                         } else {
                             line.into_any_element()
                         }
+                    })
+                    .when_some(platform, |this, icons| {
+                        this.child(
+                            div()
+                                .mx(px(1.))
+                                .size(px(4.))
+                                .rounded_full()
+                                .bg(color("--text-default")),
+                        )
+                        .child(icons)
                     })
                     .when(!badges.is_empty(), |this| {
                         this.child(
@@ -555,6 +568,10 @@ impl Root {
                 own.then_some(self.guild)
                     .flatten()
                     .and_then(|guild| self.popout_roles(guild, user.id, cx)),
+            )
+            .children(
+                own.then(|| self.song_spotlight_profile_section(user.id, false, cx))
+                    .flatten(),
             );
         let footer = own.then(|| {
             div().px(px(16.)).pb(px(12.)).child(

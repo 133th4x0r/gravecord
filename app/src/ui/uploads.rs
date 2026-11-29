@@ -162,7 +162,7 @@ fn mime_of(path: &std::path::Path) -> Option<&'static str> {
 pub(crate) struct Pending {
     pub path: PathBuf,
     pub name: String,
-    kind: &'static str,
+    pub(crate) kind: &'static str,
     preview: Option<Arc<Image>>,
     /// The picture's own size, for fitting it into the card.
     picture: Option<(u32, u32)>,
@@ -395,8 +395,42 @@ fn decode_video_preview(path: &std::path::Path) -> Option<VideoPreview> {
 
 impl Root {
     pub(crate) fn attach_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if super::plugin_hooks::better_image_editor::on()
+            && let Some(purpose) = self
+                .image_crop
+                .crop
+                .as_ref()
+                .map(|crop| crop.purpose)
+                .or_else(|| self.image_crop.select.as_ref().map(|select| select.purpose))
+        {
+            for path in &paths {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+                    && let Ok(bytes) = std::fs::read(path)
+                {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("dropped.png")
+                        .to_owned();
+                    self.better_image_editor_take_bytes(purpose, name, bytes, cx);
+                    return;
+                }
+            }
+        }
         // Not in the pinned client: AutoZipper packs listed extensions and dropped folders.
         let paths = super::plugin_hooks::auto_zipper::prepare_paths(paths);
+        if super::plugin_hooks::file_upload::should_intercept_paths(
+            &paths,
+            self.current_upload_limit(),
+        ) {
+            self.file_upload_start_paths(paths, false, cx);
+            return;
+        }
         // A batch the official client refuses (empty, over the limit, too many) adds none of its files.
         let sizes: Vec<u64> = paths
             .iter()
@@ -721,6 +755,33 @@ impl Root {
                                 },
                             )),
                             cx,
+                        ),
+                    )
+                    .children(
+                        (super::plugin_hooks::remix_revived::on() && pending.kind == "image").then(
+                            || {
+                                let path_clone = pending.path.clone();
+                                self.with_tip(
+                                    format!("upload-remix-tip-{index}"),
+                                    super::tooltip::Tip::body(
+                                        super::tooltip::Body::Text("Remix Image".into()),
+                                        super::tooltip::Side::Top,
+                                    ),
+                                    action(
+                                        format!("upload-remix-{index}"),
+                                        "clips_pencil",
+                                        "--interactive-text-default",
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_remix_from_path(
+                                            path_clone.clone(),
+                                            Some(index),
+                                            cx,
+                                        );
+                                    })),
+                                    cx,
+                                )
+                            },
                         ),
                     )
                     .child(

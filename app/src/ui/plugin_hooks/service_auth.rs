@@ -62,8 +62,14 @@ impl Root {
     ) -> String {
         let (service, ready): (&'static str, fn(&mut Root, &mut Context<Root>)) = match id {
             "Decor" => (super::decor::SERVICE, |this, cx| this.decor_token_ready(cx)),
+            "ReviewDB" => (super::review_db::SERVICE, |this, cx| {
+                this.review_db_token_ready(cx)
+            }),
             "Streaks" => (super::streaks::SERVICE, |this, cx| {
                 this.streaks_token_ready(cx)
+            }),
+            "SongSpotlight" => (super::song_spotlight::SERVICE, |this, cx| {
+                this.song_spotlight_token_ready(cx)
             }),
             _ => return format!("token: {id} has no service"),
         };
@@ -192,7 +198,9 @@ impl Root {
         };
         match caller {
             super::decor::SERVICE => self.decor_code(code, cx),
+            super::review_db::SERVICE => self.review_db_code(code, cx),
             super::streaks::SERVICE => self.streaks_code(code, cx),
+            super::song_spotlight::SERVICE => self.song_spotlight_code(code, cx),
             _ => {}
         }
     }

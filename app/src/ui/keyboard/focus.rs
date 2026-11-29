@@ -873,7 +873,10 @@ impl Root {
             modal: self.modal_open() > 0,
             typing,
         };
-        // Not in the pinned client: QuickReply (`plugin_hooks/quick_reply.rs`).
+        // Not in the pinned client: QuickReply (`plugin_hooks/quick_reply.rs`) and ChannelTabs.
+        if self.channel_tabs_key(keystroke, facts.layers || facts.modal, cx) {
+            return true;
+        }
         if self.quick_reply_key(keystroke, facts.layers || facts.modal, window, cx) {
             return true;
         }

@@ -43,6 +43,8 @@ enum Does {
     Signature,
     /// InRole's `/inrole <role>`.
     InRole,
+    /// PetPet's `/petpet`.
+    PetPet,
     /// SaveFavoriteGIFs' `/savegifs` and `/saveworkinggifs`.
     SaveGifs,
     SaveWorkingGifs,
@@ -103,6 +105,12 @@ const COMMANDS: &[Command] = &[
         name: "inrole",
         description: "Know who is in a role",
         does: Does::InRole,
+    },
+    Command {
+        plugin: "PetPet",
+        name: "petpet",
+        description: "Create a petpet gif from an image!",
+        does: Does::PetPet,
     },
     Command {
         plugin: "SaveFavoriteGIFs",
@@ -280,6 +288,7 @@ impl Root {
                         "The role",
                         true,
                     )],
+                    Does::PetPet => super::petpet::command_options(),
                     _ => Vec::new(),
                 };
                 built_in(
@@ -428,6 +437,7 @@ impl Root {
                     self.open_in_role_modal(guild_id, role_id, cx);
                 }
             }
+            Does::PetPet => self.petpet_run(filled, channel, cx),
             Does::SaveGifs => self.save_favorite_gifs_export(cx),
             Does::SaveWorkingGifs => self.save_working_favorite_gifs_export(cx),
             Does::Refresh => {

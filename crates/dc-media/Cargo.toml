@@ -17,6 +17,7 @@ openh264.workspace = true
 rav1d.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+zune-jpeg = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"

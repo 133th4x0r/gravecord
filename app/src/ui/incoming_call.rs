@@ -167,6 +167,42 @@ impl Root {
         crate::sounds::prefetch_call_sounds();
         let inputs = self.ring_inputs();
         self.ring_audio.reconcile(ring_sound(inputs));
+        if !self.dmc.incoming && inputs.incoming {
+            let gated = self.incoming_gated();
+            if let Some(call) = self
+                .stores
+                .calls
+                .get_incoming_calls(gated)
+                .iter()
+                .find(|call| {
+                    !self.dm_call_in(Some(call.channel))
+                        && !self.call_ignored(call.channel, call.sender)
+                })
+            {
+                let channel = self
+                    .stores
+                    .private_channels
+                    .iter()
+                    .find(|dm| dm.id == call.channel);
+                let caller = call
+                    .sender
+                    .and_then(|id| self.stores.users.get(&id))
+                    .map(|user| user.display_name().to_owned())
+                    .or_else(|| channel.map(|dm| self.private_channel_name(dm)))
+                    .unwrap_or_else(|| "Incoming Call".to_owned());
+                let video_mode = self
+                    .stores
+                    .voice_members(0, call.channel)
+                    .iter()
+                    .any(|state| state.self_video || state.self_stream);
+                let subtitle = if video_mode {
+                    "Incoming Video Call..."
+                } else {
+                    "Incoming Call..."
+                };
+                self.xs_overlay_on_call(&caller, subtitle);
+            }
+        }
         self.dmc.incoming = inputs.incoming;
         self.dmc.outgoing = inputs.outgoing;
         if inputs.incoming || inputs.outgoing {

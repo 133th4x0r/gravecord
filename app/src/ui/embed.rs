@@ -1418,7 +1418,9 @@ impl Root {
     ) -> Option<AnyElement> {
         let message_id = message.id;
         // 265705: a Spotify link is Spotify's own player, not a card.
-        if let Some((url, height)) = super::web_frames::spotify_frame(embed) {
+        if let Some((url, height)) = super::web_frames::spotify_frame(embed)
+            .or_else(|| super::plugin_hooks::tidal_embeds::tidal_frame(embed))
+        {
             return Some(self.web_frame_box(format!("{message_id}:{index}"), url, height));
         }
         let hide_media = self.embed_media_hidden();
@@ -1526,6 +1528,10 @@ impl Root {
         // `embedTitle_XyW1ZT`: 16px semibold; rich embeds parse `EMBED_TITLE_RULES` (`module 679636` / `605275`).
         if let Some(title) = &embed.title {
             has_content = true;
+            let title_text = self
+                .dearrow_title(message_id, index, embed, cx)
+                .unwrap_or_else(|| title.clone());
+            let dearrow_chip = self.dearrow_toggle_chip(message_id, index, embed, cx);
             let embed_url = embed.url.as_deref().filter(|url| !url.is_empty());
             let title_el = if embed.kind == "rich" {
                 let allow_links = embed_url.is_none();
@@ -1535,7 +1541,7 @@ impl Root {
                     hsla("--text-strong")
                 };
                 let inline_title = self.embed_rich_inline(
-                    title,
+                    &title_text,
                     allow_links,
                     base,
                     (16., 22.),
@@ -1563,7 +1569,7 @@ impl Root {
             } else {
                 self.embed_link_text(
                     format!("embed-title-{message_id}-{index}"),
-                    title.clone(),
+                    title_text,
                     embed_url.filter(|_| visible).map(str::to_owned),
                     if embed_url.is_some() {
                         "--text-link"
@@ -1577,10 +1583,13 @@ impl Root {
                 div()
                     .mt(px(8.))
                     .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .text_size(px(16.))
                     .line_height(px(22.))
                     .font_weight(FontWeight(600.))
-                    .child(title_el),
+                    .child(title_el)
+                    .children(dearrow_chip),
             );
         }
         if embed_layout::shows_description(embed)
@@ -1683,17 +1692,13 @@ impl Root {
             .flatten()
             .map(|size| {
                 let size = (size.0 as f32, size.1 as f32);
+                let thumb_key = self
+                    .dearrow_thumbnail_key(message_id, index, embed, cx)
+                    .unwrap_or_else(|| image_key(message_id, index, "thumbnail"));
                 div().flex_none().ml(px(16.)).mt(px(8.)).child(
                     self.with_blur_nsfw(
-                        self.embed_picture(
-                            message,
-                            image_key(message_id, index, "thumbnail"),
-                            size,
-                            false,
-                            visible,
-                            cx,
-                        )
-                        .into_any_element(),
+                        self.embed_picture(message, thumb_key, size, false, visible, cx)
+                            .into_any_element(),
                         message.channel_id,
                         format!("embed-thumb-{message_id}-{index}"),
                         4.,

@@ -70,6 +70,21 @@ pub(in crate::ui) fn toggle_video_description(message: u64, embed: usize) {
     });
 }
 
+pub(in crate::ui) fn youtube_embed_policy() -> dc_webhost::YoutubeEmbedPolicy {
+    if crate::plugins::bypassed() {
+        return dc_webhost::YoutubeEmbedPolicy::default();
+    }
+    crate::plugins::with(|state| {
+        if !state.is_on(ID) {
+            return dc_webhost::YoutubeEmbedPolicy::default();
+        }
+        dc_webhost::YoutubeEmbedPolicy {
+            fix_blocked_embeds: state.value(ID, "fixBlockedEmbeds") != Value::Bool(false),
+            block_ads: state.value(ID, "blockAds") != Value::Bool(false),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +102,14 @@ mod tests {
         assert_eq!(
             folded("abcdefghijklmnopqrstuvwxyz", true),
             Some(VideoDescription::Whole)
+        );
+    }
+
+    #[test]
+    fn youtube_policy_defaults_off_when_plugin_disabled() {
+        assert_eq!(
+            youtube_embed_policy(),
+            dc_webhost::YoutubeEmbedPolicy::default()
         );
     }
 }

@@ -193,6 +193,9 @@ impl SoundpackState {
 
 /// `getSoundpack()`.
 pub fn current_pack() -> Pack {
+    if crate::ui::equi_tweaks_disable_holiday() {
+        return Pack::Classic;
+    }
     SoundpackState::load().soundpack
 }
 

@@ -8,12 +8,12 @@ use crate::ui::motion::{PopKind, PopSide, Popout as _};
 use chrono::{Datelike, Duration, NaiveDate};
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, IntoElement, Pixels, ScrollHandle, SharedString,
-    Window, canvas, div, fill, point, prelude::*, px, size,
+    Window, div, point, prelude::*, px,
 };
 use std::rc::Rc;
 
 /// A scroll bar drawn over the right side of a scrolling box: `right` and `inset` are the distances from its edge and
-/// from its top and bottom, `token` the thumb colour. The thumb follows `handle`'s offset.
+/// from its top and bottom, `token` the thumb colour. The thumb follows `handle`'s offset and can be dragged.
 pub(super) fn scrollbar(
     handle: ScrollHandle,
     right: f32,
@@ -21,29 +21,20 @@ pub(super) fn scrollbar(
     inset: f32,
     token: &'static str,
 ) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let max = handle.max_offset().y;
-            if max <= px(1.) {
-                return;
-            }
-            let viewport = bounds.size.height;
-            let track = viewport - px(inset * 2.);
-            let thumb = (track * (viewport / (viewport + max))).max(px(32.));
-            let scrolled = (-handle.offset().y / max).clamp(0., 1.);
-            let top = bounds.top() + px(inset) + (track - thumb) * scrolled;
-            let area = Bounds::new(
-                point(bounds.right() - px(right + width), top),
-                size(px(width), thumb),
-            );
-            window.paint_quad(fill(area, color(token)).corner_radii(px(width / 2.)));
+    crate::ui::scrollbar::vertical(
+        handle,
+        crate::ui::scrollbar::Metrics {
+            gutter: right + width + right.min(4.),
+            thumb_width: width,
+            right_inset: right,
+            end_inset: inset,
+            radius: width / 2.,
+            min_thumb: 32. + inset * 2.,
+            token,
         },
+        false,
+        None,
     )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
 }
 
 /// Where a popover of `height` goes under (or, when it does not fit above `limit`, over) a field: 4px apart.

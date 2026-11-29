@@ -26,8 +26,87 @@ fn the_camera_lists_devices() {
 }
 
 #[test]
+#[ignore = "needs a real camera device"]
+fn local_camera_delivers_frames() {
+    let devices = camera::devices().unwrap();
+    println!("camera devices: {devices:?}");
+    let device = devices.first().expect("no camera device listed");
+    println!("opening {device:?}");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let started = Instant::now();
+    let camera = Camera::start(Some(&device.id), move |frame| {
+        let encoded = frame
+            .encoded
+            .as_ref()
+            .map(|e| (e.data.len(), e.keyframe, e.timestamp));
+        sink.lock().unwrap().push((
+            frame.preview.width,
+            frame.preview.height,
+            frame.preview.layout,
+            encoded,
+        ));
+    })
+    .expect("camera did not start");
+    println!("opened after {:?}", started.elapsed());
+    std::thread::sleep(Duration::from_secs(2));
+    camera.force_keyframe();
+    std::thread::sleep(Duration::from_secs(1));
+    println!("backend {:?}, error {:?}", camera.backend(), camera.error());
+    drop(camera);
+    let seen = seen.lock().unwrap();
+    let encoded: Vec<_> = seen.iter().filter_map(|f| f.3).collect();
+    println!(
+        "frames {} in about 3 s, encoded {}, keyframes {}",
+        seen.len(),
+        encoded.len(),
+        encoded.iter().filter(|e| e.1).count()
+    );
+    assert!(!seen.is_empty(), "no frames arrived");
+    assert!(seen.iter().all(|f| {
+        f.0 == camera::WIDTH as u32 && f.1 == camera::HEIGHT as u32 && f.2 == Layout::Rgba
+    }));
+    assert!(
+        !encoded.is_empty() && encoded[0].1,
+        "the first access unit must be a keyframe"
+    );
+
+    // Also verify a higher requested quality (1080p30) opens and delivers 1920x1080 frames.
+    let target = camera::Target {
+        width: 1920,
+        height: 1080,
+        fps: 30,
+    };
+    let hd_seen = Arc::new(Mutex::new(Vec::new()));
+    let hd_sink = hd_seen.clone();
+    let hd_camera = Camera::start_with_target(Some(&device.id), target, move |frame| {
+        hd_sink.lock().unwrap().push((
+            frame.preview.width,
+            frame.preview.height,
+            frame.preview.layout,
+        ));
+    })
+    .expect("camera did not start at 1080p30 target");
+    std::thread::sleep(Duration::from_secs(2));
+    println!(
+        "1080p target backend {:?}, error {:?}",
+        hd_camera.backend(),
+        hd_camera.error()
+    );
+    drop(hd_camera);
+    let hd_seen = hd_seen.lock().unwrap();
+    println!("1080p target frames {} in about 2 s", hd_seen.len());
+    assert!(!hd_seen.is_empty(), "no 1080p frames arrived");
+    assert!(
+        hd_seen
+            .iter()
+            .all(|f| f.0 == 1920 && f.1 == 1080 && f.2 == Layout::Rgba)
+    );
+}
+
+#[test]
 #[ignore = "needs the OBS Virtual Camera device"]
-fn obs_virtual_camera_delivers_640x480_frames() {
+fn obs_virtual_camera_delivers_frames() {
     let devices = camera::devices().unwrap();
     let obs = devices
         .iter()
@@ -84,10 +163,9 @@ fn obs_virtual_camera_delivers_640x480_frames() {
         lit.lock().unwrap()
     );
     assert!(!seen.is_empty(), "no frames arrived");
-    assert!(
-        seen.iter()
-            .all(|f| f.0 == 640 && f.1 == 480 && f.2 == Layout::Rgba)
-    );
+    assert!(seen.iter().all(|f| {
+        f.0 == camera::WIDTH as u32 && f.1 == camera::HEIGHT as u32 && f.2 == Layout::Rgba
+    }));
     assert!(
         !encoded.is_empty() && encoded[0].1,
         "the first access unit must be a keyframe"

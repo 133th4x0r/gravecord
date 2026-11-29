@@ -592,6 +592,19 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.channel_drag_allowed(channel) {
+            if super::plugin_hooks::dragify::on() {
+                let drag = ChannelDrag {
+                    id: channel.id,
+                    label: channel.name.clone().into(),
+                };
+                return div()
+                    .id(SharedString::from(format!("channel-dragify-{}", channel.id)))
+                    .relative()
+                    .flex_none()
+                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| Ghost { drag: drag.clone() }))
+                    .child(row)
+                    .into_any_element();
+            }
             return self.pinned_drag_wrap(channel, row, cx);
         }
         let id = channel.id;

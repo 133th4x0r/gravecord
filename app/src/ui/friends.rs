@@ -84,6 +84,7 @@ pub(crate) enum FriendsTab {
     Online,
     All,
     Pending,
+    Implicit,
     Add,
 }
 
@@ -128,6 +129,7 @@ impl Root {
             "all" => FriendsTab::All,
             "online" => FriendsTab::Online,
             "pending" => FriendsTab::Pending,
+            "implicit" => FriendsTab::Implicit,
             "add" => FriendsTab::Add,
             _ => return "usage: friends all | online | pending | add".into(),
         };
@@ -484,6 +486,13 @@ impl Root {
                 };
                 (title, list)
             }
+            FriendsTab::Implicit => (
+                "IMPLICIT".to_owned(),
+                self.implicit_relationships_rows()
+                    .into_iter()
+                    .filter(|(user, _)| matches(user))
+                    .collect(),
+            ),
         }
     }
 
@@ -796,6 +805,7 @@ impl Root {
     pub(super) fn friends_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.friends_tab;
         let requests = self.friend_request_count();
+        let implicit_tab = self.implicit_friends_tab_button(current == FriendsTab::Implicit, cx);
         let tab = |id: &'static str, label: &'static str, which: FriendsTab| {
             let active = current == which;
             div()
@@ -874,6 +884,7 @@ impl Root {
             .when(self.stores.has_friends(), |header| {
                 header.child(tab("friends-all", dc_intl::tr("All"), FriendsTab::All))
             })
+            .children(implicit_tab)
             .when(self.has_pending(), |this| {
                 this.child(tab(
                     "friends-pending",
@@ -1235,6 +1246,7 @@ impl Root {
                 FriendsTab::Online => Some(dc_intl::t("v7HbiQ")),
                 FriendsTab::Pending => Some(dc_intl::t("aCYQ+P")),
                 FriendsTab::All => Some(dc_intl::t("Y4vMY8")),
+                FriendsTab::Implicit => Some("No implicit relationships found."),
                 FriendsTab::Add => None,
             };
             if let Some(note) = note {
@@ -1365,44 +1377,58 @@ impl Root {
                             .text_color(color("--text-default"))
                             .child(label),
                     )
-                    .child(
+                    .child({
+                        thread_local! {
+                            static SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
+                        }
+                        let scroll = SCROLL.with(Clone::clone);
                         div()
-                            .id("people-list")
+                            .relative()
                             .flex_1()
                             .w_full()
                             .min_w(px(0.))
                             .min_h(px(0.))
-                            .flex()
-                            .flex_col()
-                            .overflow_y_scroll()
-                            .children(people.iter().enumerate().map(|(index, (user, kind))| {
-                                // The Sent section's title (`sectionTitle_wVFOQW`, `title_lBh9qJ`: 16px above
-                                // and below, 24px in) before its first row when Received comes first.
-                                let (received, sent) = pending_section_counts(&people);
-                                let sent_title = self.friends_tab == FriendsTab::Pending
-                                    && received > 0
-                                    && index == received;
+                            .child(
                                 div()
-                                    .flex_none()
-                                    .when(sent_title, |rows| {
-                                        rows.child(
+                                    .id("people-list")
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll)
+                                    .children(people.iter().enumerate().map(
+                                        |(index, (user, kind))| {
+                                            // The Sent section's title (`sectionTitle_wVFOQW`, `title_lBh9qJ`: 16px above
+                                            // and below, 24px in) before its first row when Received comes first.
+                                            let (received, sent) = pending_section_counts(&people);
+                                            let sent_title = self.friends_tab
+                                                == FriendsTab::Pending
+                                                && received > 0
+                                                && index == received;
                                             div()
-                                                .my(px(16.))
-                                                .ml(px(24.))
-                                                .mr(px(20.))
-                                                .text_size(px(14.))
-                                                .line_height(px(18.))
-                                                .font_weight(FontWeight(500.))
-                                                .text_color(color("--text-default"))
-                                                .child(dc_intl::t!(
-                                                    "npJsRl",
-                                                    count = sent.to_string()
-                                                )),
-                                        )
-                                    })
-                                    .child(self.person_row(user, *kind, index == 0, cx))
-                            })),
-                    )
+                                                .flex_none()
+                                                .when(sent_title, |rows| {
+                                                    rows.child(
+                                                        div()
+                                                            .my(px(16.))
+                                                            .ml(px(24.))
+                                                            .mr(px(20.))
+                                                            .text_size(px(14.))
+                                                            .line_height(px(18.))
+                                                            .font_weight(FontWeight(500.))
+                                                            .text_color(color("--text-default"))
+                                                            .child(dc_intl::t!(
+                                                                "npJsRl",
+                                                                count = sent.to_string()
+                                                            )),
+                                                    )
+                                                })
+                                                .child(self.person_row(user, *kind, index == 0, cx))
+                                        },
+                                    )),
+                            )
+                            .child(super::scrollbar::thin_vertical_fade(scroll))
+                    })
             })
             .into_any_element()
     }

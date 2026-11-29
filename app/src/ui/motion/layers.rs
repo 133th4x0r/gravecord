@@ -20,6 +20,9 @@ pub const FRICTION: f64 = 10.;
 
 /// The opacity of the base layer this frame. `hidden` is whether a full-window layer is open.
 pub fn base_opacity(hidden: bool) -> f32 {
+    if crate::ui::plugin_hooks::equi_tweaks::no_modal_animation() {
+        return if hidden { 0. } else { 1. };
+    }
     rn_spring_from(
         key("base-layer-opacity"),
         1.,

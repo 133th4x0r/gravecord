@@ -581,7 +581,10 @@ impl Root {
         // Module 567556 `e8`: `isTargetUserBot` (the user's `bot`) turns badge management off and `eJ` draws the list
         // without the `managed_IqWmhA` pill (`ea && !isTargetUserBot`): bare `container_IqWmhA` (`margin: 1px 0`).
         let bot = self.stores.users.get(&user).is_some_and(|known| known.bot);
-        let (shown, overflow) = managed_badges(badges.len(), self.badge_management() && !bot);
+        let (shown, overflow) = managed_badges(
+            badges.len(),
+            self.badge_management() && !bot && !super::plugin_hooks::equi_tweaks::show_all_badges(),
+        );
         badges.truncate(shown);
         let username = self
             .stores
@@ -745,6 +748,7 @@ impl Root {
         let has_pronouns = pronouns.is_some();
         let platform =
             self.platform_icons(user.id, super::plugin_hooks::PlatformPlace::Profile, cx);
+        let has_platform = platform.is_some();
         // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
         let voice =
             self.user_voice_indicator(user.id, super::plugin_hooks::VoicePlace::Profile, cx);
@@ -868,7 +872,7 @@ impl Root {
                     .flex_wrap()
                     .items_center()
                     .gap_y(px(2.))
-                    .gap_x(px(if has_pronouns || tag_kind.is_some() {
+                    .gap_x(px(if has_pronouns || has_platform || tag_kind.is_some() {
                         6.
                     } else {
                         9.33
@@ -890,12 +894,8 @@ impl Root {
                     // even without pronouns (`plugin_hooks/platform_indicators.rs`).
                     .children(voice)
                     .when_some(platform, |this, icons| {
-                        if pronouns.is_none() {
-                            this.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(default))
-                                .child(icons)
-                        } else {
-                            this.child(icons)
-                        }
+                        this.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(default))
+                            .child(icons)
                     })
                     .when_some(pronouns, |this, pronouns| {
                         let tip = Tip::text(dc_intl::tr("Pronouns"), Side::Top).after(300);
@@ -904,13 +904,15 @@ impl Root {
                             .mr(px(2.))
                             .child(pronouns);
                         // `dotSpacer_C2XpHA`: 4px in `--text-default`, 1px of margin each side.
-                        this.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(default))
-                            .child(self.with_tip(
-                                format!("{place}-pronouns-tip-{user_id}"),
-                                tip,
-                                target,
-                                cx,
-                            ))
+                        this.when(!has_platform, |row| {
+                            row.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(default))
+                        })
+                        .child(self.with_tip(
+                            format!("{place}-pronouns-tip-{user_id}"),
+                            tip,
+                            target,
+                            cx,
+                        ))
                     })
                     .children(
                         (!super::plugin_hooks::declutter::hides_clan_tag())
@@ -1096,7 +1098,11 @@ impl Root {
                             .get(&friend.id)
                             .cloned()
                             .unwrap_or_else(|| "offline".to_owned());
-                        let mobile = self.stores.presence.is_mobile_online(friend.id);
+                        let mobile = super::plugin_hooks::mobile_status(
+                            &self.stores,
+                            friend.id,
+                            self.stores.presence.is_mobile_online(friend.id),
+                        );
                         let subtext = self.mutual_friend_subtext(friend.id);
                         let leading = div()
                             .relative()
@@ -2102,6 +2108,7 @@ impl Root {
             .child(parts.member_since)
             .children(parts.voice_time)
             .children(parts.connections)
+            .children(self.song_spotlight_profile_section(user_id, true, cx))
             .when(has_cards, |this| {
                 this.child(
                     div()
@@ -2136,6 +2143,7 @@ impl Root {
                     .child(header)
                     .child(body),
             )
+            .child(super::scrollbar::thin_vertical_fade(scroll))
             .when(fades, |this| {
                 this.child(
                     div()
@@ -2369,6 +2377,7 @@ impl Root {
             .children(parts.requests)
             .children(parts.private)
             .children(parts.activity)
+            .children(self.song_spotlight_profile_section(user_id, true, cx))
             .child(overlay_box);
         let footer = (!self.full_profile_button_hidden() && !user.non_user_bot()).then(|| {
             div()

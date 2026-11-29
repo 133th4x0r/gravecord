@@ -44,7 +44,7 @@ pub(super) fn tooltip(platform: &str) -> String {
     }
 }
 
-/// The icon file and its box: the console's per `ConsoleIcon`, unknown clients the desktop's.
+/// The icon file and its base box (`width`, `height` before `small` shrinks by 3px).
 fn icon_of(platform: &str, console: &str) -> (&'static str, f32, f32) {
     match platform {
         "mobile" => ("plugin_platform_mobile", 17., 17.),
@@ -57,6 +57,13 @@ fn icon_of(platform: &str, console: &str) -> (&'static str, f32, f32) {
         },
         _ => ("plugin_platform_desktop", 20., 20.),
     }
+}
+
+/// The icon file and rendered box in pixels, matching Equicord's `(size - (small ? 3 : 0))`.
+pub(super) fn icon_spec(platform: &str, console: &str, small: bool) -> (&'static str, f32, f32) {
+    let (file, width, height) = icon_of(platform, console);
+    let shrink = if small { 3. } else { 0. };
+    (file, width - shrink, height - shrink)
 }
 
 /// `useStatusFillColor`.
@@ -148,22 +155,34 @@ impl Root {
         }
         let small = matches!(place, Place::MemberList | Place::Profile);
         let icons = clients.into_iter().map(|(platform, status)| {
-            let (file, width, height) = icon_of(&platform, &console);
-            let shrink = if small { 3. } else { 0. };
+            let (file, width, height) = icon_spec(&platform, &console, small);
             let picture = svg()
                 .path(format!("icons/{file}.svg"))
-                .w(px(width - shrink))
-                .h(px(height - shrink))
+                .w(px(width))
+                .h(px(height))
+                .flex_none()
                 .text_color(color(status_tint(&status)));
             self.with_tip(
                 format!("platform-{place:?}-{user}-{platform}"),
                 Tip::body(Body::Text(tooltip(&platform).into()), Side::Top),
-                div().child(picture),
+                div()
+                    .w(px(width))
+                    .h(px(height))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .child(picture),
                 cx,
             )
             .into_any_element()
         });
-        let row = div().flex().items_center().justify_center().gap(px(2.));
+        let row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(2.));
         let row = match place {
             Place::MemberList => row.ml(px(4.)),
             Place::Profile => row.mx(px(1.)).px(px(1.)),
@@ -181,14 +200,113 @@ mod tests {
     #[test]
     fn tooltips_and_icons_follow_the_original() {
         assert_eq!(tooltip("desktop"), "Desktop");
+        assert_eq!(tooltip("mobile"), "Mobile");
+        assert_eq!(tooltip("web"), "Web");
         assert_eq!(tooltip("embedded"), "Embedded (Console or Game)");
         assert_eq!(tooltip("vr"), "VR");
-        assert_eq!(icon_of("embedded", "suncord").0, "plugin_platform_suncord");
         assert_eq!(
-            icon_of("something", "equicord").0,
-            "plugin_platform_desktop"
+            icon_spec("desktop", "equicord", false),
+            ("plugin_platform_desktop", 20., 20.)
+        );
+        assert_eq!(
+            icon_spec("desktop", "equicord", true),
+            ("plugin_platform_desktop", 17., 17.)
+        );
+        assert_eq!(
+            icon_spec("mobile", "equicord", false),
+            ("plugin_platform_mobile", 17., 17.)
+        );
+        assert_eq!(
+            icon_spec("mobile", "equicord", true),
+            ("plugin_platform_mobile", 14., 14.)
+        );
+        assert_eq!(
+            icon_spec("web", "equicord", false),
+            ("plugin_platform_web", 20., 20.)
+        );
+        assert_eq!(
+            icon_spec("web", "equicord", true),
+            ("plugin_platform_web", 17., 17.)
+        );
+        assert_eq!(
+            icon_spec("vr", "equicord", false),
+            ("plugin_platform_vr", 20., 20.)
+        );
+        assert_eq!(
+            icon_spec("vr", "equicord", true),
+            ("plugin_platform_vr", 17., 17.)
+        );
+        assert_eq!(
+            icon_spec("embedded", "equicord", false),
+            ("plugin_platform_embedded", 20., 20.)
+        );
+        assert_eq!(
+            icon_spec("embedded", "suncord", false),
+            ("plugin_platform_suncord", 24., 24.)
+        );
+        assert_eq!(
+            icon_spec("embedded", "suncord", true),
+            ("plugin_platform_suncord", 21., 21.)
+        );
+        assert_eq!(
+            icon_spec("embedded", "vencord", false),
+            ("plugin_platform_vencord", 20., 20.)
+        );
+        assert_eq!(
+            icon_spec("something", "equicord", false),
+            ("plugin_platform_desktop", 20., 20.)
         );
         assert_eq!(status_tint("dnd"), "--icon-status-dnd");
+    }
+
+    #[test]
+    fn platform_svg_viewboxes_do_not_overflow_height_under_gpui_width_scaling() {
+        // GPUI's `rasterize_tree` scales SVGs solely by `bounds.width / svg_size.width`, so an SVG taller than it is
+        // wide overflows its `h(px(...))` box vertically unless its viewBox is at least as wide as it is tall.
+        let assets = [
+            (
+                "desktop",
+                include_str!("../../../assets/icons/plugin_platform_desktop.svg"),
+            ),
+            (
+                "mobile",
+                include_str!("../../../assets/icons/plugin_platform_mobile.svg"),
+            ),
+            (
+                "web",
+                include_str!("../../../assets/icons/plugin_platform_web.svg"),
+            ),
+            (
+                "vr",
+                include_str!("../../../assets/icons/plugin_platform_vr.svg"),
+            ),
+            (
+                "embedded",
+                include_str!("../../../assets/icons/plugin_platform_embedded.svg"),
+            ),
+            (
+                "suncord",
+                include_str!("../../../assets/icons/plugin_platform_suncord.svg"),
+            ),
+            (
+                "vencord",
+                include_str!("../../../assets/icons/plugin_platform_vencord.svg"),
+            ),
+        ];
+        for (name, svg) in assets {
+            let start = svg.find("viewBox=\"").expect(name) + 9;
+            let end = start + svg[start..].find('"').expect(name);
+            let nums: Vec<f32> = svg[start..end]
+                .split_whitespace()
+                .map(|part| part.parse::<f32>().expect(name))
+                .collect();
+            assert_eq!(nums.len(), 4, "{name}");
+            let (vb_w, vb_h) = (nums[2], nums[3]);
+            assert!(
+                vb_w >= vb_h,
+                "{name}: viewBox {vb_w}x{vb_h} is taller than wide and would overflow bounds.height"
+            );
+        }
     }
 
     #[test]

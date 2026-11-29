@@ -290,6 +290,9 @@ const SHOW_BLOCKED_PAGE: bool = true;
 /// `$Y` of module 961973: the server has `GUILD_ONBOARDING`, the member joined (on or after the cutoff), started
 /// onboarding and did not complete it. A member with no join date (a lurker) is never blocked.
 pub(super) fn blocked(guild: &Guild) -> bool {
+    if super::plugin_hooks::equi_tweaks::no_onboarding() {
+        return false;
+    }
     guild
         .features
         .iter()

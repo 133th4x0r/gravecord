@@ -216,6 +216,10 @@ pub(super) enum Target {
         app_id: Id,
         show_device_permissions: bool,
     },
+    /// Not in the pinned client: GifCollections collection tile right-click (`plugin_hooks/gif_collections.rs`).
+    PickerGifCollection,
+    /// Not in the pinned client: GifCollections GIF right-click inside a collection (`plugin_hooks/gif_collections.rs`).
+    PickerCollectionGif,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,6 +515,8 @@ pub(super) enum Act {
     PluginToggleChatRole,
     /// Not in the pinned client: ShowRolesInChat's "Unhide Roles in Chat" submenu (`plugin_hooks/show_roles_in_chat.rs`).
     PluginUnhideChatRoles,
+    /// Not in the pinned client: Timezones' "Set Local Timezone" (`plugin_hooks/timezones.rs`).
+    PluginSetTimezone,
     /// "Edit Tags" of a forum post (module 565846): a submenu of the forum's tags, five at most.
     EditTags,
     /// "Copy Link" of a GIF picker result (`gif-picker`, module 400017).
@@ -589,13 +595,35 @@ pub(super) enum Act {
     PluginToggleWhitelistEmoji,
     /// Not in the pinned client: VoiceChannelLog (`plugin_hooks/voice_channel_log.rs`).
     PluginVoiceChannelLog,
+    /// Not in the pinned client: ReviewDB (`plugin_hooks/review_db.rs`).
+    PluginViewReviews,
+    /// Not in the pinned client: ChannelTabs bookmark toggle (`plugin_hooks/channel_tabs.rs`).
+    PluginBookmarkChannel,
+    /// Not in the pinned client: GifCollections context menu actions (`plugin_hooks/gif_collections.rs`).
+    PluginGcAddSub,
+    PluginGcCopyUrl,
+    PluginGcRenameCollection,
+    PluginGcCollectionInfo,
+    PluginGcDeleteCollection,
+    PluginGcGifInfo,
+    PluginGcMoveGif,
+    PluginGcRemoveGif,
+    /// Not in the pinned client: FavoriteAnything attachment menu (`plugin_hooks/favorite_anything.rs`).
+    PluginFavoriteFile,
+    /// Not in the pinned client: SidebarChat channel/DM/user menu (`plugin_hooks/sidebar_chat.rs`).
+    PluginSidebarChatOpen,
+    PluginSidebarChatPopout,
+    /// Not in the pinned client: RemixRevived (`plugin_hooks/remix_revived.rs`).
+    PluginRemixImage,
+    /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
+    PluginFileUpload,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 238] = [
+    pub(super) const ALL: [Act; 254] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -834,6 +862,22 @@ impl Act {
         Act::PluginWhitelistGuildEmojis,
         Act::PluginToggleWhitelistEmoji,
         Act::PluginVoiceChannelLog,
+        Act::PluginSetTimezone,
+        Act::PluginViewReviews,
+        Act::PluginBookmarkChannel,
+        Act::PluginGcAddSub,
+        Act::PluginGcCopyUrl,
+        Act::PluginGcRenameCollection,
+        Act::PluginGcCollectionInfo,
+        Act::PluginGcDeleteCollection,
+        Act::PluginGcGifInfo,
+        Act::PluginGcMoveGif,
+        Act::PluginGcRemoveGif,
+        Act::PluginFavoriteFile,
+        Act::PluginSidebarChatOpen,
+        Act::PluginSidebarChatPopout,
+        Act::PluginRemixImage,
+        Act::PluginFileUpload,
     ];
 
     #[cfg(test)]
@@ -1077,6 +1121,22 @@ impl Act {
             Act::PluginWhitelistGuildEmojis => 235,
             Act::PluginToggleWhitelistEmoji => 236,
             Act::PluginVoiceChannelLog => 237,
+            Act::PluginSetTimezone => 238,
+            Act::PluginViewReviews => 239,
+            Act::PluginBookmarkChannel => 240,
+            Act::PluginGcAddSub => 241,
+            Act::PluginGcCopyUrl => 242,
+            Act::PluginGcRenameCollection => 243,
+            Act::PluginGcCollectionInfo => 244,
+            Act::PluginGcDeleteCollection => 245,
+            Act::PluginGcGifInfo => 246,
+            Act::PluginGcMoveGif => 247,
+            Act::PluginGcRemoveGif => 248,
+            Act::PluginFavoriteFile => 249,
+            Act::PluginSidebarChatOpen => 250,
+            Act::PluginSidebarChatPopout => 251,
+            Act::PluginRemixImage => 252,
+            Act::PluginFileUpload => 253,
         }
     }
 }
@@ -1195,6 +1255,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginJumpToLast
         | Act::PluginToggleChatRole
         | Act::PluginUnhideChatRoles
+        | Act::PluginSetTimezone
         | Act::PluginMakeGif
         | Act::PluginLastActiveSelf
         | Act::PluginLastActiveUser
@@ -1207,7 +1268,22 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginDumpGuildStickers
         | Act::PluginWhitelistGuildEmojis
         | Act::PluginToggleWhitelistEmoji
-        | Act::PluginVoiceChannelLog => Wired,
+        | Act::PluginVoiceChannelLog
+        | Act::PluginViewReviews
+        | Act::PluginBookmarkChannel
+        | Act::PluginGcAddSub
+        | Act::PluginGcCopyUrl
+        | Act::PluginGcRenameCollection
+        | Act::PluginGcCollectionInfo
+        | Act::PluginGcDeleteCollection
+        | Act::PluginGcGifInfo
+        | Act::PluginGcMoveGif
+        | Act::PluginGcRemoveGif
+        | Act::PluginFavoriteFile
+        | Act::PluginSidebarChatOpen
+        | Act::PluginSidebarChatPopout
+        | Act::PluginRemixImage
+        | Act::PluginFileUpload => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::ViewAllActivity
@@ -4207,6 +4283,12 @@ pub(super) struct State {
     pub picker_emoji: Option<super::picker::Item>,
     /// The GIF whose menu is open: its link.
     pub gif_link: Option<String>,
+    /// GifCollections active collection name (`Target::PickerGifCollection`).
+    pub gc_collection: Option<String>,
+    /// GifCollections active item id (`Target::PickerCollectionGif`).
+    pub gc_item_id: Option<String>,
+    /// GifCollections pending GIF details `(url, src, width, height)`.
+    pub gc_gif: Option<(String, String, u32, u32)>,
     /// The sound whose menu is open, and the call's server it was opened for (`activeCallGuildId`).
     pub picker_sound: Option<(super::soundboard::Sound, Option<Id>)>,
     /// The open menu was opened in the overlay window (its Chat widget's rail): it is drawn there, not in the app.
@@ -5349,6 +5431,34 @@ impl Root {
                 rows
             }
             Target::PickerGif => gif_picker_items(),
+            Target::PickerGifCollection => {
+                let col_name = self.context.gc_collection.as_deref().unwrap_or("");
+                let confirming = self.gif_collections_confirming_delete(col_name);
+                let (rename_lbl, info_lbl, delete_lbl) =
+                    super::plugin_hooks::gif_collections::gif_collections_collection_labels(
+                        confirming,
+                    );
+                vec![
+                    Entry::Row(Row::new(Act::PluginGcRenameCollection, rename_lbl)),
+                    Entry::Row(Row::new(Act::PluginGcCollectionInfo, info_lbl)),
+                    Entry::Separator,
+                    Entry::Row(Row::new(Act::PluginGcDeleteCollection, delete_lbl).danger()),
+                ]
+            }
+            Target::PickerCollectionGif => {
+                let (info_lbl, copy_lbl, move_lbl, remove_lbl) =
+                    super::plugin_hooks::gif_collections::gif_collections_item_labels();
+                let mut rows = vec![
+                    Entry::Row(Row::new(Act::PluginGcGifInfo, info_lbl)),
+                    Entry::Row(Row::new(Act::PluginGcMoveGif, move_lbl)),
+                ];
+                if super::plugin_hooks::gif_collections::show_copy_image_link() {
+                    rows.insert(1, Entry::Row(Row::new(Act::PluginGcCopyUrl, copy_lbl)));
+                }
+                rows.push(Entry::Separator);
+                rows.push(Entry::Row(Row::new(Act::PluginGcRemoveGif, remove_lbl).danger()));
+                rows
+            }
             Target::PickerEmoji => {
                 let Some(item) = self.context.picker_emoji.clone() else {
                     return;
@@ -5544,7 +5654,8 @@ impl Root {
                             && self.stores.stage_instances.get_by_channel(id).is_some(),
                         list_opt_in: self.list_opt_in_for(guild, &known),
                         rehide_spoiler: self.spoiler_rehide_shown(&known),
-                        channel_tabs_enabled: self.channel_tabs.enabled,
+                        channel_tabs_enabled: self.channel_tabs.enabled
+                            || super::plugin_hooks::channel_tabs::config().is_some(),
                     };
                     channel_items(facts, level)
                 }
@@ -5974,6 +6085,12 @@ impl Root {
                         .check(silenced),
                     ));
                 }
+                if super::plugin_hooks::timezones::on() {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSetTimezone,
+                        "Set Local Timezone",
+                    )));
+                }
                 items
             }
             Target::OverlayUser {
@@ -6199,6 +6316,12 @@ impl Root {
                             .check(silenced),
                         ));
                     }
+                    if super::plugin_hooks::timezones::on() {
+                        rows.push(Entry::Row(Row::new(
+                            Act::PluginSetTimezone,
+                            "Set Local Timezone",
+                        )));
+                    }
                 }
                 rows
             }
@@ -6243,6 +6366,8 @@ impl Root {
         let items = self.with_expression_manager_rows(items, target);
         // Not in the pinned client: GifMaker's row (`plugin_hooks/gif_maker.rs`).
         let items = self.with_gif_maker_row(items, target);
+        // Not in the pinned client: GifCollections' rows (`plugin_hooks/gif_collections.rs`).
+        let items = self.with_gif_collections_rows(items, target);
         // Not in the pinned client: IgnoreCalls' row (`plugin_hooks/ignore_calls.rs`).
         let items = self.with_ignore_calls_row(items, target);
         // Not in the pinned client: HideServers' row (`plugin_hooks/hide_servers.rs`).
@@ -6611,6 +6736,72 @@ impl Root {
             }
             // Not in the pinned client: GifMaker (`plugin_hooks/gif_maker.rs`).
             (Act::PluginMakeGif, target) => self.gif_maker_open_target(target, cx),
+            // Not in the pinned client: GifCollections (`plugin_hooks/gif_collections.rs`).
+            (Act::PluginGcAddSub, _) => {}
+            (Act::PluginGcCopyUrl, target) => {
+                if let Some((url, _, _, _)) = self.gc_target_gif(target) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    self.show_success_toast(
+                        super::plugin_hooks::gif_collections::gif_collections_copied_toast(),
+                        cx,
+                    );
+                }
+            }
+            (Act::PluginGcRenameCollection, Target::PickerGifCollection) => {
+                if let Some(col_name) = self.context.gc_collection.clone() {
+                    self.gif_collections_open_rename(col_name, cx);
+                }
+            }
+            (Act::PluginGcCollectionInfo, Target::PickerGifCollection) => {
+                if let Some(col_name) = self.context.gc_collection.clone() {
+                    self.gif_collections_open_info_collection(&col_name, cx);
+                }
+            }
+            (Act::PluginGcDeleteCollection, Target::PickerGifCollection) => {
+                if let Some(col_name) = self.context.gc_collection.clone() {
+                    self.gif_collections_delete_collection(&col_name, false, cx);
+                }
+            }
+            (Act::PluginGcGifInfo, Target::PickerCollectionGif) => {
+                if let Some(gif_id) = self.context.gc_item_id.clone() {
+                    self.gif_collections_open_info_gif(&gif_id, cx);
+                }
+            }
+            (Act::PluginGcMoveGif, Target::PickerCollectionGif) => {
+                if let Some(gif_id) = self.context.gc_item_id.clone() {
+                    self.gif_collections_open_move(gif_id, cx);
+                }
+            }
+            (Act::PluginGcRemoveGif, Target::PickerCollectionGif) => {
+                if let Some(gif_id) = self.context.gc_item_id.clone() {
+                    self.gif_collections_remove_gif(&gif_id, cx);
+                }
+            }
+            (Act::PluginFavoriteFile, Target::AttachmentLink) => {
+                if let Some((url, name)) = self.context.attachment_link.take() {
+                    self.favorite_anything_toggle_url(&url, Some(&name));
+                    cx.notify();
+                }
+            }
+            (Act::PluginSidebarChatOpen, Target::Channel(channel) | Target::Thread(channel)) => {
+                let gid = self.guild_of_channel(channel);
+                self.sidebar_chat_open(gid, channel, cx);
+            }
+            (Act::PluginSidebarChatOpen, Target::Dm(channel)) => {
+                self.sidebar_chat_open(None, channel, cx);
+            }
+            (Act::PluginSidebarChatOpen, Target::User { user, .. }) => {
+                self.sidebar_chat_open_user(user, false, cx);
+            }
+            (
+                Act::PluginSidebarChatPopout,
+                Target::Channel(channel) | Target::Thread(channel) | Target::Dm(channel),
+            ) => {
+                self.sidebar_chat_toggle_popout(channel, cx);
+            }
+            (Act::PluginSidebarChatPopout, Target::User { user, .. }) => {
+                self.sidebar_chat_open_user(user, true, cx);
+            }
             (
                 Act::PluginLastActiveSelf,
                 Target::Channel(channel) | Target::Thread(channel) | Target::Dm(channel),
@@ -6655,6 +6846,43 @@ impl Root {
             }
             (Act::PluginVoiceChannelLog, Target::Channel(channel)) => {
                 self.open_voice_channel_log(channel, cx);
+            }
+            (Act::PluginViewReviews, Target::User { user, .. }) => {
+                let name = self
+                    .stores
+                    .users
+                    .get(&user)
+                    .map(|u| u.display_name().to_owned())
+                    .unwrap_or_else(|| user.to_string());
+                self.open_review_db_modal(user, name, cx);
+            }
+            (Act::PluginViewReviews, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    let name = self
+                        .stores
+                        .users
+                        .get(&user)
+                        .map(|u| u.display_name().to_owned())
+                        .unwrap_or_else(|| user.to_string());
+                    self.open_review_db_modal(user, name, cx);
+                }
+            }
+            (Act::PluginViewReviews, Target::Guild(guild)) => {
+                let name = self
+                    .stores
+                    .guild(guild)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| guild.to_string());
+                self.open_review_db_modal(guild, name, cx);
+            }
+            (Act::PluginBookmarkChannel, Target::Channel(channel)) => {
+                if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id) {
+                    let gid = self.guild_of_channel(channel);
+                    super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
+                        acc, gid, channel, true,
+                    );
+                    cx.notify();
+                }
             }
             // Not in the pinned client: IgnoreCalls (`plugin_hooks/ignore_calls.rs`).
             (Act::PluginIgnoreCalls, target) => self.ignore_calls_toggle(target, cx),
@@ -6735,6 +6963,26 @@ impl Root {
                     super::plugin_hooks::silence_users::toggle_silenced(user);
                     self.rebuild_rows();
                     cx.notify();
+                }
+            }
+            (Act::PluginSetTimezone, Target::User { user, .. }) => {
+                let label = self
+                    .stores
+                    .users
+                    .get(&user)
+                    .map(|u| u.display_name().to_owned())
+                    .unwrap_or_else(|| user.to_string());
+                self.open_timezone_modal(user, label, cx);
+            }
+            (Act::PluginSetTimezone, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    let label = self
+                        .stores
+                        .users
+                        .get(&user)
+                        .map(|u| u.display_name().to_owned())
+                        .unwrap_or_else(|| user.to_string());
+                    self.open_timezone_modal(user, label, cx);
                 }
             }
             (Act::PluginViewRaw, Target::Guild(guild_id)) => {
@@ -7428,6 +7676,21 @@ impl Root {
                     self.show_app_toast(dc_intl::t("8Ve/S0"), cx);
                 }
             }
+            (Act::PluginRemixImage, Target::Image) => {
+                if let Some((url, _)) = self.context.image_target.take() {
+                    self.open_remix_from_url(url, cx);
+                }
+            }
+            (Act::PluginFileUpload, Target::Image) => {
+                if let Some((url, _)) = self.context.image_target.take() {
+                    self.file_upload_start_url(url, cx);
+                }
+            }
+            (Act::PluginFileUpload, Target::AttachmentLink) => {
+                if let Some((url, _)) = self.context.attachment_link.take() {
+                    self.file_upload_start_url(url, cx);
+                }
+            }
             (Act::CopyLink, Target::Image) => {
                 if let Some((url, _)) = self.context.image_target.clone() {
                     cx.write_to_clipboard(ClipboardItem::new_string(url));
@@ -7601,6 +7864,8 @@ impl Root {
                     | Target::Link
                     | Target::TextSelection
                     | Target::ActivityPopoutOverflow { .. }
+                    | Target::PickerGifCollection
+                    | Target::PickerCollectionGif
                     | Target::InviteRoles => {
                         return;
                     }
@@ -8378,10 +8643,20 @@ impl Root {
             (Act::OpenInNewTab, Target::Channel(id)) => {
                 let guild = self.guild_of_channel(id);
                 self.channel_tabs.open_channel(guild, id);
-                if let Some(gid) = guild {
-                    self.guild = Some(gid);
+                let mut auto_switch = true;
+                if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id)
+                    && super::plugin_hooks::channel_tabs::config().is_some()
+                {
+                    auto_switch = super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
+                        acc, guild, id, false,
+                    );
                 }
-                self.channel = Some(id);
+                if auto_switch {
+                    if let Some(gid) = guild {
+                        self.guild = Some(gid);
+                    }
+                    self.channel = Some(id);
+                }
                 cx.notify();
             }
             // Pinning also opts the channel in (`jA` of module 816662); unpinning only clears the pin.
@@ -8862,6 +9137,17 @@ impl Root {
                     Vec::new()
                 }
             }
+            Act::PluginGcAddSub => {
+                let url = self.gc_target_gif(target).map(|g| g.0);
+                super::plugin_hooks::gif_collections::gif_collections_sub_entries(url.as_deref())
+                    .into_iter()
+                    .map(|(label, on)| SubRow {
+                        label,
+                        on,
+                        ..SubRow::default()
+                    })
+                    .collect()
+            }
             Act::EditTags => match target {
                 Target::Thread(thread) => self
                     .post_tags(thread)
@@ -9090,6 +9376,11 @@ impl Root {
                         &url_prefix,
                         &text,
                     ));
+                }
+            }
+            Act::PluginGcAddSub => {
+                if let Some(gif) = self.gc_target_gif(target) {
+                    self.gif_collections_run_sub(index, gif, cx);
                 }
             }
             Act::EditTags => {
@@ -10071,19 +10362,67 @@ impl super::Root {
                     )));
                 }
             }
-            Target::Dm(id) => {
-                if self.is_dm_ghosted_here(id) {
+            Target::User { user, .. } => {
+                let rdb = super::plugin_hooks::review_db::config().is_some();
+                let sc = super::plugin_hooks::sidebar_chat::on()
+                    && self.stores.current_user.as_ref().is_none_or(|me| me.id != user);
+                if rdb || sc {
                     items.push(Entry::Separator);
+                }
+                if rdb {
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                }
+                if sc {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatOpen,
+                        "Open Sidebar Chat",
+                    )));
+                    let existing_dm = self
+                        .stores
+                        .private_channels
+                        .iter()
+                        .find(|dm| dm.recipients == [user])
+                        .map(|dm| dm.id);
+                    let open = existing_dm.is_some_and(super::plugin_hooks::sidebar_chat::has_popout_open);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatPopout,
+                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                    )));
+                }
+            }
+            Target::Dm(id) => {
+                let rdb_on = super::plugin_hooks::review_db::config().is_some();
+                let unghost = self.is_dm_ghosted_here(id);
+                let sc_on = super::plugin_hooks::sidebar_chat::on();
+                if unghost || rdb_on || sc_on {
+                    items.push(Entry::Separator);
+                }
+                if unghost {
                     items.push(Entry::Row(Row::new(
                         Act::PluginUnghostDm,
                         "Mark as Not Ghosted",
+                    )));
+                }
+                if rdb_on {
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                }
+                if sc_on {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatOpen,
+                        "Open Sidebar Chat",
+                    )));
+                    let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatPopout,
+                        if open { "Close Popout Chat" } else { "Popout Chat" },
                     )));
                 }
             }
             Target::Guild(_) => {
                 let dump_on = super::plugin_hooks::guild_picker_dumper::on();
                 let wl_on = super::plugin_hooks::whitelisted_emojis::on();
-                if dump_on || wl_on {
+                let rdb_on = super::plugin_hooks::review_db::config().is_some();
+                if dump_on || wl_on || rdb_on {
                     items.push(Entry::Separator);
                 }
                 if dump_on {
@@ -10102,6 +10441,9 @@ impl super::Root {
                         "Whitelist Server Emojis",
                     )));
                 }
+                if rdb_on {
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                }
             }
             Target::PickerEmoji => {
                 if super::plugin_hooks::whitelisted_emojis::on()
@@ -10119,26 +10461,107 @@ impl super::Root {
                     items.push(Entry::Row(Row::new(Act::PluginToggleWhitelistEmoji, label)));
                 }
             }
-            Target::Channel(id)
-                if super::plugin_hooks::voice_channel_log::on()
-                    && self
-                        .stores
-                        .guilds
-                        .iter()
-                        .flat_map(|g| &g.channels)
-                        .find(|c| c.id == id)
-                        .is_some_and(|c| {
-                            matches!(
-                                c.kind,
-                                dc_state::ChannelKind::Voice | dc_state::ChannelKind::Other(13)
-                            )
-                        }) =>
-            {
-                items.push(Entry::Separator);
-                items.push(Entry::Row(Row::new(
-                    Act::PluginVoiceChannelLog,
-                    "View Voice Channel Logs",
-                )));
+            Target::Channel(id) => {
+                let is_voice = self
+                    .stores
+                    .guilds
+                    .iter()
+                    .flat_map(|g| &g.channels)
+                    .find(|c| c.id == id)
+                    .is_some_and(|c| {
+                        matches!(
+                            c.kind,
+                            dc_state::ChannelKind::Voice | dc_state::ChannelKind::Other(13)
+                        )
+                    });
+                let vcl = is_voice && super::plugin_hooks::voice_channel_log::on();
+                let ct = super::plugin_hooks::channel_tabs::config().is_some();
+                let sc = super::plugin_hooks::sidebar_chat::on();
+                if vcl || ct || sc {
+                    items.push(Entry::Separator);
+                }
+                if vcl {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginVoiceChannelLog,
+                        "View Voice Channel Logs",
+                    )));
+                }
+                if ct {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginBookmarkChannel,
+                        "Open in Tab",
+                    )));
+                }
+                if sc {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatOpen,
+                        "Open Sidebar Chat",
+                    )));
+                    let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatPopout,
+                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                    )));
+                }
+            }
+            Target::Thread(id) => {
+                if super::plugin_hooks::sidebar_chat::on() {
+                    items.push(Entry::Separator);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatOpen,
+                        "Open Sidebar Chat",
+                    )));
+                    let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSidebarChatPopout,
+                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                    )));
+                }
+            }
+            Target::Image => {
+                let mut added_sep = false;
+                if super::plugin_hooks::remix_revived::on() {
+                    items.push(Entry::Separator);
+                    added_sep = true;
+                    items.push(Entry::Row(Row::new(Act::PluginRemixImage, "Remix")));
+                }
+                if super::plugin_hooks::file_upload::on()
+                    && self.context.image_target.is_some()
+                {
+                    if !added_sep {
+                        items.push(Entry::Separator);
+                    }
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginFileUpload,
+                        "Re-Upload File",
+                    )));
+                }
+            }
+            Target::AttachmentLink => {
+                let mut added_sep = false;
+                if super::plugin_hooks::favorite_anything::on()
+                    && let Some((url, _)) = self.context.attachment_link.as_ref()
+                {
+                    let label = if crate::plugins::favorite_anything::is_favorited(url) {
+                        "Unfavorite File"
+                    } else {
+                        "Favorite File"
+                    };
+                    items.push(Entry::Separator);
+                    added_sep = true;
+                    items.push(Entry::Row(Row::new(Act::PluginFavoriteFile, label)));
+                }
+                if super::plugin_hooks::file_upload::on()
+                    && self.context.attachment_link.is_some()
+                {
+                    if !added_sep {
+                        items.push(Entry::Separator);
+                    }
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginFileUpload,
+                        "Re-Upload File",
+                    )));
+                }
             }
             _ => {}
         }

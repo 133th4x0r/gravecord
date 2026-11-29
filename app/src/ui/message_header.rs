@@ -137,7 +137,8 @@ pub(super) fn message_tag(system: bool, crosspost: bool, app: Option<AppTag>) ->
 /// `iconRoleId` (module 696451 `Y`) filtered by `fm` of module 376304: the member's highest role that has an icon,
 /// shown when the server has `ROLE_ICONS` or the role belongs to a subscription.
 pub(super) fn icon_role(guild: &dc_state::Guild, member_roles: &[Id]) -> Option<(Id, RoleIcon)> {
-    let shown = guild.features.iter().any(|feature| feature == "ROLE_ICONS");
+    let shown = guild.features.iter().any(|feature| feature == "ROLE_ICONS")
+        || super::plugin_hooks::equi_tweaks::force_role_icon();
     pick_icon_role(shown, &guild.role_icons, &guild.role_info, member_roles)
 }
 
@@ -650,7 +651,8 @@ impl Root {
         size: f32,
     ) -> Option<AnyElement> {
         let picture = guild.role_icons.get(&role)?;
-        let shown = guild.features.iter().any(|feature| feature == "ROLE_ICONS");
+        let shown = guild.features.iter().any(|feature| feature == "ROLE_ICONS")
+        || super::plugin_hooks::equi_tweaks::force_role_icon();
         if !shown && !picture.subscription {
             return None;
         }

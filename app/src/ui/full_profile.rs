@@ -35,6 +35,8 @@ pub(super) enum Tab {
     Friends,
     Servers,
     GroupDms,
+    GitHub,
+    SongSpotlight,
 }
 
 /// The tabs of module 927071 (`e3`), in order: Board (always on own profile, else when the profile has valid widgets),
@@ -993,7 +995,11 @@ impl Root {
                     )
                 });
                 let icon_view = icon_url
-                    .and_then(|url| self.images.get(&format!("group:{channel_id}:{url}")).cloned())
+                    .and_then(|url| {
+                        self.images
+                            .get(&format!("group:{channel_id}:{url}"))
+                            .cloned()
+                    })
                     .map_or_else(
                         || {
                             div()
@@ -1072,6 +1078,8 @@ impl Root {
             Some("friends") => Some(Tab::Friends),
             Some("servers") => Some(Tab::Servers),
             Some("group-dms") => Some(Tab::GroupDms),
+            Some("github") => Some(Tab::GitHub),
+            Some("song-spotlight") => Some(Tab::SongSpotlight),
             _ => None,
         };
         match tab {
@@ -2998,6 +3006,12 @@ impl Root {
         } else {
             Vec::new()
         };
+        if self.github_repos_should_show_tab(profile_body) {
+            tab_list.push(Tab::GitHub);
+        }
+        if self.song_spotlight_should_show_tab(open_user) {
+            tab_list.push(Tab::SongSpotlight);
+        }
         let tab = if explicit && tab_list.contains(&open_tab) {
             open_tab
         } else {
@@ -3165,6 +3179,8 @@ impl Root {
                     .child(self.modal_avatar(&user, open_guild, &presence, cx)),
             )
             .children(status_bubble);
+        let platform = self.platform_icons(id, super::plugin_hooks::PlatformPlace::Profile, cx);
+        let has_platform = platform.is_some();
         let names = div()
             .flex()
             .flex_col()
@@ -3211,9 +3227,15 @@ impl Root {
                             cx,
                         )
                     })
-                    .when_some(pronouns, |this, pronouns| {
+                    .when_some(platform, |this, icons| {
                         this.child(div().size(px(4.)).rounded_full().bg(default))
-                            .child(pronouns)
+                            .child(icons)
+                    })
+                    .when_some(pronouns, |this, pronouns| {
+                        this.when(!has_platform, |row| {
+                            row.child(div().size(px(4.)).rounded_full().bg(default))
+                        })
+                        .child(pronouns)
                     })
                     .children(
                         (!super::plugin_hooks::declutter::hides_clan_tag())
@@ -3228,7 +3250,8 @@ impl Root {
                                 )
                             }),
                     )
-                    .children(self.badge_pill("full-profile", id, &palette, cx)),
+                    .children(self.badge_pill("full-profile", id, &palette, cx))
+                    .children(self.timezones_profile_badge(format!("tz-full-{id}"), id, cx)),
             );
         let secondary_bg = palette.token("--control-secondary-background-default");
         let secondary_hover = palette.token("--control-secondary-background-hover");
@@ -3588,7 +3611,14 @@ impl Root {
                                 d.child(section(Some(dc_intl::t!("3fe7U5"))).child(conns))
                             })
                             // `ry`: the note shows on every profile, your own included.
-                            .child(section(Some(dc_intl::t!("mQKv+v"))).child(note_field)),
+                            .child(section(Some(dc_intl::t!("mQKv+v"))).child(note_field))
+                            // Not in the pinned client: ReviewDB (`plugin_hooks/review_db.rs`).
+                            .children(self.review_db_profile_section(
+                                id,
+                                user.display_name(),
+                                strong.into(),
+                                cx,
+                            )),
                     ),
             )
             .children(effect);
@@ -3650,6 +3680,12 @@ impl Root {
                     Tab::GroupDms,
                     super::plugin_hooks::mutual_group_dms::count_label(mutual_group_list.len()),
                 ))
+            })
+            .when(tab_list.contains(&Tab::GitHub), |this| {
+                this.child(tab_item(Tab::GitHub, "GitHub".to_owned()))
+            })
+            .when(tab_list.contains(&Tab::SongSpotlight), |this| {
+                this.child(tab_item(Tab::SongSpotlight, "Song Spotlight".to_owned()))
             });
         // `sn`: the empty tab's heading (`heading-sm/medium` `text-strong`) over one line (`body-sm/normal`), centred,
         // at most 320px wide (`empty_7q_A1n`, `textContainer_7q_A1n`), in the panel scroller's 20px top padding
@@ -3709,13 +3745,17 @@ impl Root {
                     cx,
                 )
             }
-            Tab::GroupDms => self.mutual_group_dms_panel(
-                mutual_group_list,
-                row_hover,
+            Tab::GroupDms => {
+                self.mutual_group_dms_panel(mutual_group_list, row_hover, strong, default, cx)
+            }
+            Tab::GitHub => self.github_repos_panel(
+                id,
+                self.fetched.get(&format!("profile:{id}")),
                 strong,
                 default,
                 cx,
             ),
+            Tab::SongSpotlight => self.song_spotlight_tab_panel(id, cx),
             Tab::Friends if friend_count == Some(0) => mutual_empty(false),
             Tab::Servers if server_count == Some(0) => mutual_empty(true),
             Tab::Friends => div()
@@ -3735,7 +3775,11 @@ impl Root {
                         .get(&friend.id)
                         .cloned()
                         .unwrap_or_else(|| "offline".to_owned());
-                    let mobile = self.stores.presence.is_mobile_online(friend.id);
+                    let mobile = super::plugin_hooks::mobile_status(
+                        &self.stores,
+                        friend.id,
+                        self.stores.presence.is_mobile_online(friend.id),
+                    );
                     let subtext = self.mutual_friend_subtext(friend.id);
                     let leading = div()
                         .relative()

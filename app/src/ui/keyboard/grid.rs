@@ -92,7 +92,7 @@ impl crate::ui::Root {
         match tab {
             Tab::Emoji => self.emoji_grid_key(key, ctrl, cx),
             Tab::Stickers => self.sticker_grid_key(key, ctrl, cx),
-            Tab::Gifs => false,
+            Tab::Gifs | Tab::MoreStickers | Tab::Files => false,
         }
     }
 }

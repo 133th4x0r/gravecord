@@ -163,8 +163,10 @@ pub(super) struct Caps {
     pub quick_mention: bool,
     /// Not in the pinned client: the DownloadAllAttachments plugin's button (`plugin_hooks/download_all.rs`).
     pub download_all: bool,
-    /// Not in the pinned client: Translate+'s button (`plugin_hooks/translate_plus.rs`).
+    /// Not in the pinned client: Translate+ (`plugin_hooks/translate_plus.rs`).
     pub translate: bool,
+    /// Not in the pinned client: InvisibleChat (`plugin_hooks/invisible_chat.rs`).
+    pub decrypt_invisible: bool,
     /// Not in the pinned client: MessageLogger's Clear history (a message with history), and whether the message is
     /// a deleted one in its highlight (only that button shows, `plugin_hooks/message_logger.rs`).
     pub clear_history: bool,
@@ -188,6 +190,8 @@ pub(super) struct Caps {
     pub unit_converter: bool,
     /// Not in the pinned client: Husk (`plugin_hooks/husk.rs`).
     pub husk: bool,
+    /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+    pub add_attachments: bool,
 }
 
 /// One button of the bar, in its order.
@@ -215,6 +219,8 @@ pub(super) enum Button {
     DownloadAll,
     /// Not in the pinned client: Translate+ (`plugin_hooks/translate_plus.rs`).
     Translate,
+    /// Not in the pinned client: InvisibleChat (`plugin_hooks/invisible_chat.rs`).
+    DecryptInvisible,
     /// Not in the pinned client: MessageLogger's Clear history (`plugin_hooks/message_logger.rs`).
     ClearHistory,
     /// Not in the pinned client: HideMedia (`plugin_hooks/hide_media.rs`).
@@ -233,6 +239,8 @@ pub(super) enum Button {
     UnitConverter,
     /// Not in the pinned client: Husk (`plugin_hooks/husk.rs`).
     Husk,
+    /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+    AddAttachments,
 }
 
 /// The buttons of `nA`, left to right. The expanded bar (Shift held) leads with the shortcuts and drops the quick
@@ -274,6 +282,9 @@ pub(super) fn buttons(caps: Caps) -> Vec<Button> {
     if caps.download_all {
         out.push(Button::DownloadAll);
     }
+    if caps.add_attachments {
+        out.push(Button::AddAttachments);
+    }
     if caps.clear_history {
         out.push(Button::ClearHistory);
     }
@@ -282,6 +293,9 @@ pub(super) fn buttons(caps: Caps) -> Vec<Button> {
     }
     if caps.translate {
         out.push(Button::Translate);
+    }
+    if caps.decrypt_invisible {
+        out.push(Button::DecryptInvisible);
     }
     if caps.hide_media {
         out.push(Button::HideMedia);
@@ -453,7 +467,11 @@ impl Root {
             expanded: false,
             quick_mention: super::plugin_hooks::quick_mention(private || can(SEND_MESSAGES)),
             download_all: super::plugin_hooks::download_all(message),
-            translate: super::plugin_hooks::translate_plus(&message.content),
+            translate: super::plugin_hooks::translate_plus(&message.content)
+                || super::plugin_hooks::translate::offers_translate(&message.content),
+            decrypt_invisible: super::plugin_hooks::invisible_chat::offers_decrypt(
+                &message.content,
+            ),
             clear_history: super::plugin_hooks::message_logger_history(message),
             deleted: super::plugin_hooks::message_logger_highlight(message.id).is_some(),
             quick_expanded: super::plugin_hooks::show_all_message_buttons()
@@ -469,6 +487,7 @@ impl Root {
             unit_converter: super::plugin_hooks::unit_converter::is_enabled()
                 && !message.content.trim().is_empty(),
             husk: super::plugin_hooks::husk::on() && can_react,
+            add_attachments: self.can_add_attachments_to(message),
         }
     }
 }
@@ -509,6 +528,7 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::QuickMention => ("Quick Mention", "plugin_mention"),
         Button::DownloadAll => (super::plugin_hooks::DOWNLOAD_ALL, "plugin_cloud_download"),
         Button::Translate => ("Translate", "plugin_translate"),
+        Button::DecryptInvisible => ("Decrypt Message", "channel_private_lock"),
         Button::ClearHistory => ("Clear history", "plugin_history"),
         Button::HideMedia => ("Hide / Show Media", "clips_eye"),
         Button::HideMessage => ("Hide Message", "eye_slash"),
@@ -518,6 +538,7 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::FindReply => ("Jump to Reply", "menu_reply"),
         Button::UnitConverter => ("Convert Units", "system_refresh"),
         Button::Husk => ("Husk", "msg_react"),
+        Button::AddAttachments => ("Add Attachments", "attach"),
     }
 }
 

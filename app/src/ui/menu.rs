@@ -52,6 +52,7 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginCopyStickerLink
             | Action::PluginOpenStickerLink
             | Action::PluginTranslate
+            | Action::PluginDecryptInvisible
             | Action::PluginQuote
             | Action::PluginMakeGif
             | Action::PluginToggleDeletedHighlight
@@ -74,6 +75,9 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginLastActive
             | Action::PluginInRole
             | Action::PluginShowMessageEmbed
+            | Action::PluginAddAttachments
+            | Action::PluginRemixImage
+            | Action::PluginFileUpload
     ) {
         label
     } else {
@@ -90,6 +94,7 @@ fn message_row_trailing(run: Action) -> bool {
             | Action::VideoStats
             | Action::CopySelection
             | Action::PluginTranslate
+            | Action::PluginDecryptInvisible
             | Action::PluginQuote
             | Action::PluginMakeGif
     )
@@ -153,29 +158,7 @@ const NOT_QUICK: [&str; 5] = [
 /// it is 4px wide and starts 2px below the top; the thumb's length, border included, is the viewport's share of the
 /// content (read from the pixels of `design/golden/windows/message-menu/link-own-dm` and `member-menu/user-guild`).
 pub(super) fn menu_scrollbar(handle: gpui::ScrollHandle) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let max = handle.max_offset().y;
-            if max <= px(0.) {
-                return;
-            }
-            let viewport = bounds.size.height;
-            let thumb = (viewport * (viewport / (viewport + max))).max(px(40.));
-            let top = bounds.top() + (viewport - thumb) * (-handle.offset().y / max);
-            let area = gpui::Bounds::new(
-                gpui::point(bounds.right() - px(6.), top + px(2.)),
-                gpui::size(px(4.), thumb - px(4.)),
-            );
-            window
-                .paint_quad(gpui::fill(area, color("--scrollbar-thin-thumb")).corner_radii(px(2.)));
-        },
-    )
-    .absolute()
-    .top_0()
-    .right_0()
-    .w(px(8.))
-    .h_full()
+    super::scrollbar::thin_vertical(handle)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,6 +202,8 @@ pub(super) enum Action {
     SearchImage,
     /// Not in the pinned client: Translate+'s "Translate" (`plugin_hooks/translate_plus.rs`).
     PluginTranslate,
+    /// Not in the pinned client: InvisibleChat's "Decrypt Message" (`plugin_hooks/invisible_chat.rs`).
+    PluginDecryptInvisible,
     /// Not in the pinned client: Quoter's "Quote" (`plugin_hooks/quoter.rs`).
     PluginQuote,
     /// Not in the pinned client: GifMaker's "Make GIF" (`plugin_hooks/gif_maker.rs`).
@@ -264,6 +249,12 @@ pub(super) enum Action {
     PluginInRole,
     /// Not in the pinned client: ShowMessageEmbeds (`plugin_hooks/show_message_embeds.rs`).
     PluginShowMessageEmbed,
+    /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+    PluginAddAttachments,
+    /// Not in the pinned client: RemixRevived (`plugin_hooks/remix_revived.rs`).
+    PluginRemixImage,
+    /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
+    PluginFileUpload,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -322,6 +313,8 @@ pub(super) struct SavedState {
     pub search_image: bool,
     /// Not in the pinned client: Translate+ offers "Translate" for a message with text.
     pub translate: bool,
+    /// Not in the pinned client: InvisibleChat offers "Decrypt Message" for zero-width payloads.
+    pub decrypt_invisible: bool,
     /// Not in the pinned client: ExpressionManager's rows for the sticker under the pointer, and whether its links
     /// come too (`stickerCopyAndOpen`).
     pub clone_sticker: Option<bool>,
@@ -361,6 +354,12 @@ pub(super) struct SavedState {
         &'static str,
         super::plugin_hooks::show_message_embeds::MenuAction,
     )>,
+    /// Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+    pub add_attachments: bool,
+    /// Not in the pinned client: RemixRevived (`plugin_hooks/remix_revived.rs`).
+    pub remix_image: bool,
+    /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
+    pub file_upload_media: bool,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -692,6 +691,14 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             false,
         ));
     }
+    if saved.add_attachments {
+        compose.push(Item::Entry(
+            "Add Attachments",
+            "attach",
+            Action::PluginAddAttachments,
+            false,
+        ));
+    }
     if !saved.failed && !saved.no_reply {
         compose.push(Item::Entry("Reply", "menu_reply", Action::Reply, false));
     }
@@ -729,6 +736,14 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             "Translate",
             "plugin_translate",
             Action::PluginTranslate,
+            false,
+        ));
+    }
+    if saved.decrypt_invisible {
+        actions.push(Item::Entry(
+            "Decrypt Message",
+            "channel_private_lock",
+            Action::PluginDecryptInvisible,
             false,
         ));
     }
@@ -990,6 +1005,22 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             "Save Image",
             "clips_image",
             Action::SaveImage,
+            false,
+        ));
+    }
+    if saved.remix_image {
+        pictures.push(Item::Entry(
+            "Remix",
+            "clips_pencil",
+            Action::PluginRemixImage,
+            false,
+        ));
+    }
+    if saved.file_upload_media {
+        pictures.push(Item::Entry(
+            "Re-Upload File",
+            "plugin_cloud_upload",
+            Action::PluginFileUpload,
             false,
         ));
     }
@@ -1307,8 +1338,13 @@ impl Root {
             .and_then(|channel| self.saved_state(channel, message));
         let found = self.menu_message(message);
         let empty = found.is_some_and(|known| known.content.is_empty());
-        let translate =
-            found.is_some_and(|known| super::plugin_hooks::translate_plus(&known.content));
+        let translate = found.is_some_and(|known| {
+            super::plugin_hooks::translate_plus(&known.content)
+                || super::plugin_hooks::translate::offers_translate(&known.content)
+        });
+        let decrypt_invisible = found.is_some_and(|known| {
+            super::plugin_hooks::invisible_chat::offers_decrypt(&known.content)
+        });
         let logged = found.and_then(super::plugin_hooks::message_logger_menu);
         let clone_sticker = match &self.menu_extra.hit {
             Some(Hit::Sticker { id }) => self.expression_manager_message_sticker(*id),
@@ -1343,6 +1379,7 @@ impl Root {
             speaking: self.speaking_message == Some(message),
             empty,
             translate,
+            decrypt_invisible,
             clone_sticker,
             logged,
             message_logger: super::plugin_hooks::message_logger_enhanced_on(),
@@ -1377,6 +1414,7 @@ impl Root {
             },
             show_message_embed: found
                 .and_then(super::plugin_hooks::show_message_embeds::menu_action),
+            add_attachments: found.is_some_and(|known| self.can_add_attachments_to(known)),
             jump_to: found.is_some()
                 && self.guild.is_some()
                 && super::plugin_hooks::jump_to::is_enabled(),
@@ -1426,6 +1464,16 @@ impl Root {
             }),
             search_image: matches!(&self.menu_extra.hit, Some(Hit::Media { .. }))
                 && super::plugin_hooks::reverse_image_search(),
+            remix_image: matches!(&self.menu_extra.hit, Some(Hit::Media { url, .. }) if can_save_image(url))
+                && super::plugin_hooks::remix_revived::on(),
+            file_upload_media: super::plugin_hooks::file_upload::on()
+                && match &self.menu_extra.hit {
+                    Some(Hit::Media { .. } | Hit::Video { .. } | Hit::Sticker { .. }) => true,
+                    Some(Hit::Link { url, .. }) => {
+                        url.starts_with("http://") || url.starts_with("https://")
+                    }
+                    _ => false,
+                },
             voice_file: found
                 .is_some_and(|known| known.is_voice_message() && !known.attachments.is_empty()),
             video: matches!(&self.menu_extra.hit, Some(Hit::Video { .. })),
@@ -1550,8 +1598,18 @@ impl Root {
         match action {
             Action::Edit => self.begin_edit(message, &found.content, window, cx),
             Action::Reply => self.begin_reply(found, window, cx),
-            // Not in the pinned client: Translate+ (`plugin_hooks/translate_plus.rs`).
-            Action::PluginTranslate => self.translate_plus_start(message, found.content.clone()),
+            // Not in the pinned client: Translate+ / Translate (`plugin_hooks/translate_plus.rs`, `translate.rs`).
+            Action::PluginTranslate => {
+                if super::plugin_hooks::translate_plus(&found.content) {
+                    self.translate_plus_start(message, found.content.clone());
+                }
+                if super::plugin_hooks::translate::offers_translate(&found.content) {
+                    self.translate_start_message(message, found.content.clone());
+                }
+            }
+            Action::PluginDecryptInvisible => {
+                self.invisible_chat_decrypt_or_prompt(message, found.content.clone(), cx)
+            }
             // Not in the pinned client: Quoter (`plugin_hooks/quoter.rs`).
             Action::PluginQuote => self.quoter_open(&found, cx),
             // Not in the pinned client: GifMaker (`plugin_hooks/gif_maker.rs`).
@@ -1603,6 +1661,43 @@ impl Root {
             Action::PluginUnsuppressEmbeds => self.toggle_suppress_embeds(&found, cx),
             Action::PluginViewRaw => self.open_view_raw_message(&found, self.guild, cx),
             Action::PluginCopyRaw => self.copy_raw_message(&found, self.guild, cx),
+            Action::PluginAddAttachments => {
+                self.add_attachments_pick_for(found.channel_id, message, cx);
+            }
+            Action::PluginRemixImage => {
+                if let Some(Hit::Media { url, .. }) = self.menu_extra.hit.clone() {
+                    self.open_remix_from_url(url, cx);
+                }
+            }
+            Action::PluginFileUpload => {
+                let target_url = match self.menu_extra.hit.clone() {
+                    Some(Hit::Media { url, .. } | Hit::Video { url, .. } | Hit::Link { url, .. }) => {
+                        Some(url)
+                    }
+                    Some(Hit::Sticker { id }) => {
+                        let format = self
+                            .stores
+                            .stickers
+                            .sticker(id)
+                            .map(|known| known.format_type)
+                            .or_else(|| {
+                                found
+                                    .sticker_items
+                                    .iter()
+                                    .find(|s| s.0 == id)
+                                    .map(|s| s.2)
+                            })
+                            .unwrap_or(1);
+                        Some(super::plugin_hooks::expression_sticker_url(
+                            id, format, 512,
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some(url) = target_url {
+                    self.file_upload_start_url(url, cx);
+                }
+            }
             Action::PluginReplaceGoogleSearch => {}
             Action::PluginFindReply => self.find_reply_jump(&found, cx),
             Action::PluginUnitConverter => {
@@ -2241,7 +2336,10 @@ impl Root {
         .when(
             matches!(
                 run,
-                Action::PluginTranslate | Action::PluginQuote | Action::PluginMakeGif
+                Action::PluginTranslate
+                    | Action::PluginDecryptInvisible
+                    | Action::PluginQuote
+                    | Action::PluginMakeGif
             ),
             |this| {
                 this.child(

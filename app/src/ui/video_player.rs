@@ -448,6 +448,24 @@ impl VideoHub {
         }
     }
 
+    pub(super) fn entries_pos_and_pause(&mut self, key: &str) -> Option<f64> {
+        let entry = self.entries.get_mut(key)?;
+        let pos = entry.tick.position;
+        if entry.player.playing() {
+            entry.player.pause();
+        }
+        entry.tick = entry.player.tick();
+        Some(pos)
+    }
+
+    pub(super) fn audio_settings(&self) -> (f32, bool) {
+        (self.volume, self.muted)
+    }
+
+    pub(super) fn preloaded_bytes(&self, src: &str) -> Option<Arc<Vec<u8>>> {
+        self.preloaded.get(src).cloned()
+    }
+
     fn set_slider_volume(&mut self, slider: f32) {
         self.volume = (slider_to_volume(slider.clamp(0.0, 100.0)) / 100.0).clamp(0.0, 1.0);
         self.muted = self.volume <= 0.0;
@@ -1068,6 +1086,22 @@ impl Root {
         }
     }
 
+    pub(super) fn resume_from_video_pip(
+        &mut self,
+        key: &str,
+        pos: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let mut hub = self.video_hub.borrow_mut();
+        let (vol, muted) = hub.audio_settings();
+        if let Some(entry) = hub.entries.get_mut(key) {
+            entry.player.seek(pos);
+            entry.player.play(vol, muted);
+            entry.tick = entry.player.tick();
+        }
+        cx.notify();
+    }
+
     pub(super) fn attachment_video_player(
         &self,
         message: &Message,
@@ -1471,7 +1505,22 @@ impl Root {
                     .into_any_element(),
                 );
             }
-            if items.len() < max_buttons {
+            if let Some(pip_btn) = self.picture_in_picture_button(
+                super::plugin_hooks::picture_in_picture::PipButtonSpec {
+                    id_suffix: format!("att-{}", actions.attachment.id),
+                    video_key: key.clone(),
+                    src: spec.src.clone(),
+                    aspect_size: spec.aspect_size,
+                    mime_type: actions.attachment.content_type.clone(),
+                    icon_size: 20.0,
+                    btn_size: 32.0,
+                    white_tint: false,
+                },
+                cx,
+            ) {
+                items.push(pip_btn);
+            }
+            if items.len() <= max_buttons {
                 let att = actions.attachment.clone();
                 items.push(
                     self.with_tip(
@@ -1992,6 +2041,20 @@ impl Root {
                         .child(label)
                 });
 
+                let pip_btn = self.picture_in_picture_button(
+                    super::plugin_hooks::picture_in_picture::PipButtonSpec {
+                        id_suffix: format!("bar-{key_hash}"),
+                        video_key: key.clone(),
+                        src: spec.src.clone(),
+                        aspect_size: spec.aspect_size,
+                        mime_type: spec.actions.as_ref().and_then(|a| a.attachment.content_type.clone()),
+                        icon_size: 18.0,
+                        btn_size: CONTROL_BAR_HEIGHT,
+                        white_tint: true,
+                    },
+                    cx,
+                );
+
                 let bar = div()
                     .id(("vp-bar", key_hash))
                     .parity("video-controls")
@@ -2010,6 +2073,7 @@ impl Root {
                     .children(clock_el)
                     .child(scrubber)
                     .children(speed_btn)
+                    .children(pip_btn)
                     .child(vol_btn)
                     .children(fs_btn)
                     .into_any_element();

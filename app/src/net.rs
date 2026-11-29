@@ -14,6 +14,9 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
+pub(crate) mod file_upload;
+mod song_spotlight;
+
 pub enum Update {
     SpotifyReply {
         request: u64,
@@ -314,6 +317,110 @@ pub enum Request {
         body: ServiceBody,
         exchange: bool,
     },
+    /// Not in the pinned client: a plugin service call whose `Authorization` header carries the raw service token
+    /// rather than a Bearer prefix (ReviewDB), or an empty auth header when unauthenticated.
+    PluginRawService {
+        key: String,
+        method: reqwest::Method,
+        url: String,
+        auth: Option<String>,
+        body: Option<Value>,
+        exchange: bool,
+    },
+    /// Not in the pinned client: AddAttachments uploads files and patches a sent message's attachment list.
+    PluginAddAttachments {
+        key: String,
+        channel: u64,
+        message: u64,
+        existing: Vec<Value>,
+        paths: Vec<std::path::PathBuf>,
+    },
+    /// Not in the pinned client: fetches public image/asset bytes over `fetch_public` (`Update::Fetched` `{ok, b64}`).
+    PluginFetchBytes {
+        key: String,
+        url: String,
+    },
+    /// Not in the pinned client: FontLoader downloads Google Font CSS & font files off the UI thread and caches `.ttf` faces.
+    PluginFontLoad {
+        key: String,
+        family: String,
+    },
+    /// Not in the pinned client: RichPresence GET request to a configured local/external media endpoint.
+    PluginRichPresenceHttp {
+        key: String,
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+    /// Not in the pinned client: one-shot JSON read from a local tosu WebSocket endpoint.
+    PluginTosuOnce {
+        key: String,
+        url: String,
+    },
+    /// Not in the pinned client: MoreStickers fetches LINE Sticker Store HTML via `plain::client`.
+    PluginLineStickerFetch {
+        key: String,
+        url: String,
+    },
+    /// Not in the pinned client: MusicControls fetches synced lyrics (and optional translation).
+    PluginLyricsFetch {
+        key: String,
+        artist: String,
+        title: String,
+        translate_to: Option<String>,
+    },
+    /// Not in the pinned client: MusicControls maintains or commands the local Tidal WebSocket.
+    PluginTidalCommand {
+        ws_url: String,
+        command: Option<String>,
+    },
+    /// Not in the pinned client: SekaiStickers downloads and WOFF2-decompresses fonts into `.ttf` bytes.
+    PluginSekaiFontLoad {
+        key: String,
+        urls: Vec<String>,
+    },
+    /// Not in the pinned client: SongSpotlight parses a streaming link via `plain::client`.
+    PluginSongSpotlightResolve {
+        key: String,
+        url: String,
+    },
+    /// Not in the pinned client: SongSpotlight renders track/playlist metadata via `plain::client`.
+    PluginSongSpotlightRender {
+        key: String,
+        song: crate::plugins::song_spotlight::Song,
+    },
+    /// Not in the pinned client: SongSpotlight validates imported songs via `plain::client`.
+    PluginSongSpotlightValidate {
+        key: String,
+        songs: Vec<crate::plugins::song_spotlight::Song>,
+    },
+    /// Not in the pinned client: SongSpotlight backend API call (with automatic token refresh on 401).
+    PluginSongSpotlightHttp {
+        key: String,
+        method: reqwest::Method,
+        path: String,
+        access: String,
+        refresh: String,
+        body: Option<Value>,
+        if_modified_since: Option<String>,
+        exchange: bool,
+    },
+    /// Not in the pinned client: FileUpload multi-host async upload batch via `plain::client` and `fetch_public`.
+    PluginFileUpload {
+        batch_id: u64,
+        sources: Vec<file_upload::UploadSource>,
+        config: Box<crate::plugins::file_upload::FileUploadConfig>,
+        force_send: bool,
+    },
+    /// Not in the pinned client: cancels an in-flight `FileUpload` batch.
+    PluginFileUploadCancel {
+        batch_id: u64,
+    },
+    /// Not in the pinned client: XSOverlay VR notification delivery over localhost UDP (`42069`) or WebSocket.
+    PluginXSOverlay {
+        prefer_udp: bool,
+        ws_port: u16,
+        payload: String,
+    },
     PluginTranslate {
         key: String,
         text: String,
@@ -321,6 +428,15 @@ pub enum Request {
         toki: bool,
         sitelen: bool,
         shavian: bool,
+    },
+    /// Not in the pinned client: Translate and MessageTranslate external translation calls (`plugins::translate_ext`).
+    PluginTranslateExt {
+        key: String,
+        service: crate::plugins::translate_ext::TranslateService,
+        secret: String,
+        source: String,
+        target: String,
+        text: String,
     },
     /// Not in the pinned client: GifProviderSwitcher's GIF calls to Tenor or Giphy (no authorization), their answer
     /// in the shape of Discord's own (`plugins::gif_provider`) under `key` as `Update::Fetched` (`null` on failure).
@@ -1089,7 +1205,25 @@ impl Request {
             Request::FetchZip { .. } => "FetchZip",
             Request::GifProvider { .. } => "GifProvider",
             Request::PluginTranslate { .. } => "PluginTranslate",
+            Request::PluginTranslateExt { .. } => "PluginTranslateExt",
             Request::PluginService { .. } => "PluginService",
+            Request::PluginRawService { .. } => "PluginRawService",
+            Request::PluginAddAttachments { .. } => "PluginAddAttachments",
+            Request::PluginFetchBytes { .. } => "PluginFetchBytes",
+            Request::PluginFontLoad { .. } => "PluginFontLoad",
+            Request::PluginRichPresenceHttp { .. } => "PluginRichPresenceHttp",
+            Request::PluginTosuOnce { .. } => "PluginTosuOnce",
+            Request::PluginLineStickerFetch { .. } => "PluginLineStickerFetch",
+            Request::PluginLyricsFetch { .. } => "PluginLyricsFetch",
+            Request::PluginTidalCommand { .. } => "PluginTidalCommand",
+            Request::PluginSekaiFontLoad { .. } => "PluginSekaiFontLoad",
+            Request::PluginSongSpotlightResolve { .. } => "PluginSongSpotlightResolve",
+            Request::PluginSongSpotlightRender { .. } => "PluginSongSpotlightRender",
+            Request::PluginSongSpotlightValidate { .. } => "PluginSongSpotlightValidate",
+            Request::PluginSongSpotlightHttp { .. } => "PluginSongSpotlightHttp",
+            Request::PluginFileUpload { .. } => "PluginFileUpload",
+            Request::PluginFileUploadCancel { .. } => "PluginFileUploadCancel",
+            Request::PluginXSOverlay { .. } => "PluginXSOverlay",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
             Request::PluginClipUpload { .. } => "PluginClipUpload",
@@ -1136,7 +1270,19 @@ impl Request {
             | Request::FriendCloud { .. }
             | Request::FetchZip { .. }
             | Request::GifProvider { .. }
+            | Request::PluginFetchBytes { .. }
+            | Request::PluginFontLoad { .. }
+            | Request::PluginRichPresenceHttp { .. }
+            | Request::PluginTosuOnce { .. }
+            | Request::PluginLineStickerFetch { .. }
+            | Request::PluginLyricsFetch { .. }
+            | Request::PluginTidalCommand { .. }
+            | Request::PluginSekaiFontLoad { .. }
+            | Request::PluginSongSpotlightResolve { .. }
+            | Request::PluginSongSpotlightRender { .. }
+            | Request::PluginSongSpotlightValidate { .. }
             | Request::PluginTranslate { .. }
+            | Request::PluginTranslateExt { .. }
             | Request::ResolveRedirect { .. }
             | Request::PluginProbeUrl { .. }
             | Request::LoadMessages { .. }
@@ -1167,6 +1313,12 @@ impl Request {
             // Not in the pinned client: a plugin service's reads pass; its writes and the token trade do not.
             Request::PluginService {
                 method, exchange, ..
+            }
+            | Request::PluginRawService {
+                method, exchange, ..
+            }
+            | Request::PluginSongSpotlightHttp {
+                method, exchange, ..
             } => {
                 if *method == reqwest::Method::GET && !exchange {
                     Inert::Allow
@@ -1193,6 +1345,10 @@ impl Request {
             | Request::PluginRpcAssets { .. }
             | Request::PluginClipUpload { .. }
             | Request::QuestActivityComplete { .. }
+            | Request::PluginAddAttachments { .. }
+            | Request::PluginFileUpload { .. }
+            | Request::PluginFileUploadCancel { .. }
+            | Request::PluginXSOverlay { .. }
             | Request::Edit { .. }
             | Request::Delete { .. }
             | Request::Ack { .. }
@@ -1293,16 +1449,28 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
             });
         }
         Request::QuestActivityComplete { key, quest_id, .. } => {
-            let body = json!({"ok": false, "quest_id": quest_id, "error": "refused", "refused": true});
+            let body =
+                json!({"ok": false, "quest_id": quest_id, "error": "refused", "refused": true});
             let _ = updates.send(Update::Fetched {
                 key: key.clone(),
                 body,
             });
         }
-        Request::PluginService { key, .. } => {
+        Request::PluginService { key, .. }
+        | Request::PluginSongSpotlightHttp { key, .. } => {
             let _ = updates.send(Update::Fetched {
                 key: key.clone(),
                 body: json!({"ok": false, "status": 0, "body": null, "refused": true}),
+            });
+        }
+        Request::PluginFileUpload {
+            batch_id,
+            force_send,
+            ..
+        } => {
+            let _ = updates.send(Update::Fetched {
+                key: format!("file-upload:done:{batch_id}"),
+                body: json!({"ok": false, "cancelled": false, "error": "refused in inert mode", "urls": [], "forceSend": force_send}),
             });
         }
         Request::PluginRpcAssets { key, keys, .. } => {
@@ -3160,6 +3328,180 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
+            Request::PluginRawService {
+                key,
+                method,
+                url,
+                auth,
+                body,
+                ..
+            } => {
+                tokio::spawn(async move {
+                    let body = plugin_raw_service(method, &url, auth, body).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginAddAttachments {
+                key,
+                channel,
+                message,
+                existing,
+                paths,
+            } => {
+                tokio::spawn(async move {
+                    let body = add_attachments(&client, channel, message, existing, paths).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginFetchBytes { key, url } => {
+                tokio::spawn(async move {
+                    let body = match client.fetch_public(&url).await {
+                        Ok(bytes) => {
+                            use base64::Engine as _;
+                            json!({
+                                "ok": true,
+                                "b64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                            })
+                        }
+                        Err(error) => {
+                            warn!("plugin fetch bytes failed: {error}");
+                            json!({"ok": false})
+                        }
+                    };
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginFontLoad { key, family } => {
+                tokio::spawn(async move {
+                    let body = load_google_font(&client, &family).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginRichPresenceHttp { key, url, headers } => {
+                tokio::spawn(async move {
+                    let body = fetch_rich_presence_json(&url, &headers).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginTosuOnce { key, url } => {
+                tokio::spawn(async move {
+                    let body = fetch_tosu_once(&url).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginLineStickerFetch { key, url } => {
+                tokio::spawn(async move {
+                    let body = fetch_line_sticker_page(&url).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginSekaiFontLoad { key, urls } => {
+                tokio::spawn(async move {
+                    let body = fetch_sekai_fonts(&urls).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginSongSpotlightResolve { key, url } => {
+                tokio::spawn(async move {
+                    let song =
+                        song_spotlight::parse_link_async(&dc_http::plain::client(), &url).await;
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!({"ok": song.is_some(), "song": song}),
+                    });
+                });
+            }
+            Request::PluginSongSpotlightRender { key, song } => {
+                tokio::spawn(async move {
+                    let render =
+                        song_spotlight::render_song_async(&dc_http::plain::client(), &song).await;
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!({"ok": render.is_some(), "render": render}),
+                    });
+                });
+            }
+            Request::PluginSongSpotlightValidate { key, songs } => {
+                tokio::spawn(async move {
+                    let ok =
+                        song_spotlight::validate_many_async(&dc_http::plain::client(), &songs)
+                            .await;
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!({"ok": ok}),
+                    });
+                });
+            }
+            Request::PluginSongSpotlightHttp {
+                key,
+                method,
+                path,
+                access,
+                refresh,
+                body,
+                if_modified_since,
+                ..
+            } => {
+                tokio::spawn(async move {
+                    let resp = song_spotlight_http(
+                        method,
+                        &path,
+                        &access,
+                        &refresh,
+                        body,
+                        if_modified_since.as_deref(),
+                    )
+                    .await;
+                    let _ = updates.send(Update::Fetched { key, body: resp });
+                });
+            }
+            Request::PluginFileUpload {
+                batch_id,
+                sources,
+                config,
+                force_send,
+            } => {
+                let client = client.clone();
+                let updates = updates.clone();
+                tokio::spawn(async move {
+                    file_upload::run_upload_batch(
+                        client,
+                        updates,
+                        batch_id,
+                        sources,
+                        *config,
+                        force_send,
+                    )
+                    .await;
+                });
+            }
+            Request::PluginFileUploadCancel { batch_id } => {
+                file_upload::cancel_batch(batch_id);
+            }
+            Request::PluginLyricsFetch {
+                key,
+                artist,
+                title,
+                translate_to,
+            } => {
+                tokio::spawn(async move {
+                    let body =
+                        fetch_music_lyrics(&artist, &title, translate_to.as_deref()).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginTidalCommand { ws_url, command } => {
+                tidal_ws_dispatch(&updates, ws_url, command);
+            }
+            Request::PluginXSOverlay {
+                prefer_udp,
+                ws_port,
+                payload,
+            } => {
+                tokio::spawn(async move {
+                    send_xsoverlay(prefer_udp, ws_port, payload).await;
+                });
+            }
             Request::PluginTranslate {
                 key,
                 text,
@@ -3170,6 +3512,21 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             } => {
                 tokio::spawn(async move {
                     let body = translate_plus(&client, text, &target, toki, sitelen, shavian)
+                        .await
+                        .unwrap_or(Value::Null);
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PluginTranslateExt {
+                key,
+                service,
+                secret,
+                source,
+                target,
+                text,
+            } => {
+                tokio::spawn(async move {
+                    let body = translate_ext(&client, service, &secret, &source, &target, &text)
                         .await
                         .unwrap_or(Value::Null);
                     let _ = updates.send(Update::Fetched { key, body });
@@ -4529,6 +4886,670 @@ async fn quest_activity_complete_flow(
         Ok(()) => json!({"ok": true, "quest_id": quest_id}),
         Err(error) => json!({"ok": false, "quest_id": quest_id, "error": error}),
     }
+}
+
+async fn translate_ext(
+    client: &Client,
+    service: crate::plugins::translate_ext::TranslateService,
+    secret: &str,
+    source: &str,
+    target: &str,
+    text: &str,
+) -> Option<Value> {
+    use crate::plugins::translate_ext::{
+        self as te, TranslateService, deepl_request, google_translate_url, kagi_request,
+        parse_deepl_answer, parse_google_gtx_answer, parse_kagi_answer,
+    };
+    let google = |src: String, tgt: String, msg: String| async move {
+        let bytes = client
+            .fetch_public(&google_translate_url(&src, &tgt, &msg))
+            .await
+            .ok()?;
+        let body: Value = serde_json::from_slice(&bytes).ok()?;
+        let (detected, out, confidence) = parse_google_gtx_answer(&body)?;
+        Some(json!({"ok": true, "src": detected, "text": out, "confidence": confidence}))
+    };
+    match service {
+        TranslateService::Google => {
+            google(source.to_owned(), target.to_owned(), text.to_owned()).await
+        }
+        TranslateService::DeeplFree | TranslateService::DeeplPro => {
+            if secret.trim().is_empty() {
+                return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
+            }
+            let (url, payload) =
+                deepl_request(service == TranslateService::DeeplPro, source, target, text);
+            let req = dc_http::plain::client()
+                .post(dc_proto::replay::rewrite(url).as_ref())
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("DeepL-Auth-Key {}", secret.trim()),
+                )
+                .json(&payload);
+            let Ok(resp) = req.send().await else {
+                return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
+            };
+            let status = resp.status().as_u16();
+            if status == 456 {
+                return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
+            }
+            if !resp.status().is_success() {
+                return Some(
+                    json!({"ok": false, "status": status, "error": "DeepL request failed"}),
+                );
+            }
+            let bytes = resp.bytes().await.ok()?;
+            let body: Value = serde_json::from_slice(&bytes).ok()?;
+            let (src, out) = parse_deepl_answer(&body)?;
+            let _ = te::normalize_lang(&src);
+            Some(json!({"ok": true, "src": src, "text": out, "confidence": 1.0}))
+        }
+        TranslateService::Kagi => {
+            if secret.trim().is_empty() {
+                return Some(
+                    json!({"ok": false, "status": 401, "error": "Missing Kagi session token"}),
+                );
+            }
+            let (url, payload) = kagi_request(source, target, text);
+            let req = dc_http::plain::client()
+                .post(dc_proto::replay::rewrite(url).as_ref())
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(
+                    reqwest::header::COOKIE,
+                    format!("kagi_session={}", secret.trim()),
+                )
+                .json(&payload);
+            let Ok(resp) = req.send().await else {
+                return Some(
+                    json!({"ok": false, "status": 0, "error": "Failed to connect to Kagi Translate"}),
+                );
+            };
+            if !resp.status().is_success() {
+                return Some(
+                    json!({"ok": false, "status": resp.status().as_u16(), "error": "Kagi Translate request failed"}),
+                );
+            }
+            let bytes = resp.bytes().await.ok()?;
+            let body: Value = serde_json::from_slice(&bytes).ok()?;
+            let (src, out) = parse_kagi_answer(&body)?;
+            Some(json!({"ok": true, "src": src, "text": out, "confidence": 1.0}))
+        }
+    }
+}
+
+async fn plugin_raw_service(
+    method: reqwest::Method,
+    url: &str,
+    auth: Option<String>,
+    body: Option<Value>,
+) -> Value {
+    if is_discord_url(url) || !url.starts_with("https://") {
+        warn!("plugin raw service call refused: not a service address");
+        return json!({"ok": false, "status": 0, "body": null});
+    }
+    let mut request = dc_http::plain::client()
+        .request(method, dc_proto::replay::rewrite(url).as_ref())
+        .header(reqwest::header::ACCEPT, "application/json, text/plain");
+    if let Some(auth) = auth
+        && !auth.is_empty()
+    {
+        request = request.header(reqwest::header::AUTHORIZATION, auth);
+    }
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    match request.send().await {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let ok = response.status().is_success();
+            let text = response.text().await.unwrap_or_default();
+            let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| {
+                if text.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(text)
+                }
+            });
+            json!({"ok": ok, "status": status, "body": parsed})
+        }
+        Err(error) => {
+            warn!("plugin raw service call failed: {error}");
+            json!({"ok": false, "status": 0, "body": null})
+        }
+    }
+}
+
+async fn add_attachments(
+    client: &Client,
+    channel: u64,
+    message: u64,
+    existing: Vec<Value>,
+    paths: Vec<std::path::PathBuf>,
+) -> Value {
+    let uploads: Vec<Upload> = paths
+        .into_iter()
+        .map(|path| Upload {
+            path,
+            name: String::new(),
+            description: None,
+        })
+        .collect();
+    if uploads.is_empty() {
+        return json!({"ok": false, "message": "No files selected."});
+    }
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    let report: crate::upload_flow::Report = Arc::new(|_, _, _| {});
+    let mut uploaded =
+        match crate::upload_flow::upload_files(client, channel, &uploads, report, cancel).await {
+            Ok(entries) => entries,
+            Err(_) => {
+                return json!({"ok": false, "message": "Failed to upload one or more attachments."});
+            }
+        };
+    let offset = existing.len();
+    for (idx, entry) in uploaded.iter_mut().enumerate() {
+        entry["id"] = json!((offset + idx).to_string());
+    }
+    let mut all = existing;
+    all.extend(uploaded);
+    let route = format!("/channels/{channel}/messages/{message}");
+    match client
+        .request(
+            reqwest::Method::PATCH,
+            &route,
+            Some(&json!({"attachments": all})),
+        )
+        .await
+    {
+        Ok(value) => json!({"ok": true, "body": value}),
+        Err(dc_http::Error::Status { status, body, .. }) => {
+            warn!("adding attachments failed: {status}");
+            let msg = body["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Failed to update message attachments ({status})."));
+            json!({"ok": false, "message": msg})
+        }
+        Err(error) => {
+            warn!("adding attachments failed: {error}");
+            json!({"ok": false, "message": "Failed to update message attachments."})
+        }
+    }
+}
+
+async fn send_xsoverlay(prefer_udp: bool, ws_port: u16, payload: String) {
+    if prefer_udp {
+        if let Ok(socket) = tokio::net::UdpSocket::bind("127.0.0.1:0").await {
+            let _ = socket.send_to(payload.as_bytes(), "127.0.0.1:42069").await;
+        }
+        return;
+    }
+    let url = format!("ws://127.0.0.1:{ws_port}/?client=gravecord");
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+        use futures_util::SinkExt as _;
+        if let Ok((mut stream, _)) = tokio_tungstenite::connect_async(&url).await {
+            let _ = stream
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    payload.into(),
+                ))
+                .await;
+            let _ = stream.close(None).await;
+        }
+    })
+    .await;
+}
+
+async fn load_google_font(client: &dc_http::Client, family: &str) -> Value {
+    use crate::plugins::font_loader;
+    let primary = font_loader::css2_url(family);
+    let fallback = font_loader::css2_fallback_url(family);
+    let mut urls = Vec::new();
+    for css_url in [primary, fallback] {
+        if let Ok(bytes) = client.fetch_public(&css_url).await
+            && let Ok(css) = std::str::from_utf8(&bytes)
+        {
+            urls = font_loader::extract_font_urls(css);
+            if !urls.is_empty() {
+                break;
+            }
+        }
+    }
+    if urls.is_empty() {
+        return json!({
+            "ok": false,
+            "family": family,
+            "error": "No font files returned by Google Fonts CSS."
+        });
+    }
+    let mut faces = Vec::new();
+    for file_url in urls.into_iter().take(4) {
+        if let Ok(raw) = client.fetch_public(&file_url).await
+            && let Some(decoded) = font_loader::decode_font_bytes(&raw)
+        {
+            faces.push(decoded);
+        }
+    }
+    if faces.is_empty() {
+        return json!({
+            "ok": false,
+            "family": family,
+            "error": "Failed to decode Google Font data."
+        });
+    }
+    font_loader::save_cached_faces(family, &faces);
+    json!({
+        "ok": true,
+        "family": family,
+        "count": faces.len()
+    })
+}
+
+async fn fetch_rich_presence_json(url: &str, headers: &[(String, String)]) -> Value {
+    let rewritten = dc_proto::replay::rewrite(url);
+    let mut req = dc_http::plain::client()
+        .get(rewritten.as_ref())
+        .header(reqwest::header::ACCEPT, "application/json");
+    for (k, v) in headers {
+        if !k.trim().is_empty() && !v.trim().is_empty() {
+            req = req.header(k.as_str(), v.as_str());
+        }
+    }
+    let res = match req.send().await {
+        Ok(res) => res,
+        Err(err) => {
+            return json!({"ok": false, "error": err.to_string()});
+        }
+    };
+    let status = res.status().as_u16();
+    let bytes = match res.bytes().await {
+        Ok(b) => b,
+        Err(err) => return json!({"ok": false, "status": status, "error": err.to_string()}),
+    };
+    if status >= 400 {
+        return json!({"ok": false, "status": status, "error": format!("HTTP {status}")});
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(parsed) => json!({"ok": true, "status": status, "data": parsed}),
+        Err(err) => json!({"ok": false, "status": status, "error": err.to_string()}),
+    }
+}
+
+async fn fetch_tosu_once(url: &str) -> Value {
+    let target = if url.trim().is_empty() {
+        "ws://127.0.0.1:24050/ws"
+    } else {
+        url.trim()
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+        use futures_util::StreamExt as _;
+        let (mut stream, _) = tokio_tungstenite::connect_async(target)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut parsed = Value::Null;
+        if let Some(Ok(msg)) = stream.next().await
+            && let tokio_tungstenite::tungstenite::Message::Text(text) = msg
+        {
+            parsed = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+        }
+        let _ = stream.close(None).await;
+        Ok::<Value, String>(parsed)
+    })
+    .await;
+    match result {
+        Ok(Ok(data)) if !data.is_null() => json!({"ok": true, "data": data}),
+        Ok(Ok(_)) => json!({"ok": false, "error": "No JSON frame received from tosu."}),
+        Ok(Err(err)) => json!({"ok": false, "error": err}),
+        Err(_) => json!({"ok": false, "error": "Timed out connecting to tosu WebSocket."}),
+    }
+}
+
+async fn fetch_line_sticker_page(url: &str) -> Value {
+    let rewritten = dc_proto::replay::rewrite(url);
+    let res = match dc_http::plain::client()
+        .get(rewritten.as_ref())
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        )
+        .send()
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return json!({"ok": false, "error": err.to_string()}),
+    };
+    let status = res.status().as_u16();
+    if status >= 400 {
+        return json!({"ok": false, "status": status, "error": format!("HTTP {status}")});
+    }
+    match res.text().await {
+        Ok(html) => json!({"ok": true, "html": html}),
+        Err(err) => json!({"ok": false, "error": err.to_string()}),
+    }
+}
+
+async fn fetch_music_lyrics(artist: &str, title: &str, translate_to: Option<&str>) -> Value {
+    let rewritten = dc_proto::replay::rewrite("https://lyrica.thororen.com/lyrics/");
+    let res = match dc_http::plain::client()
+        .get(rewritten.as_ref())
+        .query(&[
+            ("artist", artist),
+            ("song", title),
+            ("timestamps", "true"),
+        ])
+        .send()
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return json!({"ok": false, "error": err.to_string()}),
+    };
+    let status = res.status().as_u16();
+    if status >= 400 {
+        return json!({"ok": false, "status": status, "error": format!("HTTP {status}")});
+    }
+    let body: Value = match res.json().await {
+        Ok(v) => v,
+        Err(err) => return json!({"ok": false, "error": err.to_string()}),
+    };
+    let Some(lines) = crate::plugins::music_controls::parse_lyrica_response(&body) else {
+        return json!({"ok": false, "error": "No synced lyrics found."});
+    };
+    let mut translated: Option<Vec<Value>> = None;
+    if let Some(target_lang) = translate_to
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "auto")
+    {
+        let mut translated_lines = Vec::with_capacity(lines.len());
+        let gtx_url = dc_proto::replay::rewrite("https://translate.googleapis.com/translate_a/single");
+        let joined: String = lines
+            .iter()
+            .map(|l| l.text.as_deref().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.trim().is_empty()
+            && let Ok(tr_res) = dc_http::plain::client()
+                .get(gtx_url.as_ref())
+                .query(&[
+                    ("client", "gtx"),
+                    ("sl", "auto"),
+                    ("tl", target_lang),
+                    ("dt", "t"),
+                    ("q", &joined),
+                ])
+                .send()
+                .await
+            && tr_res.status().is_success()
+            && let Ok(tr_json) = tr_res.json::<Value>().await
+            && let Some(chunks) = tr_json.get(0).and_then(Value::as_array)
+        {
+            let full_tr: String = chunks
+                .iter()
+                .filter_map(|part| part.get(0).and_then(Value::as_str))
+                .collect();
+            let split_tr: Vec<&str> = full_tr.split('\n').collect();
+            for (idx, line) in lines.iter().enumerate() {
+                let tr_text = if line.text.is_some() {
+                    split_tr
+                        .get(idx)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| line.text.clone())
+                } else {
+                    None
+                };
+                translated_lines.push(json!({
+                    "time_secs": line.time_secs,
+                    "text": tr_text,
+                }));
+            }
+            translated = Some(translated_lines);
+        }
+    }
+    json!({
+        "ok": true,
+        "lines": lines,
+        "translated_lang": translate_to,
+        "translated": translated,
+    })
+}
+
+type TidalSessionSlot =
+    std::sync::OnceLock<std::sync::Mutex<Option<(String, tokio::sync::mpsc::UnboundedSender<String>)>>>;
+
+fn tidal_ws_dispatch(
+    updates: &tokio::sync::mpsc::UnboundedSender<Update>,
+    ws_url: String,
+    command: Option<String>,
+) {
+    static SESSION: TidalSessionSlot = std::sync::OnceLock::new();
+    let slot = SESSION.get_or_init(|| std::sync::Mutex::new(None));
+    let Ok(mut guard) = slot.lock() else {
+        return;
+    };
+    let trimmed = if ws_url.trim().is_empty() {
+        "ws://localhost:24123".to_owned()
+    } else {
+        ws_url.trim().to_owned()
+    };
+    if let Some((active_url, tx)) = guard.as_ref()
+        && active_url == &trimmed
+        && !tx.is_closed()
+    {
+        if let Some(cmd) = command {
+            let _ = tx.send(cmd);
+        }
+        return;
+    }
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    if let Some(cmd) = command {
+        let _ = cmd_tx.send(cmd);
+    }
+    *guard = Some((trimmed.clone(), cmd_tx));
+    let updates = updates.clone();
+    tokio::spawn(async move {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+        let mut backoff = std::time::Duration::from_secs(2);
+        loop {
+            if !crate::ui::plugin_hooks::music_controls_tidal_active() {
+                break;
+            }
+            match tokio_tungstenite::connect_async(&trimmed).await {
+                Ok((mut ws, _)) => {
+                    backoff = std::time::Duration::from_secs(2);
+                    let sub = serde_json::json!({
+                        "action": "subscribe",
+                        "all": true,
+                        "fields": ["currentTime"]
+                    })
+                    .to_string();
+                    if ws.send(Message::Text(sub.into())).await.is_err() {
+                        continue;
+                    }
+                    loop {
+                        if !crate::ui::plugin_hooks::music_controls_tidal_active() {
+                            let _ = ws.close(None).await;
+                            return;
+                        }
+                        tokio::select! {
+                            msg = ws.next() => match msg {
+                                Some(Ok(Message::Text(text))) => {
+                                    if let Ok(parsed) = serde_json::from_str::<Value>(&text)
+                                        && parsed["type"].as_str() == Some("update")
+                                    {
+                                        let _ = updates.send(Update::Fetched {
+                                            key: "music-controls:tidal".into(),
+                                            body: parsed,
+                                        });
+                                    }
+                                }
+                                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                                _ => {}
+                            },
+                            cmd = cmd_rx.recv() => match cmd {
+                                Some(payload) => {
+                                    if ws.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                None => return,
+                            }
+                        }
+                    }
+                    let _ = updates.send(Update::Fetched {
+                        key: "music-controls:tidal-disconnected".into(),
+                        body: json!({"disconnected": true}),
+                    });
+                }
+                Err(_) => {
+                    let _ = updates.send(Update::Fetched {
+                        key: "music-controls:tidal-disconnected".into(),
+                        body: json!({"disconnected": true}),
+                    });
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
+        }
+    });
+}
+
+async fn fetch_sekai_fonts(urls: &[String]) -> Value {
+    use base64::Engine as _;
+    let client = dc_http::plain::client();
+    let cache = crate::plugins::sekai_stickers::cache_dir();
+    let _ = std::fs::create_dir_all(&cache);
+    let mut encoded = Vec::new();
+    for (idx, url) in urls.iter().enumerate() {
+        let cached_path = cache.join(format!("font_{idx}.ttf"));
+        if let Ok(bytes) = std::fs::read(&cached_path)
+            && !bytes.is_empty()
+        {
+            encoded.push(base64::engine::general_purpose::STANDARD.encode(&bytes));
+            continue;
+        }
+        let Ok(res) = client.get(url).send().await else {
+            continue;
+        };
+        if !res.status().is_success() {
+            continue;
+        }
+        let Ok(raw) = res.bytes().await else {
+            continue;
+        };
+        if let Some(ttf) = crate::plugins::font_loader::decode_font_bytes(&raw) {
+            let _ = std::fs::write(&cached_path, &ttf);
+            encoded.push(base64::engine::general_purpose::STANDARD.encode(&ttf));
+        }
+    }
+    json!({"ok": !encoded.is_empty(), "fonts": encoded})
+}
+
+async fn song_spotlight_send_once(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    access: &str,
+    body: Option<&Value>,
+    if_modified_since: Option<&str>,
+) -> Result<(u16, Option<String>, Option<String>, String), String> {
+    let mut req = client.request(method, url);
+    if !access.is_empty() {
+        req = req.header("Authorization", access);
+    }
+    if let Some(ims) = if_modified_since {
+        req = req.header("If-Modified-Since", ims);
+    }
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let res = req.send().await.map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let refresh_hdr = res
+        .headers()
+        .get("X-Refresh-Token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let last_mod = res
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let text = res.text().await.map_err(|e| e.to_string())?;
+    Ok((status, refresh_hdr, last_mod, text))
+}
+
+async fn song_spotlight_http(
+    method: reqwest::Method,
+    path: &str,
+    access: &str,
+    refresh: &str,
+    body: Option<Value>,
+    if_modified_since: Option<&str>,
+) -> Value {
+    let client = dc_http::plain::client();
+    let base = crate::plugins::song_spotlight::API_BASE;
+    let url = format!("{base}{}", path.trim_start_matches('/'));
+    let (mut status, mut refresh_hdr, mut last_mod, mut text) = match song_spotlight_send_once(
+        &client,
+        method.clone(),
+        &url,
+        access,
+        body.as_ref(),
+        if_modified_since,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(err) => return json!({"ok": false, "status": 0, "error": err}),
+    };
+
+    let mut new_access: Option<String> = None;
+    let mut new_refresh: Option<String> = None;
+
+    if status == 401 && !refresh.is_empty() {
+        let refresh_url = format!("{base}api/auth/refresh");
+        if let Ok(res) = client
+            .post(&refresh_url)
+            .header("X-Refresh-Token", refresh)
+            .body(access.to_owned())
+            .send()
+            .await
+            && res.status().is_success()
+            && let Ok(refreshed_access) = res.text().await
+            && !refreshed_access.is_empty()
+        {
+            new_access = Some(refreshed_access.clone());
+            new_refresh = Some(refresh.to_owned());
+            if let Ok(retried) = song_spotlight_send_once(
+                &client,
+                method,
+                &url,
+                &refreshed_access,
+                body.as_ref(),
+                if_modified_since,
+            )
+            .await
+            {
+                status = retried.0;
+                refresh_hdr = retried.1;
+                last_mod = retried.2;
+                text = retried.3;
+            }
+        }
+    }
+
+    let parsed = serde_json::from_str::<Value>(&text).ok();
+    json!({
+        "ok": (200..300).contains(&status),
+        "status": status,
+        "body": parsed,
+        "text": text,
+        "refresh_header": refresh_hdr,
+        "last_modified": last_mod,
+        "new_access": new_access,
+        "new_refresh": new_refresh,
+    })
 }
 
 #[cfg(test)]

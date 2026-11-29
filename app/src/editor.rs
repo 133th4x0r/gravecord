@@ -1147,6 +1147,9 @@ impl EntityInputHandler for Editor {
         self.settle();
         cx.emit(EditorEvent::Edited);
         cx.notify();
+        if self.spell.is_some() {
+            crate::ui::maybe_auto_correct_after_insert(self, text, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1405,6 +1408,12 @@ const CODE_SCALE: f32 = 0.85;
 /// `.subtext_nsjAhz` and `.before_subtext_nsjAhz`: `font-size: 13px`.
 const SUBTEXT_SIZE: f32 = 13.;
 
+fn active_code_font() -> SharedString {
+    crate::ui::active_code_font()
+        .unwrap_or_else(|| CODE_FONT.to_owned())
+        .into()
+}
+
 fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, usize)> {
     use crate::markup_preview::{self as mp, LineKind};
     let system = window.text_system();
@@ -1420,8 +1429,9 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
     } else {
         Vec::new()
     };
+    let code_family = active_code_font();
     let mut code_font = style.font.clone();
-    code_font.family = CODE_FONT.into();
+    code_font.family = code_family.clone();
     let code_size = px(style.size * CODE_SCALE);
     for (index, paragraph) in text.split('\n').enumerate() {
         let shown = if editor.masked {
@@ -1446,7 +1456,7 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
                         runs_for(offset, paragraph.len(), marked.as_ref(), style),
                         0..paragraph.len(),
                         |run| {
-                            run.font.family = CODE_FONT.into();
+                            run.font.family = code_family.clone();
                             run.color = style.text;
                         },
                     )

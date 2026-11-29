@@ -1983,6 +1983,7 @@ dependencies = [
  "tracing",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3700,6 +3701,7 @@ dependencies = [
  "ed25519-dalek",
  "embed-resource",
  "flate2",
+ "futures-util",
  "gpui",
  "gpui_platform",
  "iana-time-zone",
@@ -3709,6 +3711,7 @@ dependencies = [
  "openh264",
  "percent-encoding",
  "png 0.18.1",
+ "qrcode",
  "rand 0.9.5",
  "rasterlottie",
  "raw-window-handle",
@@ -3722,6 +3725,7 @@ dependencies = [
  "sys-locale",
  "tiny-skia 0.12.0",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "ttf-parser",

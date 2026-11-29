@@ -17,9 +17,11 @@
 pub mod browser;
 pub mod sdk;
 pub mod surface;
+pub mod youtube;
 
 pub use browser::BrowserCaptcha;
 pub use surface::{Area, Layout, Placement, Px, layout};
+pub use youtube::YoutubeEmbedPolicy;
 
 use raw_window_handle::HasWindowHandle;
 #[cfg(windows)]
@@ -239,7 +241,7 @@ pub fn captcha_event(event: &HostEvent) -> Option<CaptchaEvent> {
 /// with the `Referer` the official client's frame would send.
 enum Page {
     /// A page of its own; with a colour, an opaque one ([`Page::opaque`]).
-    Html(String, Option<Rgb>),
+    Html(String, Option<Rgb>, YoutubeEmbedPolicy),
     /// The captcha page, served at [`CAPTCHA_URL`] so its origin is discord.com, with the user agent of the client
     /// that sends the token back.
     Captcha {
@@ -251,6 +253,7 @@ enum Page {
     Url {
         url: String,
         referer: Option<String>,
+        youtube: YoutubeEmbedPolicy,
     },
 }
 
@@ -260,7 +263,7 @@ impl Page {
     /// only what WebView2 composites through DirectComposition.
     fn opaque(&self) -> Option<Rgb> {
         match self {
-            Self::Html(_, background) => *background,
+            Self::Html(_, background, _) => *background,
             Self::Captcha { .. } | Self::Site(_) | Self::Url { .. } => None,
         }
     }
@@ -329,6 +332,408 @@ Cache-Control: no-store",
         let mut token = 0i64;
         core.add_WebResourceRequested(&handler, &mut token)?;
         core.Navigate(&HSTRING::from(CAPTCHA_URL))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn call_cdp(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    session_id: &str,
+    method: &str,
+    params: &str,
+    on_done: Box<dyn FnOnce(Result<String, ()>)>,
+) {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_11;
+    use windows::core::{HSTRING, Interface};
+
+    let mut cb_slot = Some(on_done);
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
+        if let Some(cb) = cb_slot.take() {
+            let res = if hr.is_ok() { Ok(raw) } else { Err(()) };
+            cb(res);
+        }
+        Ok(())
+    }));
+    let method_h = HSTRING::from(method);
+    let params_h = HSTRING::from(params);
+    // SAFETY: called on the WebView2 UI thread.
+    let res = unsafe {
+        if session_id.is_empty() {
+            core.CallDevToolsProtocolMethod(&method_h, &params_h, &handler)
+        } else if let Ok(core11) = core.cast::<ICoreWebView2_11>() {
+            core11.CallDevToolsProtocolMethodForSession(
+                &HSTRING::from(session_id),
+                &method_h,
+                &params_h,
+                &handler,
+            )
+        } else {
+            return;
+        }
+    };
+    if res.is_err() {
+        tracing::debug!("webhost: cdp call {method} failed to dispatch");
+    }
+}
+
+#[cfg(windows)]
+fn continue_cdp_paused(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    session_id: &str,
+    request_id: &str,
+    has_error: bool,
+) {
+    let params = json!({ "requestId": request_id }).to_string();
+    if has_error {
+        call_cdp(
+            core,
+            session_id,
+            "Fetch.continueRequest",
+            &params,
+            Box::new(|_| {}),
+        );
+        return;
+    }
+    let core_fb = core.clone();
+    let sid_fb = session_id.to_owned();
+    let params_fb = params.clone();
+    call_cdp(
+        core,
+        session_id,
+        "Fetch.continueResponse",
+        &params,
+        Box::new(move |res| {
+            if res.is_err() {
+                call_cdp(
+                    &core_fb,
+                    &sid_fb,
+                    "Fetch.continueRequest",
+                    &params_fb,
+                    Box::new(|_| {}),
+                );
+            }
+        }),
+    );
+}
+
+#[cfg(windows)]
+fn build_fetch_enable_params(policy: YoutubeEmbedPolicy) -> String {
+    let mut patterns = Vec::new();
+    if policy.fix_blocked_embeds {
+        patterns.push(json!({
+            "urlPattern": "https://www.youtube.com/embed/*",
+            "requestStage": "Response"
+        }));
+    }
+    if policy.block_ads {
+        patterns.push(json!({
+            "urlPattern": "https://www.youtube.com/youtubei/v1/player*",
+            "requestStage": "Response"
+        }));
+        patterns.push(json!({
+            "urlPattern": "https://www.youtube-nocookie.com/youtubei/v1/player*",
+            "requestStage": "Response"
+        }));
+    }
+    json!({ "patterns": patterns }).to_string()
+}
+
+#[cfg(windows)]
+fn navigate_with_referer(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    env: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
+    url: &str,
+    referer: Option<&str>,
+) -> windows::core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_2, ICoreWebView2Environment2,
+    };
+    use windows::core::{HSTRING, Interface};
+
+    // SAFETY: COM calls on the WebView2 UI thread.
+    unsafe {
+        if let Some(ref_val) = referer
+            && let (Ok(core2), Ok(env2)) = (
+                core.cast::<ICoreWebView2_2>(),
+                env.cast::<ICoreWebView2Environment2>(),
+            )
+        {
+            let hdrs = format!("Referer: {ref_val}\r\n");
+            let req = env2.CreateWebResourceRequest(
+                &HSTRING::from(url),
+                &HSTRING::from("GET"),
+                None,
+                &HSTRING::from(hdrs),
+            )?;
+            core2.NavigateWithWebResourceRequest(&req)?;
+            return Ok(());
+        }
+        core.Navigate(&HSTRING::from(url))
+    }
+}
+
+#[cfg(windows)]
+fn install_youtube_cdp(
+    view: &WebView,
+    policy: YoutubeEmbedPolicy,
+    initial_url: Option<(String, Option<String>)>,
+) -> windows::core::Result<()> {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::rc::Rc;
+    use webview2_com::DevToolsProtocolEventReceivedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DevToolsProtocolEventReceivedEventArgs2;
+    use windows::core::{HSTRING, Interface, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let core = view.webview();
+    let env = view.environment();
+    let fetch_params = build_fetch_enable_params(policy);
+    let redirected: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
+
+    // SAFETY: COM event receivers are registered and invoked on the WebView2 UI thread.
+    unsafe {
+        let paused_rx =
+            core.GetDevToolsProtocolEventReceiver(&HSTRING::from("Fetch.requestPaused"))?;
+        let core_paused = core.clone();
+        let redirected_paused = redirected.clone();
+        let paused_handler =
+            DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut json_raw = PWSTR::null();
+                args.ParameterObjectAsJson(&mut json_raw)?;
+                let params_str = webview2_com::take_pwstr(json_raw);
+                let session_id = args
+                    .cast::<ICoreWebView2DevToolsProtocolEventReceivedEventArgs2>()
+                    .ok()
+                    .and_then(|a2| {
+                        let mut sid = PWSTR::null();
+                        a2.SessionId(&mut sid).ok()?;
+                        Some(if sid.is_null() {
+                            String::new()
+                        } else {
+                            webview2_com::take_pwstr(sid)
+                        })
+                    })
+                    .unwrap_or_default();
+
+                let Ok(params) = serde_json::from_str::<Value>(&params_str) else {
+                    return Ok(());
+                };
+                let Some(request_id) = params["requestId"].as_str().map(str::to_owned) else {
+                    return Ok(());
+                };
+                let req_url = params["request"]["url"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let status_code = params["responseStatusCode"].as_u64().unwrap_or(0) as u16;
+                let has_err = params["responseErrorReason"].as_str().is_some();
+                if has_err || status_code != 200 {
+                    continue_cdp_paused(&core_paused, &session_id, &request_id, has_err);
+                    return Ok(());
+                }
+
+                let is_embed = policy.fix_blocked_embeds
+                    && req_url.starts_with("https://www.youtube.com/embed/");
+                let is_player = policy.block_ads && req_url.contains("/youtubei/v1/player");
+                if !is_embed && !is_player {
+                    continue_cdp_paused(&core_paused, &session_id, &request_id, false);
+                    return Ok(());
+                }
+
+                let raw_headers = params["responseHeaders"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let core_body = core_paused.clone();
+                let sid_body = session_id.clone();
+                let rid_body = request_id.clone();
+                let redir_cb = redirected_paused.clone();
+                let req_url_cb = req_url.clone();
+                call_cdp(
+                    &core_paused,
+                    &session_id,
+                    "Fetch.getResponseBody",
+                    &json!({ "requestId": request_id }).to_string(),
+                    Box::new(move |res| {
+                        let Ok(resp_json) = res else {
+                            continue_cdp_paused(&core_body, &sid_body, &rid_body, false);
+                            return;
+                        };
+                        let Ok(body_val) = serde_json::from_str::<Value>(&resp_json) else {
+                            continue_cdp_paused(&core_body, &sid_body, &rid_body, false);
+                            return;
+                        };
+                        let Some(body_str) = body_val["body"].as_str() else {
+                            continue_cdp_paused(&core_body, &sid_body, &rid_body, false);
+                            return;
+                        };
+                        let decoded = if body_val["base64Encoded"].as_bool() == Some(true) {
+                            let Some(bytes) = youtube::base64_decode(body_str) else {
+                                continue_cdp_paused(&core_body, &sid_body, &rid_body, false);
+                                return;
+                            };
+                            bytes
+                        } else {
+                            body_str.as_bytes().to_vec()
+                        };
+
+                        if is_embed
+                            && let Some(nocookie) =
+                                youtube::blocked_embed_nocookie_url(&req_url_cb, &decoded)
+                        {
+                            let fresh = redir_cb.borrow_mut().insert(nocookie.clone());
+                            if fresh {
+                                tracing::debug!(
+                                    "webhost: youtube blocked embed redirected natively"
+                                );
+                                let fulfill = json!({
+                                    "requestId": rid_body,
+                                    "responseCode": 302,
+                                    "responseHeaders": [{ "name": "Location", "value": nocookie }],
+                                })
+                                .to_string();
+                                let core_f = core_body.clone();
+                                let sid_f = sid_body.clone();
+                                let rid_f = rid_body.clone();
+                                call_cdp(
+                                    &core_body,
+                                    &sid_body,
+                                    "Fetch.fulfillRequest",
+                                    &fulfill,
+                                    Box::new(move |fres| {
+                                        if fres.is_err() {
+                                            continue_cdp_paused(&core_f, &sid_f, &rid_f, false);
+                                        }
+                                    }),
+                                );
+                                return;
+                            }
+                        }
+
+                        if is_player && let Some(cleaned) = youtube::strip_player_ads(&decoded) {
+                            tracing::debug!("webhost: youtube player ads stripped natively");
+                            let headers =
+                                youtube::rewrite_response_headers(&raw_headers, cleaned.len());
+                            let fulfill = json!({
+                                "requestId": rid_body,
+                                "responseCode": status_code,
+                                "responseHeaders": headers,
+                                "body": youtube::base64_encode(&cleaned),
+                            })
+                            .to_string();
+                            let core_f = core_body.clone();
+                            let sid_f = sid_body.clone();
+                            let rid_f = rid_body.clone();
+                            call_cdp(
+                                &core_body,
+                                &sid_body,
+                                "Fetch.fulfillRequest",
+                                &fulfill,
+                                Box::new(move |fres| {
+                                    if fres.is_err() {
+                                        continue_cdp_paused(&core_f, &sid_f, &rid_f, false);
+                                    }
+                                }),
+                            );
+                            return;
+                        }
+
+                        continue_cdp_paused(&core_body, &sid_body, &rid_body, false);
+                    }),
+                );
+                Ok(())
+            }));
+        let mut paused_tok = 0i64;
+        paused_rx.add_DevToolsProtocolEventReceived(&paused_handler, &mut paused_tok)?;
+
+        if initial_url.is_none() {
+            let attach_rx =
+                core.GetDevToolsProtocolEventReceiver(&HSTRING::from("Target.attachedToTarget"))?;
+            let core_attach = core.clone();
+            let fetch_sub = fetch_params.clone();
+            let attach_handler =
+                DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut json_raw = PWSTR::null();
+                    args.ParameterObjectAsJson(&mut json_raw)?;
+                    let params_str = webview2_com::take_pwstr(json_raw);
+                    let Ok(params) = serde_json::from_str::<Value>(&params_str) else {
+                        return Ok(());
+                    };
+                    let sid = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                    let waiting = params["waitingForDebugger"].as_bool() == Some(true);
+                    let ttype = params["targetInfo"]["type"].as_str().unwrap_or_default();
+                    if sid.is_empty() {
+                        return Ok(());
+                    }
+                    let core_resume = core_attach.clone();
+                    let sid_resume = sid.clone();
+                    if ttype == "iframe" || ttype == "page" {
+                        call_cdp(
+                            &core_attach,
+                            &sid,
+                            "Fetch.enable",
+                            &fetch_sub,
+                            Box::new(move |_| {
+                                if waiting {
+                                    call_cdp(
+                                        &core_resume,
+                                        &sid_resume,
+                                        "Runtime.runIfWaitingForDebugger",
+                                        "{}",
+                                        Box::new(|_| {}),
+                                    );
+                                }
+                            }),
+                        );
+                    } else if waiting {
+                        call_cdp(
+                            &core_attach,
+                            &sid,
+                            "Runtime.runIfWaitingForDebugger",
+                            "{}",
+                            Box::new(|_| {}),
+                        );
+                    }
+                    Ok(())
+                }));
+            let mut attach_tok = 0i64;
+            attach_rx.add_DevToolsProtocolEventReceived(&attach_handler, &mut attach_tok)?;
+            call_cdp(
+                &core,
+                "",
+                "Target.setAutoAttach",
+                &json!({
+                    "autoAttach": true,
+                    "waitForDebuggerOnStart": true,
+                    "flatten": true
+                })
+                .to_string(),
+                Box::new(|_| {}),
+            );
+        }
+
+        let core_nav = core.clone();
+        call_cdp(
+            &core,
+            "",
+            "Fetch.enable",
+            &fetch_params,
+            Box::new(move |_| {
+                tracing::debug!("webhost: youtube cdp Fetch.enable ready");
+                if let Some((url, referer)) = initial_url {
+                    let _ = navigate_with_referer(&core_nav, &env, &url, referer.as_deref());
+                }
+            }),
+        );
     }
     Ok(())
 }
@@ -1064,8 +1469,20 @@ fn run(
         Page::Captcha { html, .. } => Some(html.clone()),
         _ => None,
     };
+    let youtube_policy = match &page {
+        Page::Html(_, _, yt) | Page::Url { youtube: yt, .. } => *yt,
+        Page::Captcha { .. } | Page::Site(_) => YoutubeEmbedPolicy::default(),
+    };
+    let deferred_url = match &page {
+        Page::Url {
+            url,
+            referer,
+            youtube,
+        } if youtube.any_enabled() => Some((url.clone(), referer.clone())),
+        _ => None,
+    };
     let builder = match page {
-        Page::Html(html, _) => {
+        Page::Html(html, _, _) => {
             let builder = match background {
                 Some(Rgb(r, g, b)) => builder.with_background_color((r, g, b, 255)),
                 None => builder,
@@ -1077,15 +1494,24 @@ fn run(
             None => builder,
         },
         Page::Site(url) => builder.with_url(url),
-        Page::Url { url, referer } => {
-            let mut headers = wry::http::HeaderMap::new();
-            if let Some(value) = referer.and_then(|r| wry::http::HeaderValue::from_str(&r).ok()) {
-                headers.insert(wry::http::header::REFERER, value);
+        Page::Url {
+            url,
+            referer,
+            youtube,
+        } => {
+            if youtube.any_enabled() {
+                builder.with_initialization_script(TRANSPARENT_STYLE_SCRIPT)
+            } else {
+                let mut headers = wry::http::HeaderMap::new();
+                if let Some(value) = referer.and_then(|r| wry::http::HeaderValue::from_str(&r).ok())
+                {
+                    headers.insert(wry::http::header::REFERER, value);
+                }
+                builder
+                    .with_url(url)
+                    .with_headers(headers)
+                    .with_initialization_script(TRANSPARENT_STYLE_SCRIPT)
             }
-            builder
-                .with_url(url)
-                .with_headers(headers)
-                .with_initialization_script(TRANSPARENT_STYLE_SCRIPT)
         }
     };
     let view: WebView = match builder
@@ -1151,6 +1577,11 @@ fn run(
                 tracing::warn!("webhost: the captcha page could not be served: {error}");
                 let _ = sender.send(HostEvent::Failed(error.to_string()));
                 return;
+            }
+            if youtube_policy.any_enabled()
+                && let Err(error) = install_youtube_cdp(&view, youtube_policy, deferred_url)
+            {
+                tracing::warn!("webhost: youtube cdp setup failed: {error}");
             }
             view
         }
@@ -1255,7 +1686,21 @@ impl WebHost {
         data_dir: PathBuf,
         placement: Placement,
     ) -> Result<Self, Error> {
-        Self::with_page(window, data_dir, placement, RELAY_PAGE.to_owned())
+        Self::new_with_youtube(window, data_dir, placement, YoutubeEmbedPolicy::default())
+    }
+
+    pub fn new_with_youtube(
+        window: &impl HasWindowHandle,
+        data_dir: PathBuf,
+        placement: Placement,
+        youtube: YoutubeEmbedPolicy,
+    ) -> Result<Self, Error> {
+        Self::with_page_kind(
+            window,
+            data_dir,
+            placement,
+            Page::Html(RELAY_PAGE.to_owned(), None, youtube),
+        )
     }
 
     /// A surface showing the captcha page of one challenge ([`captcha_page`]) at [`CAPTCHA_URL`]; its answers are
@@ -1301,6 +1746,24 @@ impl WebHost {
         url: &str,
         referer: Option<&str>,
     ) -> Result<Self, Error> {
+        Self::player_with_youtube(
+            window,
+            data_dir,
+            placement,
+            url,
+            referer,
+            YoutubeEmbedPolicy::default(),
+        )
+    }
+
+    pub fn player_with_youtube(
+        window: &impl HasWindowHandle,
+        data_dir: PathBuf,
+        placement: Placement,
+        url: &str,
+        referer: Option<&str>,
+        youtube: YoutubeEmbedPolicy,
+    ) -> Result<Self, Error> {
         Self::with_page_kind(
             window,
             data_dir,
@@ -1308,17 +1771,9 @@ impl WebHost {
             Page::Url {
                 url: url.to_owned(),
                 referer: referer.map(str::to_owned),
+                youtube,
             },
         )
-    }
-
-    fn with_page(
-        window: &impl HasWindowHandle,
-        data_dir: PathBuf,
-        placement: Placement,
-        html: String,
-    ) -> Result<Self, Error> {
-        Self::with_page_kind(window, data_dir, placement, Page::Html(html, None))
     }
 
     /// Only WebView2 hosts a surface: elsewhere no surface is made and the caller keeps its fallback.

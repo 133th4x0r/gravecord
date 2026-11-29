@@ -60,14 +60,14 @@ pub(super) use clips::ClipsState;
 pub(super) use voice::{Profile, VoiceState, set_soundboard_volume, soundboard_volume};
 
 use super::motion::Transitions as _;
-use super::{Root, SANS, avatar_source, color, kerning, motion};
+use super::{Root, SANS, avatar_source, color, kerning, motion, scrollbar};
 use crate::net::Request;
 use crate::parity::Parity;
 use dc_proto::pin;
 use gpui::{
-    AnyElement, Bounds, Context, ElementId, FontWeight, HighlightStyle, IntoElement, Pixels,
-    ScrollHandle, SharedString, StyledText, Window, canvas, deferred, div, fill, img, point,
-    prelude::*, px, size, svg,
+    AnyElement, AnyView, Bounds, Context, ElementId, Entity, EntityId, FontWeight, HighlightStyle,
+    IntoElement, Pixels, ScrollHandle, SharedString, StyleRefinement, StyledText, Subscription,
+    WeakEntity, Window, canvas, deferred, div, img, point, prelude::*, px, svg,
 };
 pub(super) use model::Choice;
 use model::{ButtonKind, Runs};
@@ -265,6 +265,96 @@ fn label_of(page: Page) -> &'static str {
         .flat_map(|(_, entries)| entries.iter())
         .find(|entry| entry.page == page)
         .map_or("", |entry| entry.label)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaneKind {
+    Sidebar,
+    Content,
+}
+
+struct Pane {
+    root: WeakEntity<Root>,
+    kind: PaneKind,
+    _observing: Subscription,
+}
+
+impl Pane {
+    fn new(root: &Entity<Root>, kind: PaneKind, cx: &mut Context<Self>) -> Self {
+        Self {
+            root: root.downgrade(),
+            kind,
+            _observing: cx.observe(root, |_, _, cx| cx.notify()),
+        }
+    }
+}
+
+impl gpui::Render for Pane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        motion::begin_view(cx.entity_id());
+        let kind = self.kind;
+        let content = match self.root.upgrade() {
+            Some(root) => root.update(cx, |root, cx| {
+                let el = match kind {
+                    PaneKind::Sidebar => root.settings_sidebar(window, cx),
+                    PaneKind::Content => root.settings_content(window, cx),
+                };
+                root.flush_image_demands(cx);
+                el
+            }),
+            None => div().into_any_element(),
+        };
+        motion::leave_view();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(content)
+            .child(motion::region_driver())
+    }
+}
+
+/// Cached views for the settings sidebar and content pane so scrolling one pane never redraws the other pane or the
+/// background main-window regions behind the settings scrim.
+#[derive(Default)]
+pub(super) struct Views {
+    sidebar: Option<Entity<Pane>>,
+    content: Option<Entity<Pane>>,
+    last_size: (u32, u32, u32),
+}
+
+impl Views {
+    fn ensure(
+        &mut self,
+        root: &Entity<Root>,
+        window: &Window,
+        cx: &mut Context<Root>,
+    ) -> (Entity<Pane>, Entity<Pane>) {
+        let vp = window.viewport_size();
+        let size_key = (
+            f32::from(vp.width).to_bits(),
+            f32::from(vp.height).to_bits(),
+            window.ui_zoom().to_bits(),
+        );
+        let sidebar = self
+            .sidebar
+            .get_or_insert_with(|| cx.new(|cx| Pane::new(root, PaneKind::Sidebar, cx)))
+            .clone();
+        let content = self
+            .content
+            .get_or_insert_with(|| cx.new(|cx| Pane::new(root, PaneKind::Content, cx)))
+            .clone();
+        if self.last_size != size_key {
+            self.last_size = size_key;
+            sidebar.update(cx, |_, cx| cx.notify());
+            content.update(cx, |_, cx| cx.notify());
+        }
+        (sidebar, content)
+    }
+
+    fn sidebar_id(&self) -> Option<EntityId> {
+        self.sidebar.as_ref().map(Entity::entity_id)
+    }
 }
 
 pub(super) struct Open {
@@ -1145,6 +1235,9 @@ impl Root {
             .map(|entry| entry.page);
         if let (Some(open), Some(page)) = (self.settings.as_mut(), page) {
             *open = Open::new(page);
+            if page == Page::Plugins {
+                self.plugins_scroll_to_top();
+            }
         }
         cx.notify();
     }
@@ -1166,6 +1259,10 @@ impl Root {
             return;
         };
         if open.page == page {
+            if page == Page::Plugins {
+                self.plugins_scroll_to_top();
+                return;
+            }
             let entry = sections()
                 .flat_map(|(_, entries)| entries.iter())
                 .find(|entry| entry.page == page);
@@ -1180,6 +1277,10 @@ impl Root {
             return;
         }
         *open = Open::switched(page, open);
+        if page == Page::Plugins {
+            self.plugins_scroll_to_top();
+        }
+        let open = self.settings.as_ref().expect("settings open");
         let item = self
             .tip_anchors
             .borrow()
@@ -1952,7 +2053,9 @@ impl Root {
                         )
                     }),
             )
-            .child(
+            .child({
+                let nav_drag_spring = nav_spring.clone();
+                let abort_nav: Rc<dyn Fn()> = Rc::new(move || nav_drag_spring.borrow_mut().abort());
                 div()
                     .relative()
                     .flex_1()
@@ -1978,6 +2081,13 @@ impl Root {
                                     .child(self.settings_footer(cx)),
                             ),
                     )
+                    // Official `navScroller_cR4ic2` (module 276530): `ScrollerThin` with `fade: true`.
+                    .child(scrollbar::vertical(
+                        nav_scroll,
+                        scrollbar::THIN,
+                        true,
+                        Some(abort_nav),
+                    ))
                     // `withShadow_cR4ic2::after`: once the list is scrolled past 12px, the fixed head fades into it.
                     .when(shadow, |this| {
                         this.child(div().absolute().top_0().left_0().w(px(224.)).h(px(40.)).bg(
@@ -1987,8 +2097,8 @@ impl Root {
                                 gpui::linear_color_stop(gpui::Hsla { a: 0., ..base }, 1.),
                             ),
                         ))
-                    }),
-            )
+                    })
+            })
             .into_any_element()
     }
 
@@ -2131,10 +2241,7 @@ impl Root {
             .get("sessions")
             .and_then(|body| body["user_sessions"].as_array())
             .map(|list| devices(list.len()));
-        let security = category_marked(
-            dc_intl::tr("Password & Security"),
-            marker(1),
-            vec![
+        let mut security_rows = vec![
                 Row::new(dc_intl::tr("Password")).trailing(opens(
                     "password",
                     "settings-edit-password",
@@ -2167,7 +2274,23 @@ impl Root {
                             this.account_panel_open(account_panels::Panel::Sessions, cx);
                         }),
                     ),
-            ],
+        ];
+        if super::plugin_hooks::login_with_qr::on() {
+            security_rows.push(
+                Row::new(dc_intl::t("RC0kJz"))
+                    .link(None)
+                    .press(
+                        "account-scan-qr",
+                        cx.listener(|this, _, _, cx| {
+                            this.open_login_with_qr_modal(cx);
+                        }),
+                    ),
+            );
+        }
+        let security = category_marked(
+            dc_intl::tr("Password & Security"),
+            marker(1),
+            security_rows,
         );
         let standing = self.standing();
         let (tile_icon, tile_tint, tile_background) = account_nested::tile_look(standing);
@@ -2178,11 +2301,30 @@ impl Root {
             .child(
                 div()
                     .pb(px(20.))
-                    .text_size(px(24.))
-                    .line_height(px(32.))
-                    .font_weight(FontWeight(500.))
-                    .text_color(color("--text-strong"))
-                    .child(dc_intl::tr("Account Status")),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .line_height(px(32.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--text-strong"))
+                            .child(dc_intl::tr("Account Status")),
+                    )
+                    .when(super::plugin_hooks::equi_tweaks::account_standing_button(), |hdr| {
+                        hdr.child(
+                            super::plugin_hooks::action_chip(
+                                "equitweaks-account-standing-btn",
+                                dc_intl::tr("Account Standing"),
+                                false,
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.account_panel_open(account_panels::Panel::Standing, cx);
+                            })),
+                        )
+                    }),
             )
             .child(div().relative().h(px(1.)).child(marker(2)))
             .child(
@@ -2355,115 +2497,238 @@ impl Root {
         ]
     }
 
-    fn settings_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn settings_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(open) = self.settings.as_ref() else {
             return div().into_any_element();
         };
+        let page = open.page;
+        let content_scroll = open.content.clone();
+        let content_spring = open.content_spring.clone();
+        let anchor = open.anchor.clone();
+        let spy = open.spy.clone();
         actions::link_owner_clear();
-        let panel_width = panel_inner_width(window.viewport_size().width.into());
-        let mut body = match open.page {
-            Page::Account => match self.settings_extra.panel {
-                Some(account_panels::Panel::Standing) => self.standing_body(cx),
-                Some(account_panels::Panel::Family) => self.family_body(cx),
-                Some(panel) => self.account_panel_page(panel, cx),
-                None => self.account_page(cx),
-            },
-            Page::Clips => self.clips_page(window, cx),
-            // Not in the pinned client: Experiments (`plugin_hooks/experiments.rs`).
-            Page::Experiments => self.experiments_page(cx),
-            Page::Mods => self.mods_page(cx),
-            Page::Plugins => self.plugins_page(window, cx),
-            Page::Backup => self.backup_page(cx),
-            Page::Updates => self.updates_page(cx),
-            Page::ReportBug => self.report_bug_page(cx),
-            page => {
-                let mut els: Vec<AnyElement> = pages::nodes(page)
-                    .iter()
-                    .map(|node| {
-                        div()
-                            .parity(node.key())
-                            .flex()
-                            .flex_col()
-                            .child(self.render_node(node, panel_width, window, cx))
-                            .into_any_element()
-                    })
-                    .collect();
-                // Module 868511 + 158935: Application Test Mode row under Developer when Developer Mode is on.
-                if page == Page::Developer && self.developer_mode() {
-                    let active_id = self.app_test_mode_active.application_id.clone();
-                    els.push(
-                        div()
-                            .id("settings-app-test-mode-row")
-                            .mt(px(12.))
-                            .pt(px(16.))
-                            .border_t_1()
-                            .border_color(color("--border-subtle"))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(16.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.))
-                                            .font_weight(FontWeight(500.))
-                                            .text_color(color("--text-strong"))
-                                            .child(dc_intl::t("erOqlh")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .line_height(px(20.))
-                                            .text_color(color("--text-muted"))
-                                            .child(dc_intl::t("52hMnD")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("settings-app-test-mode-open")
-                                    .flex_none()
-                                    .h(px(34.))
-                                    .px(px(14.))
-                                    .rounded(px(8.))
-                                    .bg(color("--control-secondary-background-default"))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--control-secondary-text-default"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_app_test_mode_modal(cx);
-                                    }))
-                                    .child(if active_id.is_some() {
-                                        dc_intl::t("d6TR3I")
-                                    } else {
-                                        dc_intl::t("qwuK5I")
-                                    }),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                els
-            }
-        };
-        if open.page == Page::Appearance {
-            body.insert(0, self.icon_set_picker(cx));
-        }
+        let viewport_width: f32 = window.viewport_size().width.into();
+        let panel_width = panel_inner_width(viewport_width);
+        let nudge = panel_nudge(viewport_width);
         // Streamer Mode hiding personal information: the panel is the notice of module 369143.
-        let cover = self.streamer_cover(open.page, cx);
+        let cover = self.streamer_cover(page, cx);
         // A nested panel's header is a back button and the breadcrumb (`contentHeaderLeft_3Rvb29`).
-        let nested = (open.page == Page::Account)
+        let nested = (page == Page::Account)
             .then_some(self.settings_extra.panel)
             .flatten()
             .filter(|panel| panel.has_breadcrumb());
-        let full = f32::from(window.viewport_size().width) <= FULL_WINDOW_MODAL;
+        let full = viewport_width <= FULL_WINDOW_MODAL;
+        let body_area: AnyElement = if page == Page::Plugins {
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.plugins_list_view(nudge, cx))
+                .when_some(cover, |this, cover| {
+                    this.child(
+                        div()
+                            .id("settings-streamer-cover")
+                            .occlude()
+                            .absolute()
+                            .inset_0()
+                            .when(!full, |this| this.rounded_br(px(11.)))
+                            .bg(client_theme::solid("--background-base-low"))
+                            .child(cover),
+                    )
+                })
+                .into_any_element()
+        } else {
+            let mut body = match page {
+                Page::Account => match self.settings_extra.panel {
+                    Some(account_panels::Panel::Standing) => self.standing_body(cx),
+                    Some(account_panels::Panel::Family) => self.family_body(cx),
+                    Some(panel) => self.account_panel_page(panel, cx),
+                    None => self.account_page(cx),
+                },
+                Page::Clips => self.clips_page(window, cx),
+                // Not in the pinned client: Experiments (`plugin_hooks/experiments.rs`).
+                Page::Experiments => self.experiments_page(cx),
+                Page::Mods => self.mods_page(cx),
+                Page::Plugins => unreachable!(),
+                Page::Backup => self.backup_page(cx),
+                Page::Updates => self.updates_page(cx),
+                Page::ReportBug => self.report_bug_page(cx),
+                page => {
+                    let mut els: Vec<AnyElement> = pages::nodes(page)
+                        .iter()
+                        .map(|node| {
+                            div()
+                                .parity(node.key())
+                                .flex()
+                                .flex_col()
+                                .child(self.render_node(node, panel_width, window, cx))
+                                .into_any_element()
+                        })
+                        .collect();
+                    // Module 868511 + 158935: Application Test Mode row under Developer when Developer Mode is on.
+                    if page == Page::Developer && self.developer_mode() {
+                        let active_id = self.app_test_mode_active.application_id.clone();
+                        els.push(
+                            div()
+                                .id("settings-app-test-mode-row")
+                                .mt(px(12.))
+                                .pt(px(16.))
+                                .border_t_1()
+                                .border_color(color("--border-subtle"))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(
+                                            div()
+                                                .text_size(px(16.))
+                                                .font_weight(FontWeight(500.))
+                                                .text_color(color("--text-strong"))
+                                                .child(dc_intl::t("erOqlh")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .line_height(px(20.))
+                                                .text_color(color("--text-muted"))
+                                                .child(dc_intl::t("52hMnD")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("settings-app-test-mode-open")
+                                        .flex_none()
+                                        .h(px(34.))
+                                        .px(px(14.))
+                                        .rounded(px(8.))
+                                        .bg(color("--control-secondary-background-default"))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--control-secondary-text-default"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_app_test_mode_modal(cx);
+                                        }))
+                                        .child(if active_id.is_some() {
+                                            dc_intl::t("d6TR3I")
+                                        } else {
+                                            dc_intl::t("qwuK5I")
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    els
+                }
+            };
+            if page == Page::Appearance {
+                body.insert(0, self.icon_set_picker(cx));
+            }
+            let drag_spring = content_spring.clone();
+            let abort_content: Rc<dyn Fn()> = Rc::new(move || drag_spring.borrow_mut().abort());
+            let sidebar_view = self.settings_views.sidebar_id();
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .child(scroll_driver(
+                    content_scroll.clone(),
+                    content_spring.clone(),
+                ))
+                .child(
+                    div()
+                        .id("settings-content")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&content_scroll)
+                        .on_scroll({
+                            let spring = content_spring.clone();
+                            move |_, _, _| spring.borrow_mut().abort()
+                        })
+                        .child(
+                            div().flex().justify_center().px(px(16.)).child(
+                                div()
+                                    .parity("settings-panel")
+                                    .w_full()
+                                    .min_w(px(300.))
+                                    .max_w(px(728.))
+                                    .ml(px(nudge))
+                                    .my(px(64.))
+                                    .px(px(16.))
+                                    // `panel_nNq2Vb` clips what the Theme fieldset's min-content width pushes
+                                    // past its right edge (the 200% captures).
+                                    .overflow_x_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .children(body),
+                            ),
+                        )
+                        // `bottomMarker` (`data-panel-bottom`): a 1px block after the panel that every page ends
+                        // with, which adds that pixel to the scrollable height.
+                        .child(div().w_full().h(px(1.))),
+                )
+                .when_some(cover, |this, cover| {
+                    this.child(
+                        div()
+                            .id("settings-streamer-cover")
+                            .occlude()
+                            .absolute()
+                            .inset_0()
+                            .when(!full, |this| this.rounded_br(px(11.)))
+                            .bg(client_theme::solid("--background-base-low"))
+                            .child(cover),
+                    )
+                })
+                .when(page == Page::Accessibility, |this| {
+                    this.child(self.accessibility_preview(window))
+                })
+                .child(scrollbar::vertical(
+                    content_scroll.clone(),
+                    scrollbar::AUTO,
+                    false,
+                    Some(abort_content),
+                ))
+                .child(scroll_spy(
+                    content_scroll,
+                    content_spring,
+                    anchor,
+                    spy,
+                    self.tip_anchors.clone(),
+                    if page == Page::Clips {
+                        clips::CATEGORIES.to_vec()
+                    } else if page == Page::Account {
+                        ACCOUNT_KEYS.to_vec()
+                    } else {
+                        pages::nodes(page)
+                            .iter()
+                            .filter_map(|node| match node {
+                                model::Node::Category {
+                                    key,
+                                    title: Some(_),
+                                    ..
+                                } => Some(*key),
+                                _ => None,
+                            })
+                            .collect()
+                    },
+                    if page == Page::Account {
+                        ACCOUNT_SCROLL_MARGIN
+                    } else {
+                        0.
+                    },
+                    sidebar_view,
+                ))
+                .into_any_element()
+        };
         div()
             .parity("settings-content")
             .flex_1()
@@ -2492,7 +2757,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
-                            .child(dc_intl::tr(label_of(open.page)))
+                            .child(dc_intl::tr(label_of(page)))
                             .into_any_element(),
                     })
                     .child(
@@ -2513,102 +2778,18 @@ impl Root {
                             )),
                     ),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(scroll_driver(
-                        open.content.clone(),
-                        open.content_spring.clone(),
-                    ))
-                    .child(
-                        div()
-                            .id("settings-content")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&open.content)
-                            .on_scroll({
-                                let spring = open.content_spring.clone();
-                                move |_, _, _| spring.borrow_mut().abort()
-                            })
-                            .child(
-                                div().flex().justify_center().px(px(16.)).child(
-                                    div()
-                                        .parity("settings-panel")
-                                        .w_full()
-                                        .min_w(px(300.))
-                                        .max_w(px(728.))
-                                        .ml(px(panel_nudge(window.viewport_size().width.into())))
-                                        .my(px(64.))
-                                        .px(px(16.))
-                                        // `panel_nNq2Vb` clips what the Theme fieldset's min-content width pushes
-                                        // past its right edge (the 200% captures).
-                                        .overflow_x_hidden()
-                                        .flex()
-                                        .flex_col()
-                                        .children(body),
-                                ),
-                            )
-                            // `bottomMarker` (`data-panel-bottom`): a 1px block after the panel that every page ends
-                            // with, which adds that pixel to the scrollable height.
-                            .child(div().w_full().h(px(1.))),
-                    )
-                    .when_some(cover, |this, cover| {
-                        this.child(
-                            div()
-                                .id("settings-streamer-cover")
-                                .occlude()
-                                .absolute()
-                                .inset_0()
-                                .when(!full, |this| this.rounded_br(px(11.)))
-                                .bg(client_theme::solid("--background-base-low"))
-                                .child(cover),
-                        )
-                    })
-                    .when(open.page == Page::Accessibility, |this| {
-                        this.child(self.accessibility_preview(window))
-                    })
-                    .child(auto_scrollbar(open.content.clone()))
-                    .child(scroll_spy(
-                        open.content.clone(),
-                        open.content_spring.clone(),
-                        open.anchor.clone(),
-                        open.spy.clone(),
-                        self.tip_anchors.clone(),
-                        if open.page == Page::Clips {
-                            clips::CATEGORIES.to_vec()
-                        } else if open.page == Page::Account {
-                            ACCOUNT_KEYS.to_vec()
-                        } else {
-                            pages::nodes(open.page)
-                                .iter()
-                                .filter_map(|node| match node {
-                                    model::Node::Category {
-                                        key,
-                                        title: Some(_),
-                                        ..
-                                    } => Some(*key),
-                                    _ => None,
-                                })
-                                .collect()
-                        },
-                        if open.page == Page::Account {
-                            ACCOUNT_SCROLL_MARGIN
-                        } else {
-                            0.
-                        },
-                    )),
-            )
+            .child(body_area)
             .into_any_element()
     }
 
     pub(super) fn settings_layer(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.settings.as_ref()?;
+        let root = cx.entity();
+        let (sidebar_view, content_view) = self.settings_views.ensure(&root, window, cx);
         // User Settings is a modal (`layer-modal`, module 521489), not a layer of the layer stack: the scrim and the
         // dialog enter on the modal spring (module 150591, `scale(.9)` to 1).
         let pose = motion::modal_pose("settings");
@@ -2654,8 +2835,18 @@ impl Root {
                     .when(full, |this| {
                         this.border_t_1().border_color(color("--border-muted"))
                     })
-                    .child(self.settings_sidebar(window, cx))
-                    .child(self.settings_content(window, cx)),
+                    .child(
+                        AnyView::from(sidebar_view).cached(
+                            StyleRefinement::default()
+                                .flex_none()
+                                .w(px(SETTINGS_SIDEBAR_WIDTH))
+                                .h_full(),
+                        ),
+                    )
+                    .child(
+                        AnyView::from(content_view)
+                            .cached(StyleRefinement::default().flex_1().min_w(px(0.)).h_full()),
+                    ),
             );
         // The window's own buttons stay above the scrim, and they are not part of the dialog: drawn as a layer of
         // their own, the copy of the dialog that plays its exit does not carry them.
@@ -2731,7 +2922,7 @@ fn nav_into_view(
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let mode = pending.get();
             if mode == Reveal::Done || !expanded {
                 return;
@@ -2778,7 +2969,7 @@ fn nav_into_view(
                     .borrow_mut()
                     .start(f64::from(scroll), f64::from(target));
             }
-            window.refresh();
+            cx.notify(window.current_view());
         },
     )
     .absolute()
@@ -2832,6 +3023,7 @@ fn spy_choice(markers: &[Option<(f32, f32)>], view: (f32, f32), at_end: bool) ->
 }
 
 /// Paints nothing; every frame it reads where the markers are and moves the lit subnav entry. Fills its parent.
+#[allow(clippy::too_many_arguments)]
 fn scroll_spy(
     content: ScrollHandle,
     glide: Rc<RefCell<ScrollSpring>>,
@@ -2840,10 +3032,12 @@ fn scroll_spy(
     markers: Rc<std::cell::RefCell<std::collections::HashMap<SharedString, Bounds<gpui::Pixels>>>>,
     keys: Vec<&'static str>,
     margin: f32,
+    sidebar_view: Option<EntityId>,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |_, _, window, _| {
+        move |_, _, window, cx| {
+            let content_view = window.current_view();
             // A subnav click or deep link: the marker of the category goes to the top of the view (`scrollIntoView`).
             if let Some(key) = PENDING_SCROLL.get() {
                 let top = markers
@@ -2864,7 +3058,7 @@ fn scroll_spy(
                         glide.borrow_mut().abort();
                         content.set_offset(point(offset.x, wanted));
                     }
-                    window.refresh();
+                    cx.notify(content_view);
                 }
             }
             let offset = f32::from(content.offset().y);
@@ -2901,7 +3095,11 @@ fn scroll_spy(
             ) && anchor.get() != index
             {
                 anchor.set(index);
-                window.refresh();
+                if let Some(sidebar) = sidebar_view {
+                    cx.notify(sidebar);
+                } else {
+                    window.refresh();
+                }
             }
         },
     )
@@ -2959,34 +3157,12 @@ const SETTINGS_SIDEBAR_WIDTH: f32 = 253.;
 
 /// `auto_tqapBM`: a 16px gutter whose thumb keeps 4px clear on every side, at least 40px tall.
 pub(in crate::ui) fn auto_scrollbar(handle: ScrollHandle) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let max = handle.max_offset().y;
-            if max <= px(0.) {
-                return;
-            }
-            let viewport = bounds.size.height;
-            let content = viewport + max;
-            let thumb = (viewport * (viewport / content)).max(px(40.));
-            let scrolled = -handle.offset().y;
-            let top = bounds.top() + (viewport - thumb) * (scrolled / max);
-            let area = Bounds::new(
-                point(bounds.right() - px(12.), top + px(4.)),
-                size(px(8.), thumb - px(8.)),
-            );
-            window.paint_quad(fill(area, color("--scrollbar-auto-thumb")).corner_radii(px(4.)));
-        },
-    )
-    .absolute()
-    .top_0()
-    .right_0()
-    .w(px(16.))
-    .h_full()
+    scrollbar::auto_vertical(handle)
 }
 
 /// Where a scroll bar's thumb starts along its gutter and how long it is: the viewport's share of the content, at
 /// least 40px, moved by the share scrolled.
+#[cfg(test)]
 fn scroll_thumb(viewport: f32, max: f32, scrolled: f32) -> (f32, f32) {
     let length = (viewport * viewport / (viewport + max)).max(40.);
     let at = if max > 0. {
@@ -2999,30 +3175,7 @@ fn scroll_thumb(viewport: f32, max: f32, scrolled: f32) -> (f32, f32) {
 
 /// `auto_tqapBM` across: a 16px gutter at the bottom whose thumb keeps 4px clear on every side, at least 40px long.
 pub(in crate::ui) fn auto_scrollbar_x(handle: ScrollHandle) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let max = handle.max_offset().x;
-            if max <= px(0.) {
-                return;
-            }
-            let (start, length) = scroll_thumb(
-                f32::from(bounds.size.width),
-                f32::from(max),
-                -f32::from(handle.offset().x),
-            );
-            let area = Bounds::new(
-                point(bounds.left() + px(start + 4.), bounds.bottom() - px(12.)),
-                size(px(length - 8.), px(8.)),
-            );
-            window.paint_quad(fill(area, color("--scrollbar-auto-thumb")).corner_radii(px(4.)));
-        },
-    )
-    .absolute()
-    .bottom_0()
-    .left_0()
-    .h(px(16.))
-    .w_full()
+    scrollbar::auto_horizontal(handle)
 }
 
 /// `Nx` in the settings bundle: all but the last four characters become stars.

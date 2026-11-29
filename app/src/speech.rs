@@ -20,8 +20,45 @@ pub fn spoken_log() -> Vec<String> {
     SPOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceInfo {
+    pub id: String,
+    pub name: String,
+}
+
+static VOICES: std::sync::Mutex<Vec<VoiceInfo>> = std::sync::Mutex::new(Vec::new());
+
+pub fn cached_voices() -> Vec<VoiceInfo> {
+    VOICES
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default()
+}
+
+fn store_voices(voice: &tts::Tts) {
+    if let Ok(list) = voice.voices() {
+        let mapped: Vec<VoiceInfo> = list
+            .into_iter()
+            .map(|v| VoiceInfo {
+                id: v.id(),
+                name: v.name(),
+            })
+            .collect();
+        if let Ok(mut guard) = VOICES.lock() {
+            *guard = mapped;
+        }
+    }
+}
+
 enum Command {
     Speak(String, f32),
+    SpeakWith {
+        text: String,
+        rate: f32,
+        volume: Option<f32>,
+        voice_id: Option<String>,
+    },
+    RefreshVoices,
     Stop,
 }
 
@@ -56,6 +93,7 @@ impl Speech {
                         return;
                     }
                 };
+                store_voices(&voice);
                 loop {
                     let next = if flag.load(Ordering::SeqCst) {
                         received.recv_timeout(Duration::from_millis(200))
@@ -70,12 +108,47 @@ impl Speech {
                                 (voice.normal_rate() * rate)
                                     .clamp(voice.min_rate(), voice.max_rate()),
                             );
+                            let _ = voice.set_volume(voice.normal_volume());
                             // `interrupt`: a new message replaces the one being read.
                             if voice.speak(text, true).is_ok() {
                                 flag.store(true, Ordering::SeqCst);
                             } else {
                                 flag.store(false, Ordering::SeqCst);
                             }
+                        }
+                        Ok(Command::SpeakWith {
+                            text,
+                            rate,
+                            volume,
+                            voice_id,
+                        }) => {
+                            let rate = if rate > 0. { rate } else { 1. };
+                            let _ = voice.set_rate(
+                                (voice.normal_rate() * rate)
+                                    .clamp(voice.min_rate(), voice.max_rate()),
+                            );
+                            if let Some(vol) = volume {
+                                let v = voice.min_volume()
+                                    + (voice.max_volume() - voice.min_volume())
+                                        * vol.clamp(0.0, 1.0);
+                                let _ = voice.set_volume(v);
+                            } else {
+                                let _ = voice.set_volume(voice.normal_volume());
+                            }
+                            if let Some(wanted_id) = voice_id
+                                && let Ok(list) = voice.voices()
+                                && let Some(found) = list.iter().find(|v| v.id() == wanted_id)
+                            {
+                                let _ = voice.set_voice(found);
+                            }
+                            if voice.speak(text, true).is_ok() {
+                                flag.store(true, Ordering::SeqCst);
+                            } else {
+                                flag.store(false, Ordering::SeqCst);
+                            }
+                        }
+                        Ok(Command::RefreshVoices) => {
+                            store_voices(&voice);
                         }
                         Ok(Command::Stop) => {
                             let _ = voice.stop();
@@ -94,6 +167,48 @@ impl Speech {
             .ok()?;
         *slot = Some(commands.clone());
         Some(commands)
+    }
+
+    pub fn refresh_voices(&self) {
+        if silent() {
+            return;
+        }
+        if let Some(commands) = self.ensure_worker() {
+            let _ = commands.send(Command::RefreshVoices);
+        }
+    }
+
+    pub fn speak_with(
+        &self,
+        text: String,
+        rate: f32,
+        volume: Option<f32>,
+        voice_id: Option<String>,
+    ) {
+        self.speaking.store(true, Ordering::SeqCst);
+        if silent() {
+            let vol = volume.unwrap_or(1.0);
+            SPOKEN
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("speak rate={rate:.2} vol={vol:.2} text={text:?}"));
+            return;
+        }
+        let Some(commands) = self.ensure_worker() else {
+            self.speaking.store(false, Ordering::SeqCst);
+            return;
+        };
+        if commands
+            .send(Command::SpeakWith {
+                text,
+                rate,
+                volume,
+                voice_id,
+            })
+            .is_err()
+        {
+            self.speaking.store(false, Ordering::SeqCst);
+        }
     }
 
     pub fn speak(&self, text: String, rate: f32) {

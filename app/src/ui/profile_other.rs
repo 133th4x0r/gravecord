@@ -497,6 +497,8 @@ impl Root {
             )
             .into_any_element()
         } else {
+            let platform = self.platform_icons(id, super::plugin_hooks::PlatformPlace::Profile, cx);
+            let has_platform = platform.is_some();
             div()
                 .flex()
                 .flex_col()
@@ -569,11 +571,37 @@ impl Root {
                                 line.into_any_element()
                             }
                         })
-                        .when_some(pronouns, |this, pronouns| {
-                            this.child(div().size(px(4.)).rounded_full().bg(strong))
-                                .child(pronouns)
+                        .when_some(platform, |row, icons| {
+                            row.child(div().size(px(4.)).rounded_full().bg(strong))
+                                .child(icons)
                         })
-                        .children(self.badge_pill("popout", id, &palette, cx)),
+                        .when_some(pronouns, |this, pronouns| {
+                            this.when(!has_platform, |row| {
+                                row.child(div().size(px(4.)).rounded_full().bg(strong))
+                            })
+                            .child(pronouns)
+                        })
+                        .children(self.badge_pill("popout", id, &palette, cx))
+                        .children(self.timezones_profile_badge(format!("tz-pop-{id}"), id, cx))
+                        .when(super::plugin_hooks::review_db::config().is_some(), |row| {
+                            let name = display_name.clone();
+                            row.child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("rdb-pop-{id}")))
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(super::color("--background-mod-subtle"))
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .text_color(super::color("--text-link"))
+                                    .child("Reviews")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.profile = None;
+                                        this.open_review_db_modal(id, name.clone(), cx);
+                                    })),
+                            )
+                        }),
                 )
                 .into_any_element()
         };
@@ -686,6 +714,8 @@ impl Root {
             })
             // Not in the pinned client: ShowConnections (`plugin_hooks/show_connections.rs`).
             .children(self.connections_row(id, false, cx))
+            .children(self.github_repos_popout_card(id, cx))
+            .children(self.song_spotlight_profile_section(id, false, cx))
             .into_any_element();
         // 848674: a bot's popout has the field only when the account may write to it (module 570287).
         let message_shown = !bot || self.bot_can_message(id);

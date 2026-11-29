@@ -356,6 +356,7 @@ impl Root {
 
     pub(super) fn close_profile_editor(&mut self, cx: &mut Context<Self>) {
         self.profile_editor = None;
+        self.better_image_editor_profile_discarded();
         cx.notify();
     }
 
@@ -386,6 +387,7 @@ impl Root {
             open.mode = Mode::Main;
         } else {
             self.profile_editor = None;
+            self.better_image_editor_profile_discarded();
         }
         cx.notify();
         true
@@ -446,10 +448,11 @@ impl Root {
         preset: &crate::plugins::profile_sets::ProfilePreset,
         cx: &mut Context<Self>,
     ) {
-        let (name_ed, bio_ed, pro_ed) = {
+        let (name_ed, bio_ed, pro_ed, guild_key) = {
             let Some(open) = self.profile_editor.as_mut() else {
                 return;
             };
+            let guild_key = open.guild.map(|id| id.to_string()).unwrap_or_default();
             open.pending.bio = (preset.bio != open.saved.bio).then(|| preset.bio.clone());
             open.pending.pronouns =
                 (preset.pronouns != open.saved.pronouns).then(|| preset.pronouns.clone());
@@ -471,8 +474,19 @@ impl Root {
                 }));
                 open.banner_image = super::unread_dms::decode_data_image(uri);
             }
-            (open.name.clone(), open.bio.clone(), open.pronouns.clone())
+            (
+                open.name.clone(),
+                open.bio.clone(),
+                open.pronouns.clone(),
+                guild_key,
+            )
         };
+        if let Some(uri) = &preset.avatar_uri {
+            self.better_image_editor_note_pending("AVATAR", &guild_key, Some(uri));
+        }
+        if let Some(uri) = &preset.banner_uri {
+            self.better_image_editor_note_pending("BANNER", &guild_key, Some(uri));
+        }
         name_ed.update(cx, |editor, _| editor.set_text(&preset.global_name));
         bio_ed.update(cx, |editor, _| editor.set_text(&preset.bio));
         pro_ed.update(cx, |editor, _| editor.set_text(&preset.pronouns));
@@ -788,6 +802,7 @@ impl Root {
         if pending.primary_guild_id.is_some() {
             self.request_profile_images(me_id);
         }
+        self.better_image_editor_profile_saved(guild);
     }
 
     /// `true` when the editor opened a premium-gated choice without Nitro (the official shows its upsell).

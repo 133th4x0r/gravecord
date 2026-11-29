@@ -38,6 +38,7 @@ pub(crate) enum GifView {
     Favorites,
     Trending,
     Search(String),
+    Collection(String),
 }
 
 pub(crate) struct Gifs {
@@ -753,6 +754,9 @@ impl Root {
         if let Ok(mut at) = VIEW_CHANGED.lock() {
             *at = Some(std::time::Instant::now());
         }
+        if super::plugin_hooks::equi_tweaks::gif_picker_typing() {
+            self.notify_typing();
+        }
         let Some(gifs) = self.gifs.as_mut() else {
             return;
         };
@@ -839,6 +843,25 @@ impl Root {
                     .map(gifs_of)
                     .unwrap_or_default();
                 (query, list)
+            }
+            Some(GifView::Collection(name)) => {
+                let query = self
+                    .gifs
+                    .as_ref()
+                    .map(|gifs| gifs.favorites_search.read(cx).text().to_owned())
+                    .unwrap_or_default();
+                let list = self
+                    .gif_collection_entries(&name, &query)
+                    .into_iter()
+                    .map(|(id, url, src, w, h)| Gif {
+                        id,
+                        url,
+                        picture: src,
+                        width: w as f32,
+                        height: h as f32,
+                    })
+                    .collect();
+                (String::new(), list)
             }
             _ => (String::new(), Vec::new()),
         }
@@ -980,74 +1003,122 @@ impl Root {
             .into_iter()
             .next();
         let mut tiles: Vec<AnyElement> = Vec::new();
-        tiles.push(
-            self.gif_tile(
-                "gif-favorites".to_owned(),
-                "Favorites".to_owned(),
-                self.favorite_gif_list()
-                    .last()
-                    .and_then(|favorite| {
-                        let key = format!("gif:{}", favorite.url);
-                        Some((key.clone(), self.images.get(&key)?.clone()))
-                    })
-                    .or_else(|| {
-                        Some((
-                            "gif:favorites".to_owned(),
-                            self.images.get("gif:favorites")?.clone(),
-                        ))
-                    }),
-                (true, false),
-                window,
-                cx,
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.show_gif_view(GifView::Favorites, cx);
-                // `autoFocus` on "Search Favorites", empty each time the view opens.
-                if let Some(gifs) = this.gifs.as_ref() {
-                    let search = gifs.favorites_search.clone();
-                    search.update(cx, |editor, _| editor.set_text(""));
-                    window.focus(&gpui::Focusable::focus_handle(search.read(cx), cx), cx);
-                }
-            }))
-            .into_any_element(),
-        );
-        tiles.push(
-            self.gif_tile(
-                "gif-trending".to_owned(),
-                "Trending GIFs".to_owned(),
-                preview.as_ref().and_then(|gif| {
-                    let key = format!("gif:{}", gif.id);
-                    Some((key.clone(), self.images.get(&key)?.clone()))
-                }),
-                (false, true),
-                window,
-                cx,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.show_gif_view(GifView::Trending, cx)))
-            .into_any_element(),
-        );
-        for (name, _) in categories {
-            let query = name.clone();
+        for (idx, (col_name, display_name, cover_url)) in
+            self.gif_collections_tiles().into_iter().enumerate()
+        {
+            let cache_key = format!("gif-col:{col_name}");
+            let picture = self
+                .images
+                .get(&cache_key)
+                .map(|image| (cache_key.clone(), image.clone()));
+            if picture.is_none() && !cover_url.is_empty() {
+                self.want_image(cache_key, runtime_gif_url(&cover_url), cx);
+            }
+            let open_name = col_name.clone();
+            let menu_name = col_name;
             tiles.push(
                 self.gif_tile(
-                    format!("gif-category-{name}"),
-                    name.clone(),
-                    self.images
-                        .get(&format!("gif-category:{name}"))
-                        .map(|image| (format!("gif-category:{name}"), image.clone())),
+                    format!("gif-collection-{idx}"),
+                    display_name,
+                    picture,
                     (false, false),
                     window,
                     cx,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let query = query.clone();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_gif_view(GifView::Collection(open_name.clone()), cx);
                     if let Some(gifs) = this.gifs.as_ref() {
-                        gifs.search.update(cx, |editor, _| editor.set_text(&query));
+                        let search = gifs.favorites_search.clone();
+                        search.update(cx, |editor, _| editor.set_text(""));
+                        window.focus(&gpui::Focusable::focus_handle(search.read(cx), cx), cx);
                     }
-                    this.show_gif_view(GifView::Search(query), cx);
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                        this.context.gc_collection = Some(menu_name.clone());
+                        this.open_context_menu(
+                            super::context_menu::Target::PickerGifCollection,
+                            event.position,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
+        let only_collections = super::plugin_hooks::gif_collections::only_show_collections();
+        if !only_collections {
+            tiles.push(
+                self.gif_tile(
+                    "gif-favorites".to_owned(),
+                    "Favorites".to_owned(),
+                    self.favorite_gif_list()
+                        .last()
+                        .and_then(|favorite| {
+                            let key = format!("gif:{}", favorite.url);
+                            Some((key.clone(), self.images.get(&key)?.clone()))
+                        })
+                        .or_else(|| {
+                            Some((
+                                "gif:favorites".to_owned(),
+                                self.images.get("gif:favorites")?.clone(),
+                            ))
+                        }),
+                    (true, false),
+                    window,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_gif_view(GifView::Favorites, cx);
+                    // `autoFocus` on "Search Favorites", empty each time the view opens.
+                    if let Some(gifs) = this.gifs.as_ref() {
+                        let search = gifs.favorites_search.clone();
+                        search.update(cx, |editor, _| editor.set_text(""));
+                        window.focus(&gpui::Focusable::focus_handle(search.read(cx), cx), cx);
+                    }
                 }))
                 .into_any_element(),
             );
+            tiles.push(
+                self.gif_tile(
+                    "gif-trending".to_owned(),
+                    "Trending GIFs".to_owned(),
+                    preview.as_ref().and_then(|gif| {
+                        let key = format!("gif:{}", gif.id);
+                        Some((key.clone(), self.images.get(&key)?.clone()))
+                    }),
+                    (false, true),
+                    window,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.show_gif_view(GifView::Trending, cx)))
+                .into_any_element(),
+            );
+            for (name, _) in categories {
+                let query = name.clone();
+                tiles.push(
+                    self.gif_tile(
+                        format!("gif-category-{name}"),
+                        name.clone(),
+                        self.images
+                            .get(&format!("gif-category:{name}"))
+                            .map(|image| (format!("gif-category:{name}"), image.clone())),
+                        (false, false),
+                        window,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let query = query.clone();
+                        if let Some(gifs) = this.gifs.as_ref() {
+                            gifs.search.update(cx, |editor, _| editor.set_text(&query));
+                        }
+                        this.show_gif_view(GifView::Search(query), cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
         }
         div()
             .id("gif-categories")
@@ -1150,6 +1221,17 @@ impl Root {
         if let Some(key) = no_results_key(list.is_empty(), view.as_ref(), answered) {
             return Self::gifs_no_results(key);
         }
+        if list.is_empty() && matches!(view, Some(GifView::Collection(_))) {
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(14.))
+                .text_color(color("--text-muted"))
+                .child("No GIFs in this collection yet.")
+                .into_any_element();
+        }
         // Module 884037's masonry list mounts the tiles in and near its view, and only those load. The view is the
         // scroll's last bounds (the panel's list height before the first frame).
         let (scroll_top, view_height) = self.gifs.as_ref().map_or((0., 0.), |gifs| {
@@ -1186,6 +1268,7 @@ impl Root {
                     )
                 });
                 let chosen = gif.clone();
+                let chosen_id = gif.id.clone();
                 let starred = gif.clone();
                 let link = gif.url.clone();
                 let picked = (
@@ -1193,6 +1276,7 @@ impl Root {
                     format!("gif:{}", gif.id),
                     (gif.width, gif.height),
                 );
+                let in_collection = matches!(view, Some(GifView::Collection(_)));
                 let query = query.clone();
                 let favorite = favorites.iter().any(|known| known.url == gif.url);
                 let group = SharedString::from(format!("gif-group-{}", gif.id));
@@ -1283,17 +1367,26 @@ impl Root {
                         gpui::MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
                             this.context.gif_link = Some(link.clone());
+                            this.context.gc_gif = Some((
+                                link.clone(),
+                                picked.0.clone(),
+                                picked.2.0.round().max(1.) as u32,
+                                picked.2.1.round().max(1.) as u32,
+                            ));
                             // Not in the pinned client: GifMaker's Edit GIF (`plugin_hooks/gif_maker.rs`).
                             super::plugin_hooks::gif_maker_picker(
                                 &picked.0,
                                 picked.1.clone(),
                                 picked.2,
                             );
-                            this.open_context_menu(
-                                super::context_menu::Target::PickerGif,
-                                event.position,
-                                cx,
-                            );
+                            let target = if in_collection {
+                                this.context.gc_item_id = Some(chosen_id.clone());
+                                super::context_menu::Target::PickerCollectionGif
+                            } else {
+                                this.context.gc_item_id = None;
+                                super::context_menu::Target::PickerGif
+                            };
+                            this.open_context_menu(target, event.position, cx);
                             cx.stop_propagation();
                         }),
                     )
@@ -1306,18 +1399,24 @@ impl Root {
             .map(|gifs| gifs.results_scroll.clone())
             .unwrap_or_default();
         div()
-            .id("gif-results")
+            .relative()
             .size_full()
-            .track_scroll(&scroll)
-            .overflow_y_scroll()
-            .p(px(12.))
             .child(
                 div()
-                    .relative()
-                    .w(px(2. * TILE_WIDTH + GAP))
-                    .h(px(height))
-                    .children(tiles),
+                    .id("gif-results")
+                    .size_full()
+                    .track_scroll(&scroll)
+                    .overflow_y_scroll()
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(2. * TILE_WIDTH + GAP))
+                            .h(px(height))
+                            .children(tiles),
+                    ),
             )
+            .child(super::scrollbar::thin_vertical_fade(scroll))
             .into_any_element()
     }
 
@@ -1354,8 +1453,17 @@ impl Root {
         };
         let has_favorites = !self.favorite_gif_list().is_empty();
         let header = match &view {
-            GifView::Trending | GifView::Favorites => {
-                let with_search = view == GifView::Favorites && has_favorites;
+            GifView::Trending | GifView::Favorites | GifView::Collection(_) => {
+                let is_col = matches!(view, GifView::Collection(_));
+                let with_search = (view == GifView::Favorites && has_favorites) || is_col;
+                let title = match &view {
+                    GifView::Favorites => "Favorites".to_owned(),
+                    GifView::Collection(col_name) => crate::plugins::gif_collections::strip_prefix(
+                        col_name,
+                        &super::plugin_hooks::gif_collections::collection_prefix(),
+                    ),
+                    _ => "Trending GIFs".to_owned(),
+                };
                 div()
                     .when(!with_search, |this| this.h(px(41.)))
                     .px(px(16.))
@@ -1398,11 +1506,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
-                                    .child(if view == GifView::Favorites {
-                                        "Favorites"
-                                    } else {
-                                        "Trending GIFs"
-                                    }),
+                                    .child(title),
                             )
                             .when(with_search, |this| {
                                 this.child(

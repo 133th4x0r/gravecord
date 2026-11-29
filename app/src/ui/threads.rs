@@ -1329,26 +1329,33 @@ impl Root {
             // With threads the list fills the popout's `min-height: 400px` under the 49px header and grows with its
             // rows up to `max-height: 80vh`.
             div()
-                .id("threads-list")
+                .relative()
                 .min_h(px(351.))
                 .max_h(px(list_max))
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                // `j`: the next page is asked for when less than 200 px of the list remain below the view.
-                .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| {
-                    let near = this.thread_browser.as_ref().is_some_and(|browser| {
-                        let max = browser.scroll.max_offset().y;
-                        max + browser.scroll.offset().y < px(200.)
-                    });
-                    if near {
-                        this.thread_browser_load();
-                        cx.notify();
-                    }
-                }))
-                // Rows are x432..872 of the 416..896 panel: 16 left, 24 right (the scrollbar's 8 px gutter).
-                .pl(px(16.))
-                .pr(px(24.))
-                .children(list)
+                .child(
+                    div()
+                        .id("threads-list")
+                        .min_h(px(351.))
+                        .max_h(px(list_max))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        // `j`: the next page is asked for when less than 200 px of the list remain below the view.
+                        .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| {
+                            let near = this.thread_browser.as_ref().is_some_and(|browser| {
+                                let max = browser.scroll.max_offset().y;
+                                max + browser.scroll.offset().y < px(200.)
+                            });
+                            if near {
+                                this.thread_browser_load();
+                                cx.notify();
+                            }
+                        }))
+                        // Rows are x432..872 of the 416..896 panel: 16 left, 24 right (the scrollbar's 8 px gutter).
+                        .pl(px(16.))
+                        .pr(px(24.))
+                        .children(list),
+                )
+                .child(super::scrollbar::thin_vertical_fade(scroll))
                 .into_any_element()
         };
         let popout = div()

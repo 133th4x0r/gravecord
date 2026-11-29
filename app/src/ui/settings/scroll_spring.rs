@@ -30,6 +30,7 @@ impl ScrollSpring {
     /// `to({to, from, animate})`: an animated run starts from rest at `from`; one already running keeps its speed
     /// and only moves its target.
     pub(in crate::ui) fn start(&mut self, from: f64, to: f64) {
+        super::super::smooth_scroll::cancel();
         self.target = to;
         self.from = from;
         self.accumulator = 0.;

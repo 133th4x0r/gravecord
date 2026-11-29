@@ -219,7 +219,7 @@ impl Root {
 
     /// 411238 `J`: a system message's body is its own line as text ("X started a call."); anything else reads its
     /// content, sticker, poll, embed or file.
-    fn notification_body(&self, message: &Value) -> String {
+    pub(super) fn notification_body(&self, message: &Value) -> String {
         use dc_state::message_kinds::{LineContext, Part, is_system, system_line};
         let kind = message["type"].as_u64().unwrap_or(0);
         if is_system(kind)
@@ -266,6 +266,7 @@ impl Root {
         let decision = super::plugin_hooks::one_ping_per_dm(&self.stores, message, decision);
         // Not in the pinned client: PingNotifications (`plugin_hooks/ping_notifications.rs`).
         self.ping_notifications_dispatch(message, decision.desktop, cx);
+        self.toast_notifications_on_message(message, cx);
         if let Some(sound) = decision.sound {
             self.notification_sound(sound, cx);
         }
@@ -338,6 +339,8 @@ impl Root {
         let body = self.notification_body(message);
         // The game overlay's text toast (module 348639 `MESSAGE_CREATE`), when the overlay is up.
         self.overlay_text_notice(channel, &author, title.clone(), body.clone(), cx);
+        // Not in the pinned client: XSOverlay VR notifications (`plugin_hooks/xs_overlay.rs`).
+        self.xs_overlay_on_message(message, channel, &author, &title, &body, cx);
         // Module 534765 passes the author's avatar with `isUserAvatar`, and module 119622 waits for it before it shows
         // the notification: the server avatar first, then the account's, then the default one.
         let guild = self

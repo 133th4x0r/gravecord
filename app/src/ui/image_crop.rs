@@ -198,6 +198,11 @@ pub(super) struct Crop {
     original: Option<RecentAvatar>,
     /// Which opening this is: a decode or a crop that finishes after Cancel cannot land on a later picture.
     generation: u64,
+    /// Not in the pinned client: BetterImageEditor (`plugin_hooks/better_image_editor.rs`).
+    pub(in crate::ui) bie_entry_id: Option<String>,
+    pub(in crate::ui) bie_group: crate::plugins::better_image_editor::Group,
+    pub(in crate::ui) bie_initial_transform:
+        Option<crate::plugins::better_image_editor::CropState>,
 }
 
 impl Crop {
@@ -408,6 +413,48 @@ impl Root {
         }
     }
 
+    pub(in crate::ui) fn crop_file_refused_public(
+        &mut self,
+        purpose: Purpose,
+        size: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.crop_file_refused(purpose, size, cx)
+    }
+
+    pub(in crate::ui) fn better_image_editor_apply_cropped_direct(
+        &mut self,
+        purpose: Purpose,
+        file_name: &str,
+        uri: String,
+        image: Arc<gpui::Image>,
+        cx: &mut Context<Self>,
+    ) {
+        match purpose {
+            Purpose::ProfileAvatar | Purpose::ProfileBanner => {
+                if self.animated_upload_gate(purpose == Purpose::ProfileBanner, file_name, cx) {
+                    return;
+                }
+                let stem = std::path::Path::new(file_name)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                self.profile_editor_cropped(
+                    purpose == Purpose::ProfileBanner,
+                    uri,
+                    image,
+                    &stem,
+                    cx,
+                );
+            }
+            Purpose::ServerIcon => self.server_icon_cropped(uri, cx),
+            Purpose::GuildBanner => self.boost_banner_cropped(uri, image, cx),
+            Purpose::HomeHeader => self.onboarding_home_header(Some(uri), cx),
+            Purpose::GroupIcon => self.group_icon_cropped(uri, image, cx),
+        }
+    }
+
     /// Opens the cropper over a picture; it decodes off the main thread and appears once loaded (`onLoad`).
     fn open_crop(
         &mut self,
@@ -417,8 +464,42 @@ impl Root {
         original: Option<RecentAvatar>,
         cx: &mut Context<Self>,
     ) {
+        let preset = self.better_image_editor_on_open_crop(purpose, &bytes, &file_name, None);
+        self.open_crop_inner(purpose, bytes, file_name, original, preset, cx);
+    }
+
+    pub(in crate::ui) fn open_crop_with_bie(
+        &mut self,
+        purpose: Purpose,
+        bytes: Vec<u8>,
+        file_name: String,
+        preset: Option<(
+            String,
+            crate::plugins::better_image_editor::Group,
+            Option<crate::plugins::better_image_editor::CropState>,
+        )>,
+        cx: &mut Context<Self>,
+    ) {
+        let resolved = self.better_image_editor_on_open_crop(purpose, &bytes, &file_name, preset);
+        self.open_crop_inner(purpose, bytes, file_name, None, resolved, cx);
+    }
+
+    fn open_crop_inner(
+        &mut self,
+        purpose: Purpose,
+        bytes: Vec<u8>,
+        file_name: String,
+        original: Option<RecentAvatar>,
+        bie_preset: (
+            Option<String>,
+            crate::plugins::better_image_editor::Group,
+            Option<crate::plugins::better_image_editor::CropState>,
+        ),
+        cx: &mut Context<Self>,
+    ) {
         self.image_crop.generations += 1;
         let generation = self.image_crop.generations;
+        let initial_rot = bie_preset.2.map_or(0, |s| s.image_rotation);
         self.image_crop.crop = Some(Crop {
             generation,
             purpose,
@@ -440,6 +521,9 @@ impl Root {
             area_height: 0.,
             announced: None,
             original,
+            bie_entry_id: bie_preset.0,
+            bie_group: bie_preset.1,
+            bie_initial_transform: bie_preset.2,
         });
         tracing::info!("image-crop: crop {} ({} bytes)", purpose.key(), bytes.len());
         let task = cx
@@ -458,8 +542,10 @@ impl Root {
                 };
                 match decoded {
                     Some(source) => {
-                        let preview = source.preview(0);
-                        crop.turned[0] = Some(preview.clone());
+                        let rot = initial_rot % 360;
+                        let slot = (rot / 90) as usize % 4;
+                        let preview = source.preview(rot);
+                        crop.turned[slot] = Some(preview.clone());
                         crop.preview = Some(preview);
                         crop.source = Some(Arc::new(source));
                     }
@@ -504,6 +590,22 @@ impl Root {
         crop.applying = true;
         let generation = crop.generation;
         let draw = editor.draw();
+        let draw_crop_state = crate::plugins::better_image_editor::CropState {
+            zoom_ratio: editor.zoom,
+            image_rotation: editor.rotation,
+            offset_ratio: crate::plugins::better_image_editor::OffsetRatio {
+                x: if editor.bounds.right > 0. {
+                    editor.offset.x / editor.bounds.right
+                } else {
+                    0.
+                },
+                y: if editor.bounds.top > 0. {
+                    editor.offset.y / editor.bounds.top
+                } else {
+                    0.
+                },
+            },
+        };
         // `assetOrigin` (module 469054): a recent avatar kept as it was is the archived asset, an edited one its
         // edit, any other picture a new asset. GAP: the save sends every origin as a new picture.
         let origin = match (&crop.original, editor.has_edits) {
@@ -550,6 +652,19 @@ impl Root {
                             crop.purpose.key(),
                             cropped.mime,
                             cropped.bytes.len()
+                        );
+                        let data_uri = cropped.data_uri();
+                        this.better_image_editor_on_cropped(
+                            crop.purpose,
+                            super::plugin_hooks::better_image_editor::CroppedOutcome {
+                                entry_id: crop.bie_entry_id.as_deref(),
+                                entry_group: crop.bie_group,
+                                file_name: &crop.file_name,
+                                bytes: &cropped.bytes,
+                                data_uri: &data_uri,
+                                crop_state: draw_crop_state,
+                            },
+                            cx,
                         );
                         // `onCrop` closes the select modal (`O`: `r()` before `onComplete`).
                         this.image_crop.select = None;
@@ -619,11 +734,25 @@ impl Root {
         match crop.editor.as_mut() {
             Some(editor) => editor.resized(height),
             None => {
-                crop.editor = Some(math::Editor::new(
-                    crop.purpose.kind(),
-                    source.natural(),
-                    height,
-                ));
+                let mut editor =
+                    math::Editor::new(crop.purpose.kind(), source.natural(), height);
+                if let Some(saved) = crop.bie_initial_transform.take() {
+                    let turns = (saved.image_rotation % 360) / 90;
+                    for _ in 0..turns {
+                        editor.rotate();
+                    }
+                    editor.set_zoom(saved.zoom_ratio.max(1.));
+                    editor.move_to(
+                        saved.offset_ratio.x * editor.bounds.right,
+                        saved.offset_ratio.y * editor.bounds.top,
+                    );
+                    editor.commit();
+                }
+                let rot = editor.rotation;
+                crop.editor = Some(editor);
+                if rot != 0 {
+                    crop.show_turned(rot);
+                }
             }
         }
     }
@@ -1059,6 +1188,7 @@ impl Root {
         if purpose.recent_avatars() {
             body = body.child(self.recent_avatars_section(select, window, cx));
         }
+        body = body.children(self.better_image_editor_select_shelf(purpose, cx));
         let spec = modal::Spec {
             id: "image-select",
             title: purpose.title().into(),
@@ -1348,7 +1478,8 @@ impl Root {
             // The text under the area when it cannot move (`jUze6F`) is for screen readers only (`h.A`).
             .children(hint)
             .child(tools)
-            .children(inline_upsell);
+            .children(inline_upsell)
+            .children(self.better_image_editor_crop_shelf(crop, cx));
         let edits = editor.is_some_and(|editor| editor.has_edits);
         let reset = div()
             .id("image-crop-reset")
