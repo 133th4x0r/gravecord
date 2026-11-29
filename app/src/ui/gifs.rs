@@ -1306,18 +1306,24 @@ impl Root {
             .map(|gifs| gifs.results_scroll.clone())
             .unwrap_or_default();
         div()
-            .id("gif-results")
+            .relative()
             .size_full()
-            .track_scroll(&scroll)
-            .overflow_y_scroll()
-            .p(px(12.))
             .child(
                 div()
-                    .relative()
-                    .w(px(2. * TILE_WIDTH + GAP))
-                    .h(px(height))
-                    .children(tiles),
+                    .id("gif-results")
+                    .size_full()
+                    .track_scroll(&scroll)
+                    .overflow_y_scroll()
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(2. * TILE_WIDTH + GAP))
+                            .h(px(height))
+                            .children(tiles),
+                    ),
             )
+            .child(super::scrollbar::thin_vertical_fade(scroll))
             .into_any_element()
     }
 

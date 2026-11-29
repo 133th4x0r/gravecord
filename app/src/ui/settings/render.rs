@@ -30,7 +30,15 @@ pub(super) fn measure_text(window: &mut Window, text: &str, size: f32, weight: f
 }
 
 /// The widest line of `text`; a line break ends a line as it does in the page.
+/// Results are cached per `(text, size, weight, scale_factor, ui_zoom)` so scrolling long settings pages never
+/// re-shapes static labels and descriptions on every frame.
 fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    type MeasureKey = (String, u32, u32, u32, u32);
+    thread_local! {
+        static CACHE: RefCell<HashMap<MeasureKey, Pixels>> = RefCell::new(HashMap::new());
+    }
     if text.contains('\n') {
         return text
             .lines()
@@ -39,6 +47,25 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
     }
     if text.is_empty() {
         return px(0.);
+    }
+    let scale_bits = window.scale_factor().to_bits();
+    let zoom_bits = window.ui_zoom().to_bits();
+    let size_bits = size.to_bits();
+    let weight_bits = weight.to_bits();
+    let hit = CACHE.with(|cache| {
+        cache
+            .borrow()
+            .get(&(
+                text.to_owned(),
+                size_bits,
+                weight_bits,
+                scale_bits,
+                zoom_bits,
+            ))
+            .copied()
+    });
+    if let Some(width) = hit {
+        return width;
     }
     let mut run_font: Font = font(SANS);
     run_font.weight = FontWeight(weight);
@@ -51,10 +78,27 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
         underline: None,
         strikethrough: None,
     };
-    window
+    let width = window
         .text_system()
         .shape_line(SharedString::from(text.to_owned()), px(size), &[run], None)
-        .width
+        .width;
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(
+            (
+                text.to_owned(),
+                size_bits,
+                weight_bits,
+                scale_bits,
+                zoom_bits,
+            ),
+            width,
+        );
+    });
+    width
 }
 
 /// Max-content and min-content widths of a label column: the title line and the description as one line,

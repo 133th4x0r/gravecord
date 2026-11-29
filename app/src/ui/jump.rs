@@ -1033,6 +1033,7 @@ impl Root {
                             let Some((top, height)) = span else {
                                 return;
                             };
+                            super::smooth_scroll::cancel();
                             let thumb_top = top - 4.;
                             let thumb_box = height + 8.;
                             if local_y >= thumb_top && local_y <= thumb_top + thumb_box {

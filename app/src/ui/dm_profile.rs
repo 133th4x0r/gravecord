@@ -2136,6 +2136,7 @@ impl Root {
                     .child(header)
                     .child(body),
             )
+            .child(super::scrollbar::thin_vertical_fade(scroll))
             .when(fades, |this| {
                 this.child(
                     div()

@@ -2085,6 +2085,7 @@ impl Root {
                         |_, _, _| (),
                         move |tile, (), window, _| {
                             bounds.set(tile);
+                            super::smooth_scroll::note_bypass(tile);
                             if !dragging {
                                 return;
                             }

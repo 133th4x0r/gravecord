@@ -5,14 +5,52 @@
 
 use super::{ButtonKind, button, color, divider, mask_icon, render};
 use crate::plugins::{self, Def, Kind, ListField, ListFieldKind, Report};
-use crate::ui::Root;
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use crate::ui::{Root, motion, scrollbar};
+use gpui::{
+    AnyElement, Context, FontWeight, ListAlignment, ListOffset, ListState, SharedString, div, list,
+    prelude::*, px,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 type ListFieldEntry = (gpui::Entity<crate::editor::Editor>, gpui::Subscription);
 type ListFieldKey = (&'static str, &'static str, usize, &'static str);
 type ListFieldMap = HashMap<ListFieldKey, ListFieldEntry>;
+
+/// Typical height of a collapsed plugin card plus its 8 px vertical gap, used to compute the virtualized scrollbar
+/// range across all 281 cards without laying out off-screen cards.
+const CARD_HEIGHT_HINT: f32 = 128.;
+
+/// Threshold at or under which filtered search results are measured exactly so short lists hide their scrollbar.
+const MEASURE_ALL_LIMIT: usize = 12;
+
+/// Estimated heights for each item in the virtualized Plugins list: item 0 is the top margin + optional master-off
+/// banner + search box, items `1..=shown.len()` are plugin cards (last card includes the 65 px bottom padding).
+fn plugin_item_heights(
+    shown: &[&'static Def],
+    expanded: &HashSet<&'static str>,
+    master_on: bool,
+) -> Vec<f32> {
+    let header_h = 64. + if master_on { 0. } else { 78. } + 40. + 24.;
+    let mut heights = Vec::with_capacity(1 + shown.len().max(1));
+    heights.push(header_h);
+    if shown.is_empty() {
+        heights.push(90.);
+        return heights;
+    }
+    for (idx, def) in shown.iter().enumerate() {
+        let mut h = CARD_HEIGHT_HINT;
+        if expanded.contains(def.id) {
+            h += 24. + def.settings.len().max(1) as f32 * 76.;
+        }
+        if idx + 1 == shown.len() {
+            h += 57.;
+        }
+        heights.push(h);
+    }
+    heights
+}
 
 /// The pages' own state, kept while settings is open.
 #[derive(Default)]
@@ -20,6 +58,13 @@ pub(in crate::ui) struct State {
     /// The Plugins page's search box.
     search: Option<gpui::Entity<crate::editor::Editor>>,
     search_sub: Option<gpui::Subscription>,
+    /// Virtualized list state for the Plugins page so only visible cards are built, laid out, and painted.
+    list: Option<ListState>,
+    /// Cached filtered plugin list for `cached_query`.
+    cached_query: String,
+    cached_shown: Vec<&'static Def>,
+    cached_master: Option<bool>,
+    cached_rev: u64,
     /// Plugins whose settings are unfolded.
     expanded: HashSet<&'static str>,
     /// The text settings' boxes, by plugin and key, made when their plugin unfolds.
@@ -274,69 +319,208 @@ impl Root {
         ]
     }
 
-    /// The Plugins page: the search box and a card per plugin.
-    pub(super) fn plugins_page(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let state = plugins::snapshot();
-        let query = self.plugin_query(cx);
-        let mut body = Vec::new();
-        if !state.master {
-            body.push(
-                div()
-                    .mb(px(16.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(color("--background-mod-normal"))
-                    .child(subtle(
-                        "Plugins are turned off on the Gravecord page. Switches here are kept and apply once plugins are on.",
-                    ))
-                    .into_any_element(),
-            );
+    /// Resets the Plugins list back to the top when opening or re-clicking the Plugins page.
+    pub(super) fn plugins_scroll_to_top(&self) {
+        if let Some(list) = &self.settings_extra.mods.list {
+            list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
         }
-        if let Some(editor) = self.settings_extra.mods.search.clone() {
-            let focused = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
-            body.push(
-                div()
-                    .mb(px(16.))
-                    .h(px(40.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(color(if focused {
-                        "--input-border-active"
-                    } else {
-                        "--input-border-default"
-                    }))
-                    .bg(color("--input-background-default"))
-                    .child(mask_icon("settings_search", 16., "--icon-default"))
-                    .child(div().flex_1().min_w(px(0.)).child(editor))
-                    .into_any_element(),
-            );
-        }
-        let shown: Vec<&'static Def> = plugins::DEFS
+    }
+
+    fn plugins_remeasure_card(&self, id: &str) {
+        let Some(list) = &self.settings_extra.mods.list else {
+            return;
+        };
+        if let Some(pos) = self
+            .settings_extra
+            .mods
+            .cached_shown
             .iter()
-            .filter(|def| matches(def, &query))
-            .collect();
-        if shown.is_empty() {
-            body.push(subtle("No plugin matches.").into_any_element());
+            .position(|def| def.id == id)
+        {
+            list.remeasure_items((pos + 1)..(pos + 2));
         }
-        for def in shown {
-            body.push(self.plugin_card(def, &state, cx));
+    }
+
+    /// Virtualized Plugins page (`gpui::list`) with a draggable `auto_tqapBM` scrollbar so only visible cards are
+    /// built, laid out, shaped, and painted during scroll.
+    pub(super) fn plugins_list_view(&mut self, nudge: f32, cx: &mut Context<Self>) -> AnyElement {
+        let state = Rc::new(plugins::snapshot());
+        let rev = plugins::revision();
+        let query = self.plugin_query(cx);
+        let mods = &mut self.settings_extra.mods;
+        if mods.list.is_none() || mods.cached_query != query {
+            mods.cached_shown = plugins::DEFS
+                .iter()
+                .filter(|def| matches(def, &query))
+                .collect();
+            mods.cached_query = query;
+            mods.cached_master = Some(state.master);
+            mods.cached_rev = rev;
+            let count = 1 + mods.cached_shown.len().max(1);
+            let mut list = ListState::new(count, ListAlignment::Top, px(400.));
+            if mods.cached_shown.len() <= MEASURE_ALL_LIMIT {
+                list = list.measure_all();
+            } else {
+                list = list.with_uniform_item_height(px(CARD_HEIGHT_HINT));
+            }
+            mods.list = Some(list);
+        } else {
+            if mods.cached_master != Some(state.master) {
+                mods.cached_master = Some(state.master);
+                if let Some(existing) = &mods.list {
+                    existing.remeasure_items(0..1);
+                }
+            }
+            if mods.cached_rev != rev {
+                mods.cached_rev = rev;
+                if let Some(existing) = &mods.list {
+                    for &id in &mods.expanded {
+                        if let Some(pos) = mods.cached_shown.iter().position(|def| def.id == id) {
+                            existing.remeasure_items((pos + 1)..(pos + 2));
+                        }
+                    }
+                }
+            }
         }
-        vec![
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .children(body)
-                .into_any_element(),
-        ]
+        let list_state = mods.list.clone().expect("plugins list initialized");
+        let list_for_bar = list_state.clone();
+        let shown_len = mods.cached_shown.len();
+        let (known_total, scroll_to_px) = if shown_len > MEASURE_ALL_LIMIT {
+            let heights = plugin_item_heights(&mods.cached_shown, &mods.expanded, state.master);
+            let top = list_state.logical_scroll_top();
+            let before: f32 = heights[..top.item_ix.min(heights.len())].iter().sum();
+            let total: f32 = heights.iter().sum();
+            let offset = before + f32::from(top.offset_in_item);
+            let jump_list = list_state.clone();
+            let jump: Rc<dyn Fn(f32)> = Rc::new(move |target: f32| {
+                let mut acc = 0.0f32;
+                for (ix, &h) in heights.iter().enumerate() {
+                    if acc + h > target || ix + 1 == heights.len() {
+                        jump_list.scroll_to(ListOffset {
+                            item_ix: ix,
+                            offset_in_item: px((target - acc).max(0.)),
+                        });
+                        return;
+                    }
+                    acc += h;
+                }
+            });
+            (Some((total, offset)), Some(jump))
+        } else {
+            (None, None)
+        };
+        let list_el = list(
+            list_state,
+            cx.processor(move |this, index, window, cx| {
+                motion::enter_view(window.current_view());
+                let centered = |child: AnyElement| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .px(px(16.))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w(px(300.))
+                                .max_w(px(728.))
+                                .ml(px(nudge))
+                                .px(px(16.))
+                                .overflow_x_hidden()
+                                .flex()
+                                .flex_col()
+                                .child(child),
+                        )
+                        .into_any_element()
+                };
+                let item = if index == 0 {
+                    let mut header = Vec::new();
+                    if !state.master {
+                        header.push(
+                            div()
+                                .mb(px(16.))
+                                .p(px(12.))
+                                .rounded(px(8.))
+                                .bg(color("--background-mod-normal"))
+                                .child(subtle(
+                                    "Plugins are turned off on the Gravecord page. Switches here are kept and apply once plugins are on.",
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+                    if let Some(editor) = this.settings_extra.mods.search.clone() {
+                        let focused =
+                            gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
+                        header.push(
+                            div()
+                                .mb(px(16.))
+                                .h(px(40.))
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(color(if focused {
+                                    "--input-border-active"
+                                } else {
+                                    "--input-border-default"
+                                }))
+                                .bg(color("--input-background-default"))
+                                .child(mask_icon("settings_search", 16., "--icon-default"))
+                                .child(div().flex_1().min_w(px(0.)).child(editor))
+                                .into_any_element(),
+                        );
+                    }
+                    centered(
+                        div()
+                            .pt(px(64.))
+                            .pb(px(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .children(header)
+                            .into_any_element(),
+                    )
+                } else if shown_len == 0 {
+                    centered(
+                        div()
+                            .pb(px(65.))
+                            .child(subtle("No plugin matches."))
+                            .into_any_element(),
+                    )
+                } else if let Some(&def) = this.settings_extra.mods.cached_shown.get(index - 1) {
+                    let is_last = index == shown_len;
+                    centered(
+                        div()
+                            .pb(px(if is_last { 65. } else { 8. }))
+                            .child(this.plugin_card(def, &state, cx))
+                            .into_any_element(),
+                    )
+                } else {
+                    div().into_any_element()
+                };
+                motion::leave_view();
+                item
+            }),
+        )
+        .size_full();
+        div()
+            .id("settings-content")
+            .relative()
+            .size_full()
+            .child(list_el)
+            .child(scrollbar::list_vertical(
+                list_for_bar,
+                scrollbar::AUTO,
+                false,
+                known_total,
+                scroll_to_px,
+            ))
+            .into_any_element()
     }
 
     fn plugin_card(
@@ -373,6 +557,7 @@ impl Root {
                         expanded.insert(id);
                         this.plugin_fields_ready(def, cx);
                     }
+                    this.plugins_remeasure_card(id);
                     cx.notify();
                 }))
                 .child(mask_icon(
@@ -1161,6 +1346,7 @@ impl Root {
         self.open_settings_page("plugins", cx);
         self.settings_extra.mods.expanded.insert(def.id);
         self.plugin_fields_ready(def, cx);
+        self.plugins_remeasure_card(def.id);
     }
 
     /// The harness's `plugin` step: `state`, `master on|off`, `on <id>`, `off <id>`, `set <id> <key> <json>`,
@@ -1304,6 +1490,7 @@ impl Root {
                 Some(def) => {
                     self.settings_extra.mods.expanded.insert(def.id);
                     self.plugin_fields_ready(def, cx);
+                    self.plugins_remeasure_card(def.id);
                     format!("{} unfolded", def.id)
                 }
                 None => format!("no plugin {id}"),
