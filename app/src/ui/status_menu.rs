@@ -112,11 +112,28 @@ pub(in crate::ui) enum Submenu {
     PluginStatusPresets,
 }
 
+/// The emoji of a custom status: a custom emoji's id (zero for a unicode emoji), its name (the characters of a unicode
+/// emoji) and whether it moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StatusEmoji {
+    pub id: u64,
+    pub name: String,
+    pub animated: bool,
+}
+
+/// The hint of the status field when the modal did not come from a bubble's prompt (`xod367`).
+const STATUS_HINT: &str = "What's on your mind?";
+/// `maxLength: 128` of the status field (module 431273).
+pub(super) const STATUS_MAX: usize = 128;
+
 pub(super) struct CustomStatusModal {
     pub input: Entity<Editor>,
     pub clear: ClearAfter,
     pub custom_clear: Option<(Option<u64>, String)>,
     pub clear_open: bool,
+    /// The prompt of the bubble that opened the modal (module 645507): its label is the field's hint.
+    pub prompt: Option<&'static str>,
+    pub emoji: Option<StatusEmoji>,
     _events: Subscription,
 }
 
@@ -124,6 +141,31 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// `PATCH` of the proto settings, the one write behind every status change (`ENDPOINTS.md`: `settings-proto/:arg0`).
+const SETTINGS_PROTO_ROUTE: &str = "/users/@me/settings-proto/1";
+
+/// The body of that `PATCH`: the changed part of `PreloadedUserSettings`, base64 encoded.
+fn settings_proto_body(patch: &str) -> serde_json::Value {
+    json!({"settings": patch})
+}
+
+/// What Save writes (`updateSetting` of module 431273): nothing to keep (no text and no emoji) clears the custom status.
+fn custom_status_to_save(
+    text: String,
+    emoji: Option<&StatusEmoji>,
+    expires_at_ms: u64,
+) -> Option<CustomStatus> {
+    if text.is_empty() && emoji.is_none() {
+        return None;
+    }
+    Some(CustomStatus {
+        text,
+        emoji_id: emoji.map_or(0, |emoji| emoji.id),
+        emoji_name: emoji.map_or_else(String::new, |emoji| emoji.name.clone()),
+        expires_at_ms,
+    })
 }
 
 /// The clock reading of a moment `after` milliseconds from now, as the clear-after labels write it.
@@ -219,17 +261,29 @@ impl Root {
         let _ = self.requests.send(Request::Rest {
             key: None,
             method: reqwest::Method::PATCH,
-            route: "/users/@me/settings-proto/1".to_owned(),
-            body: Some(json!({"settings": patch})),
+            route: SETTINGS_PROTO_ROUTE.to_owned(),
+            body: Some(settings_proto_body(&patch)),
         });
     }
 
     pub(super) fn open_custom_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_custom_status_with(None, window, cx);
+    }
+
+    /// The "Set your status" modal (module 431273), from the add button of a status bubble with its `prompt`.
+    pub(super) fn open_custom_status_with(
+        &mut self,
+        prompt: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.stores.status_state();
         let current = state.as_ref().and_then(|state| state.custom.clone());
         let input = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_placeholder("Hit a high score in...".to_owned());
+            editor.set_placeholder_message(prompt.unwrap_or(STATUS_HINT));
+            editor.set_single_line(true);
+            editor.set_max_utf16(STATUS_MAX);
             if let Some(custom) = &current {
                 editor.set_text(&custom.text);
             }
@@ -261,11 +315,21 @@ impl Root {
             }
             None => ClearAfter::Today,
         };
+        let emoji = current
+            .as_ref()
+            .filter(|custom| custom.emoji_id != 0 || !custom.emoji_name.is_empty())
+            .map(|custom| StatusEmoji {
+                id: custom.emoji_id,
+                name: custom.emoji_name.clone(),
+                animated: false,
+            });
         self.custom_status = Some(CustomStatusModal {
             input,
             clear,
             custom_clear: None,
             clear_open: false,
+            prompt,
+            emoji,
             _events: events,
         });
         self.status_popout = None;
@@ -283,15 +347,22 @@ impl Root {
             Some((ms, _)) => ms,
             None => open.clear.millis(),
         };
-        let custom = (!text.is_empty()).then(|| CustomStatus {
+        let custom = custom_status_to_save(
             text,
-            emoji_id: 0,
-            emoji_name: String::new(),
-            expires_at_ms: after_ms.map_or(0, |after| now + after),
-        });
+            open.emoji.as_ref(),
+            after_ms.map_or(0, |after| now + after),
+        );
         let patch = self.stores.set_custom_status(custom.as_ref(), now);
         self.patch_settings(patch);
         self.refresh_own_presence();
+        cx.notify();
+    }
+
+    /// The status emoji picked in the picker: the modal keeps it until Save.
+    pub(super) fn set_status_emoji(&mut self, emoji: StatusEmoji, cx: &mut Context<Self>) {
+        if let Some(open) = self.custom_status.as_mut() {
+            open.emoji = Some(emoji);
+        }
         cx.notify();
     }
 
@@ -1059,6 +1130,18 @@ impl Root {
         let banner = self.banner_color(&user);
         let status = self.stores.status.clone();
         let text = open.input.read(cx).text().to_owned();
+        let emoji = open.emoji.clone();
+        let hint = dc_intl::tr(open.prompt.unwrap_or(STATUS_HINT)).to_owned();
+        let emoji_art = |size: f32, cx: &mut Context<Self>| {
+            emoji.as_ref().and_then(|emoji| {
+                let id = (emoji.id != 0).then(|| emoji.id.to_string());
+                self.status_emoji(id.as_deref(), Some(&emoji.name), emoji.animated, size, cx)
+            })
+        };
+        let bubble_emoji = emoji_art(16., cx);
+        let button_emoji = emoji_art(24., cx);
+        let has_emoji = emoji.is_some();
+        let showing_hint = text.is_empty() && !has_emoji;
         let preview = div().mt(px(8.)).flex().justify_center().child(
             div()
                 .relative()
@@ -1103,13 +1186,21 @@ impl Root {
                         .bg(color("--background-surface-highest"))
                         .text_size(px(14.))
                         .line_height(px(18.))
-                        .italic()
-                        .text_color(color("--text-muted"))
-                        .child(if text.is_empty() {
-                            "Hit a high score in...".to_owned()
+                        .when(showing_hint, |this| {
+                            this.italic().text_color(color("--text-muted"))
+                        })
+                        .when(!showing_hint, |this| {
+                            this.text_color(color("--text-default"))
+                        })
+                        .flex()
+                        .items_start()
+                        .gap(px(4.))
+                        .children(bubble_emoji.map(|art| div().mt(px(1.)).flex_none().child(art)))
+                        .child(div().min_w(px(0.)).child(if showing_hint {
+                            hint
                         } else {
-                            text
-                        }),
+                            text.clone()
+                        })),
                 )
                 .child(
                     div()
@@ -1137,6 +1228,7 @@ impl Root {
                         ),
                 ),
         );
+        let has_content = !text.is_empty() || has_emoji;
         let field = div()
             .mt(px(36.))
             .pb(px(20.))
@@ -1151,21 +1243,89 @@ impl Root {
                     .text_color(color("--text-strong"))
                     .child("Status"),
             )
+            // `inputContainer_5sqtjZ`: the emoji button (42 by 46, 4px of padding before it) and the clear button (40
+            // by 46, 16px icon at 60%) sit over the field's 48px and 36px of padding.
             .child(
                 div()
+                    .relative()
                     .mt(px(4.))
-                    .h(px(47.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(color("--border-focus"))
-                    .bg(color("--input-background-default"))
-                    .pl(px(14.))
-                    .pr(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(icon("pm_emoji", 24., "--interactive-text-default"))
-                    .child(div().flex_1().min_w(px(0.)).child(open.input.clone())),
+                    .child(
+                        div()
+                            .h(px(47.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(color("--border-focus"))
+                            .bg(color("--input-background-default"))
+                            .pl(px(48.))
+                            .pr(px(36.))
+                            .flex()
+                            .items_center()
+                            .child(div().flex_1().min_w(px(0.)).child(open.input.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("custom-status-emoji")
+                            .absolute()
+                            .top(px(0.))
+                            .left(px(0.))
+                            .h(px(46.))
+                            .w(px(42.))
+                            .pl(px(4.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(self.anchor_probe("custom-status-emoji"))
+                            .child(match button_emoji {
+                                Some(art) => art,
+                                None => icon("pm_emoji", 24., "--interactive-text-default")
+                                    .into_any_element(),
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let anchor = this
+                                    .tip_anchors
+                                    .borrow()
+                                    .get("custom-status-emoji")
+                                    .copied();
+                                if let Some(bounds) = anchor {
+                                    this.open_picker(
+                                        super::picker::Target::StatusEmoji,
+                                        gpui::point(bounds.left(), bounds.top()),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                cx.stop_propagation();
+                            })),
+                    )
+                    .when(has_content, |this| {
+                        this.child(
+                            div()
+                                .id("custom-status-clear-field")
+                                .absolute()
+                                .top(px(0.))
+                                .right(px(0.))
+                                .h(px(46.))
+                                .w(px(40.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .opacity(0.6)
+                                .hover(|style| style.opacity(1.))
+                                .child(icon("circle_x_small", 16., "--interactive-text-default"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(open) = this.custom_status.as_mut() {
+                                        open.emoji = None;
+                                        open.input.update(cx, |editor, _| editor.set_text(""));
+                                    }
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                })),
+                        )
+                    }),
             );
         let clear = open.clear;
         let trigger_label = open
@@ -1324,7 +1484,7 @@ impl Root {
                                 ),
                         ),
                     )
-                    .with_priority(3),
+                    .with_priority(5),
                 )
             })
             .into_any_element();
@@ -1357,7 +1517,12 @@ impl Root {
             buttons,
             close: Box::new(|this, _, _| this.custom_status = None),
         };
-        Some(modal::render_with_input(spec, trigger, cx))
+        // Opened from the profile editor's card it stacks on the editor (`stackingBehavior: "stack"`).
+        Some(if self.profile_editor.is_some() {
+            modal::render_with_input_over_layers(spec, trigger, cx)
+        } else {
+            modal::render_with_input(spec, trigger, cx)
+        })
     }
 }
 
@@ -1386,6 +1551,58 @@ fn status_menu_icon(status: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+
+    fn emoji(id: u64, name: &str) -> StatusEmoji {
+        StatusEmoji {
+            id,
+            name: name.to_owned(),
+            animated: false,
+        }
+    }
+
+    #[test]
+    fn nothing_to_keep_clears_the_custom_status() {
+        assert_eq!(custom_status_to_save(String::new(), None, 5), None);
+        let text_only = custom_status_to_save("busy".into(), None, 5).expect("text");
+        assert_eq!((text_only.emoji_id, text_only.emoji_name.as_str()), (0, ""));
+        // An emoji alone is a status, as the official modal keeps it.
+        let emoji_only =
+            custom_status_to_save(String::new(), Some(&emoji(0, "\u{1f600}")), 0).expect("emoji");
+        assert_eq!(emoji_only.emoji_name, "\u{1f600}");
+        let custom =
+            custom_status_to_save("hi".into(), Some(&emoji(77, "party")), 9).expect("custom");
+        assert_eq!(
+            (
+                custom.emoji_id,
+                custom.emoji_name.as_str(),
+                custom.expires_at_ms
+            ),
+            (77, "party", 9)
+        );
+    }
+
+    /// The write goes to the official endpoint with the official body, and what it carries reads back as the
+    /// status that was saved.
+    #[test]
+    fn the_status_is_written_to_the_proto_settings_endpoint() {
+        assert_eq!(SETTINGS_PROTO_ROUTE, "/users/@me/settings-proto/1");
+        let custom = custom_status_to_save(
+            "hit a high score".into(),
+            Some(&emoji(0, "\u{1f3ae}")),
+            1_000,
+        )
+        .expect("status");
+        let (patch, _) = dc_proto::settings::set_custom_status(&[], Some(&custom), 42);
+        let body = settings_proto_body(&patch);
+        assert_eq!(body, json!({"settings": patch}));
+        assert_eq!(body.as_object().map(|map| map.len()), Some(1));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(body["settings"].as_str().expect("base64"))
+            .expect("base64 decodes");
+        let read = dc_proto::settings::read_status(&bytes).expect("status message");
+        assert_eq!(read.custom, Some(custom));
+    }
 
     #[test]
     fn a_duration_lapses_after_its_length_and_forever_never() {

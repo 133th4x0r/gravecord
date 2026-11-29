@@ -62,6 +62,8 @@ pub(crate) enum Target {
     },
     /// Server Profile's trait emoji button, by trait index.
     Trait(u8),
+    /// The emoji button of the "Set your status" modal (`EmojiIntention.STATUS`).
+    StatusEmoji,
     /// "Upload a Sound"'s Related Emoji.
     SoundEmoji,
     /// "Upload a file"'s Related Emoji (stickers).
@@ -783,6 +785,7 @@ impl Root {
                     | Target::ForwardNote
                     | Target::Field
                     | Target::Trait(_)
+                    | Target::StatusEmoji
                     | Target::SoundEmoji
                     | Target::StickerEmoji
                     | Target::OnboardingEmoji
@@ -1072,6 +1075,22 @@ impl Root {
                         self.set_sound_emoji(Some(id.to_string()), name.clone(), cx)
                     }
                 }
+            }
+            Target::StatusEmoji => {
+                self.emoji_used.push((usage_key, now_ms()));
+                let emoji = match &item {
+                    Item::Unicode(_) => super::status_menu::StatusEmoji {
+                        id: 0,
+                        name: reaction.clone(),
+                        animated: false,
+                    },
+                    Item::Custom { id, name, animated } => super::status_menu::StatusEmoji {
+                        id: *id,
+                        name: name.clone(),
+                        animated: *animated,
+                    },
+                };
+                self.set_status_emoji(emoji, cx);
             }
             Target::OnboardingEmoji => {
                 self.emoji_used.push((usage_key, now_ms()));
@@ -1732,6 +1751,8 @@ impl Root {
             picker.target,
             Target::Reaction { .. } | Target::InventoryReply(_)
         );
+        // The status emoji's picker opens to the left of its button, top-aligned like a reaction's, without the tabs.
+        let status_target = matches!(picker.target, Target::StatusEmoji);
         let trait_target = matches!(
             picker.target,
             Target::Trait(_)
@@ -1745,7 +1766,7 @@ impl Root {
         // the 48px inspector (design/dom/dm/gift-step2-confetti-picker-darker-cozy.json: 408 to 908, 0 to 557).
         let gift_confetti = matches!(picker.target, Target::GiftConfetti);
         // Neither the reaction picker nor a trait's has the tab bar (`design/dom/popouts/trait-emoji-darker-cozy.json`).
-        let tabless = reaction || trait_target;
+        let tabless = reaction || trait_target || status_target;
         let height = if gift_confetti {
             GIFT_HEIGHT
         } else if tabless {
@@ -1772,7 +1793,7 @@ impl Root {
             let top = (f32::from(picker.anchor.y) - 8. - height)
                 .clamp(0., (f32::from(viewport.height) - height).max(0.));
             (f32::from(picker.anchor.x), top)
-        } else if reaction {
+        } else if reaction || status_target {
             (
                 f32::from(picker.anchor.x) - PICKER_WIDTH - 8.,
                 f32::from(picker.anchor.y).min(f32::from(viewport.height) - EDGE - height),
@@ -2517,7 +2538,8 @@ impl Root {
                             )
                     })),
             )
-            .with_priority(1)
+            // Over the "Set your status" modal when it stacks on the profile editor.
+            .with_priority(if status_target { 5 } else { 1 })
             .into_any_element(),
         )
     }

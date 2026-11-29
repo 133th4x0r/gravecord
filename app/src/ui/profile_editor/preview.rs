@@ -599,7 +599,32 @@ impl Root {
         };
         // The status bubble (`e0.A` with the prompt of module 645507): grows automatically when text wraps inside `bubble_width`.
         let bubble_width = (width - bubble_left - 20.).clamp(120., 180.);
+        // A custom status already set shows in the bubble; without one it is the add button with the prompt, and
+        // either opens the "Set your status" modal over the editor (`eR` of module 680581).
+        let custom = self
+            .stores
+            .status_state()
+            .and_then(|state| state.custom)
+            .filter(|custom| {
+                !custom.text.is_empty() || custom.emoji_id != 0 || !custom.emoji_name.is_empty()
+            });
+        let custom_is_empty = custom.is_none();
+        let bubble_emoji = custom.as_ref().and_then(|custom| {
+            let id = (custom.emoji_id != 0).then(|| custom.emoji_id.to_string());
+            (!custom.emoji_name.is_empty() || id.is_some())
+                .then(|| {
+                    self.status_emoji(
+                        id.as_deref(),
+                        Some(custom.emoji_name.as_str()),
+                        false,
+                        16.,
+                        cx,
+                    )
+                })
+                .flatten()
+        });
         let bubble = div()
+            .id("profile-editor-status-bubble")
             .absolute()
             .left(px(bubble_left))
             .top(px(132.))
@@ -612,22 +637,35 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(
-                gpui::svg()
-                    .path("icons/status_add.svg")
-                    .size(px(16.))
-                    .text_color(palette.token("--icon-subtle")),
-            )
+            .cursor_pointer()
+            .when(custom.is_none(), |this| {
+                this.child(
+                    gpui::svg()
+                        .path("icons/status_add.svg")
+                        .size(px(16.))
+                        .text_color(palette.token("--icon-subtle")),
+                )
+            })
+            .children(bubble_emoji.map(|art| div().flex_none().child(art)))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .italic()
                     .text_size(px(14.))
                     .line_height(px(18.))
-                    .text_color(palette.token("--text-muted"))
-                    .child(dc_intl::tr(prompt)),
-            );
+                    .map(|this| match &custom {
+                        Some(custom) => this
+                            .text_color(palette.token("--text-default"))
+                            .child(custom.text.clone()),
+                        None => this
+                            .italic()
+                            .text_color(palette.token("--text-muted"))
+                            .child(dc_intl::tr(prompt)),
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_custom_status_with(custom_is_empty.then_some(prompt), window, cx);
+            }));
 
         let name_row = if styled_name {
             div()
@@ -644,34 +682,39 @@ impl Root {
         } else {
             div().h(px(32.)).child(name)
         };
-        // `usernameAndPronounsRow_C2XpHA` (9.33px apart, wrapping 4px apart): the handle and the pronouns, the server
-        // tag select (`uP`) and the badges (`eW.A`).
+        // `usernameAndPronounsRow_C2XpHA.hasPronouns_C2XpHA` (6px apart, wrapping 4px apart): the handle, `dotSpacer`
+        // (4px, 1px aside), the pronouns field that hugs its text (`hugContents_CJLDJI`: 5px of padding, `-5px`
+        // margin), the server tag select (`uP`) and the badges (`eW.A`).
+        let pronouns_width = pronouns.read(cx).hugged_width(window).ceil();
         let handle_row = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(9.33))
+            .gap_x(px(6.))
             .gap_y(px(4.))
             .when(!nitro, |this| this.min_h(px(24.)).mt(px(3.)))
+            .child(tinted_text(
+                username,
+                14.,
+                18.,
+                400.,
+                palette.token("--text-strong"),
+            ))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(tinted_text(
-                        username,
-                        14.,
-                        18.,
-                        400.,
-                        palette.token("--text-strong"),
-                    ))
-                    .child(
-                        div()
-                            .size(px(4.))
-                            .rounded_full()
-                            .bg(palette.token("--text-default")),
-                    )
-                    .child(div().min_w(px(80.)).child(pronouns)),
+                    .size(px(4.))
+                    .mx(px(1.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(palette.token("--text-default")),
+            )
+            .child(
+                div()
+                    .w(pronouns_width + px(10.))
+                    .max_w_full()
+                    .mx(px(-5.))
+                    .px(px(5.))
+                    .child(pronouns),
             )
             .children(server_tag)
             .children(badge_pill);
@@ -1577,7 +1620,7 @@ const PROMPTS: [&str; 31] = [
 ];
 
 /// `Math.floor(Math.random() * list.length)` of module 645507, from the clock's nanoseconds.
-pub(super) fn random_prompt() -> &'static str {
+pub(in crate::ui) fn random_prompt() -> &'static str {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.subsec_nanos());

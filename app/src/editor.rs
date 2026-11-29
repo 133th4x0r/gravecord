@@ -750,6 +750,36 @@ impl Editor {
         self.buffer.text()
     }
 
+    /// The width the text takes on one line, or the hint's while the field is empty: what a field that hugs its
+    /// contents (`hugContents_CJLDJI`, whose hidden sizer holds the text or the placeholder) measures.
+    pub fn hugged_width(&self, window: &Window) -> Pixels {
+        let (shown, font, color) = if self.buffer.is_empty() {
+            let mut font = self.style.font.clone();
+            if self.style.placeholder_italic {
+                font.style = gpui::FontStyle::Italic;
+            }
+            let hint = match self.placeholder_message {
+                Some(message) => SharedString::from(dc_intl::tr(message)),
+                None => self.placeholder.clone(),
+            };
+            (hint, font, self.style.placeholder)
+        } else {
+            (
+                SharedString::from(self.buffer.text().replace('\n', " ")),
+                self.style.font.clone(),
+                self.style.text,
+            )
+        };
+        if shown.is_empty() {
+            return px(0.);
+        }
+        let runs = [run(shown.len(), &font, color, false)];
+        window
+            .text_system()
+            .shape_line(shown, px(self.style.size), &runs, None)
+            .width
+    }
+
     /// The caret's line at the last layout, in window coordinates: its top and its height. With the caret offset and
     /// the text length, so a caller can tell a moved caret from a still one.
     pub fn caret_line(&self) -> Option<CaretLine> {
