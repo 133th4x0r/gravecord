@@ -517,6 +517,7 @@ impl Root {
         if shown && let Some(message) = message.clone() {
             self.insert_local(message);
         }
+        motion::arrival::remember_nonce(&nonce);
         if arrives {
             motion::arrival::begin(id);
         }
@@ -583,6 +584,12 @@ impl Root {
                 self.set_slowmode(channel, dc_state::slowmode::Kind::SendMessage, None, cx);
                 if self.send_ui.sends.contains_key(&id) {
                     let real_id = json_id(&body["id"]);
+                    // Transfer/confirm the arrival before dispatching MESSAGE_CREATE so the
+                    // response never counts as a fresh incoming arrival (even when the REST
+                    // body omits `nonce` or the local send animation already finished).
+                    if let Some(real_id) = real_id {
+                        motion::arrival::replaced(id, real_id);
+                    }
                     // `receiveMessage(channel, response, optimistic)`: the same path a gateway event takes.
                     self.apply_update(
                         crate::net::Update::Dispatch {
@@ -594,9 +601,6 @@ impl Root {
                     // The echo may have come first and already took the row; this takes it otherwise.
                     if self.send_ui.remove_send(id).is_some() && real_id != Some(id) {
                         self.remove_local(channel, id);
-                        if let Some(real_id) = real_id {
-                            motion::arrival::replaced(id, real_id);
-                        }
                     }
                 }
             }
@@ -841,15 +845,16 @@ impl Root {
     }
 
     /// A gateway message of this account whose nonce is a row here: the real message takes the row's place.
-    pub(super) fn send_echo(&mut self, data: &Value) {
+    /// Returns `true` when this dispatch replaced a local pending send.
+    pub(super) fn send_echo(&mut self, data: &Value) -> bool {
         let Some(nonce) = json_str(&data["nonce"]) else {
-            return;
+            return false;
         };
         let (Some(id), Some(channel)) = (
             self.send_ui.id_of_nonce(nonce.as_ref()),
             json_id(&data["channel_id"]),
         ) else {
-            return;
+            return false;
         };
         let mine = self
             .stores
@@ -857,12 +862,16 @@ impl Root {
             .as_ref()
             .is_some_and(|me| json_id(&data["author"]["id"]) == Some(me.id));
         let real_id = json_id(&data["id"]);
-        if mine && self.send_ui.remove_send(id).is_some() && real_id != Some(id) {
-            self.remove_local(channel, id);
+        if mine && self.send_ui.remove_send(id).is_some() {
+            if real_id != Some(id) {
+                self.remove_local(channel, id);
+            }
             if let Some(real_id) = real_id {
                 motion::arrival::replaced(id, real_id);
             }
+            return true;
         }
+        false
     }
 
     /// Whether the message list shows its bottom with the newest messages loaded: held at its end (no scroll since
@@ -883,7 +892,16 @@ impl Root {
     pub(super) fn incoming_arrival_before(&self, data: &Value) -> Option<(Id, Id, bool, bool)> {
         let channel = json_id(&data["channel_id"])?;
         let message = json_id(&data["id"])?;
-        if self.channel != Some(channel) || motion::arrival::is_arriving(message) {
+        if self.channel != Some(channel)
+            || motion::arrival::is_arriving(message)
+            || motion::arrival::is_confirmed(message)
+        {
+            return None;
+        }
+        if let Some(nonce) = json_str(&data["nonce"])
+            && (self.send_ui.id_of_nonce(nonce.as_ref()).is_some()
+                || motion::arrival::is_local_nonce(nonce.as_ref()))
+        {
             return None;
         }
         if self

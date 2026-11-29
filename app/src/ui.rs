@@ -2401,10 +2401,8 @@ impl Root {
                     };
                 // Capture before dispatch changes the message indices that the current rows refer to.
                 let message_anchor = rebuild_messages.then(|| self.scroll_anchor()).flatten();
-                if name == "MESSAGE_CREATE" {
-                    self.send_echo(&data);
-                }
-                let incoming_arrival = (name == "MESSAGE_CREATE")
+                let local_echo = name == "MESSAGE_CREATE" && self.send_echo(&data);
+                let incoming_arrival = (name == "MESSAGE_CREATE" && !local_echo)
                     .then(|| self.incoming_arrival_before(&data))
                     .flatten();
                 if name == "GUILD_MEMBER_LIST_UPDATE" {
