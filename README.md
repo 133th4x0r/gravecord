@@ -259,7 +259,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | FixFileExtensions | Vencord | thororen | Renames unsupported attachment extensions to previewable formats at upload time. |
 | FixImagesQuality | Vencord | Nuckyz, V | Loads attachment pictures at their original resolution. |
 | FixSpotifyEmbeds | Vencord | Ven | Sets a custom playback volume for Spotify embeds in chat. |
-| FixYoutubeEmbeds | Vencord | coolelectronics, lillith <3, V, arHSM | Shows a YouTube embed's description, folded until clicked. |
+| FixYoutubeEmbeds | Vencord | coolelectronics, lillith <3, V, arHSM | Recovers blocked YouTube embeds via youtube-nocookie, strips ad fields from player responses natively in `dc-webhost`, and adds foldable embed descriptions. |
 | FollowVoiceUser | Equicord | TheArmagan | Right-click a friend to follow their voice channel joins and moves automatically. |
 | FontLoader † | Equicord | vMohammad | Loads any Google Font for the client interface and optionally code blocks. |
 | FrequentQuickSwitcher | Equicord | Samwich | Sorts Quick Switcher results by descending channel usage frequency. |

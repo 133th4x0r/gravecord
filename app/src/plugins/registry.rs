@@ -5451,15 +5451,29 @@ pub(crate) const DEFS: &[Def] = &[
         name: "FixYoutubeEmbeds",
         description: "Bypasses youtube videos being blocked from display on Discord (for example by UMG)",
         origin: Origin::Vencord,
-        source: "src/plugins/fixYoutubeEmbeds.desktop/index.tsx",
+        source: "src/plugins/betterYoutubeEmbeds.desktop/index.tsx",
         authors: &["coolelectronics", "lillith <3", "V", "arHSM"],
         default_on: false,
-        settings: &[Setting {
-            key: "youtubeDescription",
-            label: "Youtube Description",
-            description: "Adds descriptions to youtube video embeds",
-            kind: Kind::Switch { default: false },
-        }],
+        settings: &[
+            Setting {
+                key: "fixBlockedEmbeds",
+                label: "Fix Blocked Embeds",
+                description: "Restore videos blocked from displaying in Discord, for example by UMG",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "blockAds",
+                label: "Block Ads",
+                description: "Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "youtubeDescription",
+                label: "Youtube Description",
+                description: "Adds descriptions to youtube video embeds",
+                kind: Kind::Switch { default: false },
+            },
+        ],
     },
     Def {
         id: "FollowVoiceUser",
