@@ -72,6 +72,7 @@ const RESET_KEYS: &[&str] = &[
     "audio.advanced_voice_activity",
     "audio.push_to_talk_delay",
     "audio.push_to_talk_shortcut",
+    "audio.push_to_talk_hide_mouse_button",
     "audio.echo_cancellation",
     "audio.noise_suppression",
     "audio.room_echo",

@@ -59,6 +59,8 @@ const AUTO_THRESHOLD_STORED: &str = "audio.auto_threshold";
 const ADVANCED_STORED: &str = "audio.advanced_voice_activity";
 const DELAY_STORED: &str = "audio.push_to_talk_delay";
 const SHORTCUT_STORED: &str = "audio.push_to_talk_shortcut";
+/// gravecord's own: the lone mouse button of the push to talk keybind is hidden from other apps.
+const HIDE_BUTTON_STORED: &str = "audio.push_to_talk_hide_mouse_button";
 const AGC_STORED: &str = "audio.automatic_gain_control";
 const SOUNDBOARD_VOLUME_STORED: &str = "audio.soundboard_volume";
 
@@ -106,6 +108,20 @@ static DELAY_ROW: Node = Node::Custom {
     key: RELEASE_DELAY,
     height: 68.,
 };
+/// gravecord's own switch under the keybind, not in the official client: the generated pages stay as captured.
+pub(super) const HIDE_BUTTON: &str = "gravecord_ptt_hide_mouse_button";
+static HIDE_BUTTON_ROW: Node = Node::Switch {
+    key: HIDE_BUTTON,
+    label: "Hide this mouse button from other apps (the browser won't go back or forward)",
+    badge: false,
+    description: &[],
+    on: false,
+};
+
+/// Whether `shortcut` is exactly one middle, X1 or X2 button: the only keybind whose button can be hidden.
+fn lone_hideable_button(shortcut: &[[u32; 3]]) -> bool {
+    matches!(shortcut, [[MOUSE_BUTTON, 2..=4, _]])
+}
 
 /// `r5.m` (621380), in the radio's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +176,8 @@ pub(super) struct Stored {
     pub delay: f32,
     /// `modeOptions.shortcut`: `[deviceType, code, platform]` each.
     pub shortcut: Vec<[u32; 3]>,
+    /// Off unless switched on: the keybind's lone mouse button does not reach other apps.
+    pub hide_mouse_button: bool,
     pub echo: bool,
     pub suppression: usize,
     /// gravecord's Reduce Room Echo.
@@ -179,6 +197,7 @@ impl Default for Stored {
             advanced_voice_activity: true,
             delay: 20.,
             shortcut: Vec::new(),
+            hide_mouse_button: false,
             echo: true,
             suppression: 0,
             room_echo: false,
@@ -291,6 +310,9 @@ impl Stored {
                 })
                 .collect();
         }
+        if let Some(on) = bool_of(HIDE_BUTTON_STORED) {
+            stored.hide_mouse_button = on;
+        }
         if let Some(on) = bool_of(ECHO_STORED) {
             stored.echo = on;
         }
@@ -313,7 +335,7 @@ impl Stored {
     }
 
     /// What `save` writes: every choice under its storage.json key.
-    fn values(&self) -> [(&'static str, serde_json::Value); 11] {
+    fn values(&self) -> [(&'static str, serde_json::Value); 12] {
         [
             (PROFILE_STORED, json!(self.profile.label())),
             (PUSH_TO_TALK_STORED, json!(self.push_to_talk)),
@@ -322,6 +344,7 @@ impl Stored {
             (ADVANCED_STORED, json!(self.advanced_voice_activity)),
             (DELAY_STORED, json!(self.delay)),
             (SHORTCUT_STORED, json!(self.shortcut)),
+            (HIDE_BUTTON_STORED, json!(self.hide_mouse_button)),
             (ECHO_STORED, json!(self.echo)),
             (NOISE_STORED, json!(self.suppression)),
             (ROOM_ECHO_STORED, json!(self.room_echo)),
@@ -331,7 +354,7 @@ impl Stored {
 }
 
 /// The keys `Stored` holds (`voice_setting_changed`).
-const STORED_KEYS: [&str; 8] = [
+const STORED_KEYS: [&str; 9] = [
     PROFILE,
     SENSITIVITY,
     ADVANCED,
@@ -340,6 +363,7 @@ const STORED_KEYS: [&str; 8] = [
     ECHO,
     AGC,
     super::render::ROOM_ECHO_KEY,
+    HIDE_BUTTON,
 ];
 
 /// Gives the processors the effective values (`t6`, `ns`). Every mode push lets go of push to talk first, as
@@ -785,6 +809,7 @@ impl VoiceState {
             (ECHO, Choice::On(stored.echo)),
             (super::render::ROOM_ECHO_KEY, Choice::On(stored.room_echo)),
             (PUSH_TO_TALK, Choice::On(stored.push_to_talk)),
+            (HIDE_BUTTON, Choice::On(stored.hide_mouse_button)),
             (AGC, Choice::On(stored.agc)),
             (ADVANCED, Choice::On(stored.advanced_voice_activity)),
         ]
@@ -909,6 +934,10 @@ impl Root {
             key if key == super::render::ROOM_ECHO_KEY => self.voice_custom_profile(),
             PUSH_TO_TALK => self.voice.stored.profile != Profile::Studio,
             KEYBIND | RELEASE_DELAY => self.voice.stored.effective().push_to_talk,
+            HIDE_BUTTON => {
+                self.voice.stored.effective().push_to_talk
+                    && lone_hideable_button(&self.voice.stored.shortcut)
+            }
             extra::ATTENUATION_SET => extra::attenuation_shown(),
             // `usePredicate`: the strength only while Stream Attenuation is on.
             extra::STREAM_ATTEN_STRENGTH => self.voice.extra.stream_attenuation,
@@ -923,7 +952,7 @@ impl Root {
     pub(super) fn voice_rows_after(&self, key: &str) -> Vec<&'static Node> {
         match key {
             ECHO => vec![&super::render::ROOM_ECHO],
-            PUSH_TO_TALK => vec![&KEYBIND_ROW, &DELAY_ROW],
+            PUSH_TO_TALK => vec![&KEYBIND_ROW, &HIDE_BUTTON_ROW, &DELAY_ROW],
             _ => Vec::new(),
         }
     }
@@ -1012,6 +1041,7 @@ impl Root {
             ECHO => stored.echo = on,
             AGC => stored.agc = on,
             key if key == super::render::ROOM_ECHO_KEY => stored.room_echo = on,
+            HIDE_BUTTON => stored.hide_mouse_button = on,
             _ => return,
         }
         self.voice_commit();
@@ -1544,16 +1574,25 @@ impl Root {
         }
         let shortcut = stored.shortcut.clone();
         #[cfg(windows)]
-        match &self.ptt_hook {
-            Some(hook) => hook.set_shortcut(shortcut),
-            None => {
-                let updates = self.updates.clone();
-                match dc_hotkey::start(shortcut, move |held| {
-                    set_push_to_talk_held(held);
-                    let _ = updates.send(crate::net::Update::PushToTalk(held));
-                }) {
-                    Ok(hook) => self.ptt_hook = Some(hook),
-                    Err(error) => tracing::warn!("push to talk hook not started: {error}"),
+        {
+            let hide = stored.hide_mouse_button;
+            match &self.ptt_hook {
+                Some(hook) => {
+                    hook.set_shortcut(shortcut);
+                    hook.set_hide_mouse_button(hide);
+                }
+                None => {
+                    let updates = self.updates.clone();
+                    match dc_hotkey::start(shortcut, move |held| {
+                        set_push_to_talk_held(held);
+                        let _ = updates.send(crate::net::Update::PushToTalk(held));
+                    }) {
+                        Ok(hook) => {
+                            hook.set_hide_mouse_button(hide);
+                            self.ptt_hook = Some(hook);
+                        }
+                        Err(error) => tracing::warn!("push to talk hook not started: {error}"),
+                    }
                 }
             }
         }
@@ -2971,6 +3010,33 @@ mod tests {
             assert_eq!(Profile::from_label(profile.label()), profile);
         }
         assert_eq!(Profile::from_label("something else"), Profile::Custom);
+    }
+
+    /// Hiding the push to talk mouse button is off on a first start, survives a save and a load, and only a lone
+    /// middle, X1 or X2 button is a keybind that can hide.
+    #[test]
+    fn hiding_the_mouse_button_is_off_until_switched_on_and_kept() {
+        let first = Stored::read(|_| None);
+        assert!(!first.hide_mouse_button);
+        let mut switched = first.clone();
+        switched.hide_mouse_button = true;
+        let saved: std::collections::HashMap<&str, serde_json::Value> =
+            switched.values().into_iter().collect();
+        assert_eq!(
+            saved.get(HIDE_BUTTON_STORED),
+            Some(&serde_json::json!(true))
+        );
+        assert!(Stored::read(|key| saved.get(key).cloned()).hide_mouse_button);
+        assert!(STORED_KEYS.contains(&HIDE_BUTTON));
+        assert!(lone_hideable_button(&[[MOUSE_BUTTON, 2, WINDOWS]]));
+        assert!(lone_hideable_button(&[[MOUSE_BUTTON, 3, WINDOWS]]));
+        assert!(lone_hideable_button(&[[MOUSE_BUTTON, 4, WINDOWS]]));
+        assert!(!lone_hideable_button(&[[MOUSE_BUTTON, 1, WINDOWS]]));
+        assert!(!lone_hideable_button(&[]));
+        assert!(!lone_hideable_button(&[
+            [KEYBOARD_KEY, 162, WINDOWS],
+            [MOUSE_BUTTON, 3, WINDOWS]
+        ]));
     }
 
     /// Reduce Room Echo is off on a first start (nothing stored), and a choice survives a save and a load; the

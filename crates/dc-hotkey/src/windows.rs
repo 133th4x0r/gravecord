@@ -1,19 +1,36 @@
-//! The low-level keyboard and mouse hooks (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`), on a thread of their own with a message
-//! loop, because Windows delivers hook calls through the thread that installed them.
+//! The low-level keyboard and mouse hooks (`WH_KEYBOARD_LL`, `WH_MOUSE_LL`), shared by every keybind in the process.
 //!
-//! The hooks only read: every event is passed on with `CallNextHookEx`, so no key or button is swallowed. What the
-//! callbacks keep is which keybind keys are down (in the [`Matcher`]); no key, code or text is logged or stored.
-//! Windows removes a low-level hook whose callback is slow, so the callbacks do a lock, a few comparisons and the
-//! caller's `on_change`, which must be quick too.
+//! Windows calls a low-level hook synchronously, on the thread that installed it, for every event of its kind, and the
+//! event waits until the callback returns. A mouse hook is therefore called for every mouse move of the whole desktop,
+//! so what it does has to be constant and tiny, and its thread has to be scheduled at once even when the machine is
+//! busy. The design follows from that:
+//!
+//! * One hook thread serves all keybinds (push to talk, the clip key, the keybind list). It installs one keyboard hook,
+//!   and one mouse hook only while some keybind has a mouse button in it.
+//! * The callbacks only classify the event and put it in a fixed ring of atomics ([`Ring`]); no lock, no allocation,
+//!   no call into the keybind code. A mouse move returns through `CallNextHookEx` without being looked at.
+//! * The hook thread runs at the highest priority and out of power throttling, which is safe because it never does
+//!   more than that.
+//! * A second thread takes the events off the ring, feeds each keybind's [`Matcher`] and calls its `on_change`.
+//!
+//! The hooks only read, with one opt-in exception: a keybind that is a lone middle, X1 or X2 button can ask to be
+//! hidden from other apps (see [`Swallow`]). Every other event is passed on with `CallNextHookEx`. What the matchers
+//! keep is which keybind keys are down; no key, code or text is logged or stored.
 
 use crate::matcher::{MOUSE_BUTTON, Matcher, Part};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentThread, GetCurrentThreadId, INFINITE, SetEvent, SetThreadInformation,
+    SetThreadPriority, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+    THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+    THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL, ThreadPowerThrottling,
+    WaitForSingleObject,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
@@ -29,15 +46,224 @@ fn has_mouse_part(shortcut: &[Part]) -> bool {
     shortcut.iter().any(|&[kind, _, _]| kind == MOUSE_BUTTON)
 }
 
-/// What the callbacks share with the thread that started the hook.
-struct Shared {
-    matcher: Mutex<Matcher>,
+/// The button bit a keybind asks to have hidden: a shortcut that is exactly one middle, X1 or X2 button (no keyboard
+/// key, no other part), as the bit of its native button number. Zero for any other shortcut.
+fn lone_button_bit(shortcut: &[Part]) -> u32 {
+    match shortcut {
+        &[[MOUSE_BUTTON, code @ 2..=4, _]] => 1 << code,
+        _ => 0,
+    }
+}
+
+/// Which mouse buttons the hook keeps from other apps, and which of their downs it has kept. Both are plain atomics
+/// (one bit per native button number), so the callback decides without a lock.
+///
+/// A down is kept only for a hidden button, and its up is kept exactly when its down was, however the setting or the
+/// shortcut changed in between: other apps never see an up without its down, or a down without its up.
+struct Swallow {
+    hidden: AtomicU32,
+    pending: AtomicU32,
+}
+
+impl Swallow {
+    const fn new() -> Self {
+        Self {
+            hidden: AtomicU32::new(0),
+            pending: AtomicU32::new(0),
+        }
+    }
+
+    /// Whether the event of button `code` is to be kept from other apps.
+    fn decide(&self, code: u32, down: bool) -> bool {
+        let bit = 1 << code;
+        if down {
+            if self.hidden.load(Ordering::Acquire) & bit == 0 {
+                return false;
+            }
+            self.pending.fetch_or(bit, Ordering::AcqRel);
+            true
+        } else {
+            self.pending.fetch_and(!bit, Ordering::AcqRel) & bit != 0
+        }
+    }
+
+    /// No down is waiting for its up (the mouse hook was installed or removed).
+    fn forget_pending(&self) {
+        self.pending.store(0, Ordering::Release);
+    }
+}
+
+static SWALLOW: Swallow = Swallow::new();
+
+/// The modifier virtual keys whose physical state is sampled with each key event, in bit order.
+const MODIFIER_VKS: [u32; 11] = [16, 17, 18, 91, 92, 160, 161, 162, 163, 164, 165];
+
+fn modifier_bit(vk: u32) -> Option<u16> {
+    MODIFIER_VKS
+        .iter()
+        .position(|&modifier| modifier == vk)
+        .map(|at| 1 << at)
+}
+
+/// The modifiers `is_down` reports as pressed, one bit each (see [`MODIFIER_VKS`]).
+fn modifier_mask(is_down: impl Fn(u32) -> bool) -> u16 {
+    MODIFIER_VKS
+        .iter()
+        .enumerate()
+        .filter(|&(_, &vk)| is_down(vk))
+        .fold(0, |mask, (at, _)| mask | 1 << at)
+}
+
+/// What a callback hands to the thread that runs the keybinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Input {
+    /// A key event, with the modifiers that were physically down when it happened.
+    Key {
+        code: u32,
+        down: bool,
+        modifiers: u16,
+    },
+    /// A mouse button event, by native button number.
+    Button { code: u32, down: bool },
+}
+
+const BIT_DOWN: u64 = 1 << 32;
+const BIT_BUTTON: u64 = 1 << 33;
+
+impl Input {
+    fn encode(self) -> u64 {
+        match self {
+            Input::Key {
+                code,
+                down,
+                modifiers,
+            } => u64::from(code) | if down { BIT_DOWN } else { 0 } | u64::from(modifiers) << 34,
+            Input::Button { code, down } => {
+                u64::from(code) | if down { BIT_DOWN } else { 0 } | BIT_BUTTON
+            }
+        }
+    }
+
+    fn decode(bits: u64) -> Self {
+        let code = bits as u32;
+        let down = bits & BIT_DOWN != 0;
+        if bits & BIT_BUTTON != 0 {
+            Input::Button { code, down }
+        } else {
+            Input::Key {
+                code,
+                down,
+                modifiers: (bits >> 34) as u16,
+            }
+        }
+    }
+}
+
+const RING_SLOTS: usize = 1024;
+
+/// A single-producer, single-consumer ring of encoded [`Input`]s. The producer is the hook thread, which never waits:
+/// a full ring sets a flag and drops the event, and the consumer then lets go of every keybind instead of trusting a
+/// state with a missing release in it.
+struct Ring {
+    slots: [AtomicU64; RING_SLOTS],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+    overflowed: AtomicBool,
+}
+
+impl Ring {
+    const fn new() -> Self {
+        Self {
+            slots: [const { AtomicU64::new(0) }; RING_SLOTS],
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            overflowed: AtomicBool::new(false),
+        }
+    }
+
+    /// Producer side. Returns false when the ring was full.
+    fn push(&self, input: Input) -> bool {
+        let head = self.head.load(Ordering::Relaxed);
+        if head.wrapping_sub(self.tail.load(Ordering::Acquire)) >= RING_SLOTS {
+            self.overflowed.store(true, Ordering::Release);
+            return false;
+        }
+        self.slots[head % RING_SLOTS].store(input.encode(), Ordering::Relaxed);
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    /// Consumer side.
+    fn pop(&self) -> Option<Input> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        if tail == self.head.load(Ordering::Acquire) {
+            return None;
+        }
+        let bits = self.slots[tail % RING_SLOTS].load(Ordering::Relaxed);
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        Some(Input::decode(bits))
+    }
+
+    /// Consumer side: forgets everything queued so far.
+    fn clear(&self) {
+        self.tail
+            .store(self.head.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    /// Consumer side: whether the producer dropped an event since the last call.
+    fn take_overflow(&self) -> bool {
+        self.overflowed.swap(false, Ordering::AcqRel)
+    }
+}
+
+static RING: Ring = Ring::new();
+/// The auto-reset event the worker waits on, as an `isize` so the callbacks can signal it without a lock.
+static WAKE: AtomicIsize = AtomicIsize::new(0);
+static STOP: AtomicBool = AtomicBool::new(false);
+/// Some keybind has a mouse button in it, so the mouse hook should be installed.
+static WANT_MOUSE: AtomicBool = AtomicBool::new(false);
+static MOUSE_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// One keybind: its matcher and what to tell when it goes down or up.
+struct Entry {
+    state: Mutex<State>,
     want_mouse: AtomicBool,
-    mouse_installed: AtomicBool,
+    /// [`lone_button_bit`] of the current shortcut.
+    lone_button: AtomicU32,
+    /// The user asked for the lone button to be hidden from other apps.
+    hide_button: AtomicBool,
     on_change: Box<dyn Fn(bool) + Send + Sync>,
 }
 
-impl Shared {
+struct State {
+    matcher: Matcher,
+    /// The hook was stopped: events still in flight are dropped, so nothing fires after `stop` returned.
+    closed: bool,
+}
+
+impl Entry {
+    fn new(shortcut: Vec<Part>, on_change: Box<dyn Fn(bool) + Send + Sync>) -> Self {
+        Self {
+            want_mouse: AtomicBool::new(has_mouse_part(&shortcut)),
+            lone_button: AtomicU32::new(lone_button_bit(&shortcut)),
+            hide_button: AtomicBool::new(false),
+            state: Mutex::new(State {
+                matcher: Matcher::new(shortcut),
+                closed: false,
+            }),
+            on_change,
+        }
+    }
+
+    /// The button bit this keybind has hidden from other apps now, if any.
+    fn hidden_bit(&self) -> u32 {
+        if self.hide_button.load(Ordering::Acquire) {
+            self.lone_button.load(Ordering::Acquire)
+        } else {
+            0
+        }
+    }
+
     fn keyboard(&self, message: u32, code: u32) {
         let down = match message {
             WM_KEYDOWN | WM_SYSKEYDOWN => true,
@@ -47,15 +273,13 @@ impl Shared {
         self.apply(|matcher| matcher.key(code, down));
     }
 
-    /// `mouse_data` is `MSLLHOOKSTRUCT::mouseData`, whose high word names the X button.
-    fn mouse(&self, message: u32, mouse_data: u32) {
-        let Some((code, down)) = mouse_event(message, mouse_data) else {
-            return;
-        };
+    fn button(&self, code: u32, down: bool) {
         self.apply(|matcher| matcher.button(code, down));
     }
 
-    fn prune_stale_modifiers(&self, current_vk: u32) {
+    /// Lets go of held modifiers that are no longer physically down (`modifiers` is [`modifier_mask`]'s answer), except
+    /// the key of the event itself.
+    fn prune_stale_modifiers(&self, current_vk: u32, modifiers: u16) {
         self.apply(|matcher| {
             if matcher.held_keys().is_empty() {
                 return None;
@@ -67,7 +291,7 @@ impl Shared {
                 .filter(|&vk| {
                     vk != current_vk
                         && is_modifier_vk(vk)
-                        && (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) == 0
+                        && modifier_bit(vk).is_none_or(|bit| modifiers & bit == 0)
                 })
                 .collect();
             let mut changed = None;
@@ -80,9 +304,38 @@ impl Shared {
         });
     }
 
+    fn dispatch(&self, input: Input) {
+        match input {
+            Input::Key {
+                code,
+                down,
+                modifiers,
+            } => {
+                self.prune_stale_modifiers(code, modifiers);
+                self.keyboard(if down { WM_KEYDOWN } else { WM_KEYUP }, code);
+            }
+            Input::Button { code, down } => self.button(code, down),
+        }
+    }
+
     fn apply(&self, change: impl FnOnce(&mut Matcher) -> Option<bool>) {
-        let changed = match self.matcher.lock() {
-            Ok(mut matcher) => change(&mut matcher),
+        let changed = match self.state.lock() {
+            Ok(mut state) if !state.closed => change(&mut state.matcher),
+            _ => None,
+        };
+        if let Some(held) = changed {
+            (self.on_change)(held);
+        }
+    }
+
+    /// Forgets what was down and never fires again; `on_change(false)` follows when something was held.
+    fn close(&self) {
+        let changed = match self.state.lock() {
+            Ok(mut state) => {
+                let changed = state.matcher.release_all();
+                state.closed = true;
+                changed
+            }
             Err(_) => None,
         };
         if let Some(held) = changed {
@@ -111,106 +364,228 @@ fn mouse_event(message: u32, mouse_data: u32) -> Option<(u32, bool)> {
     }
 }
 
+fn key_event(message: u32) -> Option<bool> {
+    match message {
+        WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
+        WM_KEYUP | WM_SYSKEYUP => Some(false),
+        _ => None,
+    }
+}
+
 fn is_modifier_vk(vk: u32) -> bool {
     matches!(vk, 16..=18 | 91 | 92 | 160..=165)
 }
 
-thread_local! {
-    /// The callbacks have no user data, but Windows runs them on the thread that installed the hook, so each hook
-    /// thread keeps its own state here. Several hooks (push to talk, the clip keybind) can run side by side.
-    static ACTIVE: std::cell::RefCell<Option<Arc<Shared>>> = const { std::cell::RefCell::new(None) };
+/// Queues `input` and wakes the worker. Nothing here waits.
+fn submit(input: Input) {
+    RING.push(input);
+    wake();
 }
 
-fn active() -> Option<Arc<Shared>> {
-    ACTIVE.with(|active| active.borrow().clone())
+fn wake() {
+    let event = WAKE.load(Ordering::Acquire);
+    if event != 0 {
+        // SAFETY: `event` is the live event of the running service; setting it has no other requirement.
+        unsafe { SetEvent(event as HANDLE) };
+    }
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32
         && lparam != 0
-        && let Some(shared) = active()
+        && let Some(down) = key_event(wparam as u32)
     {
         // SAFETY: for HC_ACTION, lParam points at the KBDLLHOOKSTRUCT of this event.
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        shared.prune_stale_modifiers(info.vkCode);
-        shared.keyboard(wparam as u32, info.vkCode);
+        let modifiers = modifier_mask(|vk| {
+            // SAFETY: a plain query of the key state.
+            (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
+        });
+        submit(Input::Key {
+            code: info.vkCode,
+            down,
+            modifiers,
+        });
     }
     // SAFETY: passing the call on unchanged is what a hook must do.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
+/// What a mouse message adds to the queue and whether the event is kept from other apps; nothing for a mouse move or
+/// any button that is not a keybind button.
+fn on_mouse(swallow: &Swallow, message: u32, mouse_data: u32) -> Option<(Input, bool)> {
+    let (code, down) = mouse_event(message, mouse_data)?;
+    Some((Input::Button { code, down }, swallow.decide(code, down)))
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Fast-path return for WM_MOUSEMOVE and unbound events without touching TLS or locks.
+    // A mouse move, the only message that matters for speed, matches nothing here and goes straight on.
     if code == HC_ACTION as i32
         && lparam != 0
-        && matches!(
-            wparam as u32,
-            WM_RBUTTONDOWN
-                | WM_RBUTTONUP
-                | WM_MBUTTONDOWN
-                | WM_MBUTTONUP
-                | WM_XBUTTONDOWN
-                | WM_XBUTTONUP
-        )
-        && let Some(shared) = active()
-    {
         // SAFETY: for HC_ACTION, lParam points at the MSLLHOOKSTRUCT of this event.
-        let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-        shared.mouse(wparam as u32, info.mouseData);
+        && let Some((input, swallowed)) = on_mouse(
+            &SWALLOW,
+            wparam as u32,
+            unsafe { &*(lparam as *const MSLLHOOKSTRUCT) }.mouseData,
+        )
+    {
+        // The keybind sees the button either way.
+        submit(input);
+        if swallowed {
+            // A non-zero result keeps the event from the rest of the hook chain and from the window under the cursor.
+            return 1;
+        }
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// A running hook. Dropping it, or [`Hook::stop`], removes the hooks and lets go of push to talk.
-pub struct Hook {
-    shared: Arc<Shared>,
-    thread_id: u32,
-    thread: Option<JoinHandle<()>>,
+/// Everything that exists while at least one keybind is running.
+struct Service {
+    hook_thread_id: u32,
+    hook_thread: JoinHandle<()>,
+    worker: JoinHandle<()>,
+    wake: HANDLE,
 }
 
-/// Installs the hooks on a new thread. `on_change(true)` is called when the whole keybind goes down and
-/// `on_change(false)` when it is no longer down, including when the hook stops with it held.
-pub fn start(
-    shortcut: Vec<Part>,
-    on_change: impl Fn(bool) + Send + Sync + 'static,
-) -> Result<Hook, &'static str> {
-    let want_mouse = has_mouse_part(&shortcut);
-    let shared = Arc::new(Shared {
-        matcher: Mutex::new(Matcher::new(shortcut)),
-        want_mouse: AtomicBool::new(want_mouse),
-        mouse_installed: AtomicBool::new(false),
-        on_change: Box::new(on_change),
-    });
-    let (ready, installed) = std::sync::mpsc::channel::<Result<u32, &'static str>>();
-    let for_thread = shared.clone();
-    let thread = std::thread::Builder::new()
-        .name("dc-hotkey".into())
-        .spawn(move || {
-            ACTIVE.with(|active| *active.borrow_mut() = Some(for_thread.clone()));
-            run(&ready, &for_thread);
-        });
-    let thread = match thread {
-        Ok(thread) => thread,
-        Err(_) => return Err("Could not start the keyboard hook thread"),
-    };
-    match installed.recv() {
-        Ok(Ok(thread_id)) => Ok(Hook {
-            shared,
-            thread_id,
-            thread: Some(thread),
-        }),
-        other => {
-            let _ = thread.join();
-            Err(other
-                .unwrap_or(Err("The keyboard hook thread ended"))
-                .unwrap_err())
+// SAFETY: the event handle is only signalled and finally closed, both of which work from any thread.
+unsafe impl Send for Service {}
+
+/// The running service. Held only by code that starts, changes or stops keybinds; neither the callbacks nor the worker
+/// take it.
+static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
+/// The keybinds the worker feeds. Held briefly; `on_change` is never called under it.
+static ENTRIES: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The buttons `entries` ask to hide from other apps.
+fn hidden_bits(entries: &[Arc<Entry>]) -> u32 {
+    entries
+        .iter()
+        .fold(0, |bits, entry| bits | entry.hidden_bit())
+}
+
+/// Hands the callbacks what the keybinds ask to hide. Called after any change to a shortcut or to the setting.
+fn refresh_hidden() {
+    let entries = lock(&ENTRIES);
+    SWALLOW
+        .hidden
+        .store(hidden_bits(&entries), Ordering::Release);
+}
+
+/// Whether any of `entries` has a mouse button in its keybind.
+fn mouse_wanted(entries: &[Arc<Entry>]) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry.want_mouse.load(Ordering::Acquire))
+}
+
+impl Service {
+    fn start() -> Result<Self, &'static str> {
+        // SAFETY: an unnamed auto-reset event, initially not signalled.
+        let wake = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+        if wake.is_null() {
+            return Err("Could not start the keyboard hook thread");
         }
+        STOP.store(false, Ordering::Release);
+        RING.clear();
+        RING.take_overflow();
+        WAKE.store(wake as isize, Ordering::Release);
+        let (ready, installed) = std::sync::mpsc::channel::<Result<u32, &'static str>>();
+        let hook_thread = std::thread::Builder::new()
+            .name("dc-hotkey".into())
+            .spawn(move || run_hooks(&ready));
+        let fail = |message: &'static str| {
+            WAKE.store(0, Ordering::Release);
+            // SAFETY: the handle was created above and nothing else holds it.
+            unsafe { CloseHandle(wake) };
+            Err(message)
+        };
+        let hook_thread = match hook_thread {
+            Ok(thread) => thread,
+            Err(_) => return fail("Could not start the keyboard hook thread"),
+        };
+        let hook_thread_id = match installed.recv() {
+            Ok(Ok(id)) => id,
+            other => {
+                let _ = hook_thread.join();
+                return fail(
+                    other
+                        .unwrap_or(Err("The keyboard hook thread ended"))
+                        .unwrap_err(),
+                );
+            }
+        };
+        let event = wake as isize;
+        let worker = std::thread::Builder::new()
+            .name("dc-hotkey-keys".into())
+            .spawn(move || run_worker(event));
+        match worker {
+            Ok(worker) => Ok(Self {
+                hook_thread_id,
+                hook_thread,
+                worker,
+                wake,
+            }),
+            Err(_) => {
+                // SAFETY: posts WM_QUIT to the hook thread's queue.
+                unsafe { PostThreadMessageW(hook_thread_id, WM_QUIT, 0, 0) };
+                let _ = hook_thread.join();
+                fail("Could not start the keyboard hook thread")
+            }
+        }
+    }
+
+    fn stop(self) {
+        STOP.store(true, Ordering::Release);
+        // SAFETY: posts WM_QUIT to the hook thread's queue.
+        unsafe { PostThreadMessageW(self.hook_thread_id, WM_QUIT, 0, 0) };
+        wake();
+        let _ = self.hook_thread.join();
+        let _ = self.worker.join();
+        WAKE.store(0, Ordering::Release);
+        // SAFETY: both threads that used the event have ended.
+        unsafe { CloseHandle(self.wake) };
+    }
+
+    /// Has the hook thread install or remove the mouse hook to match what the keybinds ask for.
+    fn sync_mouse(&self) {
+        WANT_MOUSE.store(mouse_wanted(&lock(&ENTRIES)), Ordering::Release);
+        // SAFETY: posts a wakeup so the hook thread reconciles WH_MOUSE_LL on its own thread.
+        unsafe { PostThreadMessageW(self.hook_thread_id, WM_SYNC_MOUSE_HOOK, 0, 0) };
     }
 }
 
-/// The hook thread: install keyboard hook (and mouse hook only if needed), pump messages until `WM_QUIT`, remove them.
-fn run(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>, shared: &Shared) {
+/// Ends the calling thread's opt-in to Windows power throttling, so a covered window or a fullscreen game in front
+/// does not make Windows run it slowly.
+fn exempt_from_power_throttling() {
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: the pseudo handle of the calling thread is valid; `state` outlives the call and its size matches.
+    unsafe {
+        SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            (&raw const state).cast(),
+            size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
+}
+
+/// The hook thread: install the keyboard hook (and the mouse hook when asked), pump messages until `WM_QUIT`, remove
+/// them. It does nothing else, so the highest priority cannot starve anything.
+fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
+    // SAFETY: plain calls on the calling thread.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    exempt_from_power_throttling();
     // SAFETY: a null name asks for this process's own module handle, which hooks in this process need.
     let module = unsafe { GetModuleHandleW(ptr::null()) };
     // SAFETY: both procedures match HOOKPROC and live as long as the process.
@@ -219,16 +594,21 @@ fn run(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>, shared: &Shar
         let _ = ready.send(Err("Windows refused the keyboard hook"));
         return;
     }
-    let mut mouse: HHOOK = if shared.want_mouse.load(Ordering::Acquire) {
-        // SAFETY: as above.
-        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) }
-    } else {
-        ptr::null_mut()
+    let mut mouse: HHOOK = ptr::null_mut();
+    let reconcile = |mouse: &mut HHOOK| {
+        let wanted = WANT_MOUSE.load(Ordering::Acquire);
+        if wanted && mouse.is_null() {
+            // SAFETY: `mouse_proc` matches HOOKPROC and lives as long as the process.
+            *mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
+            SWALLOW.forget_pending();
+        } else if !wanted && !mouse.is_null() {
+            unhook(*mouse);
+            *mouse = ptr::null_mut();
+            // The up of a kept down now reaches no hook, so nothing is waiting for it any more.
+            SWALLOW.forget_pending();
+        }
+        MOUSE_INSTALLED.store(!mouse.is_null(), Ordering::Release);
     };
-    shared
-        .mouse_installed
-        .store(!mouse.is_null(), Ordering::Release);
-    // The mouse hook is optional: without it, only the keyboard works.
     let mut message = MSG {
         hwnd: ptr::null_mut(),
         message: 0,
@@ -237,31 +617,61 @@ fn run(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>, shared: &Shar
         time: 0,
         pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
     };
-    // Create the thread message queue before publishing `thread_id` so an immediate
-    // `PostThreadMessageW` from `set_shortcut` or `Drop` is never dropped.
+    // Create the thread message queue before publishing the thread id so an immediate `PostThreadMessageW` from the
+    // control side is never dropped.
     // SAFETY: `message` is valid and `PM_NOREMOVE` initializes the queue without consuming events.
     unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_NOREMOVE) };
+    // The mouse hook is optional: without it, only the keyboard works.
+    reconcile(&mut mouse);
     // SAFETY: plain call.
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
     // SAFETY: `message` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
     while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
         if message.message == WM_SYNC_MOUSE_HOOK {
-            let wanted = shared.want_mouse.load(Ordering::Acquire);
-            if wanted && mouse.is_null() {
-                // SAFETY: `mouse_proc` matches HOOKPROC and lives as long as the process.
-                mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
-            } else if !wanted && !mouse.is_null() {
-                unhook(mouse);
-                mouse = ptr::null_mut();
-            }
-            shared
-                .mouse_installed
-                .store(!mouse.is_null(), Ordering::Release);
+            reconcile(&mut mouse);
         }
     }
     unhook(keyboard);
     unhook(mouse);
-    shared.mouse_installed.store(false, Ordering::Release);
+    SWALLOW.forget_pending();
+    MOUSE_INSTALLED.store(false, Ordering::Release);
+}
+
+/// The worker: takes inputs off the ring and runs them through every keybind.
+fn run_worker(wake: isize) {
+    // SAFETY: plain call on the calling thread.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+    exempt_from_power_throttling();
+    loop {
+        drain();
+        if STOP.load(Ordering::Acquire) {
+            drain();
+            return;
+        }
+        // SAFETY: the event outlives this thread, which `Service::stop` joins before closing it.
+        unsafe { WaitForSingleObject(wake as HANDLE, INFINITE) };
+    }
+}
+
+fn drain() {
+    loop {
+        if RING.take_overflow() {
+            // An event was dropped, so a release may be missing: nothing stays held on a guess.
+            RING.clear();
+            let entries: Vec<Arc<Entry>> = lock(&ENTRIES).clone();
+            for entry in entries {
+                entry.apply(|matcher| matcher.release_all());
+            }
+            continue;
+        }
+        let Some(input) = RING.pop() else {
+            return;
+        };
+        let entries: Vec<Arc<Entry>> = lock(&ENTRIES).clone();
+        for entry in entries {
+            entry.dispatch(input);
+        }
+    }
 }
 
 fn unhook(hook: HHOOK) {
@@ -271,32 +681,87 @@ fn unhook(hook: HHOOK) {
     }
 }
 
+/// A running keybind. Dropping it, or [`Hook::stop`], takes it off the hooks and lets go of push to talk.
+pub struct Hook {
+    entry: Arc<Entry>,
+    stopped: bool,
+}
+
+/// Registers a keybind with the shared hooks, starting them if it is the first. `on_change(true)` is called when the
+/// whole keybind goes down and `on_change(false)` when it is no longer down, including when the hook stops with it
+/// held.
+pub fn start(
+    shortcut: Vec<Part>,
+    on_change: impl Fn(bool) + Send + Sync + 'static,
+) -> Result<Hook, &'static str> {
+    let entry = Arc::new(Entry::new(shortcut, Box::new(on_change)));
+    let mut service = lock(&SERVICE);
+    if service.is_none() {
+        *service = Some(Service::start()?);
+    }
+    lock(&ENTRIES).push(entry.clone());
+    if let Some(service) = service.as_ref() {
+        service.sync_mouse();
+    }
+    Ok(Hook {
+        entry,
+        stopped: false,
+    })
+}
+
 impl Hook {
     /// The keybind changed on the settings page.
     pub fn set_shortcut(&self, shortcut: Vec<Part>) {
         let want_mouse = has_mouse_part(&shortcut);
-        let prev = self.shared.want_mouse.swap(want_mouse, Ordering::AcqRel);
-        self.shared.apply(|matcher| matcher.set_shortcut(shortcut));
-        if prev != want_mouse {
-            // SAFETY: posts a wakeup so the hook thread reconciles WH_MOUSE_LL on its own thread.
-            unsafe { PostThreadMessageW(self.thread_id, WM_SYNC_MOUSE_HOOK, 0, 0) };
+        let prev = self.entry.want_mouse.swap(want_mouse, Ordering::AcqRel);
+        self.entry
+            .lone_button
+            .store(lone_button_bit(&shortcut), Ordering::Release);
+        self.entry.apply(|matcher| matcher.set_shortcut(shortcut));
+        refresh_hidden();
+        if prev != want_mouse
+            && let Some(service) = lock(&SERVICE).as_ref()
+        {
+            service.sync_mouse();
         }
     }
 
-    /// Removes the hooks and releases push to talk.
+    /// Opt in (or out) of hiding this keybind's button from other apps. It takes effect only while the keybind is a
+    /// single middle, X1 or X2 button; a keybind with any keyboard key, or with the setting off, passes every event
+    /// on as before. A press that was hidden stays hidden until its release, whatever changes meanwhile.
+    pub fn set_hide_mouse_button(&self, hide: bool) {
+        self.entry.hide_button.store(hide, Ordering::Release);
+        refresh_hidden();
+    }
+
+    /// Removes the keybind and releases push to talk.
     pub fn stop(mut self) {
         self.finish();
     }
 
     fn finish(&mut self) {
-        let Some(thread) = self.thread.take() else {
+        if std::mem::replace(&mut self.stopped, true) {
             return;
-        };
-        // SAFETY: posts WM_QUIT to the hook thread's queue.
-        unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
-        let _ = thread.join();
+        }
+        {
+            let mut service = lock(&SERVICE);
+            let empty = {
+                let mut entries = lock(&ENTRIES);
+                entries.retain(|entry| !Arc::ptr_eq(entry, &self.entry));
+                entries.is_empty()
+            };
+            if empty {
+                if let Some(service) = service.take() {
+                    service.stop();
+                }
+                WANT_MOUSE.store(false, Ordering::Release);
+            } else if let Some(service) = service.as_ref() {
+                service.sync_mouse();
+            }
+        }
+        refresh_hidden();
         // Whatever was down is forgotten, and a held push to talk ends.
-        self.shared.apply(|matcher| matcher.release_all());
+        self.entry.close();
     }
 }
 
@@ -310,61 +775,58 @@ impl Drop for Hook {
 mod tests {
     use super::*;
     use crate::matcher::{KEYBOARD_KEY, KEYBOARD_MODIFIER_KEY, MOUSE_BUTTON};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
-    fn shared(shortcut: Vec<Part>) -> (Arc<Shared>, Arc<Mutex<Vec<bool>>>) {
+    fn entry(shortcut: Vec<Part>) -> (Arc<Entry>, Arc<Mutex<Vec<bool>>>) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = log.clone();
-        let want_mouse = has_mouse_part(&shortcut);
-        let shared = Arc::new(Shared {
-            want_mouse: AtomicBool::new(want_mouse),
-            mouse_installed: AtomicBool::new(false),
-            matcher: Mutex::new(Matcher::new(shortcut)),
-            on_change: Box::new(move |held| sink.lock().unwrap().push(held)),
-        });
-        (shared, log)
+        let entry = Arc::new(Entry::new(
+            shortcut,
+            Box::new(move |held| sink.lock().unwrap().push(held)),
+        ));
+        (entry, log)
     }
 
     #[test]
     fn keyboard_messages_hold_and_release_the_keybind() {
-        let (shared, log) = shared(vec![[KEYBOARD_KEY, 162, 1], [KEYBOARD_KEY, 120, 1]]);
-        shared.keyboard(WM_KEYDOWN, 162);
-        shared.keyboard(WM_SYSKEYDOWN, 120);
-        shared.keyboard(WM_SYSKEYUP, 120);
-        shared.keyboard(WM_KEYDOWN, 120);
-        shared.keyboard(WM_KEYUP, 120);
-        shared.keyboard(0x0102, 65); // WM_CHAR is not a key event.
+        let (entry, log) = entry(vec![[KEYBOARD_KEY, 162, 1], [KEYBOARD_KEY, 120, 1]]);
+        entry.keyboard(WM_KEYDOWN, 162);
+        entry.keyboard(WM_SYSKEYDOWN, 120);
+        entry.keyboard(WM_SYSKEYUP, 120);
+        entry.keyboard(WM_KEYDOWN, 120);
+        entry.keyboard(WM_KEYUP, 120);
+        entry.keyboard(0x0102, 65); // WM_CHAR is not a key event.
         assert_eq!(*log.lock().unwrap(), [true, false, true, false]);
     }
 
     #[test]
     fn a_modifier_bounce_under_a_held_key_fires_the_combo_once() {
-        let (shared, log) = shared(vec![[KEYBOARD_MODIFIER_KEY, 164, 1], [KEYBOARD_KEY, 67, 1]]);
-        shared.keyboard(WM_SYSKEYDOWN, 164);
-        shared.keyboard(WM_SYSKEYDOWN, 67);
-        shared.keyboard(WM_SYSKEYUP, 164);
-        shared.keyboard(WM_SYSKEYDOWN, 164);
-        shared.keyboard(WM_SYSKEYUP, 67);
+        let (entry, log) = entry(vec![[KEYBOARD_MODIFIER_KEY, 164, 1], [KEYBOARD_KEY, 67, 1]]);
+        entry.keyboard(WM_SYSKEYDOWN, 164);
+        entry.keyboard(WM_SYSKEYDOWN, 67);
+        entry.keyboard(WM_SYSKEYUP, 164);
+        entry.keyboard(WM_SYSKEYDOWN, 164);
+        entry.keyboard(WM_SYSKEYUP, 67);
         assert_eq!(*log.lock().unwrap(), [true, false]);
     }
 
     #[test]
     fn auto_repeat_of_the_main_key_does_not_fire_again() {
-        let (shared, log) = shared(vec![[KEYBOARD_MODIFIER_KEY, 164, 1], [KEYBOARD_KEY, 67, 1]]);
-        shared.keyboard(WM_SYSKEYDOWN, 164);
+        let (entry, log) = entry(vec![[KEYBOARD_MODIFIER_KEY, 164, 1], [KEYBOARD_KEY, 67, 1]]);
+        entry.keyboard(WM_SYSKEYDOWN, 164);
         for _ in 0..4 {
-            shared.keyboard(WM_SYSKEYDOWN, 67);
+            entry.keyboard(WM_SYSKEYDOWN, 67);
         }
         assert_eq!(*log.lock().unwrap(), [true]);
     }
 
     #[test]
     fn a_modifier_only_keybind_is_held_with_its_modifier() {
-        let (shared, log) = shared(vec![[KEYBOARD_MODIFIER_KEY, 164, 1]]);
-        shared.keyboard(WM_SYSKEYDOWN, 164);
-        shared.keyboard(WM_SYSKEYUP, 164);
-        shared.keyboard(WM_SYSKEYDOWN, 164);
-        shared.keyboard(WM_SYSKEYUP, 164);
+        let (entry, log) = entry(vec![[KEYBOARD_MODIFIER_KEY, 164, 1]]);
+        entry.keyboard(WM_SYSKEYDOWN, 164);
+        entry.keyboard(WM_SYSKEYUP, 164);
+        entry.keyboard(WM_SYSKEYDOWN, 164);
+        entry.keyboard(WM_SYSKEYUP, 164);
         assert_eq!(*log.lock().unwrap(), [true, false, true, false]);
     }
 
@@ -379,16 +841,308 @@ mod tests {
         assert_eq!(mouse_event(0x0201, 0), None);
         assert_eq!(mouse_event(0x0200, 0), None);
 
-        let (shared, log) = shared(vec![[MOUSE_BUTTON, 3, 1]]);
-        shared.mouse(WM_XBUTTONDOWN, 1 << 16);
-        shared.mouse(WM_XBUTTONUP, 1 << 16);
-        shared.mouse(WM_RBUTTONDOWN, 0);
+        let (entry, log) = entry(vec![[MOUSE_BUTTON, 3, 1]]);
+        entry.dispatch(Input::Button {
+            code: 3,
+            down: true,
+        });
+        entry.dispatch(Input::Button {
+            code: 3,
+            down: false,
+        });
+        entry.dispatch(Input::Button {
+            code: 1,
+            down: true,
+        });
         assert_eq!(*log.lock().unwrap(), [true, false]);
     }
 
-    /// The hooks install on a thread with a message loop, a second one runs beside the first (push to talk and the clip
-    /// keybind) with its own state, and stopping removes the hooks and lets go of a held keybind. No input is sent: it
-    /// only watches the system, and the callback keeps nothing, so running this beside a person typing is harmless.
+    /// A mouse move is by far the most frequent event: it must produce no input for the queue at all.
+    #[test]
+    fn a_mouse_move_and_the_left_button_queue_nothing() {
+        const WM_MOUSEMOVE: u32 = 0x0200;
+        const WM_LBUTTONDOWN: u32 = 0x0201;
+        const WM_MOUSEWHEEL: u32 = 0x020A;
+        for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_MOUSEWHEEL, 0] {
+            assert_eq!(mouse_event(message, 0), None);
+            assert_eq!(mouse_event(message, u32::MAX), None);
+        }
+    }
+
+    #[test]
+    fn key_messages_are_down_up_or_ignored() {
+        assert_eq!(key_event(WM_KEYDOWN), Some(true));
+        assert_eq!(key_event(WM_SYSKEYDOWN), Some(true));
+        assert_eq!(key_event(WM_KEYUP), Some(false));
+        assert_eq!(key_event(WM_SYSKEYUP), Some(false));
+        assert_eq!(key_event(0x0102), None);
+    }
+
+    #[test]
+    fn inputs_survive_the_trip_through_the_ring() {
+        let inputs = [
+            Input::Key {
+                code: 0x7B,
+                down: true,
+                modifiers: 0x7FF,
+            },
+            Input::Key {
+                code: 1,
+                down: false,
+                modifiers: 0,
+            },
+            Input::Button {
+                code: 4,
+                down: true,
+            },
+            Input::Button {
+                code: 2,
+                down: false,
+            },
+        ];
+        let ring = Ring::new();
+        for input in inputs {
+            assert!(ring.push(input));
+        }
+        for input in inputs {
+            assert_eq!(ring.pop(), Some(input));
+        }
+        assert_eq!(ring.pop(), None);
+    }
+
+    #[test]
+    fn a_full_ring_drops_the_event_and_says_so_without_waiting() {
+        let ring = Ring::new();
+        let input = Input::Button {
+            code: 3,
+            down: true,
+        };
+        for _ in 0..RING_SLOTS {
+            assert!(ring.push(input));
+        }
+        assert!(!ring.take_overflow());
+        assert!(!ring.push(input), "no room: dropped, not blocked");
+        assert!(ring.take_overflow());
+        assert!(!ring.take_overflow(), "the flag is taken once");
+        // The consumer frees a slot and the producer goes on.
+        assert!(ring.pop().is_some());
+        assert!(ring.push(input));
+        ring.clear();
+        assert_eq!(ring.pop(), None);
+    }
+
+    #[test]
+    fn the_ring_keeps_order_across_many_wraps() {
+        let ring = Ring::new();
+        for round in 0..(RING_SLOTS as u32 * 3) {
+            let down = round % 2 == 0;
+            assert!(ring.push(Input::Button { code: 3, down }));
+            assert_eq!(ring.pop(), Some(Input::Button { code: 3, down }));
+        }
+    }
+
+    #[test]
+    fn a_modifier_that_is_no_longer_down_is_let_go_but_a_held_one_stays() {
+        let (entry, log) = entry(vec![[KEYBOARD_KEY, 162, 1], [KEYBOARD_KEY, 120, 1]]);
+        entry.dispatch(Input::Key {
+            code: 162,
+            down: true,
+            modifiers: modifier_bit(162).unwrap(),
+        });
+        entry.dispatch(Input::Key {
+            code: 120,
+            down: true,
+            modifiers: modifier_bit(162).unwrap(),
+        });
+        assert_eq!(*log.lock().unwrap(), [true]);
+        // Control was let go while a game swallowed the key up: the next key event shows it is not down any more. The
+        // combo stays down with its main key, but a new press of F9 no longer finds Control held.
+        entry.dispatch(Input::Key {
+            code: 65,
+            down: true,
+            modifiers: 0,
+        });
+        assert_eq!(*log.lock().unwrap(), [true]);
+        for down in [false, true] {
+            entry.dispatch(Input::Key {
+                code: 120,
+                down,
+                modifiers: 0,
+            });
+        }
+        assert_eq!(*log.lock().unwrap(), [true, false]);
+    }
+
+    #[test]
+    fn the_modifier_mask_has_a_bit_per_modifier() {
+        assert_eq!(modifier_mask(|_| false), 0);
+        assert_eq!(modifier_mask(|_| true), (1 << MODIFIER_VKS.len()) - 1);
+        assert_eq!(modifier_mask(|vk| vk == 162), modifier_bit(162).unwrap());
+        assert!(modifier_bit(65).is_none());
+        for vk in MODIFIER_VKS {
+            assert!(is_modifier_vk(vk));
+        }
+    }
+
+    #[test]
+    fn the_mouse_hook_is_wanted_only_while_a_keybind_has_a_button() {
+        let (keyboard, _) = entry(vec![[KEYBOARD_KEY, 135, 1]]);
+        let (mouse, _) = entry(vec![[MOUSE_BUTTON, 3, 1]]);
+        assert!(!mouse_wanted(&[]));
+        assert!(!mouse_wanted(std::slice::from_ref(&keyboard)));
+        assert!(mouse_wanted(&[keyboard.clone(), mouse.clone()]));
+        mouse.want_mouse.store(false, Ordering::Release);
+        assert!(!mouse_wanted(&[keyboard, mouse]));
+    }
+
+    #[test]
+    fn a_closed_entry_never_fires_again() {
+        let (entry, log) = entry(vec![[KEYBOARD_KEY, 135, 1]]);
+        entry.keyboard(WM_KEYDOWN, 135);
+        entry.close();
+        entry.keyboard(WM_KEYDOWN, 135);
+        entry.keyboard(WM_KEYUP, 135);
+        assert_eq!(*log.lock().unwrap(), [true, false]);
+    }
+
+    fn hide_state(hidden: u32) -> Swallow {
+        let swallow = Swallow::new();
+        swallow.hidden.store(hidden, Ordering::Release);
+        swallow
+    }
+
+    const X1: u32 = 1 << 16;
+    const X2: u32 = 2 << 16;
+
+    #[test]
+    fn a_hidden_button_is_swallowed_down_and_up_and_still_reaches_the_keybind() {
+        let swallow = hide_state(1 << 3);
+        assert_eq!(
+            on_mouse(&swallow, WM_XBUTTONDOWN, X1),
+            Some((
+                Input::Button {
+                    code: 3,
+                    down: true
+                },
+                true
+            ))
+        );
+        assert_eq!(
+            on_mouse(&swallow, WM_XBUTTONUP, X1),
+            Some((
+                Input::Button {
+                    code: 3,
+                    down: false
+                },
+                true
+            ))
+        );
+        // Both ends are used up: a second press is decided afresh.
+        assert_eq!(swallow.pending.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn an_up_is_still_swallowed_after_the_setting_is_turned_off_mid_press() {
+        let swallow = hide_state(1 << 3);
+        assert!(on_mouse(&swallow, WM_XBUTTONDOWN, X1).unwrap().1);
+        swallow.hidden.store(0, Ordering::Release);
+        assert!(on_mouse(&swallow, WM_XBUTTONUP, X1).unwrap().1);
+        // Now the setting is off for good.
+        assert!(!on_mouse(&swallow, WM_XBUTTONDOWN, X1).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_XBUTTONUP, X1).unwrap().1);
+    }
+
+    #[test]
+    fn a_press_that_began_unhidden_ends_unhidden() {
+        let swallow = hide_state(0);
+        assert!(!on_mouse(&swallow, WM_XBUTTONDOWN, X1).unwrap().1);
+        swallow.hidden.store(1 << 3, Ordering::Release);
+        assert!(
+            !on_mouse(&swallow, WM_XBUTTONUP, X1).unwrap().1,
+            "the app saw the down, so it sees the up"
+        );
+    }
+
+    #[test]
+    fn everything_passes_through_with_the_setting_off() {
+        let swallow = hide_state(0);
+        for (message, data) in [
+            (WM_XBUTTONDOWN, X1),
+            (WM_XBUTTONUP, X1),
+            (WM_XBUTTONDOWN, X2),
+            (WM_XBUTTONUP, X2),
+            (WM_MBUTTONDOWN, 0),
+            (WM_MBUTTONUP, 0),
+            (WM_RBUTTONDOWN, 0),
+            (WM_RBUTTONUP, 0),
+        ] {
+            assert!(!on_mouse(&swallow, message, data).unwrap().1);
+        }
+        // A move and the left button are not queued, and never swallowed.
+        assert_eq!(on_mouse(&swallow, 0x0200, 0), None);
+        assert_eq!(on_mouse(&swallow, 0x0201, 0), None);
+    }
+
+    #[test]
+    fn only_the_hidden_button_is_swallowed_and_each_button_is_tracked_alone() {
+        let swallow = hide_state(1 << 3);
+        assert!(on_mouse(&swallow, WM_XBUTTONDOWN, X1).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_XBUTTONDOWN, X2).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_MBUTTONDOWN, 0).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_XBUTTONUP, X2).unwrap().1);
+        assert!(!on_mouse(&swallow, WM_MBUTTONUP, 0).unwrap().1);
+        assert!(on_mouse(&swallow, WM_XBUTTONUP, X1).unwrap().1);
+    }
+
+    #[test]
+    fn only_a_lone_middle_or_side_button_can_be_hidden() {
+        assert_eq!(lone_button_bit(&[[MOUSE_BUTTON, 2, 1]]), 1 << 2);
+        assert_eq!(lone_button_bit(&[[MOUSE_BUTTON, 3, 1]]), 1 << 3);
+        assert_eq!(lone_button_bit(&[[MOUSE_BUTTON, 4, 1]]), 1 << 4);
+        // Right click is never taken from other apps; there is no keybind of nothing.
+        assert_eq!(lone_button_bit(&[[MOUSE_BUTTON, 1, 1]]), 0);
+        assert_eq!(lone_button_bit(&[]), 0);
+        // With a keyboard key in the shortcut, in either order, nothing is hidden.
+        assert_eq!(
+            lone_button_bit(&[[KEYBOARD_KEY, 162, 1], [MOUSE_BUTTON, 3, 1]]),
+            0
+        );
+        assert_eq!(
+            lone_button_bit(&[[MOUSE_BUTTON, 3, 1], [KEYBOARD_MODIFIER_KEY, 164, 1]]),
+            0
+        );
+        assert_eq!(lone_button_bit(&[[KEYBOARD_KEY, 120, 1]]), 0);
+    }
+
+    #[test]
+    fn the_setting_hides_a_button_only_for_a_lone_button_shortcut() {
+        let (lone, _) = entry(vec![[MOUSE_BUTTON, 3, 1]]);
+        let (combo, _) = entry(vec![[KEYBOARD_KEY, 162, 1], [MOUSE_BUTTON, 4, 1]]);
+        let (key, _) = entry(vec![[KEYBOARD_KEY, 120, 1]]);
+        let all = [lone.clone(), combo.clone(), key.clone()];
+        assert_eq!(hidden_bits(&all), 0, "off by default");
+        for entry in &all {
+            entry.hide_button.store(true, Ordering::Release);
+        }
+        assert_eq!(
+            hidden_bits(&all),
+            1 << 3,
+            "the combo and the key stay visible"
+        );
+        lone.hide_button.store(false, Ordering::Release);
+        assert_eq!(hidden_bits(&all), 0);
+        // A shortcut that gains a key stops hiding at once.
+        lone.hide_button.store(true, Ordering::Release);
+        lone.lone_button.store(
+            lone_button_bit(&[[KEYBOARD_KEY, 162, 1], [MOUSE_BUTTON, 3, 1]]),
+            Ordering::Release,
+        );
+        assert_eq!(hidden_bits(&all), 0);
+    }
+
+    /// The hooks share one thread, a second keybind runs beside the first with its own state, and stopping removes the
+    /// keybind and lets go of a held one. No input is sent: it only watches the system, and the callbacks keep nothing,
+    /// so running this beside a person typing is harmless.
     #[test]
     fn hooks_run_side_by_side_and_stop_releases_push_to_talk() {
         let changes = Arc::new(AtomicUsize::new(0));
@@ -407,7 +1161,7 @@ mod tests {
         .expect("a second hook runs beside the first");
 
         // Stand in for the callback seeing F24 go down: only the hook that watches it changes.
-        hook.shared.keyboard(WM_KEYDOWN, 135);
+        hook.entry.keyboard(WM_KEYDOWN, 135);
         assert!(*held.lock().unwrap());
         assert_eq!(other_changes.load(Ordering::SeqCst), 0);
         hook.stop();
@@ -425,17 +1179,12 @@ mod tests {
     fn mouse_hook_installs_only_for_mouse_bindings() {
         use std::time::{Duration, Instant};
 
-        let wait_mouse = |hook: &Hook, expected: bool| {
+        let wait_mouse = |expected: bool| {
             let deadline = Instant::now() + Duration::from_secs(1);
-            while hook.shared.mouse_installed.load(Ordering::Acquire) != expected
-                && Instant::now() < deadline
-            {
+            while MOUSE_INSTALLED.load(Ordering::Acquire) != expected && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert_eq!(
-                hook.shared.mouse_installed.load(Ordering::Acquire),
-                expected
-            );
+            assert_eq!(MOUSE_INSTALLED.load(Ordering::Acquire), expected);
         };
 
         assert!(!has_mouse_part(&[]));
@@ -444,19 +1193,47 @@ mod tests {
 
         let hook = start(vec![[KEYBOARD_KEY, 135, 1]], |_| {}).expect("keyboard hook installs");
         assert!(
-            !hook.shared.want_mouse.load(Ordering::Acquire),
+            !hook.entry.want_mouse.load(Ordering::Acquire),
             "keyboard-only binding must not request WH_MOUSE_LL"
         );
-        wait_mouse(&hook, false);
+        wait_mouse(false);
 
         hook.set_shortcut(vec![[MOUSE_BUTTON, 3, 1]]);
-        assert!(hook.shared.want_mouse.load(Ordering::Acquire));
-        wait_mouse(&hook, true);
+        assert!(hook.entry.want_mouse.load(Ordering::Acquire));
+        wait_mouse(true);
 
+        // A second keybind on the same thread does not add a hook of its own, and the mouse hook stays while either
+        // keybind needs it.
+        let other = start(vec![[MOUSE_BUTTON, 4, 1]], |_| {}).expect("a second keybind");
+        wait_mouse(true);
         hook.set_shortcut(vec![[KEYBOARD_KEY, 136, 1]]);
-        assert!(!hook.shared.want_mouse.load(Ordering::Acquire));
-        wait_mouse(&hook, false);
+        wait_mouse(true);
+        other.set_shortcut(vec![[KEYBOARD_KEY, 137, 1]]);
+        wait_mouse(false);
 
+        other.stop();
+        hook.stop();
+    }
+
+    /// The hook thread has to be scheduled at once for every mouse move of the desktop, so it runs at the highest
+    /// priority, and the worker above normal.
+    #[test]
+    fn the_hook_thread_runs_at_the_highest_priority() {
+        use windows_sys::Win32::System::Threading::{
+            GetThreadPriority, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+        };
+        let hook = start(vec![[KEYBOARD_KEY, 135, 1]], |_| {}).expect("the hook installs");
+        let id = lock(&SERVICE)
+            .as_ref()
+            .map(|service| service.hook_thread_id)
+            .expect("a running service");
+        // SAFETY: a query-only handle to a thread of this process, closed right after.
+        unsafe {
+            let handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id);
+            assert!(!handle.is_null());
+            assert_eq!(GetThreadPriority(handle), THREAD_PRIORITY_TIME_CRITICAL);
+            CloseHandle(handle);
+        }
         hook.stop();
     }
 }
