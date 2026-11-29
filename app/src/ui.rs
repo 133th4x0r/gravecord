@@ -2417,6 +2417,7 @@ impl Root {
                 self.incoming_arrival_after(incoming_arrival);
                 self.persist_drafts();
                 self.message_logger_after(&name, &data);
+                self.message_peek_dispatch(&name, &data);
                 // Not in the pinned client: Streaks reports a DM message's day (`plugin_hooks/streaks.rs`).
                 self.streaks_dispatch(&name, &data, cx);
                 self.better_backreading_on_dispatch(&name, &data);
@@ -2811,6 +2812,7 @@ impl Root {
                     hooked.as_ref().unwrap_or(&page),
                     started_ms,
                 );
+                self.message_peek_on_messages_loaded(channel);
                 self.reinsert_local_sends(channel);
                 if for_open {
                     self.read_current_channel();
@@ -3007,6 +3009,10 @@ impl Root {
                 }
                 // Not in the pinned client: ValidReply's fetched message (`plugin_hooks/valid_reply.rs`).
                 if self.valid_reply_fetched(&key, &body, cx) {
+                    return;
+                }
+                // Not in the pinned client: MessagePeek's DM last-message fetches (`plugin_hooks/message_peek.rs`).
+                if self.message_peek_fetched(&key, &body, cx) {
                     return;
                 }
                 // Not in the pinned client: DownloadAllAttachments' outcome (`plugin_hooks/download_all.rs`).
@@ -14367,6 +14373,9 @@ impl Render for Root {
         // Not in the pinned client: MessageLogger lets go of what it kept once it is off
         // (`plugin_hooks/message_logger.rs`).
         self.message_logger_prepare();
+        // Not in the pinned client: MessagePeek drops cached DM previews once it is off
+        // (`plugin_hooks/message_peek.rs`).
+        self.message_peek_prepare();
         // Not in the pinned client: CustomRPC's activity (`plugin_hooks/custom_rpc.rs`).
         self.custom_rpc_prepare();
         // Not in the pinned client: Experiments' bucket overrides (`plugin_hooks/experiments.rs`).

@@ -485,6 +485,7 @@ impl Root {
             .unwrap_or(page);
         let anchor = self.scroll_anchor();
         self.stores.messages_loaded(&spec, &page);
+        self.message_peek_on_messages_loaded(channel);
         self.reinsert_local_sends(channel);
         self.after_window_change(channel, Some(anchor));
         cx.notify();

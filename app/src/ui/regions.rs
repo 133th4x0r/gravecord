@@ -418,6 +418,9 @@ impl Root {
             // The member list (beside a channel, or inside a forum) asks for the rows in view.
             self.member_list_frame(cx);
         }
+        if kind == Kind::Sidebar && self.home_dm_sidebar_visible() {
+            self.message_peek_frame(cx);
+        }
         match kind {
             Kind::Titlebar => self.titlebar(cx).into_any_element(),
             Kind::Rail => self.rail(cx).into_any_element(),
