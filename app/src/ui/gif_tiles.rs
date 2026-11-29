@@ -23,7 +23,7 @@ use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
     sync::{
-        Arc,
+        Arc, OnceLock,
         mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     },
     time::{Duration, Instant},
@@ -38,6 +38,12 @@ static LAST_BOUNDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 
 /// Decoded frames of every tile on screen together (posters, the frame shown and the frames decoded ahead).
 const TOTAL_DECODED: usize = 64 * 1024 * 1024;
+/// Maximum frames in a looping tile eligible for in-memory playback caching after round 1.
+const MAX_CACHED_LOOP_FRAMES: usize = 240;
+/// Maximum decoded RGBA bytes kept for one cached looping tile (small avatars, icons, and decorations).
+const MAX_CACHED_LOOP_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum wake coalescing window between independent animation subsystems (nameplates and GIF tiles).
+const COALESCE_WINDOW: Duration = Duration::from_millis(34);
 /// Frames a playing tile's decoder may have ready ahead of the one shown.
 const AHEAD: usize = 3;
 /// Poster decodes running at once.
@@ -47,6 +53,30 @@ const GRID: Duration = Duration::from_nanos(16_666_667);
 /// A tile that fell further behind than this (a window that did not draw for a while) starts its clock again
 /// instead of racing through the frames it missed.
 const CATCH_UP: Duration = Duration::from_millis(250);
+
+/// Shared animation clock epoch so `nameplates` and `gif_tiles` align ticks onto a common grid.
+pub(super) fn shared_epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// Aligns `deadline` forward to `other` when both are due within [`COALESCE_WINDOW`], letting independent
+/// animation timers share one GPUI draw and swapchain present instead of firing out of phase.
+pub(super) fn coalesce_deadline(
+    deadline: Option<Instant>,
+    other: Option<Instant>,
+    now: Instant,
+) -> Option<Instant> {
+    let wake = deadline?;
+    if let Some(peer) = other
+        && peer >= wake
+        && peer > now
+        && peer.saturating_duration_since(wake) <= COALESCE_WINDOW
+    {
+        return Some(peer);
+    }
+    Some(wake)
+}
 
 /// A tile plays while it is on screen, the window is focused, and its owner wants it to (the picker always does;
 /// an attachment while "Play GIFs when Discord is focused" is on, or under the pointer).
@@ -160,20 +190,122 @@ pub(super) fn plays(bytes: &[u8]) -> Option<u32> {
     (count != 0).then_some(count)
 }
 
+/// Counts encoded frames without decoding pixels so we can decide upfront whether a looping tile fits in
+/// the bounded [`CachedLoop`] budget.
+fn frame_count(bytes: &[u8]) -> Option<usize> {
+    if bytes.starts_with(b"GIF8") {
+        if bytes.len() < 13 {
+            return None;
+        }
+        let mut at = 13usize;
+        if bytes[10] & 0x80 != 0 {
+            let gct = 3usize << ((bytes[10] & 0x07) + 1);
+            at = at.checked_add(gct)?;
+        }
+        let mut count = 0usize;
+        while at < bytes.len() {
+            match bytes[at] {
+                0x2C => {
+                    count += 1;
+                    let packed = *bytes.get(at.checked_add(9)?)?;
+                    at = at.checked_add(10)?;
+                    if packed & 0x80 != 0 {
+                        let lct = 3usize << ((packed & 0x07) + 1);
+                        at = at.checked_add(lct)?;
+                    }
+                    // LZW minimum code size, then data sub-blocks.
+                    at = at.checked_add(1)?;
+                    while at < bytes.len() {
+                        let len = usize::from(bytes[at]);
+                        at = at.checked_add(1)?;
+                        if len == 0 {
+                            break;
+                        }
+                        at = at.checked_add(len)?;
+                    }
+                }
+                0x21 => {
+                    at = at.checked_add(2)?;
+                    while at < bytes.len() {
+                        let len = usize::from(bytes[at]);
+                        at = at.checked_add(1)?;
+                        if len == 0 {
+                            break;
+                        }
+                        at = at.checked_add(len)?;
+                    }
+                }
+                0x3B => break,
+                _ => return None,
+            }
+        }
+        (count > 0).then_some(count)
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        let mut at = 12usize;
+        let mut count = 0usize;
+        while at + 8 <= bytes.len() {
+            let length =
+                u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]])
+                    as usize;
+            if &bytes[at..at + 4] == b"ANMF" {
+                count += 1;
+            }
+            let padded = length.checked_add(length & 1)?;
+            at = at.checked_add(8)?.checked_add(padded)?;
+        }
+        (count > 0).then_some(count)
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let mut at = 8usize;
+        while at + 8 <= bytes.len() {
+            let length =
+                u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+                    as usize;
+            match &bytes[at + 4..at + 8] {
+                b"acTL" => {
+                    let data = bytes.get(at + 8..at + 12)?;
+                    let count = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
+                    return (count > 0).then_some(count);
+                }
+                b"IDAT" | b"IEND" => return None,
+                _ => at = at.checked_add(12)?.checked_add(length)?,
+            }
+        }
+        None
+    } else {
+        None
+    }
+}
+
 /// What a tile's frames go through after scaling and before they are swapped for the renderer: the status ring and
 /// decoration of a member's avatar are composed into every frame this way.
 pub(super) type Post = Arc<dyn Fn(RgbaImage) -> RgbaImage + Send + Sync>;
 
 enum Decoded {
     Frame(Duration, RgbaImage),
+    /// Emitted once after the first full pass of an infinite-looping animation so small tiles can stop decoding.
+    RoundEnd,
     End,
 }
 
-/// A playing tile: the decoder thread's channel and when the frame shown ends.
+/// A playing tile backed by a streaming decoder thread.
 struct Stream {
     frames: Receiver<Decoded>,
     due: Option<Instant>,
     /// Frames shown since the stream started.
+    shown: u64,
+    /// Round-1 frames captured for promotion into [`CachedLoop`] when eligible.
+    recording: Option<Vec<(Duration, Arc<RenderImage>)>>,
+    recorded_bytes: usize,
+    shortest: Duration,
+}
+
+/// A small looping animation whose scaled, post-processed frames are already decoded and resident in the atlas.
+struct CachedLoop {
+    frames: Vec<(Duration, Arc<RenderImage>)>,
+    bytes: usize,
+    index: usize,
+    due: Option<Instant>,
+    shortest: Duration,
     shown: u64,
 }
 
@@ -191,12 +323,16 @@ struct Tile {
     failed: bool,
     poster: Option<Arc<RenderImage>>,
     stream: Option<Stream>,
+    /// Cached loop replacing `stream` after round 1 for small infinite-looping tiles.
+    cached_loop: Option<CachedLoop>,
     /// The animation played as many times as the file says: the last frame stays until the tile stops playing.
     ended: bool,
     /// The frame drawn now, when it is not the poster.
     frame: Option<Arc<RenderImage>>,
-    /// The region view that last registered this tile (used to keep reused regions' tiles alive).
+    /// The region view that last registered this tile (used to keep reused regions' tiles alive and target wakes).
     view: Option<EntityId>,
+    /// Whether this tile is actively advancing frames after the last `prepare`.
+    playing_now: bool,
     /// Kept for the harness's report.
     clock: Playback,
 }
@@ -206,11 +342,31 @@ impl Tile {
         self.size.0.max(1) as usize * self.size.1.max(1) as usize * 4
     }
 
-    /// The memory this tile holds or may hold: its poster, and while playing the frame shown and those ahead.
+    fn is_playing(&self) -> bool {
+        self.stream.is_some() || self.cached_loop.is_some()
+    }
+
+    #[cfg(any(test, feature = "capture"))]
+    fn shown_count(&self) -> u64 {
+        if let Some(stream) = &self.stream {
+            stream.shown
+        } else if let Some(cached) = &self.cached_loop {
+            cached.shown
+        } else {
+            0
+        }
+    }
+
+    /// The memory this tile holds or may hold: its poster, and while playing either its cached loop or stream window.
     fn bytes(&self) -> usize {
-        let poster = usize::from(self.poster.is_some() || self.decoding);
-        let playing = if self.stream.is_some() { AHEAD + 2 } else { 0 };
-        (poster + playing) * self.frame_bytes()
+        let poster = usize::from(self.poster.is_some() || self.decoding) * self.frame_bytes();
+        if let Some(cached) = &self.cached_loop {
+            poster + cached.bytes
+        } else if let Some(stream) = &self.stream {
+            poster + (AHEAD + 2) * self.frame_bytes() + stream.recorded_bytes
+        } else {
+            poster
+        }
     }
 }
 
@@ -246,7 +402,37 @@ fn render_image(frame: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(frame)]))
 }
 
+fn render_image_bytes(image: &RenderImage) -> usize {
+    let size = image.size(0);
+    usize::try_from(size.width.0).unwrap_or(0) * usize::try_from(size.height.0).unwrap_or(0) * 4
+}
+
+fn push_unique_retired(retired: &mut Vec<Arc<RenderImage>>, image: Arc<RenderImage>) {
+    if !retired.iter().any(|existing| Arc::ptr_eq(existing, &image)) {
+        retired.push(image);
+    }
+}
+
 impl Cache {
+    pub(super) fn next_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// The region views hosting tiles currently advancing frames, or `None` if a playing tile has no known view.
+    fn playing_views(&self) -> Option<Vec<EntityId>> {
+        let mut views = Vec::new();
+        for tile in self.entries.values() {
+            if !tile.playing_now {
+                continue;
+            }
+            let view = tile.view?;
+            if !views.contains(&view) {
+                views.push(view);
+            }
+        }
+        Some(views)
+    }
+
     /// Tiles registered, for the harness.
     #[cfg(feature = "capture")]
     pub(super) fn len(&self) -> String {
@@ -268,8 +454,8 @@ impl Cache {
                     tile.decoding,
                     tile.failed,
                     tile.poster.is_some(),
-                    tile.stream.is_some(),
-                    tile.stream.as_ref().map_or(0, |stream| stream.shown),
+                    tile.is_playing(),
+                    tile.shown_count(),
                     tile.ended,
                 )
             })
@@ -317,9 +503,11 @@ impl Cache {
             failed: false,
             poster: None,
             stream: None,
+            cached_loop: None,
             ended: false,
             frame: None,
             view,
+            playing_now: false,
             clock: Playback::default(),
         });
         tile.epoch = epoch;
@@ -341,10 +529,22 @@ impl Cache {
 
     /// Ends a tile's playing: the decoder thread stops at its next frame (its channel is gone) and the poster shows.
     fn stop(tile: &mut Tile, retired: &mut Vec<Arc<RenderImage>>) {
-        tile.stream = None;
+        if let Some(mut stream) = tile.stream.take()
+            && let Some(recorded) = stream.recording.take()
+        {
+            for (_, frame) in recorded {
+                push_unique_retired(retired, frame);
+            }
+        }
+        if let Some(cached) = tile.cached_loop.take() {
+            for (_, frame) in cached.frames {
+                push_unique_retired(retired, frame);
+            }
+        }
         tile.ended = false;
+        tile.playing_now = false;
         if let Some(frame) = tile.frame.take() {
-            retired.push(frame);
+            push_unique_retired(retired, frame);
         }
     }
 
@@ -393,9 +593,11 @@ impl Cache {
         let mut keys: Vec<String> = self.entries.keys().cloned().collect();
         // Older keys first is as good as any order; sorting keeps the budget's choice stable from frame to frame.
         keys.sort();
+        let mut shortest: Option<Duration> = None;
         for key in keys {
             let visible = self.visible.get(&key) == Some(&true);
             let tile = self.entries.get_mut(&key).expect("listed");
+            tile.playing_now = false;
             if !visible {
                 // Off screen: nothing stays decoded.
                 used -= tile.bytes();
@@ -432,12 +634,39 @@ impl Cache {
             }
             let play = should_play(true, focused, tile.wanted);
             if !play {
-                if tile.stream.is_some() || tile.ended {
+                if tile.is_playing() || tile.ended {
                     used -= tile.bytes();
                     Self::stop(tile, &mut work.retired);
                     used += tile.bytes();
                 }
                 tile.clock.playing = false;
+                continue;
+            }
+            if let Some(cached) = tile.cached_loop.as_mut() {
+                tile.clock.playing = true;
+                if cached.frames.len() <= 1 {
+                    continue;
+                }
+                let mut stepped = 0usize;
+                while cached.due.is_none_or(|due| now >= due) && stepped < cached.frames.len() {
+                    let starts = match cached.due {
+                        Some(due) if now.saturating_duration_since(due) <= CATCH_UP => due,
+                        _ => now,
+                    };
+                    cached.index = (cached.index + 1) % cached.frames.len();
+                    let (delay, ref img) = cached.frames[cached.index];
+                    cached.due = Some(starts + delay);
+                    cached.shown += 1;
+                    tile.frame = Some(img.clone());
+                    stepped += 1;
+                }
+                tile.playing_now = true;
+                shortest = Some(shortest.map_or(cached.shortest, |s| s.min(cached.shortest)));
+                let wake = cached
+                    .due
+                    .unwrap_or(now)
+                    .max(now + Duration::from_millis(1));
+                work.deadline = Some(work.deadline.map_or(wake, |old| old.min(wake)));
                 continue;
             }
             if tile.stream.is_none() && !tile.ended {
@@ -446,6 +675,12 @@ impl Cache {
                     // No room: the poster stays until a tile leaves the screen.
                     continue;
                 }
+                let can_cache_loop = plays(tile.image.bytes()).is_none()
+                    && frame_count(tile.image.bytes()).is_some_and(|n| {
+                        n > 0
+                            && n <= MAX_CACHED_LOOP_FRAMES
+                            && n.saturating_mul(tile.frame_bytes()) <= MAX_CACHED_LOOP_BYTES
+                    });
                 let (sender, frames) = sync_channel(AHEAD);
                 spawn(StreamJob {
                     image: tile.image.clone(),
@@ -458,6 +693,9 @@ impl Cache {
                     frames,
                     due: None,
                     shown: 0,
+                    recording: can_cache_loop.then(Vec::new),
+                    recorded_bytes: 0,
+                    shortest: Duration::MAX,
                 });
                 used += more;
             }
@@ -466,6 +704,7 @@ impl Cache {
                 continue;
             };
             let mut finished = false;
+            let mut promoted: Option<CachedLoop> = None;
             loop {
                 if stream.due.is_some_and(|due| now < due) {
                     break;
@@ -478,8 +717,54 @@ impl Cache {
                         };
                         stream.due = Some(starts + delay);
                         stream.shown += 1;
-                        if let Some(old) = tile.frame.replace(render_image(frame)) {
+                        stream.shortest = stream.shortest.min(delay);
+                        let img = render_image(frame);
+                        if let Some(rec) = stream.recording.as_mut() {
+                            let fb = render_image_bytes(&img);
+                            if rec.len() < MAX_CACHED_LOOP_FRAMES
+                                && stream.recorded_bytes + fb <= MAX_CACHED_LOOP_BYTES
+                                && used + fb <= TOTAL_DECODED
+                            {
+                                rec.push((delay, img.clone()));
+                                stream.recorded_bytes += fb;
+                                used += fb;
+                                tile.frame = Some(img);
+                            } else {
+                                // Exceeded cache budget mid-stream: retire recorded history and keep streaming.
+                                let kept_prev = tile.frame.replace(img);
+                                used -= stream.recorded_bytes;
+                                for (_, old) in rec.drain(..) {
+                                    push_unique_retired(&mut work.retired, old);
+                                }
+                                if let Some(old) = kept_prev {
+                                    push_unique_retired(&mut work.retired, old);
+                                }
+                                stream.recording = None;
+                                stream.recorded_bytes = 0;
+                            }
+                        } else if let Some(old) = tile.frame.replace(img) {
                             work.retired.push(old);
+                        }
+                    }
+                    Ok(Decoded::RoundEnd) => {
+                        if let Some(frames) = stream.recording.take()
+                            && !frames.is_empty()
+                        {
+                            let last_index = frames.len() - 1;
+                            let min_delay = if stream.shortest == Duration::MAX {
+                                GRID
+                            } else {
+                                stream.shortest
+                            };
+                            promoted = Some(CachedLoop {
+                                frames,
+                                bytes: stream.recorded_bytes,
+                                index: last_index,
+                                due: stream.due,
+                                shortest: min_delay,
+                                shown: stream.shown,
+                            });
+                            break;
                         }
                     }
                     Ok(Decoded::End) | Err(TryRecvError::Disconnected) => {
@@ -493,11 +778,46 @@ impl Cache {
                     }
                 }
             }
-            if finished {
+            if let Some(cached) = promoted {
+                // Dropping `tile.stream` closes the channel so the `gif-stream` decoder thread exits immediately.
                 tile.stream = None;
-                tile.ended = true;
-                used -= (AHEAD + 2) * tile.frame_bytes();
+                used = used.saturating_sub((AHEAD + 2) * tile.frame_bytes());
+                let more_than_one = cached.frames.len() > 1;
+                let wake = cached
+                    .due
+                    .unwrap_or(now)
+                    .max(now + Duration::from_millis(1));
+                let loop_shortest = cached.shortest;
+                tile.cached_loop = Some(cached);
+                if more_than_one {
+                    tile.playing_now = true;
+                    shortest = Some(shortest.map_or(loop_shortest, |s| s.min(loop_shortest)));
+                    work.deadline = Some(work.deadline.map_or(wake, |old| old.min(wake)));
+                }
                 continue;
+            }
+            if finished {
+                if let Some(mut stream) = tile.stream.take() {
+                    used = used.saturating_sub(stream.recorded_bytes);
+                    if let Some(recorded) = stream.recording.take() {
+                        for (_, old) in recorded {
+                            if !tile
+                                .frame
+                                .as_ref()
+                                .is_some_and(|cur| Arc::ptr_eq(cur, &old))
+                            {
+                                push_unique_retired(&mut work.retired, old);
+                            }
+                        }
+                    }
+                }
+                tile.ended = true;
+                used = used.saturating_sub((AHEAD + 2) * tile.frame_bytes());
+                continue;
+            }
+            tile.playing_now = true;
+            if stream.shortest != Duration::MAX {
+                shortest = Some(shortest.map_or(stream.shortest, |s| s.min(stream.shortest)));
             }
             let wake = stream
                 .due
@@ -505,16 +825,22 @@ impl Cache {
                 .max(now + Duration::from_millis(1));
             work.deadline = Some(work.deadline.map_or(wake, |old| old.min(wake)));
         }
-        work.deadline = work.deadline.map(|wake| on_grid(wake, now));
+        let grid = shortest.map_or(GRID, |s| s.max(GRID));
+        work.deadline = work
+            .deadline
+            .map(|wake| super::nameplates::shared_tick(wake, shared_epoch(), grid, now));
         work
     }
 
-    fn poster_decoded(&mut self, key: &str, generation: u64, result: Option<RgbaImage>) {
-        let Some(tile) = self.entries.get_mut(key) else {
-            return;
-        };
+    fn poster_decoded(
+        &mut self,
+        key: &str,
+        generation: u64,
+        result: Option<RgbaImage>,
+    ) -> Option<Option<EntityId>> {
+        let tile = self.entries.get_mut(key)?;
         if tile.generation != generation {
-            return;
+            return None;
         }
         tile.decoding = false;
         match result {
@@ -523,6 +849,7 @@ impl Cache {
                 .extend(tile.poster.replace(render_image(frame))),
             None => tile.failed = true,
         }
+        Some(tile.view)
     }
 
     /// The picture to draw now.
@@ -533,6 +860,7 @@ impl Cache {
 }
 
 /// `wake` moved up to the next slot of `GRID` counted from `now`.
+#[cfg(test)]
 pub(super) fn on_grid(wake: Instant, now: Instant) -> Instant {
     let ahead = wake.saturating_duration_since(now).as_nanos();
     let slots = ahead.div_ceil(GRID.as_nanos()).max(1);
@@ -632,6 +960,9 @@ fn stream(job: StreamJob) {
         round += 1;
         if !any || rounds.is_some_and(|rounds| round >= rounds) {
             let _ = job.sender.send(Decoded::End);
+            return;
+        }
+        if round == 1 && rounds.is_none() && job.sender.send(Decoded::RoundEnd).is_err() {
             return;
         }
     }
@@ -745,17 +1076,33 @@ impl super::Root {
                     .spawn(async move { poster(image.bytes(), size, cover_fit, post.as_ref()) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    this.gif_tiles
+                    let view = this
+                        .gif_tiles
                         .borrow_mut()
                         .poster_decoded(&key, generation, decoded);
-                    super::regions::wake(cx);
+                    match view {
+                        Some(Some(view)) => super::regions::wake_views(cx, &[view]),
+                        Some(None) => cx.notify(),
+                        None => {}
+                    }
                 });
             })
             .detach();
         }
+        let now = Instant::now();
+        let np_deadline = self.nameplates.borrow().next_deadline();
+        let coalesced_deadline = coalesce_deadline(work.deadline, np_deadline, now);
+        // If nameplates is scheduled slightly *earlier* than our wake (within `COALESCE_WINDOW`), push nameplates
+        // forward to our wake so both regions update on the same frame and present.
+        if let (Some(gif_wake), Some(np_wake)) = (coalesced_deadline, np_deadline)
+            && gif_wake > np_wake
+            && gif_wake.saturating_duration_since(np_wake) <= COALESCE_WINDOW
+        {
+            self.align_nameplate_deadline(gif_wake, cx);
+        }
         let scheduled = {
             let mut cache = self.gif_tiles.borrow_mut();
-            match work.deadline {
+            match coalesced_deadline {
                 Some(deadline) if cache.deadline.is_none_or(|old| deadline < old) => {
                     cache.deadline = Some(deadline);
                     cache.generation += 1;
@@ -778,8 +1125,15 @@ impl super::Root {
                     let mut cache = this.gif_tiles.borrow_mut();
                     if cache.generation == generation {
                         cache.deadline = None;
+                        let views = cache.playing_views();
                         drop(cache);
-                        super::regions::wake(cx);
+                        match views {
+                            Some(views) if !views.is_empty() => {
+                                super::regions::wake_views(cx, &views)
+                            }
+                            Some(_) => {}
+                            None => cx.notify(),
+                        }
                     }
                 });
             })
@@ -871,8 +1225,6 @@ impl super::Root {
         self.gif_tiles
             .borrow_mut()
             .register(key, &image, pixels, cover_fit, post, wanted);
-        // The next frame redraws the view this tile is drawn in.
-        super::regions::note_drawn();
         let cache = self.gif_tiles.clone();
         let key = key.to_owned();
         let root = cx.entity().downgrade();
@@ -949,12 +1301,12 @@ impl super::Root {
             cache.seen.clear();
             cache.visible.clear();
             let mut images = std::mem::take(&mut cache.retired);
-            images.extend(
-                cache
-                    .entries
-                    .drain()
-                    .flat_map(|(_, tile)| tile.frame.into_iter().chain(tile.poster)),
-            );
+            for (_, mut tile) in cache.entries.drain() {
+                Cache::stop(&mut tile, &mut images);
+                if let Some(poster) = tile.poster.take() {
+                    push_unique_retired(&mut images, poster);
+                }
+            }
             images
         };
         cx.defer(move |cx| {
@@ -1157,6 +1509,131 @@ mod tests {
         assert_eq!(
             on_grid(now + Duration::from_millis(20), now),
             now + GRID * 2
+        );
+    }
+
+    #[test]
+    fn small_looping_tile_caches_after_round_one_stops_stream_and_retires_cleanly() {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Gif,
+            gif(4, 5, Some(0)),
+        ));
+        assert_eq!(frame_count(image.bytes()), Some(4));
+        let mut cache = Cache::default();
+        seen(&mut cache, "small", &image, true);
+        let work = step(&mut cache, true, Instant::now());
+        cache.poster_decoded(
+            "small",
+            work.posters[0].5,
+            poster(image.bytes(), (2, 2), true, None),
+        );
+        let start = Instant::now();
+        let mut promoted_at = None;
+        for tick in 0..400u64 {
+            seen(&mut cache, "small", &image, true);
+            step(&mut cache, true, start + Duration::from_millis(tick * 25));
+            if cache.entries["small"].cached_loop.is_some() {
+                promoted_at = Some(tick);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let promoted_tick = promoted_at.expect("small looping GIF must promote to CachedLoop");
+        assert!(
+            cache.entries["small"].stream.is_none(),
+            "decoder stream must be dropped after round 1"
+        );
+        let loop_imgs: Vec<Arc<RenderImage>> = cache.entries["small"]
+            .cached_loop
+            .as_ref()
+            .unwrap()
+            .frames
+            .iter()
+            .map(|(_, img)| img.clone())
+            .collect();
+        assert_eq!(loop_imgs.len(), 4);
+
+        // Round 2+ reuses the exact cached RenderImages with zero retirement.
+        let mut saw_frame_advance = false;
+        let first_shown = cache.entries["small"].shown_count();
+        for offset in 1..15u64 {
+            seen(&mut cache, "small", &image, true);
+            let w = step(
+                &mut cache,
+                true,
+                start + Duration::from_millis((promoted_tick + offset) * 50),
+            );
+            assert!(
+                w.retired.is_empty(),
+                "looping from cache must not retire frames"
+            );
+            if let Some(cur) = cache.frame("small") {
+                assert!(loop_imgs.iter().any(|img| Arc::ptr_eq(img, &cur)));
+            }
+            if cache.entries["small"].shown_count() > first_shown + 4 {
+                saw_frame_advance = true;
+                break;
+            }
+        }
+        assert!(saw_frame_advance, "cached loop must keep advancing frames");
+
+        // Leaving the screen retires every cached frame and the poster.
+        cache.register("small", &image, (2, 2), true, None, true);
+        let w = step(&mut cache, true, start + Duration::from_secs(60));
+        assert_eq!(cache.decoded_used(), 0);
+        assert!(w.retired.len() >= 5);
+    }
+
+    #[test]
+    fn playing_views_excludes_offscreen_tiles_in_other_regions() {
+        let rail_view = EntityId::from(11u64);
+        let friends_view = EntityId::from(22u64);
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Gif,
+            gif(3, 10, Some(0)),
+        ));
+        let mut cache = Cache::default();
+        // Off-screen rail icon: registered in rail_view, never marked visible.
+        cache.register("rail", &image, (40, 40), true, None, true);
+        cache.entries.get_mut("rail").unwrap().view = Some(rail_view);
+        // On-screen friends avatar: registered in friends_view and visible.
+        cache.register("friends", &image, (40, 40), true, None, true);
+        cache.entries.get_mut("friends").unwrap().view = Some(friends_view);
+        cache.seen.insert("friends".to_owned(), true);
+        let work = step(&mut cache, true, Instant::now());
+        assert_eq!(work.posters.len(), 1);
+        cache.poster_decoded(
+            "friends",
+            work.posters[0].5,
+            poster(image.bytes(), (40, 40), true, None),
+        );
+        // Next frame: both regions register again, only the friends avatar is on screen.
+        cache.register("rail", &image, (40, 40), true, None, true);
+        cache.entries.get_mut("rail").unwrap().view = Some(rail_view);
+        cache.register("friends", &image, (40, 40), true, None, true);
+        cache.entries.get_mut("friends").unwrap().view = Some(friends_view);
+        cache.seen.insert("friends".to_owned(), true);
+        let _ = step(&mut cache, true, Instant::now());
+        assert_eq!(cache.playing_views(), Some(vec![friends_view]));
+    }
+
+    #[test]
+    fn coalesce_deadline_aligns_nearby_wakes_and_leaves_far_wakes_alone() {
+        let now = Instant::now();
+        let near_a = now + Duration::from_millis(80);
+        let near_b = now + Duration::from_millis(100);
+        assert_eq!(
+            coalesce_deadline(Some(near_a), Some(near_b), now),
+            Some(near_b)
+        );
+        let far_b = now + Duration::from_millis(140);
+        assert_eq!(
+            coalesce_deadline(Some(near_a), Some(far_b), now),
+            Some(near_a)
+        );
+        assert_eq!(
+            coalesce_deadline(Some(near_b), Some(near_a), now),
+            Some(near_b)
         );
     }
 }

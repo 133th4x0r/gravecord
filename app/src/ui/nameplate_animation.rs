@@ -1,21 +1,31 @@
 //! Timed PNG frames for the source's nameplate play/pause/loop behavior (214881/373054).
-use image::{AnimationDecoder, RgbaImage};
+use image::{AnimationDecoder, RgbaImage, imageops::FilterType};
 use std::{io::Cursor, sync::Arc, time::Duration};
 
 pub(super) struct Clip {
     pub frames: Vec<Arc<RgbaImage>>,
     ends: Vec<Duration>,
     pub duration: Duration,
+    /// Height these frames were pre-scaled to during decode, or `None` when kept at source size.
+    pub scaled_height: Option<u32>,
 }
 
 impl Clip {
     pub fn from_frames(
         frames: impl IntoIterator<Item = (Duration, RgbaImage)>,
     ) -> Option<Arc<Self>> {
+        Self::from_frames_scaled(frames, None)
+    }
+
+    pub fn from_frames_scaled(
+        frames: impl IntoIterator<Item = (Duration, RgbaImage)>,
+        scaled_height: Option<u32>,
+    ) -> Option<Arc<Self>> {
         let mut clip = Self {
             frames: Vec::new(),
             ends: Vec::new(),
             duration: Duration::ZERO,
+            scaled_height,
         };
         for (delay, frame) in frames {
             if delay.is_zero() {
@@ -60,38 +70,58 @@ fn frame_delay(frame: &image::Frame) -> Duration {
     }
 }
 
+/// Scales `source` to `height` keeping its aspect ratio (matching `nameplates::scale_to_height`).
+pub(super) fn scale_to_height(source: &RgbaImage, height: u32) -> RgbaImage {
+    let width = ((source.width() as f32 * height as f32 / source.height().max(1) as f32).round()
+        as u32)
+        .max(1);
+    image::imageops::resize(source, width, height, FilterType::Triangle)
+}
+
 pub(super) fn decode(bytes: &[u8]) -> Option<Arc<Clip>> {
-    let frames: Vec<image::Frame> = if bytes.starts_with(b"RIFF") {
-        let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
-        if !decoder.has_animation() {
-            return None;
-        }
-        let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-        decoder.into_frames().collect_frames().ok()?
-    } else if bytes.starts_with(b"GIF8") {
-        let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
-        decoder.into_frames().collect_frames().ok()?
-    } else {
-        let decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).ok()?;
-        if !decoder.is_apng().ok()? {
-            return None;
-        }
-        decoder.apng().ok()?.into_frames().collect_frames().ok()?
-    };
-    if frames.is_empty() {
-        return None;
-    }
+    decode_for_height(bytes, 0)
+}
+
+/// Decodes an animated nameplate clip, optionally scaling each frame as it is decoded to `target_height`
+/// so full-resolution frames are never retained in memory simultaneously.
+pub(super) fn decode_for_height(bytes: &[u8], target_height: u32) -> Option<Arc<Clip>> {
+    let mut frames: Box<dyn Iterator<Item = image::ImageResult<image::Frame>> + '_> =
+        if bytes.starts_with(b"RIFF") {
+            let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+            if !decoder.has_animation() {
+                return None;
+            }
+            let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
+            Box::new(decoder.into_frames())
+        } else if bytes.starts_with(b"GIF8") {
+            let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
+            Box::new(decoder.into_frames())
+        } else {
+            let decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).ok()?;
+            if !decoder.is_apng().ok()? {
+                return None;
+            }
+            Box::new(decoder.apng().ok()?.into_frames())
+        };
     let mut clip = Clip {
         frames: Vec::new(),
         ends: Vec::new(),
         duration: Duration::ZERO,
+        scaled_height: (target_height > 0).then_some(target_height),
     };
-    for frame in frames {
+    for frame in &mut frames {
+        let frame = frame.ok()?;
         clip.duration += frame_delay(&frame);
         clip.ends.push(clip.duration);
-        clip.frames.push(Arc::new(frame.into_buffer()));
+        let raw = frame.into_buffer();
+        let kept = if target_height > 0 && raw.height() != target_height {
+            scale_to_height(&raw, target_height)
+        } else {
+            raw
+        };
+        clip.frames.push(Arc::new(kept));
     }
-    Some(Arc::new(clip))
+    (!clip.frames.is_empty()).then(|| Arc::new(clip))
 }
 
 #[derive(Default)]
@@ -177,11 +207,41 @@ mod tests {
             frames: vec![frame.clone(), frame.clone(), frame],
             ends: vec![ms(50), ms(200), ms(300)],
             duration: ms(300),
+            scaled_height: None,
         };
         assert_eq!(clip.frame_at(ms(0)), 0);
         assert_eq!(clip.frame_at(ms(50)), 1);
         assert_eq!(clip.frame_at(ms(199)), 1);
         assert_eq!(clip.frame_at(ms(200)), 2);
         assert_eq!(clip.frame_at(ms(500)), 2);
+    }
+
+    #[test]
+    fn decode_for_height_scales_frames_identically_to_post_decode_resize() {
+        let mut bytes = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut bytes);
+            enc.set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
+            let frames = (0..3).map(|i| {
+                image::Frame::from_parts(
+                    RgbaImage::from_pixel(32, 16, image::Rgba([i * 40, 120, 200, 255])),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(80, 1),
+                )
+            });
+            enc.encode_frames(frames).unwrap();
+        }
+        let full = decode(&bytes).unwrap();
+        let scaled = decode_for_height(&bytes, 8).unwrap();
+        assert_eq!(scaled.scaled_height, Some(8));
+        assert_eq!(scaled.frames.len(), full.frames.len());
+        assert_eq!(scaled.duration, full.duration);
+        for (raw, pre) in full.frames.iter().zip(scaled.frames.iter()) {
+            let expected = scale_to_height(raw, 8);
+            assert_eq!(pre.dimensions(), (16, 8));
+            assert_eq!(pre.as_raw(), expected.as_raw());
+        }
     }
 }

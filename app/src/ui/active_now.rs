@@ -325,7 +325,9 @@ impl Root {
                         .update(cx, |root, cx| {
                             let visible = root.active_now_visible();
                             root.active_now.tick_running = visible;
-                            if visible {
+                            if visible
+                                && !super::regions::wake_kinds(cx, &[super::regions::Kind::Friends])
+                            {
                                 cx.notify();
                             }
                             visible

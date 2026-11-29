@@ -472,6 +472,9 @@ impl Root {
                                 {
                                     kinds.push(super::regions::Kind::Members);
                                 }
+                                if this.active_now_visible() {
+                                    kinds.push(super::regions::Kind::Friends);
+                                }
                                 if !super::regions::wake_kinds(cx, &kinds) {
                                     cx.notify();
                                 }

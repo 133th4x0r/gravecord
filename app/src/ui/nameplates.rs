@@ -24,15 +24,17 @@ pub(super) const ANIMATION_PREFIX: &str = "nameplate-animation:";
 /// The decoded clips kept at once. A clip is every frame at the file's size (5 to 18 MB): past this the plates that
 /// would play next keep their still picture until one leaves the screen.
 const CLIP_BUDGET: usize = 64 * 1024 * 1024;
+/// Maximum total bytes of composed animated `RenderImage` frames kept resident across playing plates.
+const COMPOSED_BUDGET: usize = 12 * 1024 * 1024;
 
 /// Where the nameplate is placed (module 88686 / 351952).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Placement {
     MemberList,
     Channel,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Spec {
     width: u32,
     height: u32,
@@ -44,10 +46,22 @@ struct Spec {
     placement: Placement,
 }
 
+/// Composed animated `RenderImage` frames for one playing user nameplate at a fixed `Spec`.
+struct ComposedPlate {
+    sku: Id,
+    spec: Spec,
+    frames: HashMap<usize, Arc<RenderImage>>,
+    bytes: usize,
+}
+
 pub(super) struct Cache {
     epoch: Instant,
     decoded: HashMap<Id, Option<Arc<RgbaImage>>>,
     frames: HashMap<Id, CachedFrame>,
+    /// Composed animated frames cached per playing user so looping avoids per-tick pixel composition and atlas churn.
+    composed: HashMap<Id, ComposedPlate>,
+    /// Last rendered physical height per sku so background decode pre-scales directly to target height.
+    heights: HashMap<Id, u32>,
     /// When each cached frame was last painted.
     touched: HashMap<Id, Instant>,
     encoded: HashMap<Id, Arc<Vec<u8>>>,
@@ -78,9 +92,11 @@ pub(super) struct Cache {
 impl Default for Cache {
     fn default() -> Self {
         Self {
-            epoch: Instant::now(),
+            epoch: super::gif_tiles::shared_epoch(),
             decoded: HashMap::new(),
             frames: HashMap::new(),
+            composed: HashMap::new(),
+            heights: HashMap::new(),
             touched: HashMap::new(),
             encoded: HashMap::new(),
             animations: HashMap::new(),
@@ -110,12 +126,13 @@ struct CachedFrame {
 struct Frame {
     image: Arc<RenderImage>,
     retired: Option<Arc<RenderImage>>,
+    retired_extra: Vec<Arc<RenderImage>>,
     /// The plate was not on screen in the frame before: the main view prepares again, so it may start playing.
     newly_seen: bool,
 }
 #[derive(Default)]
 struct Preparation {
-    decode: Vec<(Id, Arc<Vec<u8>>)>,
+    decode: Vec<(Id, Arc<Vec<u8>>, u32)>,
     fetch: Vec<Id>,
     retired: Vec<Arc<RenderImage>>,
     forgotten: Vec<Id>,
@@ -123,6 +140,14 @@ struct Preparation {
 }
 
 impl Cache {
+    pub(super) fn next_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    fn composed_bytes(&self) -> usize {
+        self.composed.values().map(|plate| plate.bytes).sum()
+    }
+
     /// `reused`: the region views that were not built in the frame before. A plate in one was not painted, but its
     /// last picture is still on screen (gpui reused the view's frame): it stays visible and in use.
     fn prepare(
@@ -156,6 +181,23 @@ impl Cache {
         if active_skus != self.active_skus {
             self.over_budget.clear();
             self.active_skus.clone_from(&active_skus);
+        }
+        // Re-decode a pre-scaled clip if the window's scale/height changed.
+        for sku in &active_skus {
+            if let Some(&wanted_height) = self.heights.get(sku)
+                && wanted_height > 0
+                && self
+                    .animations
+                    .get(sku)
+                    .and_then(|c| c.as_ref())
+                    .is_some_and(|clip| {
+                        clip.scaled_height
+                            .is_some_and(|height| height != wanted_height)
+                    })
+            {
+                self.animations.remove(sku);
+                self.over_budget.remove(sku);
+            }
         }
         // In sku order, so the budget's choice holds from frame to frame.
         let mut used = 0;
@@ -202,6 +244,7 @@ impl Cache {
         self.clocks.retain(|user, _| member_users.contains(user));
         self.frozen.retain(|user, _| member_users.contains(user));
         self.decoded.retain(|sku, _| member_skus.contains(sku));
+        self.heights.retain(|sku, _| member_skus.contains(sku));
         let mut preparation = Preparation::default();
         self.playing.clear();
         let mut shortest: Option<std::time::Duration> = None;
@@ -232,7 +275,7 @@ impl Cache {
                 }
             }
         }
-        // Every plate's next frame waits for the next tick of one grid counted from the cache's start, as long as the
+        // Every plate's next frame waits for the next tick of one grid counted from the shared epoch, as long as the
         // shortest frame of the playing clips (60 Hz at the finest): plates out of step share their wakes, and no
         // frame is skipped.
         let grid = shortest.map_or(GRID, |shortest| shortest.max(GRID));
@@ -250,8 +293,21 @@ impl Cache {
                 false
             }
         });
+        let animations = &self.animations;
+        self.composed.retain(|user, plate| {
+            if member_users.contains(user)
+                && active_users.contains(user)
+                && !idle.contains(user)
+                && animations.contains_key(&plate.sku)
+            {
+                true
+            } else {
+                preparation.retired.extend(plate.frames.values().cloned());
+                false
+            }
+        });
         self.touched
-            .retain(|user, _| self.frames.contains_key(user));
+            .retain(|user, _| self.frames.contains_key(user) || self.composed.contains_key(user));
         self.drawn_in.retain(|user, _| member_users.contains(user));
         self.retired_frames += preparation.retired.len() as u64;
         self.encoded.retain(|sku, _| {
@@ -271,7 +327,8 @@ impl Cache {
             }
             if let Some(bytes) = self.encoded.get(&sku) {
                 self.decoding.insert(sku);
-                preparation.decode.push((sku, bytes.clone()));
+                let target_height = self.heights.get(&sku).copied().unwrap_or(0);
+                preparation.decode.push((sku, bytes.clone(), target_height));
             } else {
                 preparation.fetch.push(sku);
             }
@@ -295,27 +352,62 @@ impl Cache {
     fn frame(&mut self, user: Id, sku: Id, encoded: &[u8], spec: Spec) -> Option<Frame> {
         self.touched.insert(user, Instant::now());
         self.seen.insert(user);
+        self.heights.insert(sku, spec.height);
         let newly_seen = !self.visible.contains(&user);
         let frozen = self.frozen.get(&user).filter(|(known, _, _)| *known == sku);
         let index = frozen.map(|(_, index, _)| *index);
-        if let Some(known) = self.frames.get(&user)
-            && known.sku == sku
-            && known.spec == spec
-            && known.index == index
-        {
-            return Some(Frame {
-                image: known.image.clone(),
-                retired: None,
-                newly_seen,
-            });
+        let mut retired_extra = Vec::new();
+        if let Some(idx) = index {
+            if let Some(plate) = self.composed.get(&user)
+                && plate.sku == sku
+                && plate.spec == spec
+                && let Some(cached) = plate.frames.get(&idx)
+            {
+                return Some(Frame {
+                    image: cached.clone(),
+                    retired: None,
+                    retired_extra,
+                    newly_seen,
+                });
+            }
+            if self
+                .composed
+                .get(&user)
+                .is_some_and(|plate| plate.sku != sku || plate.spec != spec)
+                && let Some(old) = self.composed.remove(&user)
+            {
+                self.retired_frames += old.frames.len() as u64;
+                retired_extra.extend(old.frames.into_values());
+            }
+        } else {
+            if let Some(old) = self.composed.remove(&user) {
+                self.retired_frames += old.frames.len() as u64;
+                retired_extra.extend(old.frames.into_values());
+            }
+            if let Some(known) = self.frames.get(&user)
+                && known.sku == sku
+                && known.spec == spec
+                && known.index == index
+            {
+                return Some(Frame {
+                    image: known.image.clone(),
+                    retired: None,
+                    retired_extra,
+                    newly_seen,
+                });
+            }
         }
         let picture = if let Some((_, index, source)) = frozen {
             let index = *index;
             let source = source.clone();
-            self.scaled
-                .entry((sku, index, spec.height))
-                .or_insert_with(|| Arc::new(scale_to_height(&source, spec.height)))
-                .clone()
+            if source.height() == spec.height {
+                source
+            } else {
+                self.scaled
+                    .entry((sku, index, spec.height))
+                    .or_insert_with(|| Arc::new(scale_to_height(&source, spec.height)))
+                    .clone()
+            }
         } else {
             self.decoded
                 .entry(sku)
@@ -331,7 +423,28 @@ impl Cache {
         for pixel in buffer.pixels_mut() {
             pixel.0.swap(0, 2);
         }
+        let frame_bytes = buffer.as_raw().len();
         let frame = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+        if let Some(idx) = index
+            && self.composed_bytes() + frame_bytes <= COMPOSED_BUDGET
+        {
+            let retired = self.frames.remove(&user).map(|old| old.image);
+            self.retired_frames += u64::from(retired.is_some());
+            let plate = self.composed.entry(user).or_insert_with(|| ComposedPlate {
+                sku,
+                spec,
+                frames: HashMap::new(),
+                bytes: 0,
+            });
+            plate.frames.insert(idx, frame.clone());
+            plate.bytes += frame_bytes;
+            return Some(Frame {
+                image: frame,
+                retired,
+                retired_extra,
+                newly_seen,
+            });
+        }
         // Replace the previous geometry/state for this user instead of accumulating every hover frame.
         let retired = self
             .frames
@@ -349,6 +462,7 @@ impl Cache {
         Some(Frame {
             image: frame,
             retired,
+            retired_extra,
             newly_seen,
         })
     }
@@ -358,7 +472,12 @@ impl Cache {
 const GRID: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
 
 /// The first tick of the grid of `grid` counted from `epoch` at or after `wake`, and after `now`.
-fn shared_tick(wake: Instant, epoch: Instant, grid: std::time::Duration, now: Instant) -> Instant {
+pub(super) fn shared_tick(
+    wake: Instant,
+    epoch: Instant,
+    grid: std::time::Duration,
+    now: Instant,
+) -> Instant {
     let step = grid.as_nanos().max(1);
     let tick = |nanos: u128| epoch + std::time::Duration::from_nanos(nanos as u64);
     let at = tick(
@@ -398,10 +517,7 @@ fn gradient_alpha(position: f32, hovered: bool, selected: bool, placement: Place
 
 /// The picture at `height`, its width in proportion.
 fn scale_to_height(source: &RgbaImage, height: u32) -> RgbaImage {
-    let width = ((source.width() as f32 * height as f32 / source.height().max(1) as f32).round()
-        as u32)
-        .max(1);
-    image::imageops::resize(source, width, height, image::imageops::FilterType::Triangle)
+    nameplate_animation::scale_to_height(source, height)
 }
 
 #[cfg(test)]
@@ -498,6 +614,39 @@ impl Root {
                 .encoded
                 .insert(sku, Arc::new(bytes));
             cx.notify();
+        }
+    }
+
+    pub(super) fn align_nameplate_deadline(&mut self, deadline: Instant, cx: &mut Context<Self>) {
+        let scheduled = {
+            let mut cache = self.nameplates.borrow_mut();
+            if cache.deadline.is_some_and(|old| deadline > old) {
+                cache.generation += 1;
+                cache.deadline = Some(deadline);
+                Some((cache.generation, deadline))
+            } else {
+                None
+            }
+        };
+        if let Some((generation, deadline)) = scheduled {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let mut cache = this.nameplates.borrow_mut();
+                    if cache.generation == generation {
+                        cache.deadline = None;
+                        let views = cache.playing_views();
+                        drop(cache);
+                        match views {
+                            Some(views) => super::regions::wake_views(cx, &views),
+                            None => cx.notify(),
+                        }
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -600,12 +749,14 @@ impl Root {
                 format!("https://cdn.discordapp.com/media/v1/collectibles-shop/{sku}/animated"),
             );
         }
-        for (sku, bytes) in preparation.decode {
+        for (sku, bytes, target_height) in preparation.decode {
             cx.spawn(async move |this, cx| {
-                let clip = cx
-                    .background_executor()
-                    .spawn(async move { nameplate_animation::decode(&bytes) })
-                    .await;
+                let clip =
+                    cx.background_executor()
+                        .spawn(async move {
+                            nameplate_animation::decode_for_height(&bytes, target_height)
+                        })
+                        .await;
                 let _ = this.update(cx, |this, cx| {
                     let mut cache = this.nameplates.borrow_mut();
                     cache.decoding.remove(&sku);
@@ -615,9 +766,14 @@ impl Root {
             })
             .detach();
         }
+        let coalesced_deadline = super::gif_tiles::coalesce_deadline(
+            preparation.deadline,
+            self.gif_tiles.borrow().next_deadline(),
+            Instant::now(),
+        );
         let scheduled = {
             let mut cache = self.nameplates.borrow_mut();
-            match preparation.deadline {
+            match coalesced_deadline {
                 Some(deadline) if cache.deadline.is_none_or(|old| deadline < old) => {
                     cache.generation += 1;
                     cache.deadline = Some(deadline);
@@ -788,6 +944,9 @@ impl Root {
                                 if let Some(retired) = frame.retired {
                                     cx.drop_image(retired, Some(window));
                                 }
+                                for retired in frame.retired_extra {
+                                    cx.drop_image(retired, Some(window));
+                                }
                                 if frame.newly_seen {
                                     super::regions::notify_root_next_frame(window);
                                 }
@@ -822,6 +981,11 @@ impl Cache {
         }
         for frame in self.frames.values() {
             size.add(1, crate::perf::render_bytes(&frame.image));
+        }
+        for plate in self.composed.values() {
+            for image in plate.frames.values() {
+                size.add(1, crate::perf::render_bytes(image));
+            }
         }
         for bytes in self.encoded.values() {
             size.add(1, bytes.len());
@@ -1173,5 +1337,65 @@ mod tests {
         assert_eq!(image.get_pixel(19, 10).0, [0; 4]);
         assert_eq!(image.get_pixel(20, 10).0, [255, 0, 0, 153]);
         assert_eq!(image.get_pixel(39, 10).0, [255, 0, 0, 153]);
+    }
+
+    #[test]
+    fn composed_animated_frames_reuse_render_images_and_retire_on_spec_or_stop() {
+        let spec = Spec {
+            width: 16,
+            height: 8,
+            mask_start: 0f32.to_bits(),
+            scale: 1f32.to_bits(),
+            tint: None,
+            hovered: false,
+            selected: false,
+            placement: Placement::Channel,
+        };
+        let mut cache = Cache::default();
+        // Pre-scaled clip matching spec.height: no duplicate entries added to `scaled`.
+        let pre_scaled = Clip::from_frames_scaled(
+            [
+                (
+                    std::time::Duration::from_millis(100),
+                    RgbaImage::from_pixel(16, 8, Rgba([10, 20, 30, 255])),
+                ),
+                (std::time::Duration::from_millis(100), RgbaImage::new(16, 8)),
+            ],
+            Some(8),
+        )
+        .unwrap();
+        cache.animations.insert(10, Some(pre_scaled));
+        cache.seen.insert(1);
+        cache.prepare(&[(1, 10, true)], &[(1, 10)], &HashSet::new());
+
+        let f1 = cache.frame(1, 10, &[], spec).unwrap();
+        assert!(cache.scaled.is_empty());
+        assert!(f1.retired.is_none() && f1.retired_extra.is_empty());
+
+        // Painting the same animated frame again returns the exact cached RenderImage.
+        let f2 = cache.frame(1, 10, &[], spec).unwrap();
+        assert!(Arc::ptr_eq(&f1.image, &f2.image));
+        assert!(f2.retired.is_none() && f2.retired_extra.is_empty());
+
+        // Changing hover retires the old composed frames cleanly.
+        let f3 = cache
+            .frame(
+                1,
+                10,
+                &[],
+                Spec {
+                    hovered: true,
+                    ..spec
+                },
+            )
+            .unwrap();
+        assert_eq!(f3.retired_extra.len(), 1);
+        assert!(Arc::ptr_eq(&f1.image, &f3.retired_extra[0]));
+
+        // Stopping playback retires all remaining composed frames.
+        let cleanup = cache.prepare(&[], &[(1, 10)], &HashSet::new());
+        assert_eq!(cleanup.retired.len(), 1);
+        assert!(Arc::ptr_eq(&f3.image, &cleanup.retired[0]));
+        assert!(cache.composed.is_empty());
     }
 }
