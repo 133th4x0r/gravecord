@@ -581,7 +581,12 @@ impl Root {
         // Module 567556 `e8`: `isTargetUserBot` (the user's `bot`) turns badge management off and `eJ` draws the list
         // without the `managed_IqWmhA` pill (`ea && !isTargetUserBot`): bare `container_IqWmhA` (`margin: 1px 0`).
         let bot = self.stores.users.get(&user).is_some_and(|known| known.bot);
-        let (shown, overflow) = managed_badges(badges.len(), self.badge_management() && !bot);
+        let (shown, overflow) = managed_badges(
+            badges.len(),
+            self.badge_management()
+                && !bot
+                && !super::plugin_hooks::equi_tweaks::show_all_badges(),
+        );
         badges.truncate(shown);
         let username = self
             .stores
@@ -2102,6 +2107,7 @@ impl Root {
             .child(parts.member_since)
             .children(parts.voice_time)
             .children(parts.connections)
+            .children(self.song_spotlight_profile_section(user_id, true, cx))
             .when(has_cards, |this| {
                 this.child(
                     div()
@@ -2370,6 +2376,7 @@ impl Root {
             .children(parts.requests)
             .children(parts.private)
             .children(parts.activity)
+            .children(self.song_spotlight_profile_section(user_id, true, cx))
             .child(overlay_box);
         let footer = (!self.full_profile_button_hidden() && !user.non_user_bot()).then(|| {
             div()

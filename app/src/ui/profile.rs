@@ -549,6 +549,10 @@ impl Root {
                 own.then_some(self.guild)
                     .flatten()
                     .and_then(|guild| self.popout_roles(guild, user.id, cx)),
+            )
+            .children(
+                own.then(|| self.song_spotlight_profile_section(user.id, false, cx))
+                    .flatten(),
             );
         let footer = own.then(|| {
             div().px(px(16.)).pb(px(12.)).child(

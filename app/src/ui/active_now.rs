@@ -289,6 +289,9 @@ impl Root {
     }
 
     pub(super) fn active_now_visible(&self) -> bool {
+        if super::plugin_hooks::equi_tweaks::remove_activity_section() {
+            return false;
+        }
         self.guild.is_none()
             && self.channel.is_none()
             && !self.nitro_open

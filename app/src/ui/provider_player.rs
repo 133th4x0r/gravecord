@@ -135,7 +135,21 @@ impl Root {
             let Some(dir) = crate::storage::data_dir().map(|dir| dir.join("webview")) else {
                 return;
             };
-            match WebHost::player(window, dir, placement, &player.url, Some(REFERER)) {
+            let policy = if player.url.contains("youtube.com")
+                || player.url.contains("youtube-nocookie.com")
+            {
+                super::plugin_hooks::youtube_embed_policy()
+            } else {
+                dc_webhost::YoutubeEmbedPolicy::default()
+            };
+            match WebHost::player_with_youtube(
+                window,
+                dir,
+                placement,
+                &player.url,
+                Some(REFERER),
+                policy,
+            ) {
                 Ok(web) => {
                     web.set_visible(visible);
                     painted.borrow_mut().link(ANCHOR, web.placer(), placement);

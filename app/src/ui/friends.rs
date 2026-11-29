@@ -84,6 +84,7 @@ pub(crate) enum FriendsTab {
     Online,
     All,
     Pending,
+    Implicit,
     Add,
 }
 
@@ -128,6 +129,7 @@ impl Root {
             "all" => FriendsTab::All,
             "online" => FriendsTab::Online,
             "pending" => FriendsTab::Pending,
+            "implicit" => FriendsTab::Implicit,
             "add" => FriendsTab::Add,
             _ => return "usage: friends all | online | pending | add".into(),
         };
@@ -484,6 +486,13 @@ impl Root {
                 };
                 (title, list)
             }
+            FriendsTab::Implicit => (
+                "IMPLICIT".to_owned(),
+                self.implicit_relationships_rows()
+                    .into_iter()
+                    .filter(|(user, _)| matches(user))
+                    .collect(),
+            ),
         }
     }
 
@@ -796,6 +805,7 @@ impl Root {
     pub(super) fn friends_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.friends_tab;
         let requests = self.friend_request_count();
+        let implicit_tab = self.implicit_friends_tab_button(current == FriendsTab::Implicit, cx);
         let tab = |id: &'static str, label: &'static str, which: FriendsTab| {
             let active = current == which;
             div()
@@ -874,6 +884,7 @@ impl Root {
             .when(self.stores.has_friends(), |header| {
                 header.child(tab("friends-all", dc_intl::tr("All"), FriendsTab::All))
             })
+            .children(implicit_tab)
             .when(self.has_pending(), |this| {
                 this.child(tab(
                     "friends-pending",
@@ -1235,6 +1246,7 @@ impl Root {
                 FriendsTab::Online => Some(dc_intl::t("v7HbiQ")),
                 FriendsTab::Pending => Some(dc_intl::t("aCYQ+P")),
                 FriendsTab::All => Some(dc_intl::t("Y4vMY8")),
+                FriendsTab::Implicit => Some("No implicit relationships found."),
                 FriendsTab::Add => None,
             };
             if let Some(note) = note {

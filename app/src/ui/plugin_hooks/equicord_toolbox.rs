@@ -200,6 +200,30 @@ impl Root {
                     )),
                 )
             })
+            .when(plugins::on("KeyboardNavigation"), |this| {
+                this.child(
+                    action_btn("tb-keyboard-nav", "Open Keyboard Navigation").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            close();
+                            this.keyboard_navigation_open(window, cx);
+                        },
+                    )),
+                )
+            })
+            .when(super::equi_tweaks::refresh_slash_commands(), |this| {
+                this.child(
+                    action_btn("tb-refresh-slash", "Refresh Slash Commands").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            close();
+                            if let Some(key) = this.command_index_key() {
+                                this.requested.remove(&key);
+                            }
+                            this.request_command_index();
+                            this.show_success_toast("Commands refreshed successfully!".to_owned(), cx);
+                        },
+                    )),
+                )
+            })
             .when(plugins::on("RandomVoice"), |this| {
                 this.child(
                     action_btn("tb-random-voice", "Join Random Voice Channel").on_click(

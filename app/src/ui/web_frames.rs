@@ -210,6 +210,8 @@ struct Frame {
     visible: bool,
     /// Monotonic frame counter of the last paint that showed this frame, for LRU eviction when full.
     last_seen: u64,
+    /// Last applied Spotify embed volume percentage (`plugin_hooks/fix_spotify_embeds.rs`).
+    spotify_volume: Option<u32>,
 }
 
 /// What the paint of a frame says about the boxes web views sit over. Shared with the boxes' paint callbacks.
@@ -416,6 +418,7 @@ fn reconcile_slots(
                 web: None,
                 visible: false,
                 last_seen: now,
+                spotify_volume: None,
             },
         );
     }
@@ -691,6 +694,12 @@ impl Root {
                     match WebHost::player(window, dir, placement, &frame.url, Some(REFERER)) {
                         Ok(web) => {
                             web.set_visible(visible);
+                            if let Some((pct, script)) =
+                                super::plugin_hooks::fix_spotify_embeds::script_for_url(&frame.url)
+                            {
+                                web.evaluate(&script);
+                                frame.spotify_volume = Some(pct);
+                            }
                             painted.link(anchor, web.placer(), placement);
                             frame.web = Some(web);
                             frame.visible = visible;
@@ -706,6 +715,13 @@ impl Root {
                     if visible != frame.visible {
                         web.set_visible(visible);
                         frame.visible = visible;
+                    }
+                    if let Some((pct, script)) =
+                        super::plugin_hooks::fix_spotify_embeds::script_for_url(&frame.url)
+                        && frame.spotify_volume != Some(pct)
+                    {
+                        web.evaluate(&script);
+                        frame.spotify_volume = Some(pct);
                     }
                 }
             }

@@ -16,7 +16,9 @@ pub(crate) mod better_audio_player;
 pub(crate) mod better_forwards;
 pub(crate) mod clear_urls;
 pub(crate) mod clip_upload;
+pub(crate) mod cursor_buddy;
 pub(crate) mod custom_rpc;
+pub(crate) mod dearrow;
 pub(crate) mod decor;
 pub(crate) mod equibop_stream_fixes;
 pub(crate) mod experiments;
@@ -44,15 +46,19 @@ pub(crate) mod voice_message_transcriber;
 pub(crate) mod zip;
 pub(crate) mod zip_preview;
 
+pub(crate) mod add_attachments;
 pub(crate) mod animalese;
 pub(crate) mod at_someone;
 pub(crate) mod auto_zipper;
 pub(crate) mod banners_everywhere;
 pub(crate) mod better_ban_reasons;
+pub(crate) mod better_image_editor;
 pub(crate) mod better_sessions;
 pub(crate) mod channel_badges;
+pub(crate) mod channel_tabs;
 pub(crate) mod clean_channel_name;
 pub(crate) mod client_theme;
+pub(crate) mod collapsible_ui;
 pub(crate) mod command_palette;
 pub(crate) mod content_warning;
 pub(crate) mod custom_folder_icons;
@@ -62,14 +68,23 @@ pub(crate) mod custom_timestamps;
 pub(crate) mod custom_user_colors;
 pub(crate) mod decode_base64;
 pub(crate) mod discord_dev_banner;
+pub(crate) mod drag_favorite_emotes;
+pub(crate) mod dragify;
+pub(crate) mod equi_tweaks;
 pub(crate) mod export_messages;
 pub(crate) mod fake_profile_themes;
 pub(crate) mod fast_delete_channels;
+pub(crate) mod favorite_anything;
+pub(crate) mod file_upload;
 pub(crate) mod fix_file_extensions;
+pub(crate) mod fix_spotify_embeds;
 pub(crate) mod follow_voice_user;
+pub(crate) mod font_loader;
 pub(crate) mod friend_tags;
 pub(crate) mod friendship_ranks;
 pub(crate) mod ghosted;
+pub(crate) mod gif_collections;
+pub(crate) mod github_repos;
 pub(crate) mod google_that;
 pub(crate) mod hide_messages;
 pub(crate) mod hide_servers;
@@ -78,48 +93,73 @@ pub(crate) mod husk;
 pub(crate) mod i_remember_you;
 pub(crate) mod idle_auto_restart;
 pub(crate) mod ingtoninator;
+pub(crate) mod invisible_chat;
 pub(crate) mod irc_colors;
+pub(crate) mod keyboard_navigation;
 pub(crate) mod keyboard_sounds;
 pub(crate) mod loading_quotes;
+pub(crate) mod login_with_qr;
+pub(crate) mod markdown_tables;
 pub(crate) mod message_burst;
 pub(crate) mod message_colors;
 pub(crate) mod message_latency;
+pub(crate) mod message_links;
+pub(crate) mod more_stickers;
 pub(crate) mod moyai;
+pub(crate) mod music_controls;
+pub(crate) mod music_rich_presence;
 pub(crate) mod new_plugins_manager;
 pub(crate) mod party_mode;
+pub(crate) mod petpet;
+pub(crate) mod picture_in_picture;
 pub(crate) mod polish_wording;
 pub(crate) mod profile_sets;
 pub(crate) mod quick_theme_switcher;
 pub(crate) mod random_voice;
 pub(crate) mod reaction_timestamps;
 pub(crate) mod recent_dm_switcher;
+pub(crate) mod remix_revived;
 pub(crate) mod replace_google_search;
+pub(crate) mod review_db;
 pub(crate) mod rich_magnet_links;
+pub(crate) mod rich_presence;
 pub(crate) mod rpc_editor;
 pub(crate) mod save_favorite_gifs;
 pub(crate) mod scheduled_messages;
+pub(crate) mod sekai_stickers;
+pub(crate) mod sekai_stickers_data;
+pub(crate) mod shiki_codeblocks;
 pub(crate) mod show_me_your_name;
 pub(crate) mod show_message_embeds;
 pub(crate) mod show_roles_in_chat;
 pub(crate) mod show_timeout_duration;
+pub(crate) mod sidebar_chat;
 pub(crate) mod signature;
 pub(crate) mod silence_users;
+pub(crate) mod snowfall;
+pub(crate) mod song_link;
+pub(crate) mod song_spotlight;
 pub(crate) mod sort_friends;
 pub(crate) mod startup_timings;
 pub(crate) mod status_presets;
 pub(crate) mod sticker_blocker;
 pub(crate) mod talk_in_reverse;
+pub(crate) mod timezones;
+pub(crate) mod toast_notifications;
 pub(crate) mod toggle_video_bind;
 pub(crate) mod tone_indicators;
+pub(crate) mod translate_ext;
 pub(crate) mod unit_converter;
 pub(crate) mod unread_count_badge;
 pub(crate) mod url_highlighter;
+pub(crate) mod vc_narrator;
 pub(crate) mod view_raw;
 pub(crate) mod voice_channel_log;
 pub(crate) mod voice_join_messages;
 pub(crate) mod voice_rejoin;
 pub(crate) mod whitelisted_emojis;
 pub(crate) mod wiggly_text;
+pub(crate) mod xs_overlay;
 
 pub(crate) use backup::{Report, export, import};
 pub(crate) use registry::{
@@ -330,6 +370,19 @@ pub(crate) fn outgoing_send(content: &str, channel: Option<dc_state::Id>) -> Str
     content = crate::ui::ingtoninator_send(&content);
     content = crate::ui::signature_send(&content);
     crate::ui::talk_in_reverse_send(&content)
+}
+
+/// Percent-encode a single URL query component (`application/x-www-form-urlencoded` unreserved bytes).
+pub(crate) fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

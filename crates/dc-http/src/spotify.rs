@@ -451,6 +451,63 @@ impl Spotify {
             .map(|_| ())
     }
 
+    pub async fn resume(&mut self, device: Option<&str>) -> Result<(), Error> {
+        let query: Vec<(&str, String)> = device
+            .map(|d| vec![("device_id", d.to_owned())])
+            .unwrap_or_default();
+        self.request(Method::PUT, "/me/player/play", &query, None, false)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn next(&mut self, device: Option<&str>) -> Result<(), Error> {
+        let query: Vec<(&str, String)> = device
+            .map(|d| vec![("device_id", d.to_owned())])
+            .unwrap_or_default();
+        self.request(Method::POST, "/me/player/next", &query, None, false)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn previous(&mut self, device: Option<&str>) -> Result<(), Error> {
+        let query: Vec<(&str, String)> = device
+            .map(|d| vec![("device_id", d.to_owned())])
+            .unwrap_or_default();
+        self.request(Method::POST, "/me/player/previous", &query, None, false)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn shuffle(&mut self, state: bool, device: Option<&str>) -> Result<(), Error> {
+        let mut query = vec![("state", if state { "true" } else { "false" }.to_owned())];
+        if let Some(d) = device {
+            query.push(("device_id", d.to_owned()));
+        }
+        self.request(Method::PUT, "/me/player/shuffle", &query, None, false)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn repeat(&mut self, state: &str, device: Option<&str>) -> Result<(), Error> {
+        let mut query = vec![("state", state.to_owned())];
+        if let Some(d) = device {
+            query.push(("device_id", d.to_owned()));
+        }
+        self.request(Method::PUT, "/me/player/repeat", &query, None, false)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn volume(&mut self, volume_percent: u8, device: Option<&str>) -> Result<(), Error> {
+        let mut query = vec![("volume_percent", volume_percent.min(100).to_string())];
+        if let Some(d) = device {
+            query.push(("device_id", d.to_owned()));
+        }
+        self.request(Method::PUT, "/me/player/volume", &query, None, false)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn register_notifications(&mut self, connection: &str) -> Result<(), Error> {
         let mut result = Ok(Value::Null);
         for attempt in 0..=2 {

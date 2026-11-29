@@ -664,6 +664,11 @@ impl Root {
             call.controls.set_self_mute(self.engine_mute());
             call.controls.set_self_deaf(self.self_deaf);
             self.send_voice_state(call.guild, Some(call.channel));
+            if self.self_deaf != before.1 {
+                self.vc_narrator_on_self_deaf(self.self_deaf);
+            } else if self.self_mute != before.0 {
+                self.vc_narrator_on_self_mute(self.self_mute);
+            }
         }
         cx.notify();
     }
@@ -1155,6 +1160,7 @@ impl Root {
         if user == Some(me) {
             return;
         }
+        self.vc_narrator_on_voice_update(before.as_deref(), data);
         if self.rtc_join_sounds() {
             return;
         }

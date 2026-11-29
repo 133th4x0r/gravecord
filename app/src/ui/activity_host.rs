@@ -679,7 +679,12 @@ impl Root {
             let Some(dir) = crate::storage::data_dir().map(|dir| dir.join("webview")) else {
                 return;
             };
-            match WebHost::new(window, dir, bounds) {
+            match WebHost::new_with_youtube(
+                window,
+                dir,
+                bounds,
+                super::plugin_hooks::youtube_embed_policy(),
+            ) {
                 Ok(web) => {
                     web.set_visible(visible);
                     let task = cx.spawn(async move |this, cx| {

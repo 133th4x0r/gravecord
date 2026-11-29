@@ -1359,7 +1359,10 @@ impl Root {
                             .into_any_element(),
                     );
                 }
-                if spotify && !own && activity["flags"].as_u64().unwrap_or_default() & 48 != 0 {
+                if spotify
+                    && (!own || super::plugin_hooks::equi_tweaks::show_your_own_activity_buttons())
+                    && activity["flags"].as_u64().unwrap_or_default() & 48 != 0
+                {
                     actions = Some(self.spotify_buttons(user, activity, surface, &palette, cx));
                 }
                 if bare {

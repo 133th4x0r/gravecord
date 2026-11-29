@@ -181,8 +181,10 @@ enum Row {
 pub(crate) enum Tab {
     Gifs,
     Stickers,
+    MoreStickers,
     #[default]
     Emoji,
+    Files,
 }
 
 pub(crate) struct Picker {
@@ -450,6 +452,40 @@ impl Root {
             });
         }
         self.emoji_favorites = Some(list);
+    }
+
+    /// Reorders two favorite emojis when DragFavoriteEmotes drops `from_key` onto `to_key`.
+    pub(super) fn reorder_favorite_emoji(
+        &mut self,
+        from_key: &str,
+        to_key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.emoji_favorites.is_none() && !self.frecency_arrived() {
+            return;
+        }
+        let current: Vec<String> = self
+            .favorite_emoji_keys()
+            .into_iter()
+            .filter(|known| self.emoji_lookup(known).is_some())
+            .collect();
+        let Some(reordered) =
+            super::plugin_hooks::drag_favorite_emotes::apply_reorder(current, from_key, to_key)
+        else {
+            return;
+        };
+        if !crate::storage::settings_writes_blocked() {
+            let patch = dc_proto::frecency::favorite_emojis_patch(&reordered);
+            let _ = self.requests.send(Request::Rest {
+                key: None,
+                method: reqwest::Method::PATCH,
+                route: "/users/@me/settings-proto/2".to_owned(),
+                body: Some(serde_json::json!({"settings": patch})),
+            });
+        }
+        self.emoji_favorites = Some(reordered);
+        self.refresh_open_picker(cx);
+        cx.notify();
     }
 
     fn emoji_lookup(&self, key: &str) -> Option<Item> {
@@ -855,6 +891,8 @@ impl Root {
         match tab {
             Tab::Gifs => self.ensure_gifs(window, cx),
             Tab::Stickers => self.ensure_stickers(window, cx),
+            Tab::MoreStickers => self.more_stickers_ensure_images(),
+            Tab::Files => self.favorite_anything_ensure_images(),
             Tab::Emoji => {
                 if let Some(picker) = self.picker.as_ref() {
                     window.focus(&picker.search.read(cx).focus_handle(cx), cx);
@@ -1245,6 +1283,12 @@ impl Root {
                 start,
                 last,
             }) => {
+                let is_favorites = picker
+                    .sections
+                    .get(section)
+                    .is_some_and(|s| s.key == "favorites");
+                let drag_favorites =
+                    is_favorites && super::plugin_hooks::drag_favorite_emotes::on();
                 let items = &picker.sections[section].items;
                 let end = (start + COLUMNS).min(items.len());
                 div()
@@ -1258,6 +1302,7 @@ impl Root {
                         let hovered_item = item.clone();
                         let chosen = item.clone();
                         let menu_item = item.clone();
+                        let fav_key = drag_favorites.then(|| item_favorite_key(item));
                         div()
                             .id(SharedString::from(format!("picker-cell-{index}-{offset}")))
                             .size(px(CELL))
@@ -1266,6 +1311,33 @@ impl Root {
                             .cursor_pointer()
                             .when(selected, |this| {
                                 this.bg(color("--interactive-background-selected"))
+                            })
+                            .when_some(fav_key, |this, key| {
+                                use super::plugin_hooks::drag_favorite_emotes::{
+                                    DraggedFavoriteEmote, FavoriteEmoteDragGhost,
+                                };
+                                let drop_key = key.clone();
+                                let drag = DraggedFavoriteEmote {
+                                    key: key.clone(),
+                                    label: key,
+                                };
+                                this.on_drag(drag, |drag, _, _, cx| {
+                                    cx.new(|_| FavoriteEmoteDragGhost {
+                                        label: drag.label.clone(),
+                                    })
+                                })
+                                .drag_over::<DraggedFavoriteEmote>(|style, _, _, _| {
+                                    style.bg(color("--background-mod-strong"))
+                                })
+                                .on_drop(cx.listener(
+                                    move |this, dragged: &DraggedFavoriteEmote, _, cx| {
+                                        this.reorder_favorite_emoji(
+                                            &dragged.key,
+                                            &drop_key,
+                                            cx,
+                                        );
+                                    },
+                                ))
                             })
                             .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                                 if *inside && let Some(picker) = this.picker.as_mut() {
@@ -1765,11 +1837,21 @@ impl Root {
                 })
                 .child(label)
         };
-        let tabs = [
+        let mut tabs = vec![
             tab("picker-tab-gifs", "GIFs", Tab::Gifs),
             tab("picker-tab-stickers", "Stickers", Tab::Stickers),
-            tab("picker-tab-emoji", "Emoji", Tab::Emoji),
         ];
+        if super::plugin_hooks::more_stickers::on() {
+            tabs.push(tab(
+                "picker-tab-more-stickers",
+                "Stickers+",
+                Tab::MoreStickers,
+            ));
+        }
+        tabs.push(tab("picker-tab-emoji", "Emoji", Tab::Emoji));
+        if super::plugin_hooks::favorite_anything::on() {
+            tabs.push(tab("picker-tab-files", "Files", Tab::Files));
+        }
         let search = picker.search.clone();
         let focused = search.read(cx).focus_handle(cx).is_focused(window);
         let header = div()
@@ -2180,7 +2262,9 @@ impl Root {
                     .child(match current {
                         Tab::Gifs => self.gif_panel(window, cx),
                         Tab::Stickers => self.sticker_panel(window, cx),
+                        Tab::MoreStickers => self.more_stickers_panel(window, cx),
                         Tab::Emoji => panel,
+                        Tab::Files => self.favorite_anything_files_panel(window, cx),
                     })
                     .children(picker.inline_nitro_upsell.map(|_| {
                         // Module 148361 + 335588 + 632150 (`.container_IM8diO`): scrim + bottom-anchored

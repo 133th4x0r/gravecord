@@ -162,6 +162,16 @@ pub(super) fn header_glow(width: u32, height: u32) -> Arc<RenderImage> {
 }
 
 impl Root {
+    /// Current account/guild maximum attachment size in bytes.
+    pub(in crate::ui) fn current_upload_limit(&self) -> u64 {
+        let features = self
+            .guild
+            .and_then(|current| self.stores.guilds.iter().find(|guild| guild.id == current))
+            .map(|guild| guild.features.clone())
+            .unwrap_or_default();
+        limit(self.premium(), &features)
+    }
+
     /// Puts the dialog up for a refused batch, or reports that the batch may join the row.
     pub(super) fn refuse_upload(&mut self, sizes: &[u64]) -> bool {
         let features = self

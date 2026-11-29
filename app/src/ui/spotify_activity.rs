@@ -550,7 +550,7 @@ impl Root {
             Reply::Refused => {
                 self.spotify_actions.pending.remove(&request);
             }
-            Reply::Played | Reply::Paused => {}
+            Reply::Played | Reply::Paused | Reply::Controlled => {}
         }
         cx.notify();
     }
