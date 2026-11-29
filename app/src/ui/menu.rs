@@ -52,6 +52,7 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginCopyStickerLink
             | Action::PluginOpenStickerLink
             | Action::PluginTranslate
+            | Action::PluginDecryptInvisible
             | Action::PluginQuote
             | Action::PluginMakeGif
             | Action::PluginToggleDeletedHighlight
@@ -90,6 +91,7 @@ fn message_row_trailing(run: Action) -> bool {
             | Action::VideoStats
             | Action::CopySelection
             | Action::PluginTranslate
+            | Action::PluginDecryptInvisible
             | Action::PluginQuote
             | Action::PluginMakeGif
     )
@@ -219,6 +221,8 @@ pub(super) enum Action {
     SearchImage,
     /// Not in the pinned client: Translate+'s "Translate" (`plugin_hooks/translate_plus.rs`).
     PluginTranslate,
+    /// Not in the pinned client: InvisibleChat's "Decrypt Message" (`plugin_hooks/invisible_chat.rs`).
+    PluginDecryptInvisible,
     /// Not in the pinned client: Quoter's "Quote" (`plugin_hooks/quoter.rs`).
     PluginQuote,
     /// Not in the pinned client: GifMaker's "Make GIF" (`plugin_hooks/gif_maker.rs`).
@@ -322,6 +326,8 @@ pub(super) struct SavedState {
     pub search_image: bool,
     /// Not in the pinned client: Translate+ offers "Translate" for a message with text.
     pub translate: bool,
+    /// Not in the pinned client: InvisibleChat offers "Decrypt Message" for zero-width payloads.
+    pub decrypt_invisible: bool,
     /// Not in the pinned client: ExpressionManager's rows for the sticker under the pointer, and whether its links
     /// come too (`stickerCopyAndOpen`).
     pub clone_sticker: Option<bool>,
@@ -729,6 +735,14 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             "Translate",
             "plugin_translate",
             Action::PluginTranslate,
+            false,
+        ));
+    }
+    if saved.decrypt_invisible {
+        actions.push(Item::Entry(
+            "Decrypt Message",
+            "channel_private_lock",
+            Action::PluginDecryptInvisible,
             false,
         ));
     }
@@ -1307,8 +1321,13 @@ impl Root {
             .and_then(|channel| self.saved_state(channel, message));
         let found = self.menu_message(message);
         let empty = found.is_some_and(|known| known.content.is_empty());
-        let translate =
-            found.is_some_and(|known| super::plugin_hooks::translate_plus(&known.content));
+        let translate = found.is_some_and(|known| {
+            super::plugin_hooks::translate_plus(&known.content)
+                || super::plugin_hooks::translate::offers_translate(&known.content)
+        });
+        let decrypt_invisible = found.is_some_and(|known| {
+            super::plugin_hooks::invisible_chat::offers_decrypt(&known.content)
+        });
         let logged = found.and_then(super::plugin_hooks::message_logger_menu);
         let clone_sticker = match &self.menu_extra.hit {
             Some(Hit::Sticker { id }) => self.expression_manager_message_sticker(*id),
@@ -1343,6 +1362,7 @@ impl Root {
             speaking: self.speaking_message == Some(message),
             empty,
             translate,
+            decrypt_invisible,
             clone_sticker,
             logged,
             message_logger: super::plugin_hooks::message_logger_enhanced_on(),
@@ -1550,8 +1570,18 @@ impl Root {
         match action {
             Action::Edit => self.begin_edit(message, &found.content, window, cx),
             Action::Reply => self.begin_reply(found, window, cx),
-            // Not in the pinned client: Translate+ (`plugin_hooks/translate_plus.rs`).
-            Action::PluginTranslate => self.translate_plus_start(message, found.content.clone()),
+            // Not in the pinned client: Translate+ / Translate (`plugin_hooks/translate_plus.rs`, `translate.rs`).
+            Action::PluginTranslate => {
+                if super::plugin_hooks::translate_plus(&found.content) {
+                    self.translate_plus_start(message, found.content.clone());
+                }
+                if super::plugin_hooks::translate::offers_translate(&found.content) {
+                    self.translate_start_message(message, found.content.clone());
+                }
+            }
+            Action::PluginDecryptInvisible => {
+                self.invisible_chat_decrypt_or_prompt(message, found.content.clone(), cx)
+            }
             // Not in the pinned client: Quoter (`plugin_hooks/quoter.rs`).
             Action::PluginQuote => self.quoter_open(&found, cx),
             // Not in the pinned client: GifMaker (`plugin_hooks/gif_maker.rs`).
@@ -2241,7 +2271,10 @@ impl Root {
         .when(
             matches!(
                 run,
-                Action::PluginTranslate | Action::PluginQuote | Action::PluginMakeGif
+                Action::PluginTranslate
+                    | Action::PluginDecryptInvisible
+                    | Action::PluginQuote
+                    | Action::PluginMakeGif
             ),
             |this| {
                 this.child(

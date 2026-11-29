@@ -511,6 +511,8 @@ pub(super) enum Act {
     PluginToggleChatRole,
     /// Not in the pinned client: ShowRolesInChat's "Unhide Roles in Chat" submenu (`plugin_hooks/show_roles_in_chat.rs`).
     PluginUnhideChatRoles,
+    /// Not in the pinned client: Timezones' "Set Local Timezone" (`plugin_hooks/timezones.rs`).
+    PluginSetTimezone,
     /// "Edit Tags" of a forum post (module 565846): a submenu of the forum's tags, five at most.
     EditTags,
     /// "Copy Link" of a GIF picker result (`gif-picker`, module 400017).
@@ -595,7 +597,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 238] = [
+    pub(super) const ALL: [Act; 239] = [
         Act::InventoryAbout,
         Act::InventoryHide,
         Act::ReportApp,
@@ -834,6 +836,7 @@ impl Act {
         Act::PluginWhitelistGuildEmojis,
         Act::PluginToggleWhitelistEmoji,
         Act::PluginVoiceChannelLog,
+        Act::PluginSetTimezone,
     ];
 
     #[cfg(test)]
@@ -1077,6 +1080,7 @@ impl Act {
             Act::PluginWhitelistGuildEmojis => 235,
             Act::PluginToggleWhitelistEmoji => 236,
             Act::PluginVoiceChannelLog => 237,
+            Act::PluginSetTimezone => 238,
         }
     }
 }
@@ -1195,6 +1199,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginJumpToLast
         | Act::PluginToggleChatRole
         | Act::PluginUnhideChatRoles
+        | Act::PluginSetTimezone
         | Act::PluginMakeGif
         | Act::PluginLastActiveSelf
         | Act::PluginLastActiveUser
@@ -5974,6 +5979,12 @@ impl Root {
                         .check(silenced),
                     ));
                 }
+                if super::plugin_hooks::timezones::on() {
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginSetTimezone,
+                        "Set Local Timezone",
+                    )));
+                }
                 items
             }
             Target::OverlayUser {
@@ -6198,6 +6209,12 @@ impl Root {
                             )
                             .check(silenced),
                         ));
+                    }
+                    if super::plugin_hooks::timezones::on() {
+                        rows.push(Entry::Row(Row::new(
+                            Act::PluginSetTimezone,
+                            "Set Local Timezone",
+                        )));
                     }
                 }
                 rows
@@ -6735,6 +6752,26 @@ impl Root {
                     super::plugin_hooks::silence_users::toggle_silenced(user);
                     self.rebuild_rows();
                     cx.notify();
+                }
+            }
+            (Act::PluginSetTimezone, Target::User { user, .. }) => {
+                let label = self
+                    .stores
+                    .users
+                    .get(&user)
+                    .map(|u| u.display_name().to_owned())
+                    .unwrap_or_else(|| user.to_string());
+                self.open_timezone_modal(user, label, cx);
+            }
+            (Act::PluginSetTimezone, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    let label = self
+                        .stores
+                        .users
+                        .get(&user)
+                        .map(|u| u.display_name().to_owned())
+                        .unwrap_or_else(|| user.to_string());
+                    self.open_timezone_modal(user, label, cx);
                 }
             }
             (Act::PluginViewRaw, Target::Guild(guild_id)) => {

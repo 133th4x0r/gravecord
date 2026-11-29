@@ -573,7 +573,8 @@ impl Root {
                             this.child(div().size(px(4.)).rounded_full().bg(strong))
                                 .child(pronouns)
                         })
-                        .children(self.badge_pill("popout", id, &palette, cx)),
+                        .children(self.badge_pill("popout", id, &palette, cx))
+                        .children(self.timezones_profile_badge(format!("tz-pop-{id}"), id, cx)),
                 )
                 .into_any_element()
         };
@@ -686,6 +687,7 @@ impl Root {
             })
             // Not in the pinned client: ShowConnections (`plugin_hooks/show_connections.rs`).
             .children(self.connections_row(id, false, cx))
+            .children(self.github_repos_popout_card(id, cx))
             .into_any_element();
         // 848674: a bot's popout has the field only when the account may write to it (module 570287).
         let message_shown = !bot || self.bot_can_message(id);

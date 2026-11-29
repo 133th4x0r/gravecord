@@ -99,6 +99,13 @@ Every plugin below is off by default and contacts nothing until you switch it on
 | SaveFavoriteGIFs | Hosts of your saved Favorite GIFs | Plain reachability checks with no Discord identity headers | Only when you export working GIFs |
 | Animalese, Equissant, KeyboardSounds, Moyai | `github.com/Equicord/Equibored` (`raw.githubusercontent.com`) | Plain sound file downloads cached locally (no Discord headers) | Only when those plugins are enabled and play a sound |
 | ReverseImageSearch | Google Lens, Yandex, SauceNAO, IQDB, Bing, TinEye, ImgOps | Nothing from the app. It opens your browser with the picture's address. | When you choose it from the menu |
+| Dearrow | `sponsor.ajay.app`, `dearrow-thumb.ajay.app` | The YouTube video id from the embed (and the replacement thumbnail image fetch) | When a YouTube embed renders while Dearrow is on |
+| GitHubRepos | GitHub (`api.github.com`) | The GitHub username on the user's connected GitHub account | When you view the GitHub tab or profile repositories section |
+| MessageTranslate | Google Translate (`translate.googleapis.com`), DeepL (`api-free.deepl.com` / `api.deepl.com`), Kagi (`translate.kagi.com`) | Message text, selected language pair, and any configured DeepL API key or Kagi session | When MessageTranslate translates an incoming message |
+| SongLink | `api.song.link` | Music link URLs from messages and your configured country code | On click or when resolving a music embed while SongLink is on |
+| TidalEmbeds | `embed.tidal.com` | Opening the embedded TIDAL player frame | When you load a TIDAL embed while TidalEmbeds is on |
+| Timezones | `timezone.creations.works` (or configured database URL) | Database lookups for user timezones | When the timezone database sync option is enabled |
+| Translate | Google Translate (`translate.googleapis.com`), DeepL (`api-free.deepl.com` / `api.deepl.com`), Kagi (`translate.kagi.com`) | Message text, selected language pair, and any configured DeepL API key or Kagi session | When you translate a message or auto-translate outgoing text |
 
 **Other plugins:**
 

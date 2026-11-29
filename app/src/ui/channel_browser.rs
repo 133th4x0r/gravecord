@@ -221,6 +221,9 @@ impl Root {
     /// module 95701, voice included) is left out without View Channel, unless it is the selected one. A category
     /// with channels shows only while one of them does; an empty one stays.
     pub(super) fn sidebar_can_view(&self, guild: &Guild, channel: &Channel) -> bool {
+        if super::plugin_hooks::show_hidden_channels::on() {
+            return true;
+        }
         if channel.kind == ChannelKind::Category {
             let mut children = guild.channels.iter().filter(|child| {
                 child.kind != ChannelKind::Category && child.parent_id == Some(channel.id)

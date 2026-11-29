@@ -523,6 +523,20 @@ PORTED = {
     'QuickThemeSwitcher': 'plugins/quick_theme_switcher.rs + plugin_hooks/quick_theme_switcher.rs + settings/theme_state.rs + ui.rs: cycles built-in themes, client presets, and local JSON themes via Ctrl+Shift+Arrows (`includeLocal`, `includeOnline`, `sortOrder`, `autoRefresh`, `showNotifications`).',
     'RandomVoice': 'plugins/random_voice.rs + plugin_hooks/random_voice.rs + ui.rs: adds a user panel button and keybind (`keybind`, `keybindEnabled`) to join random voice channels matching user, slot, limit, server, and state filters, plus `leaveEmpty`.',
     'StartupTimings': 'plugins/startup_timings.rs + plugin_hooks/startup_timings.rs + start_trace.rs: captures startup trace timestamps and displays the timing breakdown with clipboard export in settings.',
+    'CursorBuddy': 'plugins/cursor_buddy.rs + plugin_hooks/cursor_buddy.rs + ui.rs: renders an animated Oneko cat or roaming horse sprite following the cursor across the window (`buddy`, `speed`, `fps`, `size`, `fade`, `freeroam`, `shake`, `furColor`, `outlineColor`).',
+    'Dearrow': 'plugins/dearrow.rs + plugin_hooks/dearrow.rs + net.rs + ui/embed.rs: replaces YouTube embed titles and thumbnails from the DeArrow API (`hideButton`, `replaceElements`, `dearrowByDefault`) with per-embed title/thumbnail toggle chips.',
+    'GitHubRepos': 'plugins/github_repos.rs + plugin_hooks/github_repos.rs + net.rs + ui/full_profile.rs + ui/profile_other.rs: displays public GitHub repositories in full profile tabs and profile popouts (`showStars`, `showLanguage`).',
+    'ImplicitRelationships': 'plugin_hooks/implicit_relationships.rs + ui/friends.rs: adds an Implicit tab in Friends listing communication-affinity users without existing relationships (`sortByAffinity`).',
+    'InvisibleChat': 'plugins/invisible_chat.rs + plugin_hooks/invisible_chat.rs + ui/menu.rs + ui/hover_bar.rs + ui.rs: hides secret messages under cover text using authenticated zero-width steganography with encryption and decryption modals (`savedPasswords`).',
+    'MessageTranslate': 'plugins/translate_ext.rs + plugin_hooks/message_translate.rs + net.rs + ui.rs: translates incoming messages automatically (`targetLanguage`, `excludedLanguages`, `confidenceRequirement`, `autoTranslate`, `skipOwnMessages`, `skipBotMessages`, `ignoredGuilds`, `ignoredChannels`, `ignoredUsers`, `showIndicator`, `showOriginal`).',
+    'MicLoopbackTester': 'plugin_hooks/mic_loopback_tester.rs + ui/settings/voice.rs + ui.rs: adds a user-panel mic loopback toggle button backed by the native voice preview and loopback path.',
+    'ShowHiddenChannels': 'plugin_hooks/show_hidden_channels.rs + ui/channel_browser.rs + ui.rs: keeps unviewable guild channels listed with lock/eye styles (`channelStyle`, `showMode`) and opens a hidden-channel details screen.',
+    'Snowfall': 'plugins/snowfall.rs + plugin_hooks/snowfall.rs + ui.rs: draws non-blocking falling snow particles over the viewport (`typeOfSnow`, `maxSize`, `speed`, `flakesPerSecond`).',
+    'SongLink': 'plugins/song_link.rs + plugin_hooks/song_link.rs + net.rs + ui.rs: resolves music URLs via song.link and displays quick platform links and metadata under messages (`servicesSettings`, `userCountry`, `includeMetadata`).',
+    'TidalEmbeds': 'plugin_hooks/tidal_embeds.rs + ui/embed.rs: embeds TIDAL track, album, playlist, video, and mix cards directly via the client web frame host.',
+    'Timezones': 'plugins/timezones.rs + plugin_hooks/timezones.rs + net.rs + ui.rs + ui/full_profile.rs + ui/profile_other.rs + ui/context_menu.rs: shows local times on message headers and profiles with database lookups and local per-user overrides (`showOwnTimezone`, `twentyFourHourFormat`, `showTimezoneInfo`, `showMessageHeaderTime`, `recipientTimezoneInDms`, `showProfileTime`, `useDatabase`, `preferDatabaseOverLocal`, `databaseUrl`, `showLocalTimezone`, `askedTimezone`).',
+    'ToastNotifications': 'plugins/toast_notifications.rs + plugin_hooks/toast_notifications.rs + ui/notifications.rs + ui.rs: shows configurable in-window toast cards for DMs, groups, friends, and servers (`position`, `timeout`, `opacity`, `maxNotifications`, `disableInStreamerMode`, `respectDoNotDisturb`, `directMessages`, `groupMessages`, `friendServerNotifications`, `ignoreUsers`, `notifyFor`).',
+    'Translate': 'plugins/translate_ext.rs + plugin_hooks/translate.rs + net.rs + ui/menu.rs + ui/hover_bar.rs + ui.rs: translates received messages on demand and outgoing composer text automatically (`service`, `deeplApiKey`, `kagiSession`, `receivedInput`, `receivedOutput`, `sentInput`, `sentOutput`, `autoTranslate`, `showAutoTranslateTooltip`).',
 }
 TESTS = {
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
@@ -809,6 +823,20 @@ TESTS = {
     'QuickThemeSwitcher': '`plugins::quick_theme_switcher::tests` (2), `plugin_hooks::quick_theme_switcher::tests` (1)',
     'RandomVoice': '`plugins::random_voice::tests` (2), `plugin_hooks::random_voice::tests` (1)',
     'StartupTimings': '`plugins::startup_timings::tests` (1), `plugin_hooks::startup_timings::tests` (1)',
+    'CursorBuddy': '`plugins::cursor_buddy::tests` (1), `plugin_hooks::cursor_buddy::tests` (1)',
+    'Dearrow': '`plugins::dearrow::tests` (2), `plugin_hooks::dearrow::tests` (1)',
+    'GitHubRepos': '`plugins::github_repos::tests` (1), `plugin_hooks::github_repos::tests` (1)',
+    'ImplicitRelationships': '`plugin_hooks::implicit_relationships::tests` (1)',
+    'InvisibleChat': '`plugins::invisible_chat::tests` (1), `plugin_hooks::invisible_chat::tests` (1)',
+    'MessageTranslate': '`plugins::translate_ext::tests` (1), `plugin_hooks::message_translate::tests` (1)',
+    'MicLoopbackTester': '`plugin_hooks::mic_loopback_tester::tests` (1)',
+    'ShowHiddenChannels': '`plugin_hooks::show_hidden_channels::tests` (1)',
+    'Snowfall': '`plugins::snowfall::tests` (1), `plugin_hooks::snowfall::tests` (1)',
+    'SongLink': '`plugins::song_link::tests` (2), `plugin_hooks::song_link::tests` (1)',
+    'TidalEmbeds': '`plugin_hooks::tidal_embeds::tests` (1)',
+    'Timezones': '`plugins::timezones::tests` (2), `plugin_hooks::timezones::tests` (1)',
+    'ToastNotifications': '`plugins::toast_notifications::tests` (1), `plugin_hooks::toast_notifications::tests` (1)',
+    'Translate': '`plugins::translate_ext::tests` (1), `plugin_hooks::translate::tests` (1)',
 }
 # Original settings a port does not have, with why (none today).
 SKIPPED_SETTINGS = {
@@ -850,6 +878,25 @@ SKIPPED_SETTINGS = {
     },
     'BlockKeywords': {
         'regexHelper': "not ported yet: the card's Regex Helper section (a test box listing which pattern matches).",
+    },
+    'CursorBuddy': {
+        'onekoSection': "ported as fur color preset buttons in the plugin card's own section (`cursor_buddy_settings`), not a setting.",
+        'onekoColorSettings': "ported as `furColor` and `outlineColor` settings and preset controls in `cursor_buddy_settings`, not a separate setting.",
+        'fathorseSection': "UI section heading in the upstream card UI; horse size and shared settings appear directly on CursorBuddy.",
+    },
+    'SongLink': {
+        'servicesComponent': "ported as interactive service enable/disable toggle chips in the plugin card's own section (`song_link_settings`), not a setting.",
+    },
+    'Timezones': {
+        'databaseUrlPermission': "not needed in a native desktop client (requests go only when `useDatabase` is enabled).",
+        'setDatabaseTimezone': "ported as the timezone zone picker and local override controls in `timezones_settings` and user context menus, not a setting.",
+        'resetDatabaseTimezone': "ported as the reset action button in `timezones_settings` and user context menus, not a setting.",
+    },
+    'ToastNotifications': {
+        'exampleButton': "ported as the Preview Example Toast button in `toast_notifications_settings`, not a setting.",
+    },
+    'Translate': {
+        'manageTranslateSettings': "ported as interactive service, language pair, and key selection controls in `translate_settings`, not a setting.",
     },
     'MessageLoggerEnhanced': {
         'hideMessageFromMessageLoggers': "its menu row deletes your message and at once sends a decoy message with the deleted one's nonce from your account (\"Might not be safe\"); a write from the account meant to mislead other clients is held back.",

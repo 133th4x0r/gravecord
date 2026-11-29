@@ -313,6 +313,15 @@ pub enum Request {
         sitelen: bool,
         shavian: bool,
     },
+    /// Not in the pinned client: Translate and MessageTranslate external translation calls (`plugins::translate_ext`).
+    PluginTranslateExt {
+        key: String,
+        service: crate::plugins::translate_ext::TranslateService,
+        secret: String,
+        source: String,
+        target: String,
+        text: String,
+    },
     /// Not in the pinned client: GifProviderSwitcher's GIF calls to Tenor or Giphy (no authorization), their answer
     /// in the shape of Discord's own (`plugins::gif_provider`) under `key` as `Update::Fetched` (`null` on failure).
     GifProvider {
@@ -1079,6 +1088,7 @@ impl Request {
             Request::FetchZip { .. } => "FetchZip",
             Request::GifProvider { .. } => "GifProvider",
             Request::PluginTranslate { .. } => "PluginTranslate",
+            Request::PluginTranslateExt { .. } => "PluginTranslateExt",
             Request::PluginService { .. } => "PluginService",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
@@ -1126,6 +1136,7 @@ impl Request {
             | Request::FetchZip { .. }
             | Request::GifProvider { .. }
             | Request::PluginTranslate { .. }
+            | Request::PluginTranslateExt { .. }
             | Request::ResolveRedirect { .. }
             | Request::PluginProbeUrl { .. }
             | Request::LoadMessages { .. }
@@ -3128,6 +3139,21 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
+            Request::PluginTranslateExt {
+                key,
+                service,
+                secret,
+                source,
+                target,
+                text,
+            } => {
+                tokio::spawn(async move {
+                    let body = translate_ext(&client, service, &secret, &source, &target, &text)
+                        .await
+                        .unwrap_or(Value::Null);
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
             Request::GifProvider {
                 key,
                 provider,
@@ -4362,6 +4388,96 @@ async fn translate_plus(
         Route::Google => google(text).await,
     };
     Some(json!({"src": src, "text": out}))
+}
+
+async fn translate_ext(
+    client: &Client,
+    service: crate::plugins::translate_ext::TranslateService,
+    secret: &str,
+    source: &str,
+    target: &str,
+    text: &str,
+) -> Option<Value> {
+    use crate::plugins::translate_ext::{
+        self as te, TranslateService, deepl_request, google_translate_url, kagi_request,
+        parse_deepl_answer, parse_google_gtx_answer, parse_kagi_answer,
+    };
+    let google = |src: String, tgt: String, msg: String| async move {
+        let bytes = client
+            .fetch_public(&google_translate_url(&src, &tgt, &msg))
+            .await
+            .ok()?;
+        let body: Value = serde_json::from_slice(&bytes).ok()?;
+        let (detected, out, confidence) = parse_google_gtx_answer(&body)?;
+        Some(json!({"ok": true, "src": detected, "text": out, "confidence": confidence}))
+    };
+    match service {
+        TranslateService::Google => {
+            google(source.to_owned(), target.to_owned(), text.to_owned()).await
+        }
+        TranslateService::DeeplFree | TranslateService::DeeplPro => {
+            if secret.trim().is_empty() {
+                return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
+            }
+            let (url, payload) =
+                deepl_request(service == TranslateService::DeeplPro, source, target, text);
+            let req = dc_http::plain::client()
+                .post(dc_proto::replay::rewrite(url).as_ref())
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("DeepL-Auth-Key {}", secret.trim()),
+                )
+                .json(&payload);
+            let Ok(resp) = req.send().await else {
+                return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
+            };
+            let status = resp.status().as_u16();
+            if status == 456 {
+                return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
+            }
+            if !resp.status().is_success() {
+                return Some(
+                    json!({"ok": false, "status": status, "error": "DeepL request failed"}),
+                );
+            }
+            let bytes = resp.bytes().await.ok()?;
+            let body: Value = serde_json::from_slice(&bytes).ok()?;
+            let (src, out) = parse_deepl_answer(&body)?;
+            let _ = te::normalize_lang(&src);
+            Some(json!({"ok": true, "src": src, "text": out, "confidence": 1.0}))
+        }
+        TranslateService::Kagi => {
+            if secret.trim().is_empty() {
+                return Some(
+                    json!({"ok": false, "status": 401, "error": "Missing Kagi session token"}),
+                );
+            }
+            let (url, payload) = kagi_request(source, target, text);
+            let req = dc_http::plain::client()
+                .post(dc_proto::replay::rewrite(url).as_ref())
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(
+                    reqwest::header::COOKIE,
+                    format!("kagi_session={}", secret.trim()),
+                )
+                .json(&payload);
+            let Ok(resp) = req.send().await else {
+                return Some(
+                    json!({"ok": false, "status": 0, "error": "Failed to connect to Kagi Translate"}),
+                );
+            };
+            if !resp.status().is_success() {
+                return Some(
+                    json!({"ok": false, "status": resp.status().as_u16(), "error": "Kagi Translate request failed"}),
+                );
+            }
+            let bytes = resp.bytes().await.ok()?;
+            let body: Value = serde_json::from_slice(&bytes).ok()?;
+            let (src, out) = parse_kagi_answer(&body)?;
+            Some(json!({"ok": true, "src": src, "text": out, "confidence": 1.0}))
+        }
+    }
 }
 
 #[cfg(test)]

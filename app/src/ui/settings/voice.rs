@@ -1137,7 +1137,9 @@ impl Root {
         }
         self.voice.page_shown = visible;
         if !visible {
-            if self.voice.mic_test.is_some() {
+            if self.voice.mic_test.is_some()
+                && !super::super::plugin_hooks::mic_loopback_tester::panel_loopback_active()
+            {
                 self.stop_mic_test(cx);
             }
             if self.voice.recording {
@@ -1165,7 +1167,10 @@ impl Root {
         if let Some(call) = &self.call {
             call.controls.set_loopback(self.voice.mic_test.is_some());
         }
-        let wanted = visible && self.call.is_none();
+        let wanted = (visible
+            || (self.voice.mic_test.is_some()
+                && super::super::plugin_hooks::mic_loopback_tester::panel_loopback_active()))
+            && self.call.is_none();
         if !wanted {
             self.voice.preview = None;
         } else if self.voice.preview.is_none()
@@ -1262,6 +1267,7 @@ impl Root {
     }
 
     fn stop_mic_test(&mut self, cx: &mut Context<Self>) {
+        super::super::plugin_hooks::mic_loopback_tester::clear_panel_loopback();
         let Some(test) = self.voice.mic_test.take() else {
             return;
         };

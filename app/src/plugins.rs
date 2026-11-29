@@ -16,7 +16,9 @@ pub(crate) mod better_audio_player;
 pub(crate) mod better_forwards;
 pub(crate) mod clear_urls;
 pub(crate) mod clip_upload;
+pub(crate) mod cursor_buddy;
 pub(crate) mod custom_rpc;
+pub(crate) mod dearrow;
 pub(crate) mod decor;
 pub(crate) mod equibop_stream_fixes;
 pub(crate) mod experiments;
@@ -70,6 +72,7 @@ pub(crate) mod follow_voice_user;
 pub(crate) mod friend_tags;
 pub(crate) mod friendship_ranks;
 pub(crate) mod ghosted;
+pub(crate) mod github_repos;
 pub(crate) mod google_that;
 pub(crate) mod hide_messages;
 pub(crate) mod hide_servers;
@@ -78,6 +81,7 @@ pub(crate) mod husk;
 pub(crate) mod i_remember_you;
 pub(crate) mod idle_auto_restart;
 pub(crate) mod ingtoninator;
+pub(crate) mod invisible_chat;
 pub(crate) mod irc_colors;
 pub(crate) mod keyboard_sounds;
 pub(crate) mod loading_quotes;
@@ -104,13 +108,18 @@ pub(crate) mod show_roles_in_chat;
 pub(crate) mod show_timeout_duration;
 pub(crate) mod signature;
 pub(crate) mod silence_users;
+pub(crate) mod snowfall;
+pub(crate) mod song_link;
 pub(crate) mod sort_friends;
 pub(crate) mod startup_timings;
 pub(crate) mod status_presets;
 pub(crate) mod sticker_blocker;
 pub(crate) mod talk_in_reverse;
+pub(crate) mod timezones;
+pub(crate) mod toast_notifications;
 pub(crate) mod toggle_video_bind;
 pub(crate) mod tone_indicators;
+pub(crate) mod translate_ext;
 pub(crate) mod unit_converter;
 pub(crate) mod unread_count_badge;
 pub(crate) mod url_highlighter;
@@ -330,6 +339,19 @@ pub(crate) fn outgoing_send(content: &str, channel: Option<dc_state::Id>) -> Str
     content = crate::ui::ingtoninator_send(&content);
     content = crate::ui::signature_send(&content);
     crate::ui::talk_in_reverse_send(&content)
+}
+
+/// Percent-encode a single URL query component (`application/x-www-form-urlencoded` unreserved bytes).
+pub(crate) fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

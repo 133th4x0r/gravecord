@@ -2932,7 +2932,14 @@ impl Root {
                     return;
                 }
                 // Not in the pinned client: Translate+'s translations (`plugin_hooks/translate_plus.rs`).
-                if self.translate_plus_fetched(&key, &body, cx) {
+                if self.translate_plus_fetched(&key, &body, cx)
+                    || self.dearrow_fetched(&key, &body, cx)
+                    || self.song_link_fetched(&key, &body, cx)
+                    || self.github_repos_fetched(&key, &body, cx)
+                    || self.timezones_fetched(&key, &body, cx)
+                    || self.translate_fetched(&key, &body, cx)
+                    || self.message_translate_fetched(&key, &body, cx)
+                {
                     return;
                 }
                 // Not in the pinned client: ExpressionManager's clone and delete answers
@@ -4146,11 +4153,15 @@ impl Root {
             self.forum_reopened(channel);
         }
         if let Some(channel) = channel {
-            self.subscribe_selected_channel(guild, channel);
-            if self.current_channel().is_some_and(Channel::is_forum) {
+            if self.current_channel_is_hidden() {
                 self.ready = true;
             } else {
-                self.open_channel_messages(channel);
+                self.subscribe_selected_channel(guild, channel);
+                if self.current_channel().is_some_and(Channel::is_forum) {
+                    self.ready = true;
+                } else {
+                    self.open_channel_messages(channel);
+                }
             }
         }
         self.stop_lurking_elsewhere();
@@ -5788,7 +5799,9 @@ impl Root {
             }
             None => content,
         };
-        self.send(content);
+        if !self.translate_intercept_outgoing(&content, cx) {
+            self.send(content);
+        }
     }
 
     fn send(&mut self, content: String) {
@@ -7079,7 +7092,20 @@ impl Root {
             && matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
             && self.stores.is_unread(channel.id);
         let mentions = self.stores.read_states.mentions(channel.id);
-        let dim = muted && !selected && !in_call && mentions == 0;
+        let hidden_ch = self.guild.is_some_and(|guild| {
+            plugin_hooks::show_hidden_channels::on()
+                && self.stores.guild(guild).is_some_and(|g| {
+                    plugin_hooks::show_hidden_channels::channel_is_hidden_in_guild(
+                        &self.stores,
+                        g,
+                        channel,
+                    )
+                })
+        });
+        let dim = (muted || (hidden_ch && plugin_hooks::show_hidden_channels::should_dim_hidden()))
+            && !selected
+            && !in_call
+            && mentions == 0;
         // A live Stage this client is connected to: green glyph and the three row actions, like a voice row
         // (stage-ann/stage-live).
         let in_stage = channel.kind == ChannelKind::Other(13)
@@ -7100,7 +7126,11 @@ impl Root {
             .and_then(|guild| guild.rules_channel_id)
             == Some(channel.id);
         let facts = self.channel_icon_facts(channel, rules);
-        let name = channel_icon::name(&facts);
+        let name = if hidden_ch && plugin_hooks::show_hidden_channels::replaces_channel_icon() {
+            "channel_private_lock"
+        } else {
+            channel_icon::name(&facts)
+        };
         let group = SharedString::from(format!("channel-{}", channel.id));
         let voice = channel.kind == ChannelKind::Voice;
         // The status line under the name (`linkBottom_TNyK-N`) makes the row 50 tall.
@@ -7209,6 +7239,13 @@ impl Root {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if voice {
+            if hidden_ch {
+                if let Some(guild) = this.guild {
+                    this.select(guild, Some(target));
+                }
+                cx.notify();
+                return;
+            }
                         // The clicked row keeps its action icons until a press lands elsewhere (`:focus-within`).
                         this.vv.row_focus = true;
                         // Not in the pinned client: VoiceChatDoubleClick joins on the second click
@@ -7287,6 +7324,12 @@ impl Root {
                         // Not in the pinned client: TypingIndicator (`plugin_hooks/typing_indicator.rs`).
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         .children(self.channel_badges_for_channel(channel, cx))
+                        .children(
+                            hidden_ch
+                                .then(plugin_hooks::show_hidden_channels::right_side_glyph)
+                                .flatten()
+                                .map(|g| icon(g, 14., if dim { "--icon-muted" } else { tint })),
+                        )
                         // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
                         // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
                         .children(
@@ -8297,6 +8340,7 @@ impl Root {
                     }),
             )
             .children(random_voice_btn)
+            .children(self.mic_loopback_panel_button(cx))
             .children(game_toggle)
             .child(
                 div()
@@ -11005,9 +11049,17 @@ impl Root {
             .official_text
             .get()
             .unwrap_or_else(|| color("--text-default"));
-        let replaced = self.text_replace_incoming(message);
+        let translated = self.message_translate_override(message);
+        let replaced = if translated.is_some() {
+            None
+        } else {
+            self.text_replace_incoming(message)
+        };
         let blocks = parse_with(
-            replaced.as_deref().unwrap_or(&message.content),
+            translated
+                .as_deref()
+                .or(replaced.as_deref())
+                .unwrap_or(&message.content),
             plugin_hooks::fix_codeblock_gap_on(),
         );
         let _sounds = soundmoji::enter(message);
@@ -11505,6 +11557,10 @@ impl Root {
                         // Not in the pinned client: Translate+'s translation, the last of the accessories
                         // (`plugin_hooks/translate_plus.rs`).
                         .children(self.translate_plus_accessory(message, cx))
+                        .children(self.translate_accessory(message, cx))
+                        .children(self.message_translate_accessory(message))
+                        .children(self.invisible_chat_accessory(message, cx))
+                        .children(self.song_link_accessory(message, cx))
                         .children(self.unit_converter_accessory(message, cx))
                         .into_any_element(),
                 };
@@ -11939,7 +11995,15 @@ impl Root {
                                     // Not in the pinned client: UserMessagesPronouns
                                     // (`plugin_hooks/message_pronouns.rs`).
                                     .children(self.message_pronouns(message, cx))
-                                    .children(self.header_badges(message, cx)),
+                                    .children(self.header_badges(message, cx))
+                                    .children(self.invisible_chat_indicator(message, cx))
+                                    .children(self.timezones_message_badge(
+                                        format!("tz-msg-{}", message.id),
+                                        message.author.id,
+                                        message.channel_id,
+                                        message.timestamp,
+                                        cx,
+                                    )),
                             )
                             .child(content),
                     )
@@ -12328,8 +12392,20 @@ impl Root {
                     let content = message.content.clone();
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
                         this.tip = None;
-                        this.translate_plus_start(id, content.clone());
+                        if super::ui::plugin_hooks::translate_plus(&content) {
+                            this.translate_plus_start(id, content.clone());
+                        }
+                        if super::ui::plugin_hooks::translate::offers_translate(&content) {
+                            this.translate_start_message(id, content.clone());
+                        }
                         cx.notify();
+                    })))
+                }
+                Button::DecryptInvisible => {
+                    let content = message.content.clone();
+                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
+                        this.tip = None;
+                        this.invisible_chat_decrypt_or_prompt(id, content.clone(), cx);
                     })))
                 }
                 Button::HideMedia => bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
@@ -13234,6 +13310,8 @@ impl Root {
                                             .children(self.send_timestamps_button(cx))
                                             .children(self.draft_navigator_button(cx))
                                             .children(self.scheduled_messages_button(cx))
+                                            .children(self.translate_composer_button(cx))
+                                            .children(self.invisible_chat_composer_button(cx))
                                             .children(silent_button)
                                             .children(silent_typing_button)
                                             .children(signature_button)
@@ -14208,6 +14286,10 @@ impl Render for Root {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                this.cursor_buddy_pointer_moved(
+                    f32::from(event.position.x),
+                    f32::from(event.position.y),
+                );
                 this.move_browser_resize(event, cx);
                 this.mr_move_resize(event, window, cx);
                 if hover_bar::set_shift(event.modifiers.shift)
@@ -14270,7 +14352,10 @@ impl Render for Root {
                         || plugin_hooks::custom_folder_icons::close_modal()
                         || plugin_hooks::equicord_toolbox::close()
                         || plugin_hooks::new_plugins_manager::close_modal()
-                        || plugin_hooks::profile_sets::close_modal())
+                        || plugin_hooks::profile_sets::close_modal()
+                        || plugin_hooks::invisible_chat::close_modals()
+                        || plugin_hooks::timezones::close_modal()
+                        || plugin_hooks::translate::close_modal())
                 {
                     cx.stop_propagation();
                     return;
@@ -15696,6 +15781,10 @@ impl Render for Root {
                         {
                             // Module 140354 in place of the channel, header included (`gk` of 596339).
                             self.onboarding_blocked_page(cx)
+                        } else if self.current_channel_is_hidden()
+                            && let Some(channel) = self.current_channel()
+                        {
+                            self.hidden_channel_lock_screen(channel)
                         } else if self.voice_view_open() {
                             self.voice_view(window, cx)
                         } else if self.stage_view_open() {
@@ -16221,6 +16310,12 @@ impl Render for Root {
             .children(self.custom_folder_icon_modal(cx))
             .children(self.new_plugins_modal(cx))
             .children(self.profile_sets_modal(cx))
+            .children(self.snowfall_overlay(cx))
+            .children(self.cursor_buddy_overlay(cx))
+            .children(self.toast_notifications_layer(cx))
+            .children(self.invisible_chat_modals(cx))
+            .children(self.timezones_modal(cx))
+            .children(self.translate_modal(cx))
             // Not in the pinned client: the plugins' notification card (`plugin_hooks/plugin_notifications.rs`).
             .children(self.plugin_notification_layer(window, cx))
             .children(self.picker_layer(window, cx))

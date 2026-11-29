@@ -391,6 +391,31 @@ const RPC_ACTIVITY_TYPES: &[(&str, Lit)] = &[
     ("Competing", Lit::Int(5)),
 ];
 
+const SONG_LINK_FIELDS: &[ListField] = &[
+    ListField {
+        key: "service",
+        label: "Service Key",
+        description: "SongLink platform key",
+        kind: ListFieldKind::Text {
+            default: "spotify",
+            max_len: 32,
+            placeholder: "spotify",
+        },
+    },
+    ListField {
+        key: "enabled",
+        label: "Enabled",
+        description: "Show this streaming link",
+        kind: ListFieldKind::Switch { default: true },
+    },
+    ListField {
+        key: "openInNative",
+        label: "Open in App",
+        description: "Prefer native app URI when available",
+        kind: ListFieldKind::Switch { default: false },
+    },
+];
+
 const RPC_EDITOR_FIELDS: &[ListField] = &[
     ListField {
         key: "appId",
@@ -2903,6 +2928,98 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "CursorBuddy",
+        name: "CursorBuddy",
+        description: "Adds a sprite that follows your cursor.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/cursorBuddy/index.tsx",
+        authors: &["Ven", "adryd", "nexpid", "ZcraftElite"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "buddy",
+                label: "Buddy",
+                description: "Pick a cursor buddy",
+                kind: Kind::Select {
+                    options: &[
+                        ("Oneko", Lit::Str("oneko")),
+                        ("Fatass Horse", Lit::Str("fathorse")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "speed",
+                label: "Speed",
+                description: "Speed of your buddy",
+                kind: Kind::Number {
+                    default: 10.,
+                    min: 1.,
+                    max: 60.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "fps",
+                label: "Framerate",
+                description: "Framerate of your buddy",
+                kind: Kind::Number {
+                    default: 24.,
+                    min: 5.,
+                    max: 60.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "furColor",
+                label: "Oneko Fur Color",
+                description: "Fur hex color for Oneko",
+                kind: Kind::Text {
+                    default: "#FFFFFF",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "outlineColor",
+                label: "Oneko Outline Color",
+                description: "Outline hex color for Oneko",
+                kind: Kind::Text {
+                    default: "#000000",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "size",
+                label: "Horse Size",
+                description: "Size of the horse sprite",
+                kind: Kind::Number {
+                    default: 120.,
+                    min: 32.,
+                    max: 240.,
+                    step: 8.,
+                },
+            },
+            Setting {
+                key: "fade",
+                label: "Fade Near Cursor",
+                description: "Fade the horse when the cursor is near",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "freeroam",
+                label: "Free Roam",
+                description: "Allow the horse to roam freely when idle",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "shake",
+                label: "Window Shake",
+                description: "Slightly shake the horse offset while walking",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
         id: "CustomFolderIcons",
         name: "CustomFolderIcons",
         description: "Customize server folder icons in the rail with any PNG or image.",
@@ -3281,6 +3398,42 @@ pub(crate) const DEFS: &[Def] = &[
                 key: "colorInServers",
                 label: "Color in Servers",
                 description: "If name colors should be changed within servers.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
+        id: "Dearrow",
+        name: "Dearrow",
+        description: "Makes YouTube embed titles and thumbnails less sensationalist, powered by Dearrow",
+        origin: Origin::Vencord,
+        source: "src/plugins/dearrow/index.tsx",
+        authors: &["Ven"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "hideButton",
+                label: "Hide Dearrow Button",
+                description: "Hides the Dearrow toggle button from YouTube embeds",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "replaceElements",
+                label: "Replace Elements",
+                description: "Choose which elements of the embed will be replaced",
+                kind: Kind::Select {
+                    options: &[
+                        ("Everything (Titles & Thumbnails)", Lit::Int(0)),
+                        ("Titles", Lit::Int(1)),
+                        ("Thumbnails", Lit::Int(2)),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "dearrowByDefault",
+                label: "Dearrow by Default",
+                description: "Dearrow videos automatically",
                 kind: Kind::Switch { default: true },
             },
         ],
@@ -4305,6 +4458,29 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "GitHubRepos",
+        name: "GitHubRepos",
+        description: "Displays a user's public GitHub repositories in their profile",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/githubRepos/index.tsx",
+        authors: &["talhakf", "Panniku", "benjii"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showStars",
+                label: "Show Repository Stars",
+                description: "Show repository stars",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showLanguage",
+                label: "Show Repository Language",
+                description: "Show repository language",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "GlobalBadges",
         name: "GlobalBadges",
         description: "Adds global badges from other client mods",
@@ -4839,6 +5015,21 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "ImplicitRelationships",
+        name: "ImplicitRelationships",
+        description: "Shows your implicit relationships in the Friends tab.",
+        origin: Origin::Vencord,
+        source: "src/plugins/implicitRelationships/index.ts",
+        authors: &["Dolfies"],
+        default_on: false,
+        settings: &[Setting {
+            key: "sortByAffinity",
+            label: "Sort by Affinity",
+            description: "Whether to sort implicit relationships by their affinity to you.",
+            kind: Kind::Switch { default: true },
+        }],
+    },
+    Def {
         id: "Ingtoninator",
         name: "Ingtoninator",
         description: "Suffixes 'ington' to a random word in your message",
@@ -4923,6 +5114,24 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
         ],
+    },
+    Def {
+        id: "InvisibleChat",
+        name: "InvisibleChat",
+        description: "Encrypt your Messages in a non-suspicious way!",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/invisibleChat.desktop/index.tsx",
+        authors: &["SammCheese"],
+        default_on: false,
+        settings: &[Setting {
+            key: "savedPasswords",
+            label: "Saved Passwords",
+            description: "Comma-separated passwords tried automatically when decrypting messages",
+            kind: Kind::Text {
+                default: "password, Password",
+                max_len: 1000,
+            },
+        }],
     },
     Def {
         id: "InviteDefaults",
@@ -6004,6 +6213,123 @@ pub(crate) const DEFS: &[Def] = &[
         origin: Origin::Vencord,
         source: "src/plugins/customCommands/index.ts",
         authors: &["V", "Luny"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "MessageTranslate",
+        name: "MessageTranslate",
+        description: "Auto translate messages to your language with caching, per-channel toggles, and more options.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/messageTranslate/index.tsx",
+        authors: &["creations"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "targetLanguage",
+                label: "Target Language",
+                description: "Target language code for translations (e.g. en, es, fr, de, ja).",
+                kind: Kind::Text {
+                    default: "en",
+                    max_len: 32,
+                },
+            },
+            Setting {
+                key: "excludedLanguages",
+                label: "Excluded Languages",
+                description: "Language codes to exclude from translation (comma-separated).",
+                kind: Kind::Text {
+                    default: "en",
+                    max_len: 500,
+                },
+            },
+            Setting {
+                key: "confidenceRequirement",
+                label: "Confidence Requirement",
+                description: "Minimum confidence (0 to 1) required to show a translation.",
+                kind: Kind::Number {
+                    default: 0.8,
+                    min: 0.,
+                    max: 1.,
+                    step: 0.1,
+                },
+            },
+            Setting {
+                key: "autoTranslate",
+                label: "Auto Translate",
+                description: "Automatically translate incoming messages as they appear.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "skipOwnMessages",
+                label: "Skip Own Messages",
+                description: "Do not translate your own messages.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "skipBotMessages",
+                label: "Skip Bot Messages",
+                description: "Do not translate bot messages.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "ignoredGuilds",
+                label: "Ignored Servers",
+                description: "Comma-separated list of server IDs to not translate in.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2000,
+                },
+            },
+            Setting {
+                key: "ignoredChannels",
+                label: "Ignored Channels",
+                description: "Comma-separated list of channel IDs to not translate in.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2000,
+                },
+            },
+            Setting {
+                key: "ignoredUsers",
+                label: "Ignored Users",
+                description: "Comma-separated list of user IDs to not translate.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2000,
+                },
+            },
+            Setting {
+                key: "showIndicator",
+                label: "Show Indicator",
+                description: "Append a small (translated) indicator to translated messages.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showOriginal",
+                label: "Display Mode",
+                description: "Show the original and translated text.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Don't show original", Lit::Str("no-orig")),
+                        ("Show original in subtext", Lit::Str("orig-in-subtext")),
+                        (
+                            "Show original message, translation in subtext",
+                            Lit::Str("trans-in-subtext"),
+                        ),
+                    ],
+                    default: 0,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "MicLoopbackTester",
+        name: "MicLoopbackTester",
+        description: "Adds a mic loopback toggle in the user panel to hear and test your microphone.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/micLoopbackTester/index.tsx",
+        authors: &["Equicord"],
         default_on: false,
         settings: &[],
     },
@@ -8022,6 +8348,48 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "ShowHiddenChannels",
+        name: "ShowHiddenChannels",
+        description: "Shows hidden channels with a lock icon and channel details screen.",
+        origin: Origin::Vencord,
+        source: "src/plugins/showHiddenChannels/index.tsx",
+        authors: &[
+            "BigDuck",
+            "AverageReactEnjoyer",
+            "D3SOX",
+            "Ven",
+            "Nuckyz",
+            "Nickyux",
+            "Rini",
+            "Oggetto",
+        ],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "channelStyle",
+                label: "Channel Style",
+                description: "The style used to display hidden channels.",
+                kind: Kind::Select {
+                    options: &[("Classic", Lit::Int(0)), ("Muted", Lit::Int(1))],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "showMode",
+                label: "Show Mode",
+                description: "The mode used to display hidden channels.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Lock Icon replacing channel icon", Lit::Int(0)),
+                        ("Eye icon on the right", Lit::Int(1)),
+                        ("Lock icon on the right", Lit::Int(2)),
+                    ],
+                    default: 0,
+                },
+            },
+        ],
+    },
+    Def {
         id: "ShowHiddenThings",
         name: "ShowHiddenThings",
         description: "Displays various hidden & moderator-only things regardless of permissions.",
@@ -8563,6 +8931,123 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "Snowfall",
+        name: "Snowfall",
+        description: "Adds falling snow particles over the client window.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/snowfall/index.tsx",
+        authors: &["Equicord"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "typeOfSnow",
+                label: "Type of Snow",
+                description: "Change the type of snow displayed.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Solid (Highest Performance)", Lit::Str("solid")),
+                        ("Text (Medium Performance)", Lit::Str("text")),
+                        ("Image", Lit::Str("image")),
+                    ],
+                    default: 1,
+                },
+            },
+            Setting {
+                key: "maxSize",
+                label: "Maximum Size",
+                description: "Maximum snowflake size",
+                kind: Kind::Number {
+                    default: 30.,
+                    min: 10.,
+                    max: 50.,
+                    step: 5.,
+                },
+            },
+            Setting {
+                key: "speed",
+                label: "Snowfall Speed",
+                description: "Snowfall speed (higher = faster fall)",
+                kind: Kind::Number {
+                    default: 50.,
+                    min: 50.,
+                    max: 500.,
+                    step: 25.,
+                },
+            },
+            Setting {
+                key: "flakesPerSecond",
+                label: "Flakes Per Second",
+                description: "Snowflakes per second (higher = denser snowfall)",
+                kind: Kind::Number {
+                    default: 5.,
+                    min: 1.,
+                    max: 60.,
+                    step: 1.,
+                },
+            },
+        ],
+    },
+    Def {
+        id: "SongLink",
+        name: "SongLink",
+        description: "Shows streaming platform links under music embeds via song.link.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/songLink.desktop/index.tsx",
+        authors: &["nin0dev"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "servicesSettings",
+                label: "Streaming Services",
+                description: "Enabled services and native desktop link behavior",
+                kind: Kind::List {
+                    fields: SONG_LINK_FIELDS,
+                    defaults: &[
+                        &[
+                            ("service", Lit::Str("spotify")),
+                            ("openInNative", Lit::Bool(true)),
+                        ],
+                        &[
+                            ("service", Lit::Str("appleMusic")),
+                            ("openInNative", Lit::Bool(true)),
+                        ],
+                        &[
+                            ("service", Lit::Str("itunes")),
+                            ("openInNative", Lit::Bool(true)),
+                        ],
+                        &[("service", Lit::Str("youtube"))],
+                        &[("service", Lit::Str("youtubeMusic"))],
+                        &[
+                            ("service", Lit::Str("tidal")),
+                            ("openInNative", Lit::Bool(true)),
+                        ],
+                        &[("service", Lit::Str("deezer"))],
+                        &[("service", Lit::Str("amazonMusic"))],
+                        &[("service", Lit::Str("soundcloud"))],
+                        &[("service", Lit::Str("bandcamp"))],
+                    ],
+                    trailing_empty: true,
+                    object_key: Some("service"),
+                },
+            },
+            Setting {
+                key: "userCountry",
+                label: "Country",
+                description: "Country used for lookup (Two letter country code)",
+                kind: Kind::Text {
+                    default: "US",
+                    max_len: 8,
+                },
+            },
+            Setting {
+                key: "includeMetadata",
+                label: "Include Metadata",
+                description: "Include the track title and artist name as a header.",
+                kind: Kind::Switch { default: true },
+            },
+        ],
+    },
+    Def {
         id: "SortFriends",
         name: "SortFriends",
         description: "Sorts friend requests by date of receipt",
@@ -9067,6 +9552,96 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "TidalEmbeds",
+        name: "TidalEmbeds",
+        description: "Embeds TIDAL songs to make them playable in Discord.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/tidalEmbeds/index.tsx",
+        authors: &["vmohammad"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
+        id: "Timezones",
+        name: "Timezones",
+        description: "Shows the local time of users in profiles and message headers",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/timezones/index.tsx",
+        authors: &["Aria", "creations"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showOwnTimezone",
+                label: "Show Own Timezone",
+                description: "Show your own timezone in profiles and message headers",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "twentyFourHourFormat",
+                label: "24h Time",
+                description: "Show time in 24h format",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showTimezoneInfo",
+                label: "Show Timezone Info",
+                description: "Show timezone info next to time",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showMessageHeaderTime",
+                label: "Show Message Header Time",
+                description: "Show time in message headers",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "recipientTimezoneInDms",
+                label: "Recipient Timezone in DMs",
+                description: "In DMs, show the recipient's timezone on your messages",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showProfileTime",
+                label: "Show Profile Time",
+                description: "Show time in profiles",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "useDatabase",
+                label: "Use Database",
+                description: "Enable database for getting user timezones",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "preferDatabaseOverLocal",
+                label: "Prefer Database Over Local",
+                description: "Prefer database over local storage for timezones",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "showLocalTimezone",
+                label: "Show Local Timezone",
+                description: "Show Local Timezone instead of just local",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "databaseUrl",
+                label: "Database URL",
+                description: "Database URL for timezone lookup",
+                kind: Kind::Text {
+                    default: "https://timezone.creations.works",
+                    max_len: 256,
+                },
+            },
+            Setting {
+                key: "askedTimezone",
+                label: "Asked Timezone",
+                description: "Whether the timezone database prompt was shown",
+                kind: Kind::Switch { default: false },
+            },
+        ],
+    },
+    Def {
         id: "Title",
         name: "Title",
         description: "Replaces the window title prefix",
@@ -9083,6 +9658,112 @@ pub(crate) const DEFS: &[Def] = &[
                 max_len: 120,
             },
         }],
+    },
+    Def {
+        id: "ToastNotifications",
+        name: "ToastNotifications",
+        description: "Show a pop-up toast notification, configurable for DMs, group, friends, or guild channels.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/toastNotifications/index.tsx",
+        authors: &["Skully", "Ethan", "Buzzy"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "position",
+                label: "Position",
+                description: "The position of the toast notification.",
+                kind: Kind::Select {
+                    options: &[
+                        ("Bottom Left", Lit::Str("bottom-left")),
+                        ("Top Left", Lit::Str("top-left")),
+                        ("Top Right", Lit::Str("top-right")),
+                        ("Bottom Right", Lit::Str("bottom-right")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "timeout",
+                label: "Timeout (s)",
+                description: "Time in seconds notifications will be shown for.",
+                kind: Kind::Number {
+                    default: 5.,
+                    min: 1.,
+                    max: 15.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "opacity",
+                label: "Opacity (%)",
+                description: "The visible opacity of the notification.",
+                kind: Kind::Number {
+                    default: 100.,
+                    min: 10.,
+                    max: 100.,
+                    step: 10.,
+                },
+            },
+            Setting {
+                key: "maxNotifications",
+                label: "Max Notifications",
+                description: "Maximum number of notifications displayed at once.",
+                kind: Kind::Number {
+                    default: 3.,
+                    min: 1.,
+                    max: 5.,
+                    step: 1.,
+                },
+            },
+            Setting {
+                key: "disableInStreamerMode",
+                label: "Disable in Streamer Mode",
+                description: "Do not show notifications when streamer mode is enabled.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "respectDoNotDisturb",
+                label: "Respect Do Not Disturb",
+                description: "Do not show notifications when your status is Do Not Disturb.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "directMessages",
+                label: "Direct Messages",
+                description: "Show notifications for direct messages.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "groupMessages",
+                label: "Group Messages",
+                description: "Show notifications for group messages.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "friendServerNotifications",
+                label: "Friend Server Messages",
+                description: "Show notifications when friends send messages in shared servers.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "ignoreUsers",
+                label: "Ignore Users",
+                description: "Comma-separated user IDs to ignore displaying notifications for.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2000,
+                },
+            },
+            Setting {
+                key: "notifyFor",
+                label: "Notify For Channels",
+                description: "Comma-separated channel IDs to always receive notifications from.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 2000,
+                },
+            },
+        ],
     },
     Def {
         id: "ToggleVideoBind",
@@ -9148,6 +9829,97 @@ pub(crate) const DEFS: &[Def] = &[
                     default: "",
                     max_len: 1000,
                 },
+            },
+        ],
+    },
+    Def {
+        id: "Translate",
+        name: "Translate",
+        description: "Translate messages with Google Translate, DeepL or Kagi.",
+        origin: Origin::Vencord,
+        source: "src/plugins/translate/index.tsx",
+        authors: &["Ven", "AshtonMemer", "koish1"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "receivedInput",
+                label: "Received Source Language",
+                description: "Language incoming messages are translated from",
+                kind: Kind::Text {
+                    default: "auto",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "receivedOutput",
+                label: "Received Target Language",
+                description: "Language incoming messages are translated to",
+                kind: Kind::Text {
+                    default: "en",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "sentInput",
+                label: "Sent Source Language",
+                description: "Language your messages are translated from",
+                kind: Kind::Text {
+                    default: "auto",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "sentOutput",
+                label: "Sent Target Language",
+                description: "Language your messages are translated to",
+                kind: Kind::Text {
+                    default: "en",
+                    max_len: 16,
+                },
+            },
+            Setting {
+                key: "service",
+                label: "Translation Provider",
+                description: "Translation provider",
+                kind: Kind::Select {
+                    options: &[
+                        ("Google Translate", Lit::Str("google")),
+                        ("DeepL Free - API key required", Lit::Str("deepl")),
+                        ("DeepL Pro - API key required", Lit::Str("deepl-pro")),
+                        ("Kagi Translate - API key required", Lit::Str("kagi")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "deeplApiKey",
+                label: "DeepL API Key",
+                description: "Your DeepL API key (from deepl.com/your-account)",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 256,
+                },
+            },
+            Setting {
+                key: "kagiSession",
+                label: "Kagi Session Token",
+                description: "Your Kagi session token (from kagi.com/settings?p=user_details)",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 256,
+                },
+            },
+            Setting {
+                key: "autoTranslate",
+                label: "Auto Translate Sent Messages",
+                description: "Automatically translate your messages before sending.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "showAutoTranslateTooltip",
+                label: "Show Auto-Translate Tooltip",
+                description: "Show a tooltip on the chat bar button when a message is auto-translated",
+                kind: Kind::Switch { default: true },
             },
         ],
     },

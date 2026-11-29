@@ -88,6 +88,12 @@ analytics service, so there is nothing of yours that we receive, keep or could s
 | Equicord badges, UserPFP, USRBG | GlobalBadges, UserPFP and USRBG plugins | No, plugin only |
 | Decor, Streaks | Decor and Streaks plugins (Streaks only after you sign in to it) | No, plugin only |
 | Google Translate, serversmp (Toki Pona) | Translate+ plugin, on click | No, plugin only |
+| `sponsor.ajay.app`, `dearrow-thumb.ajay.app` | Dearrow plugin, when a YouTube embed renders | No, plugin only |
+| `api.github.com` | GitHubRepos plugin, when viewing GitHub tabs/cards | No, plugin only |
+| `api.song.link` | SongLink plugin, on music links | No, plugin only |
+| `embed.tidal.com` | TidalEmbeds plugin, when viewing TIDAL embeds | No, plugin only |
+| `timezone.creations.works` (or configured database URL) | Timezones plugin, when database lookup is on | No, plugin only |
+| Google Translate, DeepL, Kagi | Translate and MessageTranslate plugins, on demand or when enabled | No, plugin only |
 | Tenor or Giphy | GifProviderSwitcher plugin | No, plugin only |
 | The Dog API, The Cat API, nekos.best, Reddit | MoreCommands plugin, when you run its commands | No, plugin only |
 | `spotify.link`, `s.team` | OpenInApp plugin, to expand a short link you click | No, plugin only |
@@ -133,12 +139,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 281 plugins are ported. 17 more are things gravecord already does without a plugin, and 49 are
+**Coverage:** 295 plugins are ported. 17 more are things gravecord already does without a plugin, and 35 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 281 ported plugins</b></summary>
+<summary><b>The 295 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -198,6 +204,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | CopyStatusUrls | Equicord | sadan | Right-clicking an activity status button copies its link URL to the clipboard. |
 | CopyUserMention | Equicord | Cortex, castdrian | Adds Copy User Mention to user menus. |
 | CopyUserURLs | Vencord | castdrian | Adds Copy User URL to user menus. |
+| CursorBuddy | Equicord | V, adryd, Nexpid, ZcraftElite | Adds an animated cat or roaming horse sprite that follows your cursor across the window. |
 | CustomIdle | Vencord | newwares | Sets how long until you go idle, or turns auto-idle off, and keeps you idle until you confirm. |
 | CustomFolderIcons | Equicord | sadan | Customizes closed server folder icons in the rail with local or HTTPS images. |
 | CustomRPC | Vencord | Captain, AutumnVN, nin0dev, c0nnorgg | Sets a fully custom Rich Presence activity on your profile. |
@@ -205,6 +212,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | CustomStatusTimeouts | Equicord | Kiri, thororen | Adds configurable seconds, minutes, hours, and days presets to the status clear-after menus. |
 | CustomTimestamps | Equicord | Rini, nvhhr, Suffocate, Obsidian | Formats message and tooltip timestamps using customizable Moment.js, `[calendar]`, and `[relative]` templates. |
 | CustomUserColors | Equicord | mochienya | Gives chosen users and DM groups custom name colours across chat, member lists, replies, and DM sidebars. |
+| Dearrow † | Vencord | V | Replaces YouTube embed titles and thumbnails with community versions from the DeArrow API. |
 | Declutter | Equicord | Leon135, prism, Kyuuhachi, SomeAspy | Hides profile decorations, nameplates, Shop/Quests/Family Center links, boosts, gift button, tooltips, and popout clutter. |
 | DecodeBase64 | Equicord | ThePirateStoner | Decodes Base64 strings inside messages into a modal with one-click copy buttons. |
 | Decor † | Vencord | Fiery | Custom avatar decorations made by the community, and your own. |
@@ -244,6 +252,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | GifMaker | Equicord | Leon135, Benjii | Makes and captions GIFs from media in chat. |
 | GifPaste | Vencord | V | Picking a GIF puts its link in the message box instead of sending it. |
 | GifProviderSwitcher † | Vencord | Lunascape, V | Uses Tenor or Giphy for GIF search instead of Discord's provider. |
+| GitHubRepos † | Equicord | talhakf, Panniku, Benjii | Displays a user's public GitHub repositories in their profile modal and popout. |
 | GlobalBadges † | Equicord | HypedDomi, wolfieeeeeeee, thororen, August (auggeeo) | Shows badges from other client mods on profiles. |
 | GoogleThat | Equicord | Samwich, krystalskullofficial | Adds `/googlethat` to send formatted search links using a configurable search engine. |
 | GreetStickerPicker | Vencord | V | Choose which greet sticker to send instead of a random one. |
@@ -261,9 +270,11 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ImageFilename | Vencord | V | Shows image and GIF filenames or URLs in a hover tooltip. |
 | ImageLink | Vencord | Kyuuhachi, Sqaaakoi | Keeps image URLs visible even when they are the only message content. |
 | ImageZoom | Vencord | Syncxv | A magnifying lens on pictures in the viewer, sized with the wheel. |
+| ImplicitRelationships | Vencord | Dolfies | Shows your implicit communication-affinity relationships in the Friends tab. |
 | Ingtoninator | Equicord | zyqunix, BioTomateDE | Appends `-ington` to a random eligible word in outgoing messages, with a chat bar toggle. |
 | InRole | Equicord | nin0dev | Lists loaded members holding a role via role menus, message mentions, or `/inrole`. |
 | InstantScreenshare | Equicord | HAHALOSAH, thororen, mart | Automatically starts a Go Live screen share (or call camera) on joining voice, with optional auto mute/deafen and keybind toggle. |
+| InvisibleChat | Equicord | Samm-Cheese | Hides secret messages inside zero-width characters under cover text with optional password encryption. |
 | InviteDefaults | Equicord | VillainsRule | Sets the expiry, use limit and temporary membership new invites start with. |
 | IrcColors | Vencord | Grzesiek11, jamesbt365 | Gives usernames deterministic hash-based colours in chat and the member list. |
 | IRememberYou | Equicord | zoodogood, Key, _.tt | Locally backs up DM partners, guild owners, and server members. |
@@ -288,6 +299,8 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | MessageNotifier | Equicord | cassie, mochie | Raises desktop notifications when chosen users send a message outside the open channel. |
 | MessagePeek | Equicord | prism, justjxke | Shows the last message and its time under each DM. |
 | MessageTags | Vencord | V, Luny | Saved text snippets you send with your own slash commands. |
+| MessageTranslate † | Equicord | creations | Automatically translates incoming messages to your language with caching and per-channel toggles. |
+| MicLoopbackTester | Equicord | Benjii | Adds a mic loopback toggle icon to the user area panel. |
 | MoreCommands † | Equicord | ArjixWasTaken, Amy, Samu, zyqunix, Shady Goat, thororen, Korbo, verticalsync., Amy, Samwich, Fafa, Jacob.Tm, voidbbg | Fifty extra slash commands: dice, coin flip, text transforms, random pictures and more. |
 | MoreQuickReactions | Vencord | V, Sqaaakoi, i am me | Shows more quick reactions in the hover bar and as a scrolling grid in the message menu. |
 | MoreUserTags | Equicord | Cynosphere, sunnie, RyanCaoDev, LordElias, AutumnVN, Hen, meowabyte | Adds tags beside names for webhooks and moderation roles (Owner, Admin, Staff, Mod, VC Mod, Chat Mod). |
@@ -355,6 +368,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ShowAllMessageButtons | Vencord | Nuckyz | Shows every message button without holding Shift. |
 | ShowBadgesInChat | Equicord | Inbestigator, KrystalSkull | Renders Discord profile flag badges and cached Nitro badges beside message authors in chat headers. |
 | ShowConnections | Vencord | TheKodeToad | Shows people's connected accounts as icons in profiles. |
+| ShowHiddenChannels | Vencord | BigDuck, Average React Enjoyer, D3SOX, V, Nuckyz, Nickyux, rini, Oggetto | Keeps hidden server channels visible in the sidebar with lock/eye styles and a channel details view. |
 | ShowHiddenThings | Vencord | Dolfies | Shows timeout clocks, paused invites and Open in Mod View without moderator permissions. |
 | ShowMessageEmbeds | Equicord | Suffocate | Adds message context actions to unfurl missing embeds or hide embeds locally. |
 | ShowMeYourName | Equicord | Riolubruh, Kyuuhachi, Grzesiek11 | Displays customizable templates of custom, friend, server, display, and usernames across chat and lists. |
@@ -365,6 +379,8 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | SilenceUsers | Equicord | dka | Suppresses mention notifications and unread badges from chosen users while keeping their messages visible. |
 | SilentMessageToggle | Vencord | Nuckyz, CatNoir, Z1xus | A chat bar button that sends messages as @silent. |
 | SilentTyping | Vencord | V, rini, Im_Banana, Etorix | Stops sending your typing indicator, per channel or server, and can hide other people's. |
+| Snowfall | Equicord | ZcraftElite, square | Renders animated falling snowflakes across the client window. |
+| SongLink † | Equicord | nin0dev, NassCT | Shows streaming platform links under music URLs using song.link. |
 | SortFriends | Vencord | Megumin, gii | Sorts pending friend requests by date received and optionally displays receipt dates. |
 | SplitLargeMessages | Equicord | Reycko, justjxke | Splits oversized messages into chunks with configurable boundaries and slowmode delay. |
 | SpotifyCrack | Vencord | Cynosphere, Nuckyz | Lets Listen Along work without Spotify Premium and keeps Spotify playing while you talk. |
@@ -381,9 +397,13 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | SuperReactionTweaks | Vencord | Fiery, ant0n | Opens the reaction picker with Super Reactions on. |
 | TalkInReverse | Equicord | Tolgchu | Adds a chat bar toggle that reverses outgoing message text when active. |
 | TextReplace | Vencord | AutumnVN, TheKodeToad, Etorix, Ape, rot | Replaces message text using plain string and regular expression rules, with a rule tester. |
+| TidalEmbeds † | Equicord | vMohammad | Embeds TIDAL tracks, albums, playlists, videos, and mixes directly in chat. |
+| Timezones † | Equicord | Syncxv, creations | Displays users' local time in message headers, DM headers, and profiles with local and database overrides. |
 | Title | Equicord | Kyuuhachi | Replaces the window title prefix with custom text. |
+| ToastNotifications | Equicord | Skully, Ethan, Buzzy | Shows configurable in-window toast notifications for DMs, groups, friends, and servers. |
 | ToggleVideoBind | Equicord | mochie | Toggles your call camera when you press a configured keybind. |
 | ToneIndicators | Equicord | justjxke | Adds hover tooltips explaining built-in and custom tone indicators such as `/srs` and `/gen` in messages. |
+| Translate † | Vencord | V, AshtonMemer, koish1 | Translates received and outgoing messages with Google Translate, DeepL, or Kagi. |
 | Translate+ † | Equicord | V, Prince527 | Translates messages, including Toki Pona, sitelen pona and Shavian. |
 | TypingIndicator | Vencord | Nuckyz, fawn, Sqaaakoi | Shows who is typing next to the channel's name. |
 | TypingTweaks | Vencord | zt, sadan, MrDiamond | Shows avatars and role colours in the typing line. |

@@ -27,6 +27,7 @@ mod content_warning;
 pub(in crate::ui) mod copy_file_contents;
 pub(in crate::ui) mod copy_profile_colors;
 pub(in crate::ui) mod copy_status_urls;
+pub(in crate::ui) mod cursor_buddy;
 pub(in crate::ui) mod custom_folder_icons;
 pub(crate) mod custom_sounds;
 pub(in crate::ui) mod custom_status_timeouts;
@@ -35,6 +36,7 @@ pub(in crate::ui) use custom_timestamps::{custom_header_time, custom_tooltip_tim
 pub(in crate::ui) mod banners_everywhere;
 pub(in crate::ui) mod client_theme;
 pub(in crate::ui) mod custom_user_colors;
+pub(in crate::ui) mod dearrow;
 pub(in crate::ui) mod declutter;
 pub(in crate::ui) mod decode_base64;
 pub(in crate::ui) mod discord_dev_banner;
@@ -50,6 +52,7 @@ pub(in crate::ui) mod find_reply;
 pub(in crate::ui) mod follow_voice_user;
 pub(in crate::ui) mod friend_codes;
 pub(in crate::ui) mod ghosted;
+pub(in crate::ui) mod github_repos;
 pub(in crate::ui) mod guild_picker_dumper;
 pub(in crate::ui) mod hide_chat_buttons;
 pub(in crate::ui) mod hide_media;
@@ -60,9 +63,11 @@ pub(in crate::ui) mod husk;
 pub(in crate::ui) mod i_remember_you;
 pub(in crate::ui) mod idle_auto_restart;
 mod ignore_calls;
+pub(in crate::ui) mod implicit_relationships;
 pub(in crate::ui) mod in_role;
 pub(in crate::ui) mod ingtoninator;
 pub(crate) use ingtoninator::ingtoninator_send;
+pub(in crate::ui) mod invisible_chat;
 mod irc_colors;
 pub(in crate::ui) mod keyboard_sounds;
 pub(in crate::ui) mod last_active;
@@ -73,6 +78,8 @@ pub(in crate::ui) mod message_burst;
 pub(in crate::ui) mod message_fetch_timer;
 pub(in crate::ui) mod message_latency;
 pub(in crate::ui) mod message_notifier;
+pub(in crate::ui) mod message_translate;
+pub(in crate::ui) mod mic_loopback_tester;
 pub(in crate::ui) mod moyai;
 pub(in crate::ui) mod mutual_group_dms;
 pub(in crate::ui) mod new_plugins_manager;
@@ -99,12 +106,15 @@ pub(in crate::ui) mod rpc_editor;
 pub(in crate::ui) mod save_favorite_gifs;
 pub(in crate::ui) mod scheduled_messages;
 mod show_badges_in_chat;
+pub(in crate::ui) mod show_hidden_channels;
 pub(in crate::ui) mod show_me_your_name;
 pub(in crate::ui) mod show_message_embeds;
 pub(in crate::ui) mod show_timeout_duration;
 pub(in crate::ui) mod signature;
 pub(crate) use signature::signature_send;
 pub(in crate::ui) mod silence_users;
+pub(in crate::ui) mod snowfall;
+pub(in crate::ui) mod song_link;
 pub(in crate::ui) mod startup_timings;
 mod status_presets;
 pub(in crate::ui) use status_presets::status_presets_on;
@@ -113,7 +123,11 @@ pub(in crate::ui) mod sticker_paste;
 pub(in crate::ui) mod streamer_mode_on;
 pub(in crate::ui) mod talk_in_reverse;
 pub(crate) use talk_in_reverse::talk_in_reverse_send;
+pub(in crate::ui) mod tidal_embeds;
+pub(in crate::ui) mod timezones;
+pub(in crate::ui) mod toast_notifications;
 pub(in crate::ui) mod toggle_video_bind;
+pub(in crate::ui) mod translate;
 pub(in crate::ui) mod unit_converter;
 pub(in crate::ui) mod universal_mention;
 pub(in crate::ui) mod unsuppress_embeds;
@@ -1195,6 +1209,11 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "ProfileSets"
             | "QuickThemeSwitcher"
             | "StartupTimings"
+            | "CursorBuddy"
+            | "SongLink"
+            | "Timezones"
+            | "ToastNotifications"
+            | "Translate"
     )
 }
 
@@ -1275,6 +1294,11 @@ impl super::Root {
             "ProfileSets" => Some(self.profile_sets_settings(cx)),
             "QuickThemeSwitcher" => Some(self.quick_theme_switcher_settings(cx)),
             "StartupTimings" => Some(self.startup_timings_settings(cx)),
+            "CursorBuddy" => Some(self.cursor_buddy_settings(cx)),
+            "SongLink" => Some(self.song_link_settings(cx)),
+            "Timezones" => Some(self.timezones_settings(cx)),
+            "ToastNotifications" => Some(self.toast_notifications_settings(cx)),
+            "Translate" => Some(self.translate_settings(cx)),
             "SearchFix" => Some(
                 gpui::div()
                     .text_size(gpui::px(14.))

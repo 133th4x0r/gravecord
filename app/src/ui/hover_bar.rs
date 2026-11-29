@@ -163,8 +163,10 @@ pub(super) struct Caps {
     pub quick_mention: bool,
     /// Not in the pinned client: the DownloadAllAttachments plugin's button (`plugin_hooks/download_all.rs`).
     pub download_all: bool,
-    /// Not in the pinned client: Translate+'s button (`plugin_hooks/translate_plus.rs`).
+    /// Not in the pinned client: Translate+ (`plugin_hooks/translate_plus.rs`).
     pub translate: bool,
+    /// Not in the pinned client: InvisibleChat (`plugin_hooks/invisible_chat.rs`).
+    pub decrypt_invisible: bool,
     /// Not in the pinned client: MessageLogger's Clear history (a message with history), and whether the message is
     /// a deleted one in its highlight (only that button shows, `plugin_hooks/message_logger.rs`).
     pub clear_history: bool,
@@ -215,6 +217,8 @@ pub(super) enum Button {
     DownloadAll,
     /// Not in the pinned client: Translate+ (`plugin_hooks/translate_plus.rs`).
     Translate,
+    /// Not in the pinned client: InvisibleChat (`plugin_hooks/invisible_chat.rs`).
+    DecryptInvisible,
     /// Not in the pinned client: MessageLogger's Clear history (`plugin_hooks/message_logger.rs`).
     ClearHistory,
     /// Not in the pinned client: HideMedia (`plugin_hooks/hide_media.rs`).
@@ -282,6 +286,9 @@ pub(super) fn buttons(caps: Caps) -> Vec<Button> {
     }
     if caps.translate {
         out.push(Button::Translate);
+    }
+    if caps.decrypt_invisible {
+        out.push(Button::DecryptInvisible);
     }
     if caps.hide_media {
         out.push(Button::HideMedia);
@@ -453,7 +460,11 @@ impl Root {
             expanded: false,
             quick_mention: super::plugin_hooks::quick_mention(private || can(SEND_MESSAGES)),
             download_all: super::plugin_hooks::download_all(message),
-            translate: super::plugin_hooks::translate_plus(&message.content),
+            translate: super::plugin_hooks::translate_plus(&message.content)
+                || super::plugin_hooks::translate::offers_translate(&message.content),
+            decrypt_invisible: super::plugin_hooks::invisible_chat::offers_decrypt(
+                &message.content,
+            ),
             clear_history: super::plugin_hooks::message_logger_history(message),
             deleted: super::plugin_hooks::message_logger_highlight(message.id).is_some(),
             quick_expanded: super::plugin_hooks::show_all_message_buttons()
@@ -509,6 +520,7 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::QuickMention => ("Quick Mention", "plugin_mention"),
         Button::DownloadAll => (super::plugin_hooks::DOWNLOAD_ALL, "plugin_cloud_download"),
         Button::Translate => ("Translate", "plugin_translate"),
+        Button::DecryptInvisible => ("Decrypt Message", "channel_private_lock"),
         Button::ClearHistory => ("Clear history", "plugin_history"),
         Button::HideMedia => ("Hide / Show Media", "clips_eye"),
         Button::HideMessage => ("Hide Message", "eye_slash"),
