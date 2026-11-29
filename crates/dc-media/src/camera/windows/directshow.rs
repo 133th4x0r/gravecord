@@ -1,10 +1,13 @@
-//! Compatibility path for virtual cameras registered only with DirectShow (OBS Virtual Camera is one). Adapted from
-//! Serein's `crates/discord-voice/src/camera/windows/directshow.rs` (MIT OR Apache-2.0): the same sample-grabber graph,
-//! delivering letterboxed 640x480 RGBA and reporting when the graph is running.
+//! Compatibility path for virtual cameras and devices registered only with DirectShow (OBS Virtual Camera is one).
+//! Adapted from Serein's `crates/discord-voice/src/camera/windows/directshow.rs` (MIT OR Apache-2.0): the same
+//! sample-grabber graph, accepting bounded modes up to 8K (NV12, I420, YUY2, RGB32, RGB24 and MJPEG) and scaling to
+//! the requested RGBA target.
 #![allow(unsafe_code)]
 #![allow(non_snake_case)] // Custom COM interfaces preserve the Qedit.h method names.
 
-use super::{FRAME_INTERVAL, HEIGHT, TIMEOUT, UNAVAILABLE, WIDTH, format};
+use super::{TIMEOUT, UNAVAILABLE};
+use crate::camera::format::{self, Mode, PixelFormat, Target, valid_dimensions};
+use crate::camera::frame::{self, CaptureFormat, MAX_SAMPLE_BYTES};
 use crate::camera::{CameraDevice, DeviceRef};
 use crate::{Error, Result};
 use std::{
@@ -13,6 +16,7 @@ use std::{
     sync::{Mutex, atomic::AtomicBool, atomic::Ordering, mpsc},
     time::{Duration, Instant},
 };
+use tracing::debug;
 use windows::{
     Win32::{
         Media::{DirectShow::*, MediaFoundation::*},
@@ -29,10 +33,10 @@ type R<T> = std::result::Result<T, &'static str>;
 const SAMPLE_GRABBER: GUID = GUID::from_u128(0xc1f400a0_3f08_11d3_9f0b_006008039e37);
 const NULL_RENDERER: GUID = GUID::from_u128(0xc1f400a4_3f08_11d3_9f0b_006008039e37);
 const NV12: GUID = GUID::from_u128(0x3231564e_0000_0010_8000_00aa00389b71);
+const I420: GUID = GUID::from_u128(0x30323449_0000_0010_8000_00aa00389b71);
+const IYUV: GUID = GUID::from_u128(0x56555949_0000_0010_8000_00aa00389b71);
 const YUY2: GUID = GUID::from_u128(0x32595559_0000_0010_8000_00aa00389b71);
-const MAX_WIDTH: usize = 1920;
-const MAX_HEIGHT: usize = 1080;
-const MAX_BYTES: usize = MAX_WIDTH * MAX_HEIGHT * 4;
+const MJPG: GUID = GUID::from_u128(0x47504a4d_0000_0010_8000_00aa00389b71);
 
 // Qedit.h interfaces are absent from windows-rs metadata. Keep the SDK ABI order.
 #[interface("6b652fff-11fe-4fce-92ad-0266b5d7c78f")]
@@ -56,9 +60,12 @@ unsafe trait ISampleGrabberCB: IUnknown {
 struct Callback {
     send: mpsc::SyncSender<R<Vec<u8>>>,
     last: Mutex<(Instant, bool)>,
-    bytes: usize,
-    format: Format,
+    frame_interval: Duration,
+    min_bytes: usize,
+    max_bytes: usize,
+    format: CaptureFormat,
 }
+
 impl ISampleGrabberCB_Impl for Callback_Impl {
     unsafe fn SampleCB(&self, _: f64, sample: *mut c_void) -> HRESULT {
         let Ok(mut last) = self.last.try_lock() else {
@@ -75,12 +82,12 @@ impl ISampleGrabberCB_Impl for Callback_Impl {
                     .ok_or("Camera delivered a sample the graph could not read")?;
                 let length = sample.GetActualDataLength();
                 let capacity = sample.GetSize();
-                if length < 0
+                if length <= 0
                     || capacity < length
-                    || capacity as usize > MAX_BYTES
-                    || length as usize != self.bytes
+                    || capacity as usize > self.max_bytes
+                    || (length as usize) < self.min_bytes
                 {
-                    return Err("Camera sample size does not match the negotiated RGB24 frame");
+                    return Err("Camera sample size does not match the negotiated video format");
                 }
                 let changed = sample
                     .GetMediaType()
@@ -91,7 +98,7 @@ impl ISampleGrabberCB_Impl for Callback_Impl {
                         return Err("Camera changed its video format; restart the camera");
                     }
                 }
-                if last.0.elapsed() < FRAME_INTERVAL {
+                if last.0.elapsed() < self.frame_interval {
                     return Ok(None);
                 }
                 last.0 = Instant::now();
@@ -106,7 +113,6 @@ impl ISampleGrabberCB_Impl for Callback_Impl {
                 ))
             })()
         };
-        // Exactly one frame, at most MAX_BYTES, waits for the worker.
         match result {
             Ok(Some(bytes)) => {
                 let _ = self.send.try_send(Ok(bytes));
@@ -119,6 +125,7 @@ impl ISampleGrabberCB_Impl for Callback_Impl {
         }
         HRESULT(0)
     }
+
     unsafe fn BufferCB(&self, _: f64, _: *mut u8, _: i32) -> HRESULT {
         HRESULT(0)
     }
@@ -145,34 +152,21 @@ impl Drop for Media {
     }
 }
 
-/// How the sample grabber hands us a frame. OBS's virtual camera offers only 1920x1080 NV12, YUY2 and I420: asking the
-/// grabber for those directly avoids the Smart Tee and AVI Decompressor which `RenderStream` puts in front of it, and
-/// through which no frame of that camera ever arrives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Layout {
-    /// 24-bit BGR, rows padded to four bytes.
-    Rgb24,
-    /// Planar luma, then interleaved U and V at half resolution.
-    Nv12,
-    /// Packed Y0 U Y1 V.
-    Yuy2,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Format {
-    layout: Layout,
-    width: usize,
-    height: usize,
-    /// Rows run from the bottom of the picture up (RGB only; YUV frames are always top-down).
-    bottom_up: bool,
-}
-impl Format {
-    fn bytes(&self) -> usize {
-        match self.layout {
-            Layout::Rgb24 => (self.width * 3).next_multiple_of(4) * self.height,
-            Layout::Nv12 => self.width * self.height * 3 / 2,
-            Layout::Yuy2 => self.width * self.height * 2,
-        }
+fn pixel_format_from_subtype(subtype: GUID) -> PixelFormat {
+    if subtype == NV12 {
+        PixelFormat::Nv12
+    } else if subtype == I420 || subtype == IYUV {
+        PixelFormat::I420
+    } else if subtype == YUY2 {
+        PixelFormat::Yuy2
+    } else if subtype == MEDIASUBTYPE_RGB32 {
+        PixelFormat::Rgb32
+    } else if subtype == MEDIASUBTYPE_RGB24 {
+        PixelFormat::Rgb24
+    } else if subtype == MJPG {
+        PixelFormat::Mjpeg
+    } else {
+        PixelFormat::Other
     }
 }
 
@@ -181,12 +175,19 @@ fn monikers() -> R<Vec<(String, String, IMoniker)>> {
     // BindToObject is reserved for explicit capture below.
     unsafe {
         let system: ICreateDevEnum =
-            CoCreateInstance(&CLSID_SystemDeviceEnum, None, CLSCTX_INPROC_SERVER)
-                .map_err(|_| UNAVAILABLE)?;
+            CoCreateInstance(&CLSID_SystemDeviceEnum, None, CLSCTX_INPROC_SERVER).map_err(
+                |error| {
+                    debug!(?error, "CoCreateInstance(CLSID_SystemDeviceEnum) failed");
+                    UNAVAILABLE
+                },
+            )?;
         let mut enumeration = None;
         system
             .CreateClassEnumerator(&CLSID_VideoInputDeviceCategory, &mut enumeration, 0)
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(|error| {
+                debug!(?error, "DirectShow CreateClassEnumerator failed");
+                UNAVAILABLE
+            })?;
         let Some(enumeration) = enumeration else {
             return Ok(Vec::new());
         };
@@ -245,7 +246,7 @@ pub(super) fn devices() -> R<Vec<CameraDevice>> {
         .collect())
 }
 
-fn dimensions(media: &AM_MEDIA_TYPE) -> R<(usize, usize, bool)> {
+fn bitmap_header(media: &AM_MEDIA_TYPE) -> R<windows::Win32::Graphics::Gdi::BITMAPINFOHEADER> {
     if media.majortype != MEDIATYPE_Video
         || media.pbFormat.is_null()
         || media.cbFormat as usize > 65536
@@ -254,88 +255,97 @@ fn dimensions(media: &AM_MEDIA_TYPE) -> R<(usize, usize, bool)> {
     }
     // SAFETY: validate the advertised format block size before reading its header; read_unaligned also handles filters
     // which do not align their format blocks.
-    let bitmap = unsafe {
+    unsafe {
         if media.formattype == FORMAT_VideoInfo
             && media.cbFormat as usize >= size_of::<VIDEOINFOHEADER>()
         {
-            media
+            Ok(media
                 .pbFormat
                 .cast::<VIDEOINFOHEADER>()
                 .read_unaligned()
-                .bmiHeader
+                .bmiHeader)
         } else if media.formattype == FORMAT_VideoInfo2
             && media.cbFormat as usize >= size_of::<VIDEOINFOHEADER2>()
         {
-            media
+            Ok(media
                 .pbFormat
                 .cast::<VIDEOINFOHEADER2>()
                 .read_unaligned()
-                .bmiHeader
+                .bmiHeader)
         } else {
-            return Err("Camera video format header is neither VideoInfo nor VideoInfo2");
+            Err("Camera video format header is neither VideoInfo nor VideoInfo2")
         }
-    };
-    if !(1..=MAX_WIDTH as i32).contains(&bitmap.biWidth)
-        || !(1..=MAX_HEIGHT as u32).contains(&bitmap.biHeight.unsigned_abs())
-        || bitmap.biSizeImage as usize > MAX_BYTES
-    {
-        return Err("Camera frame size is outside 1x1 to 1920x1080");
     }
-    Ok((
-        bitmap.biWidth as usize,
-        bitmap.biHeight.unsigned_abs() as usize,
-        bitmap.biHeight > 0,
-    ))
 }
 
-fn rgb_dimensions(media: &AM_MEDIA_TYPE) -> R<(usize, usize, bool)> {
-    let dimensions = dimensions(media)?;
-    if media.subtype != MEDIASUBTYPE_RGB24 || media.formattype != FORMAT_VideoInfo {
-        return Err("Camera output is not RGB24 VideoInfo");
+fn dimensions(media: &AM_MEDIA_TYPE) -> R<(usize, usize, bool)> {
+    let bitmap = bitmap_header(media)?;
+    if bitmap.biWidth <= 0 || bitmap.biHeight == 0 || bitmap.biHeight == i32::MIN {
+        return Err("Camera frame dimensions are invalid");
     }
-    // SAFETY: `dimensions` validated the complete VIDEOINFOHEADER allocation.
-    let bitmap = unsafe {
-        media
-            .pbFormat
-            .cast::<VIDEOINFOHEADER>()
-            .read_unaligned()
-            .bmiHeader
-    };
-    // biPlanes is not checked: the colour converter OBS's NV12 goes through reports 3 for its RGB24 output.
-    if bitmap.biBitCount != 24 || bitmap.biCompression != 0 {
-        return Err("Camera RGB frame is not 24-bit uncompressed");
+    let width = bitmap.biWidth as usize;
+    let height = bitmap.biHeight.unsigned_abs() as usize;
+    if !valid_dimensions(width, height) || bitmap.biSizeImage as usize > MAX_SAMPLE_BYTES {
+        return Err("Camera frame size is outside the bounded capture dimensions");
     }
-    Ok(dimensions)
+    Ok((width, height, bitmap.biHeight > 0))
 }
 
-/// The layout and size of a connected media type, whichever of the supported subtypes it is.
-fn frame_format(media: &AM_MEDIA_TYPE) -> R<Format> {
-    if media.subtype == MEDIASUBTYPE_RGB24 {
-        let (width, height, bottom_up) = rgb_dimensions(media)?;
-        return Ok(Format {
-            layout: Layout::Rgb24,
+/// The layout, dimensions and stride of a connected media type, whichever of the supported subtypes it is.
+fn frame_format(media: &AM_MEDIA_TYPE) -> R<CaptureFormat> {
+    let (width, height, bottom_up) = dimensions(media)?;
+    let pixel = pixel_format_from_subtype(media.subtype);
+    match pixel {
+        PixelFormat::Rgb32 => {
+            let bitmap = bitmap_header(media)?;
+            if bitmap.biBitCount != 32 || bitmap.biCompression != 0 {
+                return Err("Camera RGB32 frame is not 32-bit uncompressed");
+            }
+            let pitch = i32::try_from(width * 4).map_err(|_| "Camera RGB32 stride overflows")?;
+            Ok(CaptureFormat {
+                pixel,
+                width,
+                height,
+                stride: if bottom_up { -pitch } else { pitch },
+            })
+        }
+        PixelFormat::Rgb24 => {
+            let bitmap = bitmap_header(media)?;
+            // biPlanes is not checked: the colour converter OBS's NV12 goes through reports 3 for its RGB24 output.
+            if bitmap.biBitCount != 24 || bitmap.biCompression != 0 {
+                return Err("Camera RGB24 frame is not 24-bit uncompressed");
+            }
+            let pitch = i32::try_from((width * 3).next_multiple_of(4))
+                .map_err(|_| "Camera RGB24 stride overflows")?;
+            Ok(CaptureFormat {
+                pixel,
+                width,
+                height,
+                stride: if bottom_up { -pitch } else { pitch },
+            })
+        }
+        PixelFormat::Nv12 | PixelFormat::I420 => Ok(CaptureFormat {
+            pixel,
             width,
             height,
-            bottom_up,
-        });
+            stride: i32::try_from(width).map_err(|_| "Camera YUV stride overflows")?,
+        }),
+        PixelFormat::Yuy2 => Ok(CaptureFormat {
+            pixel,
+            width,
+            height,
+            stride: i32::try_from(width * 2).map_err(|_| "Camera YUY2 stride overflows")?,
+        }),
+        PixelFormat::Mjpeg => Ok(CaptureFormat {
+            pixel,
+            width,
+            height,
+            stride: 0,
+        }),
+        PixelFormat::Other => Err(
+            "Camera output is not a supported video format (NV12, I420, YUY2, RGB32, RGB24 or MJPEG)",
+        ),
     }
-    let (width, height, _) = dimensions(media)?;
-    let layout = if media.subtype == NV12 {
-        Layout::Nv12
-    } else if media.subtype == YUY2 {
-        Layout::Yuy2
-    } else {
-        return Err("Camera output is neither RGB24, NV12 nor YUY2");
-    };
-    if width % 2 != 0 || height % 2 != 0 {
-        return Err("Camera YUV frame has an odd width or height");
-    }
-    Ok(Format {
-        layout,
-        width,
-        height,
-        bottom_up: false,
-    })
 }
 
 /// Whether the source's first output pin lists at least one media type.
@@ -377,7 +387,7 @@ fn pin(filter: &IBaseFilter, direction: PIN_DIRECTION) -> Option<IPin> {
     }
 }
 
-fn configure(builder: &ICaptureGraphBuilder2, source: &IBaseFilter) -> R<()> {
+fn configure(builder: &ICaptureGraphBuilder2, source: &IBaseFilter, target: Target) -> R<()> {
     // SAFETY: owned graph on this thread, only bounded native formats may be selected.
     unsafe {
         let mut pointer = std::ptr::null_mut();
@@ -403,11 +413,12 @@ fn configure(builder: &ICaptureGraphBuilder2, source: &IBaseFilter) -> R<()> {
         {
             return Ok(());
         }
-        if !(1..=256).contains(&count) || !(1..=4096).contains(&size) {
+        if !(1..=512).contains(&count) || !(1..=4096).contains(&size) {
             return Ok(());
         }
         let mut capabilities = vec![0; size as usize];
-        let mut choices = Vec::new();
+        let mut modes = Vec::new();
+        let mut medias = Vec::new();
         for index in 0..count {
             let mut pointer = std::ptr::null_mut();
             capabilities.fill(0);
@@ -435,10 +446,14 @@ fn configure(builder: &ICaptureGraphBuilder2, source: &IBaseFilter) -> R<()> {
                         .as_ptr()
                         .cast::<VIDEO_STREAM_CONFIG_CAPS>()
                         .read_unaligned();
-                    if let Some(fps) = format::nearest_fps(
-                        10_000_000.0 / caps.MaxFrameInterval as f64,
-                        10_000_000.0 / caps.MinFrameInterval as f64,
-                    ) {
+                    if caps.MaxFrameInterval > 0
+                        && caps.MinFrameInterval > 0
+                        && let Some(fps) = format::nearest_fps_for(
+                            10_000_000.0 / caps.MaxFrameInterval as f64,
+                            10_000_000.0 / caps.MinFrameInterval as f64,
+                            target.fps,
+                        )
+                    {
                         interval.write_unaligned(
                             ((10_000_000.0 / fps).round() as i64)
                                 .clamp(caps.MinFrameInterval, caps.MaxFrameInterval),
@@ -447,29 +462,30 @@ fn configure(builder: &ICaptureGraphBuilder2, source: &IBaseFilter) -> R<()> {
                 }
                 let duration = interval.read_unaligned();
                 let fps = (duration > 0).then(|| 10_000_000.0 / duration as f64);
-                if let Some(mut rank) = format::rank_with_ceiling(
+                modes.push(Mode {
                     width,
                     height,
-                    fps.unwrap_or(f64::from(crate::camera::FPS)),
-                    MAX_WIDTH,
-                    MAX_HEIGHT,
-                ) {
-                    // Keep the bounded fallback when the driver omits timing: unknown rates follow measured ones at
-                    // the same native resolution.
-                    if fps.is_none() {
-                        rank.1 = u64::MAX;
-                    }
-                    choices.push((rank, media));
-                }
+                    fps,
+                    format: pixel_format_from_subtype(media.0.subtype),
+                });
+                medias.push(media);
             }
         }
-        choices.sort_by_key(|(rank, _)| *rank);
-        for (_, media) in choices {
-            if config.SetFormat(&media.0).is_ok() {
+        let order = format::order_modes(&modes, target);
+        debug!(
+            enumerated = modes.len(),
+            valid = order.len(),
+            "enumerated DirectShow camera modes"
+        );
+        for index in order {
+            if config.SetFormat(&medias[index].0).is_ok() {
+                debug!(mode = ?modes[index], "DirectShow SetFormat succeeded");
                 return Ok(());
             }
         }
-        Err("Camera does not offer a supported capture mode up to 1920x1080")
+        // Keep the filter's own default format if SetFormat rejected every enumerated capability.
+        debug!("DirectShow SetFormat did not accept any enumerated mode; keeping default");
+        Ok(())
     }
 }
 
@@ -493,6 +509,7 @@ impl Drop for Capture {
 pub(super) fn run(
     stop: &AtomicBool,
     device: Option<DeviceRef<'_>>,
+    target: Target,
     opened: &mut dyn FnMut(),
     emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
 ) -> Result<()> {
@@ -500,7 +517,7 @@ pub(super) fn run(
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
         .map_err(|e| Error::unavailable(format!("COM could not start on this thread: {e}")))?;
-    let result = run_graph(stop, device, opened, emit);
+    let result = run_graph(stop, device, target, opened, emit);
     // SAFETY: matches the CoInitializeEx above.
     unsafe { CoUninitialize() };
     result
@@ -509,12 +526,14 @@ pub(super) fn run(
 fn run_graph(
     stop: &AtomicBool,
     device: Option<DeviceRef<'_>>,
+    target: Target,
     opened: &mut dyn FnMut(),
     emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
 ) -> Result<()> {
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
+    let frame_interval = Duration::from_nanos(1_000_000_000 / u64::from(target.fps.max(1)));
     let wanted = match device {
         Some(DeviceRef::DirectShow(name)) => Some(format!("dshow:{name}")),
         _ => None,
@@ -526,27 +545,48 @@ fn run_graph(
     // SAFETY: the only activation path, called after an explicit camera-on gesture. Graph, format negotiation and
     // teardown all remain on this thread.
     let (capture, receive, format) = unsafe {
-        let source: IBaseFilter = moniker.BindToObject(None, None).map_err(|_| UNAVAILABLE)?;
+        let source: IBaseFilter = moniker.BindToObject(None, None).map_err(|error| {
+            debug!(?error, "DirectShow moniker BindToObject failed");
+            UNAVAILABLE
+        })?;
         let graph: IGraphBuilder = CoCreateInstance(&CLSID_FilterGraph, None, CLSCTX_INPROC_SERVER)
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(|error| {
+                debug!(?error, "CoCreateInstance(CLSID_FilterGraph) failed");
+                UNAVAILABLE
+            })?;
         let builder: ICaptureGraphBuilder2 =
-            CoCreateInstance(&CLSID_CaptureGraphBuilder2, None, CLSCTX_INPROC_SERVER)
-                .map_err(|_| UNAVAILABLE)?;
-        builder.SetFiltergraph(&graph).map_err(|_| UNAVAILABLE)?;
-        graph
-            .AddFilter(&source, w!("Camera"))
-            .map_err(|_| UNAVAILABLE)?;
+            CoCreateInstance(&CLSID_CaptureGraphBuilder2, None, CLSCTX_INPROC_SERVER).map_err(
+                |error| {
+                    debug!(
+                        ?error,
+                        "CoCreateInstance(CLSID_CaptureGraphBuilder2) failed"
+                    );
+                    UNAVAILABLE
+                },
+            )?;
+        builder.SetFiltergraph(&graph).map_err(|error| {
+            debug!(?error, "DirectShow SetFiltergraph failed");
+            UNAVAILABLE
+        })?;
+        graph.AddFilter(&source, w!("Camera")).map_err(|error| {
+            debug!(?error, "DirectShow AddFilter(Camera) failed");
+            UNAVAILABLE
+        })?;
         // A virtual camera whose app is not running offers no format at all, and OBS's filter then crashes the host
         // process when a connection is attempted; refuse before connecting anything.
         if !offers_a_format(&source) {
+            debug!("DirectShow source offers no media types");
             return Err(
                 "This camera offers no video format; start the virtual camera in its own app first"
                     .into(),
             );
         }
-        configure(&builder, &source)?;
+        configure(&builder, &source, target)?;
         let filter: IBaseFilter = CoCreateInstance(&SAMPLE_GRABBER, None, CLSCTX_INPROC_SERVER)
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(|error| {
+                debug!(?error, "CoCreateInstance(SAMPLE_GRABBER) failed");
+                UNAVAILABLE
+            })?;
         let grabber: ISampleGrabber = filter.cast().map_err(|_| UNAVAILABLE)?;
         let mut capture = Capture {
             control: graph.cast().map_err(|_| UNAVAILABLE)?,
@@ -586,13 +626,17 @@ fn run_graph(
                 .Connect(&output, &input)
                 .map_err(|_| "Windows could not connect this camera to the frame grabber")
         };
-        // Pin by pin first, taking the camera's own YUV or RGB format: no converter is involved and a virtual camera
-        // which only lists YUV connects. A format the camera does not list fails the connection without side effects.
+        // Pin by pin first, taking the camera's own YUV, RGB or MJPEG format directly so no converter is inserted
+        // unnecessarily.
         let mut direct = false;
         for (subtype, formattype) in [
             (NV12, GUID::zeroed()),
+            (I420, GUID::zeroed()),
+            (IYUV, GUID::zeroed()),
             (YUY2, GUID::zeroed()),
+            (MEDIASUBTYPE_RGB32, FORMAT_VideoInfo),
             (MEDIASUBTYPE_RGB24, FORMAT_VideoInfo),
+            (MJPG, GUID::zeroed()),
         ] {
             ask(subtype, formattype)?;
             if wire(&source, &filter).is_ok() {
@@ -603,18 +647,29 @@ fn run_graph(
         if direct {
             wire(&filter, &sink)?;
         } else {
-            // The capture-category route lets the graph insert a colour converter to RGB24 (a Smart Tee and an AVI
-            // Decompressor in practice), for cameras which connect no other way.
-            ask(MEDIASUBTYPE_RGB24, FORMAT_VideoInfo)?;
-            builder
-                .RenderStream(
-                    Some(&PIN_CATEGORY_CAPTURE),
-                    &MEDIATYPE_Video,
-                    &source,
-                    &filter,
-                    &sink,
-                )
-                .map_err(|_| "Windows could not convert this camera to RGB video")?;
+            // Fall back to RenderStream so DirectShow can insert a colour converter / decompressor for formats that do
+            // not connect directly.
+            let mut rendered = false;
+            for subtype in [MEDIASUBTYPE_RGB32, MEDIASUBTYPE_RGB24] {
+                ask(subtype, FORMAT_VideoInfo)?;
+                if builder
+                    .RenderStream(
+                        Some(&PIN_CATEGORY_CAPTURE),
+                        &MEDIATYPE_Video,
+                        &source,
+                        &filter,
+                        &sink,
+                    )
+                    .is_ok()
+                {
+                    rendered = true;
+                    break;
+                }
+            }
+            if !rendered {
+                debug!("DirectShow could not connect or render stream for camera");
+                return Err(UNAVAILABLE.into());
+            }
         }
         let mut media = Media(AM_MEDIA_TYPE::default());
         capture
@@ -623,7 +678,9 @@ fn run_graph(
             .ok()
             .map_err(|_| "Sample grabber has no connected media type after the graph was wired")?;
         let format = frame_format(&media.0)?;
-        let bytes = format.bytes();
+        debug!(?format, "DirectShow camera connected");
+        let min_bytes = format.expected_bytes().unwrap_or(1);
+        let max_bytes = format.max_sample_bytes();
         // Check the actual negotiated allocator before any filter starts delivering.
         let pins = filter
             .EnumPins()
@@ -640,11 +697,19 @@ fn run_graph(
                     .GetAllocator()
                     .and_then(|allocator| allocator.GetProperties())
                     .map_err(|_| "Sample grabber input has no readable allocator")?;
-                if !(1..=8).contains(&properties.cBuffers)
-                    || properties.cbBuffer < bytes as i32
-                    || properties.cbBuffer as usize > MAX_BYTES
+                if !(1..=64).contains(&properties.cBuffers)
+                    || (properties.cbBuffer as usize) < min_bytes
+                    || properties.cbBuffer as usize > max_bytes
                     || !(0..=4096).contains(&properties.cbPrefix)
                 {
+                    debug!(
+                        buffers = properties.cBuffers,
+                        cb_buffer = properties.cbBuffer,
+                        prefix = properties.cbPrefix,
+                        min_bytes,
+                        max_bytes,
+                        "DirectShow allocator outside bounded buffer size"
+                    );
                     return Err(
                         "Sample grabber allocator is outside the bounded buffer size".into(),
                     );
@@ -658,8 +723,10 @@ fn run_graph(
         let (send, receive) = mpsc::sync_channel(1);
         let callback: ISampleGrabberCB = Callback {
             send,
-            last: Mutex::new((Instant::now() - FRAME_INTERVAL, false)),
-            bytes,
+            last: Mutex::new((Instant::now() - frame_interval, false)),
+            frame_interval,
+            min_bytes,
+            max_bytes,
             format,
         }
         .into();
@@ -675,19 +742,38 @@ fn run_graph(
             if let Ok(media_filter) = graph.cast::<IMediaFilter>() {
                 let _ = media_filter.SetSyncSource(None);
             }
-            capture.control.Run().map_err(|_| UNAVAILABLE)?;
+            capture.control.Run().map_err(|error| {
+                debug!(?error, "DirectShow IMediaControl::Run failed");
+                UNAVAILABLE
+            })?;
         }
         (capture, receive, format)
     };
     opened();
+    let first = if format.pixel != PixelFormat::Mjpeg && format.stride < 0 {
+        format.stride.unsigned_abs() as usize * (format.height - 1)
+    } else {
+        0
+    };
     let mut last = Instant::now();
     while !stop.load(Ordering::Acquire) {
         match receive.recv_timeout(Duration::from_millis(50)) {
             Ok(bytes) => {
-                let rgba = convert_frame(&bytes?, &format)?;
-                last = Instant::now();
-                if !stop.load(Ordering::Acquire) {
-                    emit(rgba)?;
+                let bytes = bytes?;
+                match frame::convert_to_rgba(&bytes, first, format, target.width, target.height) {
+                    Ok(rgba) => {
+                        last = Instant::now();
+                        if !stop.load(Ordering::Acquire) {
+                            emit(rgba)?;
+                        }
+                    }
+                    Err(error) if format.pixel == PixelFormat::Mjpeg => {
+                        debug!(error, "skipping undecodable DirectShow MJPEG sample");
+                    }
+                    Err(error) => {
+                        debug!(error, ?format, "DirectShow frame conversion failed");
+                        return Err(error.into());
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) if last.elapsed() < Duration::from_secs(5) => {}
@@ -698,191 +784,70 @@ fn run_graph(
     Ok(())
 }
 
-fn convert_frame(bytes: &[u8], format: &Format) -> R<Vec<u8>> {
-    match format.layout {
-        Layout::Rgb24 => rgba_frame(bytes, format.width, format.height, format.bottom_up),
-        Layout::Nv12 | Layout::Yuy2 => rgba_yuv(bytes, format),
-    }
-}
-
-/// `width` x `height` scaled to fit 640x480 RGBA: the aspect ratio is kept, the rest is opaque black. `pixel` gives the
-/// RGB of the source pixel at (x, y), top row first. Nearest-neighbour; replace it with filtered scaling if
-/// virtual-camera quality measurements ask for it.
-fn letterbox(width: usize, height: usize, pixel: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
-    let mut rgba = vec![0; WIDTH * HEIGHT * 4];
-    for pixel in rgba.chunks_exact_mut(4) {
-        pixel[3] = 255;
-    }
-    let (draw_width, draw_height) = if width * HEIGHT > height * WIDTH {
-        (WIDTH, (height * WIDTH / width).max(1))
-    } else {
-        ((width * HEIGHT / height).max(1), HEIGHT)
-    };
-    let left = (WIDTH - draw_width) / 2;
-    let top = (HEIGHT - draw_height) / 2;
-    for y in 0..draw_height {
-        let source_y = y * height / draw_height;
-        for x in 0..draw_width {
-            let dest = ((top + y) * WIDTH + left + x) * 4;
-            rgba[dest..dest + 3].copy_from_slice(&pixel(x * width / draw_width, source_y));
-        }
-    }
-    rgba
-}
-
-/// A 24-bit BGR frame with rows padded to four bytes, as 640x480 RGBA; a bottom-up frame is turned over.
-fn rgba_frame(bytes: &[u8], width: usize, height: usize, bottom_up: bool) -> R<Vec<u8>> {
-    if !(1..=MAX_WIDTH).contains(&width) || !(1..=MAX_HEIGHT).contains(&height) {
-        return Err("Camera frame size is outside 1x1 to 1920x1080 before conversion");
-    }
-    let pitch = (width * 3).next_multiple_of(4);
-    if bytes.len() != pitch * height || bytes.len() > MAX_BYTES {
-        return Err("Camera frame length does not match its width, height and row padding");
-    }
-    Ok(letterbox(width, height, |x, y| {
-        let y = if bottom_up { height - 1 - y } else { y };
-        let source = y * pitch + x * 3;
-        [bytes[source + 2], bytes[source + 1], bytes[source]]
-    }))
-}
-
-/// Limited-range YCbCr to RGB: BT.709 for HD frames, BT.601 below.
-fn yuv_rgb(y: u8, u: u8, v: u8, hd: bool) -> [u8; 3] {
-    let c = 1.164 * (f32::from(y) - 16.0);
-    let (d, e) = (f32::from(u) - 128.0, f32::from(v) - 128.0);
-    let (r, g, b) = if hd {
-        (c + 1.793 * e, c - 0.213 * d - 0.533 * e, c + 2.112 * d)
-    } else {
-        (c + 1.596 * e, c - 0.392 * d - 0.813 * e, c + 2.017 * d)
-    };
-    [r, g, b].map(|channel| channel.round().clamp(0.0, 255.0) as u8)
-}
-
-/// An NV12 or YUY2 frame as 640x480 RGBA.
-fn rgba_yuv(bytes: &[u8], format: &Format) -> R<Vec<u8>> {
-    let (width, height) = (format.width, format.height);
-    if !(2..=MAX_WIDTH).contains(&width)
-        || !(2..=MAX_HEIGHT).contains(&height)
-        || width % 2 != 0
-        || height % 2 != 0
-    {
-        return Err("Camera YUV frame size is outside 2x2 to 1920x1080 or odd");
-    }
-    if bytes.len() != format.bytes() {
-        return Err("Camera YUV frame length does not match its width and height");
-    }
-    let hd = height >= 720;
-    Ok(match format.layout {
-        Layout::Nv12 => letterbox(width, height, |x, y| {
-            let chroma = width * height + (y / 2) * width + (x & !1);
-            yuv_rgb(bytes[y * width + x], bytes[chroma], bytes[chroma + 1], hd)
-        }),
-        _ => letterbox(width, height, |x, y| {
-            let pair = (y * width + (x & !1)) * 2;
-            yuv_rgb(
-                bytes[(y * width + x) * 2],
-                bytes[pair + 1],
-                bytes[pair + 3],
-                hd,
-            )
-        }),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rgb_conversion_bounds_padding_orientation_and_resize() {
-        let mut header = VIDEOINFOHEADER::default();
-        header.bmiHeader.biWidth = WIDTH as i32;
-        header.bmiHeader.biHeight = HEIGHT as i32;
-        header.bmiHeader.biPlanes = 1;
-        header.bmiHeader.biBitCount = 24;
-        let mut media = AM_MEDIA_TYPE {
+    fn directshow_media_headers_accept_4k_rgb32_mjpeg_and_odd_sizes() {
+        let make_media = |header: &mut VIDEOINFOHEADER, subtype: GUID| AM_MEDIA_TYPE {
             majortype: MEDIATYPE_Video,
-            subtype: MEDIASUBTYPE_RGB24,
+            subtype,
             formattype: FORMAT_VideoInfo,
             cbFormat: size_of::<VIDEOINFOHEADER>() as u32,
-            pbFormat: (&mut header as *mut VIDEOINFOHEADER).cast(),
+            pbFormat: (header as *mut VIDEOINFOHEADER).cast(),
             ..Default::default()
         };
-        assert_eq!(rgb_dimensions(&media).unwrap(), (WIDTH, HEIGHT, true));
-        media.cbFormat -= 1;
-        assert!(rgb_dimensions(&media).is_err());
-        media.cbFormat += 1;
-        media.subtype = MEDIASUBTYPE_RGB32;
-        assert!(rgb_dimensions(&media).is_err());
-        // Two rows of one BGR pixel, padded to four bytes.
-        let bytes = [1, 2, 3, 0, 4, 5, 6, 0];
-        let top = rgba_frame(&bytes, 1, 2, false).unwrap();
-        let bottom = rgba_frame(&bytes, 1, 2, true).unwrap();
-        let center = WIDTH / 2 * 4;
-        assert_eq!(&top[center..center + 4], &[3, 2, 1, 255]);
-        assert_eq!(&bottom[center..center + 4], &[6, 5, 4, 255]);
-        let end = (HEIGHT - 1) * WIDTH * 4 + center;
-        assert_eq!(&top[end..end + 4], &[6, 5, 4, 255]);
-        // The pillars are opaque black.
-        assert_eq!(&top[..4], &[0, 0, 0, 255]);
-        let wide = rgba_frame(&vec![255; 16 * 3 * 9], 16, 9, false).unwrap();
-        assert_eq!(&wide[..4], &[0, 0, 0, 255]);
-        assert_eq!(&wide[WIDTH * 60 * 4..][..4], &[255, 255, 255, 255]);
-        assert_eq!(&wide[WIDTH * 419 * 4..][..4], &[255, 255, 255, 255]);
-        assert_eq!(&wide[WIDTH * 420 * 4..][..4], &[0, 0, 0, 255]);
-        for (width, height) in [(0, 2), (1, 0), (1921, 1), (1, 1081), (usize::MAX, 1)] {
-            assert!(rgba_frame(&bytes, width, height, false).is_err());
-        }
-        assert!(rgba_frame(&bytes[..7], 1, 2, false).is_err());
-        assert!(rgba_frame(&bytes, 1, 1, false).is_err());
-    }
 
-    #[test]
-    fn yuv_frames_of_a_1080p_virtual_camera_scale_to_640x480() {
-        // Limited-range black, white and a saturated red in BT.709.
-        assert_eq!(yuv_rgb(16, 128, 128, true), [0, 0, 0]);
-        assert_eq!(yuv_rgb(235, 128, 128, true), [255, 255, 255]);
-        let red = yuv_rgb(63, 102, 240, true);
-        assert!(red[0] > 240 && red[1] < 16 && red[2] < 16, "{red:?}");
-        // 1920x1080 NV12: top half white, bottom half black.
-        let nv12 = Format {
-            layout: Layout::Nv12,
-            width: 1920,
-            height: 1080,
-            bottom_up: false,
-        };
-        let mut frame = vec![16u8; nv12.bytes()];
-        frame[..1920 * 540].fill(235);
-        frame[1920 * 1080..].fill(128);
-        assert_eq!(frame.len(), 1920 * 1080 * 3 / 2);
-        let rgba = convert_frame(&frame, &nv12).unwrap();
-        assert_eq!(rgba.len(), WIDTH * HEIGHT * 4);
-        // 16:9 into 4:3 leaves 60 black rows above and below (480 - 360) / 2.
-        assert_eq!(&rgba[..4], &[0, 0, 0, 255]);
-        assert_eq!(&rgba[WIDTH * 60 * 4..][..4], &[255, 255, 255, 255]);
-        assert_eq!(&rgba[WIDTH * 239 * 4..][..4], &[255, 255, 255, 255]);
-        assert_eq!(&rgba[WIDTH * 240 * 4..][..4], &[0, 0, 0, 255]);
-        assert_eq!(&rgba[WIDTH * 419 * 4..][..4], &[0, 0, 0, 255]);
-        // YUY2 holds the same picture: Y0 U Y1 V.
-        let yuy2 = Format {
-            layout: Layout::Yuy2,
-            ..nv12
-        };
-        let mut packed = vec![0u8; yuy2.bytes()];
-        for (row, line) in packed.chunks_exact_mut(1920 * 2).enumerate() {
-            let luma = if row < 540 { 235 } else { 16 };
-            for quad in line.chunks_exact_mut(4) {
-                quad.copy_from_slice(&[luma, 128, luma, 128]);
+        let mut header = VIDEOINFOHEADER::default();
+        header.bmiHeader.biWidth = 3840;
+        header.bmiHeader.biHeight = 2160;
+        header.bmiHeader.biPlanes = 1;
+        header.bmiHeader.biBitCount = 32;
+        let media = make_media(&mut header, MEDIASUBTYPE_RGB32);
+        let fmt = frame_format(&media).unwrap();
+        assert_eq!(
+            fmt,
+            CaptureFormat {
+                pixel: PixelFormat::Rgb32,
+                width: 3840,
+                height: 2160,
+                stride: -(3840 * 4),
             }
-        }
-        assert_eq!(convert_frame(&packed, &yuy2).unwrap(), rgba);
-        // Wrong lengths and odd sizes are refused.
-        assert!(convert_frame(&frame[1..], &nv12).is_err());
-        assert!(convert_frame(&packed[..packed.len() - 2], &yuy2).is_err());
-        let odd = Format {
-            width: 1919,
-            ..nv12
-        };
-        assert!(rgba_yuv(&frame, &odd).is_err());
+        );
+
+        // MJPEG 1920x1080
+        let mut header = VIDEOINFOHEADER::default();
+        header.bmiHeader.biWidth = 1920;
+        header.bmiHeader.biHeight = 1080;
+        let media = make_media(&mut header, MJPG);
+        assert_eq!(
+            frame_format(&media).unwrap(),
+            CaptureFormat {
+                pixel: PixelFormat::Mjpeg,
+                width: 1920,
+                height: 1080,
+                stride: 0,
+            }
+        );
+
+        // Odd-sized NV12 is accepted instead of rejected.
+        let mut header = VIDEOINFOHEADER::default();
+        header.bmiHeader.biWidth = 853;
+        header.bmiHeader.biHeight = 481;
+        let mut media = make_media(&mut header, NV12);
+        assert_eq!(
+            frame_format(&media).unwrap(),
+            CaptureFormat {
+                pixel: PixelFormat::Nv12,
+                width: 853,
+                height: 481,
+                stride: 853,
+            }
+        );
+
+        // Truncated header is rejected.
+        media.cbFormat -= 1;
+        assert!(frame_format(&media).is_err());
     }
 }
