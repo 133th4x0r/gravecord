@@ -37,6 +37,7 @@ pub(crate) mod messages;
 pub(crate) mod new_messages;
 pub(crate) mod rail;
 pub(crate) mod reactions;
+pub(crate) mod side_panel;
 pub(crate) mod toasts;
 pub(crate) mod typing;
 pub(crate) mod unread_bar;

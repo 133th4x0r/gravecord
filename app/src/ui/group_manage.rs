@@ -783,7 +783,9 @@ impl Root {
     /// The member list beside a group (`membersWrap_86es0b`): "Members\u{2014}n", a row per person (the owner with a
     /// crown) and the "Invite to Group DM" button under them while there is room for more.
     pub(super) fn group_members_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.group_members_shown() {
+        let closing =
+            super::motion::side_panel::is_closing(super::motion::side_panel::Slot::GroupMembers);
+        if !self.group_members_shown() && !closing {
             return None;
         }
         let channel = self.current_dm()?;

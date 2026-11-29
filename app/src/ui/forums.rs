@@ -2819,16 +2819,31 @@ impl Root {
                             .child(list)
                             .child(super::settings::auto_scrollbar(scroll.clone())),
                     )
-                    .when(show_members, |row| {
-                        row.child(
-                            div()
-                                .w(px(1.))
+                    .when_some(
+                        super::motion::side_panel::step(
+                            super::motion::side_panel::Slot::ForumMembers,
+                            show_members,
+                            1. + self.member_list_width(),
+                        ),
+                        |row, frame| {
+                            let panel = div()
                                 .flex_none()
+                                .w(px(frame.full_width))
                                 .h_full()
-                                .bg(color("--background-mod-subtle")),
-                        )
-                        .child(self.member_panel(cx))
-                    }),
+                                .flex()
+                                .flex_row()
+                                .child(
+                                    div()
+                                        .w(px(1.))
+                                        .flex_none()
+                                        .h_full()
+                                        .bg(color("--background-mod-subtle")),
+                                )
+                                .child(self.member_panel(cx))
+                                .into_any_element();
+                            row.child(super::motion::side_panel::wrap(frame, panel))
+                        },
+                    ),
             );
         content.into_any_element()
     }
