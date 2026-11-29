@@ -3179,6 +3179,8 @@ impl Root {
                     .child(self.modal_avatar(&user, open_guild, &presence, cx)),
             )
             .children(status_bubble);
+        let platform = self.platform_icons(id, super::plugin_hooks::PlatformPlace::Profile, cx);
+        let has_platform = platform.is_some();
         let names = div()
             .flex()
             .flex_col()
@@ -3225,9 +3227,15 @@ impl Root {
                             cx,
                         )
                     })
-                    .when_some(pronouns, |this, pronouns| {
+                    .when_some(platform, |this, icons| {
                         this.child(div().size(px(4.)).rounded_full().bg(default))
-                            .child(pronouns)
+                            .child(icons)
+                    })
+                    .when_some(pronouns, |this, pronouns| {
+                        this.when(!has_platform, |row| {
+                            row.child(div().size(px(4.)).rounded_full().bg(default))
+                        })
+                        .child(pronouns)
                     })
                     .children(
                         (!super::plugin_hooks::declutter::hides_clan_tag())
@@ -3767,7 +3775,11 @@ impl Root {
                         .get(&friend.id)
                         .cloned()
                         .unwrap_or_else(|| "offline".to_owned());
-                    let mobile = self.stores.presence.is_mobile_online(friend.id);
+                    let mobile = super::plugin_hooks::mobile_status(
+                        &self.stores,
+                        friend.id,
+                        self.stores.presence.is_mobile_online(friend.id),
+                    );
                     let subtext = self.mutual_friend_subtext(friend.id);
                     let leading = div()
                         .relative()

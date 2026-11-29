@@ -549,6 +549,12 @@ impl Root {
                                             self.server_tag_chip(tag)
                                                 .when(look.dimmed, |chip| chip.opacity(0.3))
                                         }))
+                                        // Not in the pinned client: PlatformIndicators (`plugin_hooks/platform_indicators.rs`).
+                                        .children(self.platform_icons(
+                                            recipient.id,
+                                            super::plugin_hooks::PlatformPlace::MemberList,
+                                            cx,
+                                        ))
                                         // `decorators`: the `SYSTEM_DM` tag (module 709066, `verified`) in
                                         // `decorator_zln_tS` (4px on).
                                         .when(system, |this| {

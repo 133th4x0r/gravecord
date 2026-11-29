@@ -16848,7 +16848,12 @@ fn status_dot_40(status: &str, ring: &str) -> impl IntoElement {
 /// 40px avatar status badge with mobile-online phone silhouette when `status == "online" && mobile`
 /// (module 503062 / `svg-mask-status-online-mobile`).
 pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> AnyElement {
-    if status == "online" && mobile {
+    if mobile && matches!(status, "online" | "idle" | "dnd") {
+        let tint = match status {
+            "idle" => "--icon-status-idle",
+            "dnd" => "--icon-status-dnd",
+            _ => "--icon-status-online",
+        };
         div()
             .absolute()
             .right(px(-2.))
@@ -16865,7 +16870,7 @@ pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> An
                     .w(px(10.))
                     .h(px(14.))
                     .rounded(px(2.))
-                    .bg(color("--icon-status-online"))
+                    .bg(color(tint))
                     .flex()
                     .flex_col()
                     .items_center()

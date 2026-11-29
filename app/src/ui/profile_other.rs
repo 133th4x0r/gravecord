@@ -497,6 +497,8 @@ impl Root {
             )
             .into_any_element()
         } else {
+            let platform = self.platform_icons(id, super::plugin_hooks::PlatformPlace::Profile, cx);
+            let has_platform = platform.is_some();
             div()
                 .flex()
                 .flex_col()
@@ -569,9 +571,15 @@ impl Root {
                                 line.into_any_element()
                             }
                         })
+                        .when_some(platform, |row, icons| {
+                            row.child(div().size(px(4.)).rounded_full().bg(strong))
+                                .child(icons)
+                        })
                         .when_some(pronouns, |this, pronouns| {
-                            this.child(div().size(px(4.)).rounded_full().bg(strong))
-                                .child(pronouns)
+                            this.when(!has_platform, |row| {
+                                row.child(div().size(px(4.)).rounded_full().bg(strong))
+                            })
+                            .child(pronouns)
                         })
                         .children(self.badge_pill("popout", id, &palette, cx))
                         .children(self.timezones_profile_badge(format!("tz-pop-{id}"), id, cx))
