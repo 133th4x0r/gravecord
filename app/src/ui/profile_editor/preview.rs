@@ -508,71 +508,91 @@ impl Root {
                     cx.notify();
                 }))
                 .when(menu_open, |el| {
-                    // `B` of module 641318: Avatar Actions popout menu (`ldIeAd`, `4OynCD`, `BVcYCx`).
+                    // `B` of module 641318 in a `Popout` (module 265872: `position` right, `align` top, `spacing` 8):
+                    // deferred so that the card's fields draw under it and cannot take its clicks.
                     el.child(
-                        div()
-                            .id("profile-editor-avatar-actions-menu")
-                            .aria_label(dc_intl::t("ldIeAd"))
-                            .occlude()
-                            .absolute()
-                            .left(px(0.))
-                            .top(px(ring + 6.))
-                            .w(px(188.))
-                            .p(px(6.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(color("--border-subtle"))
-                            .bg(color("--background-surface-higher"))
-                            .shadow(vec![gpui::BoxShadow {
-                                color: gpui::hsla(0., 0., 0., 0.28),
-                                offset: gpui::point(px(0.), px(8.)),
-                                blur_radius: px(16.),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }])
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id("profile-editor-menu-change-avatar")
-                                    .px(px(10.))
-                                    .py(px(8.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(color("--background-mod-subtle")))
-                                    .text_size(px(14.))
-                                    .text_color(color("--text-strong"))
-                                    .child(dc_intl::t("4OynCD"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(open) = this.profile_editor.as_mut() {
-                                            open.avatar_menu_open = false;
-                                        }
-                                        this.profile_editor_pick_image(
-                                            super::upload::Target::Avatar,
-                                            cx,
-                                        );
-                                    })),
+                        div().absolute().left(px(0.)).top(px(0.)).child(
+                            gpui::deferred(
+                                gpui::anchored()
+                                    .anchor(gpui::Anchor::TopLeft)
+                                    .offset(gpui::point(px(ring + 8.), px(0.)))
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(
+                                        div()
+                                            .id("profile-editor-avatar-actions-menu")
+                                            .aria_label(dc_intl::t("ldIeAd"))
+                                            .occlude()
+                                            .w(px(188.))
+                                            .p(px(6.))
+                                            .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(color("--border-subtle"))
+                                            .bg(color("--background-surface-higher"))
+                                            .shadow(vec![gpui::BoxShadow {
+                                                color: gpui::hsla(0., 0., 0., 0.28),
+                                                offset: gpui::point(px(0.), px(8.)),
+                                                blur_radius: px(16.),
+                                                spread_radius: px(0.),
+                                                inset: false,
+                                            }])
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .on_click(|_, _, cx| cx.stop_propagation())
+                                            .child(
+                                                div()
+                                                    .id("profile-editor-menu-change-avatar")
+                                                    .px(px(10.))
+                                                    .py(px(8.))
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(color("--background-mod-subtle"))
+                                                    })
+                                                    .text_size(px(14.))
+                                                    .text_color(color("--text-strong"))
+                                                    .child(dc_intl::t("4OynCD"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(open) =
+                                                            this.profile_editor.as_mut()
+                                                        {
+                                                            open.avatar_menu_open = false;
+                                                        }
+                                                        this.profile_editor_pick_image(
+                                                            super::upload::Target::Avatar,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("profile-editor-menu-change-decoration")
+                                                    .px(px(10.))
+                                                    .py(px(8.))
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(color("--background-mod-subtle"))
+                                                    })
+                                                    .text_size(px(14.))
+                                                    .text_color(color("--text-strong"))
+                                                    .child(dc_intl::t("BVcYCx"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(open) =
+                                                            this.profile_editor.as_mut()
+                                                        {
+                                                            open.avatar_menu_open = false;
+                                                        }
+                                                        this.profile_editor_pick(
+                                                            super::Kind::Decoration,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .id("profile-editor-menu-change-decoration")
-                                    .px(px(10.))
-                                    .py(px(8.))
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(color("--background-mod-subtle")))
-                                    .text_size(px(14.))
-                                    .text_color(color("--text-strong"))
-                                    .child(dc_intl::t("BVcYCx"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(open) = this.profile_editor.as_mut() {
-                                            open.avatar_menu_open = false;
-                                        }
-                                        this.profile_editor_pick(super::Kind::Decoration, cx);
-                                    })),
-                            ),
+                            .with_priority(3),
+                        ),
                     )
                 })
                 .into_any_element()

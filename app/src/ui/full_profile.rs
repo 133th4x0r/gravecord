@@ -953,6 +953,56 @@ fn parse_custom_status(activities: &[Value]) -> Option<CustomStatus> {
 }
 
 impl Root {
+    /// Module 927071 `onOpenAvatar` (`"read-only"` only) through module 718019: the 120px avatar is a button
+    /// that shows the picture in the media viewer (module 305385: `getAvatarURL(guildId, 1024, !reducedMotion)` drawn
+    /// `min(1024, round(0.7 * min(window width, window height)))` square, without the media options) when the user
+    /// has a picture of their own, here or in the open server.
+    fn modal_avatar_button(
+        &self,
+        user: &dc_state::User,
+        guild: Option<Id>,
+        presence: &str,
+        viewable: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let avatar = self.modal_avatar(user, guild, presence, cx);
+        let url = viewable
+            .then(|| self.avatar_viewer_url(user, guild))
+            .flatten();
+        let Some(url) = url else {
+            return avatar.into_any_element();
+        };
+        div()
+            .id("full-profile-avatar-button")
+            .cursor_pointer()
+            .rounded_full()
+            .child(avatar)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                let size = window.viewport_size();
+                let side = (0.7 * f32::from(size.width).min(f32::from(size.height))).round() as u32;
+                let side = side.min(1024);
+                this.open_plain_picture(url.clone(), url.clone(), (side, side), cx);
+            }))
+            .into_any_element()
+    }
+
+    /// `getAvatarURL(guildId, 1024, animate)` of module 486020: the server avatar when the member has one, else the
+    /// account's; nothing for the default avatar.
+    fn avatar_viewer_url(&self, user: &dc_state::User, guild: Option<Id>) -> Option<String> {
+        let animate = !super::motion::reduced();
+        let member = guild.and_then(|guild| {
+            let hash = self.stores.members.get(guild, user.id)?.avatar.clone()?;
+            Some(super::cdn::member_avatar(
+                guild, user.id, &hash, 1024, animate,
+            ))
+        });
+        member.or_else(|| {
+            let hash = user.avatar.as_deref()?;
+            Some(super::cdn::user_avatar(user.id, hash, 1024, animate))
+        })
+    }
+
     pub(super) fn mutual_group_dms_panel(
         &self,
         groups: Vec<dc_state::PrivateChannel>,
@@ -3176,7 +3226,7 @@ impl Root {
                     .left(px(32.))
                     .top(px(80.))
                     .size(px(120.))
-                    .child(self.modal_avatar(&user, open_guild, &presence, cx)),
+                    .child(self.modal_avatar_button(&user, open_guild, &presence, !me, cx)),
             )
             .children(status_bubble);
         let platform = self.platform_icons(id, super::plugin_hooks::PlatformPlace::Profile, cx);
