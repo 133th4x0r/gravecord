@@ -12,6 +12,7 @@ mod geometry;
 mod panel;
 mod picker;
 mod preview;
+pub(in crate::ui) use preview::random_prompt;
 pub(super) mod save;
 mod servers;
 mod styles;

@@ -22,6 +22,8 @@ pub(crate) struct Popout {
     /// The space between the trigger and a popout opened to its right: `Popout`'s default 8, or the 14 a row of a
     /// role mention's member list asks for (module 593284 `P`).
     pub gap: f32,
+    /// The prompt of the status bubble, drawn once per open (module 645507, `useMemo`).
+    pub prompt: &'static str,
 }
 
 pub(super) fn profile_key(user: Id) -> String {
@@ -186,6 +188,7 @@ impl Root {
             left,
             message,
             gap: 8.,
+            prompt: super::profile_editor::random_prompt(),
         });
         self.link_popout(super::keyboard::Layer::Profile);
         if self.popout_parent(super::keyboard::Layer::Profile)
@@ -404,7 +407,24 @@ impl Root {
                         ),
                     ),
             )
-            .when(own, |this| this.child(status_bubble()));
+            .when(own, |this| {
+                let prompt = popout.prompt;
+                let custom = self
+                    .stores
+                    .status_state()
+                    .and_then(|state| state.custom)
+                    .filter(|custom| !custom.text.is_empty());
+                let opens = custom.is_none().then_some(prompt);
+                this.child(
+                    status_bubble(prompt, custom.map(|custom| custom.text)).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            // `onCloseProfile`, then the "Set your status" modal.
+                            this.profile = None;
+                            this.open_custom_status_with(opens, window, cx);
+                        },
+                    )),
+                )
+            });
         // The button on the banner is on the top layer, above the profile effect, so it is drawn after it.
         let more = div()
             .absolute()
@@ -846,7 +866,7 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
 }
 
 /// The bubble's text: an inline add icon, then the placeholder in italic, wrapping at 155px.
-fn status_text() -> impl IntoElement {
+fn status_text(prompt: &str) -> impl IntoElement {
     let muted: Rgba = color("--text-muted");
     let hex = format!(
         "#{:02x}{:02x}{:02x}",
@@ -889,14 +909,16 @@ fn status_text() -> impl IntoElement {
     div().w(px(155.)).child(crate::inline::inline(
         vec![
             piece("\u{fffc}", Some((picture, px(20.)))),
-            piece("What are you currently obsessed with?", None),
+            piece(dc_intl::tr(prompt), None),
         ],
         px(18.),
     ))
 }
 
 /// `outer_rmCN9_`: this client's empty custom status, a speech bubble with two thought dots trailing to the avatar.
-fn status_bubble() -> impl IntoElement {
+///
+/// With a custom status set (`shown`) the bubble reads it; without one it is the add button with the `prompt`.
+fn status_bubble(prompt: &str, shown: Option<String>) -> gpui::Stateful<gpui::Div> {
     let surface = color("--background-surface-highest");
     let dot = |size: f32, left: f32, top: f32| {
         div()
@@ -910,10 +932,12 @@ fn status_bubble() -> impl IntoElement {
             .border_color(color("--border-muted"))
     };
     div()
+        .id("self-popout-status-bubble")
         .absolute()
         .left(px(105.))
         .top(px(98.))
         .w(px(181.))
+        .cursor_pointer()
         .child(
             div()
                 .relative()
@@ -931,7 +955,16 @@ fn status_bubble() -> impl IntoElement {
                 .child(dot(20., 10., -8.))
                 .child(dot(10., -3., -15.))
                 // `content_rmCN9_`: the add icon is inline (16px, 4px after it), so the text wraps under it.
-                .child(div().px(px(12.)).py(px(8.)).child(status_text())),
+                .child(div().px(px(12.)).py(px(8.)).map(|content| {
+                    match shown {
+                        Some(text) => content
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .text_color(color("--text-default"))
+                            .child(text),
+                        None => content.child(status_text(prompt)),
+                    }
+                })),
         )
 }
 

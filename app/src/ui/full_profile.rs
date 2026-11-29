@@ -1666,6 +1666,55 @@ impl Root {
         )
     }
 
+    /// A custom status' emoji at `size` px: the custom emoji's picture, or the unicode emoji's (its characters until
+    /// the picture arrives); nothing for a status without one.
+    pub(super) fn status_emoji(
+        &self,
+        id: Option<&str>,
+        name: Option<&str>,
+        animated: bool,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let characters = |name: &str| {
+            div()
+                .flex_none()
+                .text_size(px(size * 0.85))
+                .line_height(px(size))
+                .child(name.to_owned())
+                .into_any_element()
+        };
+        if let Some(eid) = id {
+            let key = format!("custom:{eid}");
+            let url = if animated {
+                format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=96&animated=true")
+            } else {
+                format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=96")
+            };
+            return Some(if let Some(pic) = self.images.get(&key).cloned() {
+                img(pic).size(px(size)).flex_none().into_any_element()
+            } else {
+                self.want_image(key, url, cx);
+                div().size(px(size)).flex_none().into_any_element()
+            });
+        }
+        let ename = name?;
+        let Some(file) = dc_tokens::emoji_file(ename) else {
+            return Some(characters(ename));
+        };
+        let key = format!("emoji:{ename}");
+        Some(if let Some(pic) = self.images.get(&key).cloned() {
+            img(pic).size(px(size)).flex_none().into_any_element()
+        } else {
+            self.want_image(
+                key,
+                format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                cx,
+            );
+            characters(ename)
+        })
+    }
+
     /// The custom status bubble (`outer_rmCN9_`, at most 181px, its two thought dots trailing to the avatar) at
     /// `(left, top)` of the card, measured as `parity`: someone else's status, or this account's own (with "Add
     /// Status" when it has none) that opens the custom status editor.
@@ -1760,51 +1809,13 @@ impl Root {
             Some(status) => {
                 let emoji_only = status.text.is_none();
                 let emoji_px = if emoji_only { 32. } else { 16. };
-                let emoji_el: Option<AnyElement> = if let Some(eid) = &status.emoji_id {
-                    let key = format!("custom:{eid}");
-                    let url = if status.emoji_animated {
-                        format!(
-                            "https://cdn.discordapp.com/emojis/{eid}.webp?size=96&animated=true"
-                        )
-                    } else {
-                        format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=96")
-                    };
-                    if let Some(pic) = self.images.get(&key).cloned() {
-                        Some(img(pic).size(px(emoji_px)).flex_none().into_any_element())
-                    } else {
-                        self.want_image(key, url, cx);
-                        Some(div().size(px(emoji_px)).flex_none().into_any_element())
-                    }
-                } else if let Some(ename) = &status.emoji_name {
-                    if let Some(file) = dc_tokens::emoji_file(ename) {
-                        let key = format!("emoji:{ename}");
-                        let url = format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN);
-                        if let Some(pic) = self.images.get(&key).cloned() {
-                            Some(img(pic).size(px(emoji_px)).flex_none().into_any_element())
-                        } else {
-                            self.want_image(key, url, cx);
-                            Some(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(emoji_px * 0.85))
-                                    .line_height(px(emoji_px))
-                                    .child(ename.clone())
-                                    .into_any_element(),
-                            )
-                        }
-                    } else {
-                        Some(
-                            div()
-                                .flex_none()
-                                .text_size(px(emoji_px * 0.85))
-                                .line_height(px(emoji_px))
-                                .child(ename.clone())
-                                .into_any_element(),
-                        )
-                    }
-                } else {
-                    None
-                };
+                let emoji_el = self.status_emoji(
+                    status.emoji_id.as_deref(),
+                    status.emoji_name.as_deref(),
+                    status.emoji_animated,
+                    emoji_px,
+                    cx,
+                );
                 let body = div()
                     .id(SharedString::from(format!(
                         "full-profile-status-bubble-{user}"
