@@ -48,6 +48,36 @@ fn picture_file(format: ImageFormat, bytes: &[u8]) -> Option<(Vec<u8>, &'static 
     Some((out, "png"))
 }
 
+/// What one paste attaches. A screenshot from the Snipping Tool sits on the clipboard as a bitmap and as a temporary
+/// file; reading both would attach it twice.
+#[derive(Debug, PartialEq, Eq)]
+enum PastedSource {
+    Files,
+    Picture,
+    Nothing,
+}
+
+/// Exactly one source per paste: copied files win, except a picture-only copy that also lists nothing but image files
+/// (the screenshot case), which pastes as the picture, named `image.png` as in the official client.
+fn pasted_source(has_picture: bool, files: &[PathBuf]) -> PastedSource {
+    let image_file = |path: &PathBuf| {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+                )
+            })
+    };
+    match (has_picture, files.is_empty()) {
+        (true, false) if !files.iter().all(image_file) => PastedSource::Files,
+        (true, _) => PastedSource::Picture,
+        (false, false) => PastedSource::Files,
+        (false, true) => PastedSource::Nothing,
+    }
+}
+
 /// What the composer's character count shows (modules 246049 and 263582).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct CounterState {
@@ -85,6 +115,20 @@ impl Root {
         item: &ClipboardItem,
         cx: &mut Context<Self>,
     ) -> bool {
+        let picture = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(picture) => Some(picture),
+            _ => None,
+        });
+        let listed: Vec<PathBuf> = item
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().iter().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let source = pasted_source(picture.is_some(), &listed);
         if super::plugin_hooks::better_image_editor::on()
             && let Some(purpose) = self
                 .image_crop
@@ -93,61 +137,59 @@ impl Root {
                 .map(|crop| crop.purpose)
                 .or_else(|| self.image_crop.select.as_ref().map(|select| select.purpose))
         {
-            for entry in item.entries() {
-                match entry {
-                    ClipboardEntry::Image(picture) => {
-                        if let Some((bytes, extension)) =
+            match source {
+                PastedSource::Picture => {
+                    if let Some(picture) = picture
+                        && let Some((bytes, extension)) =
                             picture_file(picture.format, &picture.bytes)
+                    {
+                        self.better_image_editor_take_bytes(
+                            purpose,
+                            format!("{PASTED_IMAGE}.{extension}"),
+                            bytes,
+                            cx,
+                        );
+                        return true;
+                    }
+                }
+                PastedSource::Files => {
+                    for path in &listed {
+                        let ext = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .unwrap_or_default();
+                        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+                            && let Ok(bytes) = std::fs::read(path)
                         {
-                            self.better_image_editor_take_bytes(
-                                purpose,
-                                format!("{PASTED_IMAGE}.{extension}"),
-                                bytes,
-                                cx,
-                            );
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("pasted.png")
+                                .to_owned();
+                            self.better_image_editor_take_bytes(purpose, name, bytes, cx);
                             return true;
                         }
                     }
-                    ClipboardEntry::ExternalPaths(paths) => {
-                        for path in paths.paths() {
-                            let ext = path
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .map(str::to_ascii_lowercase)
-                                .unwrap_or_default();
-                            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
-                                && let Ok(bytes) = std::fs::read(path)
-                            {
-                                let name = path
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("pasted.png")
-                                    .to_owned();
-                                self.better_image_editor_take_bytes(purpose, name, bytes, cx);
-                                return true;
-                            }
-                        }
-                    }
-                    ClipboardEntry::String(_) => {}
                 }
+                PastedSource::Nothing => {}
             }
         }
         let mut files: Vec<PathBuf> = Vec::new();
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().iter().cloned()),
-                ClipboardEntry::Image(picture) => {
-                    if let Some((bytes, extension)) = picture_file(picture.format, &picture.bytes)
-                        && let Some(dir) = scratch_dir()
-                    {
-                        let path = dir.join(format!("{PASTED_IMAGE}.{extension}"));
-                        if std::fs::write(&path, bytes).is_ok() {
-                            files.push(path);
-                        }
+        match source {
+            PastedSource::Files => files = listed,
+            PastedSource::Picture => {
+                if let Some(picture) = picture
+                    && let Some((bytes, extension)) = picture_file(picture.format, &picture.bytes)
+                    && let Some(dir) = scratch_dir()
+                {
+                    let path = dir.join(format!("{PASTED_IMAGE}.{extension}"));
+                    if std::fs::write(&path, bytes).is_ok() {
+                        files.push(path);
                     }
                 }
-                ClipboardEntry::String(_) => {}
             }
+            PastedSource::Nothing => {}
         }
         if files.is_empty() {
             return false;
@@ -341,6 +383,24 @@ mod tests {
         assert_eq!((over.remaining, over.flair), (-1, false));
         // At the limit: "0", not critical.
         assert_eq!(counter_state(2000, 2000, false).unwrap().remaining, 0);
+    }
+
+    #[test]
+    fn one_paste_picks_one_source() {
+        let png = vec![PathBuf::from("C:/t/3f2a.png")];
+        let doc = vec![PathBuf::from("C:/t/report.pdf")];
+        let mixed = vec![PathBuf::from("a.png"), PathBuf::from("b.pdf")];
+        // Snipping Tool: bitmap plus its temporary file is one picture.
+        assert_eq!(pasted_source(true, &png), PastedSource::Picture);
+        // Picture alone.
+        assert_eq!(pasted_source(true, &[]), PastedSource::Picture);
+        // Explorer copy: files only, an image file keeps its own name.
+        assert_eq!(pasted_source(false, &png), PastedSource::Files);
+        // A non-image file beside a preview bitmap is still the file.
+        assert_eq!(pasted_source(true, &doc), PastedSource::Files);
+        assert_eq!(pasted_source(true, &mixed), PastedSource::Files);
+        // Text only: nothing to attach, the field pastes it.
+        assert_eq!(pasted_source(false, &[]), PastedSource::Nothing);
     }
 
     #[test]
