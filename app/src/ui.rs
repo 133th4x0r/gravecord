@@ -2679,6 +2679,7 @@ impl Root {
                 self.hop_on_dispatch(&name, &data, cx);
                 self.message_notifier_dispatch(&name, &data, cx);
                 plugin_hooks::reaction_timestamps::observe_dispatch(&name, &data);
+                self.who_reacted_dispatch(&name, &data);
                 if name == "MESSAGE_REACTION_ADD"
                     && let Some(cid) = data["channel_id"]
                         .as_str()
@@ -3023,7 +3024,9 @@ impl Root {
                     return;
                 }
                 // Not in the pinned client: WhoReacted's reactors join the users (`plugin_hooks/who_reacted.rs`).
-                self.who_reacted_fetched(&key, &body);
+                if self.who_reacted_fetched(&key, &body) {
+                    return;
+                }
                 if self.image_crop_fetched(&key, &body, cx) {
                     return;
                 }
@@ -4048,6 +4051,7 @@ impl Root {
                 let (name, emoji_id) = menu::parse_reaction_route(&emoji);
                 self.stores
                     .apply_own_reaction(channel, message, name, emoji_id, !add);
+                self.who_reacted_own_change(message, &emoji, false, !add);
             }
         }
         cx.notify();
@@ -10864,7 +10868,13 @@ impl Root {
                             .child(count_el),
                     )
                     // Not in the pinned client: WhoReacted (`plugin_hooks/who_reacted.rs`).
-                    .children(self.who_reacted(message, &reaction_route_name(reaction), cx))
+                    .children(self.who_reacted(
+                        message,
+                        &reaction_route_name(reaction),
+                        burst,
+                        count as usize,
+                        cx,
+                    ))
                     .child(
                         gpui::canvas(
                             move |bounds, _, _| {
