@@ -4050,7 +4050,13 @@ impl Root {
                     let payload = self.fetched[&key]["user"].clone();
                     self.stores.merge_user(&payload);
                     let open = self.profile_surface_open_for(user);
-                    if open {
+                    if open
+                        || self
+                            .stores
+                            .current_user
+                            .as_ref()
+                            .is_some_and(|me| me.id == user)
+                    {
                         self.request_profile_images(user);
                     }
                     let wid_opt = shop::data::wishlist_ids(&self.fetched[&key])
@@ -4362,7 +4368,10 @@ impl Root {
                 .current_user
                 .as_ref()
                 .is_some_and(|me| me.id == user)
-                && (self.nitro_open || self.settings.is_some() || self.profile_editor.is_some()))
+                && (self.nitro_open
+                    || self.settings.is_some()
+                    || self.profile_editor.is_some()
+                    || self.status_popout.is_some()))
     }
 
     pub(super) fn prefetch_known_wishlist(&mut self, user: Id) {
@@ -17297,7 +17306,7 @@ impl Render for Root {
             .children(self.custom_reminder_modal(cx))
             .children(self.interaction_modal(cx))
             .children(self.interaction_iframe_modal(window, cx))
-            .children(self.status_popout_layer(cx))
+            .children(self.status_popout_layer(window, cx))
             .children(self.custom_status_modal(cx))
             .children(self.plus_menu_layer(window, cx))
             .children(self.leave_modal(cx))

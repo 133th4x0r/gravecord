@@ -683,7 +683,17 @@ impl Root {
         status: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        self.decorated_avatar(user, status, Size::Profile, false, true, cx)
+        self.profile_avatar_in(user, self.guild, status, cx)
+    }
+
+    pub(super) fn profile_avatar_in(
+        &self,
+        user: &User,
+        guild: Option<Id>,
+        status: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.decorated_avatar_in(user, guild, status, Size::Profile, (false, true), cx)
             .parity("profile-avatar")
     }
 

@@ -29,7 +29,10 @@ pub(super) fn dark_colours(primary: u32) -> bool {
 
 /// `canUsePremiumProfileCustomization`: `isPremiumAtLeast(premiumType, TIER_2)`; tier 2 is the only tier above it.
 pub(super) fn can_edit_themes(body: &Value) -> bool {
-    body["premium_type"].as_u64() == Some(2)
+    body["premium_type"]
+        .as_u64()
+        .or_else(|| body["user"]["premium_type"].as_u64())
+        == Some(2)
 }
 
 /// The two colours of a profile (module 101928), or `None` when it is drawn unthemed. `palette` is the avatar's
@@ -820,5 +823,27 @@ mod tests {
         let pair = palette_pair(&palette).expect("webp palette");
         assert_eq!(pair[0], 0x5c64f4);
         assert_ne!(pair, [0, 0]);
+    }
+
+    #[test]
+    fn can_edit_themes_reads_nested_user_and_overlay_tokens() {
+        assert!(!can_edit_themes(&serde_json::json!({})));
+        assert!(can_edit_themes(&serde_json::json!({ "premium_type": 2 })));
+        assert!(can_edit_themes(
+            &serde_json::json!({ "user": { "premium_type": 2 } })
+        ));
+        assert!(!can_edit_themes(
+            &serde_json::json!({ "user": { "premium_type": 1 } })
+        ));
+
+        let dark = ProfileTheme::new((0x201030, 0x100818), None, Theme::Darker, false);
+        assert!(!dark.light());
+        assert!((dark.overlay.a - 0.6).abs() < 0.01);
+        assert!((dark.token("--user-profile-overlay-background").a - 0.160_784_3).abs() < 0.01);
+
+        let light = ProfileTheme::new((0xf4e8ff, 0xeadcff), None, Theme::Darker, false);
+        assert!(light.light());
+        assert!(light.token("--user-profile-overlay-background").r > 0.9);
+        assert!((light.token("--user-profile-overlay-background").a - 0.239_215_7).abs() < 0.01);
     }
 }

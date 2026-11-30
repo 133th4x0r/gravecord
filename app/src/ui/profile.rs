@@ -3,12 +3,13 @@
 //! to the avatar palette (`crate::palette`), as module 515718 does.
 
 use super::motion::{PopKind, PopSide, Popout as _};
-use super::{Root, avatar_source, color, icon, status_dot_large};
+use super::{Root, avatar_source, color, icon};
 use crate::net::Request;
 use dc_state::{Id, User};
 use gpui::{
-    AnyElement, BoxShadow, Context, Focusable, FontWeight, IntoElement, Pixels, Point, Rgba,
-    SharedString, anchored, canvas, deferred, div, hsla, img, point, prelude::*, px,
+    AnyElement, BoxShadow, Context, Focusable, FontWeight, Hsla, IntoElement, Pixels, Point, Rgba,
+    SharedString, anchored, canvas, deferred, div, hsla, img, linear_color_stop, linear_gradient,
+    point, prelude::*, px, svg,
 };
 
 pub(crate) struct Popout {
@@ -221,24 +222,6 @@ impl Root {
         self.profile_banner_fill(user, self.guild)
     }
 
-    pub(super) fn badges(&self, user: Id) -> Vec<AnyElement> {
-        let Some(body) = self.fetched.get(&profile_key(user)) else {
-            return Vec::new();
-        };
-        display_badges(body, self.guild)
-            .into_iter()
-            .filter_map(|badge| badge["icon"].as_str())
-            .map(|icon_hash| {
-                let key = format!("badge:{icon_hash}");
-                let picture = self.images.get(&key).cloned();
-                div()
-                    .size(px(20.))
-                    .children(picture.map(|picture| img(picture).size(px(20.))))
-                    .into_any_element()
-            })
-            .collect()
-    }
-
     /// One line per fetched profile badge: whether its picture was asked for, arrived, or failed (harness `badge state`).
     #[cfg(feature = "capture")]
     pub(crate) fn badge_state_line(&self) -> String {
@@ -290,6 +273,14 @@ impl Root {
             if let Some(url) = known.tag.as_ref().and_then(|tag| tag.badge_url()) {
                 self.request_image(url.clone(), url);
             }
+            let decorations: Vec<(String, String)> = [self.guild, None]
+                .into_iter()
+                .filter_map(|guild| self.equipped_decoration_in(&known, guild))
+                .map(|deco| (format!("avatar-decoration:{}", deco.sku_id), deco.static_url()))
+                .collect();
+            for (key, url) in decorations {
+                self.request_image(key, url);
+            }
         }
         let Some(body) = self.fetched.get(&profile_key(user)) else {
             return;
@@ -315,7 +306,13 @@ impl Root {
             .map(|user| super::avatar_source(&user))
             .collect();
         let banner = super::profile_art::banner_source(user, self.guild, body);
-        for (key, url) in wanted.into_iter().chain(mutuals).chain(banner) {
+        let global_banner = super::profile_art::banner_source(user, None, body);
+        for (key, url) in wanted
+            .into_iter()
+            .chain(mutuals)
+            .chain(banner)
+            .chain(global_banner)
+        {
             self.request_image(key, url);
         }
         if has_badges {
@@ -341,73 +338,132 @@ impl Root {
             return self.other_popout(popout, window, cx);
         }
         let (avatar_key, avatar_url) = avatar_source(&user);
-        let avatar = self.images.get(&avatar_key).cloned();
-        if avatar.is_none() && user.id != 0 {
+        if !self.images.contains_key(&avatar_key) && user.id != 0 {
             self.want_image(avatar_key, avatar_url, cx);
         }
-        let banner = self.banner_color(&user);
+        let body_json = self.fetched.get(&profile_key(user.id));
+        if let Some(body) = body_json
+            && let Some((banner_key, banner_url)) =
+                super::profile_art::banner_source(user.id, self.guild, body)
+            && !self.images.contains_key(&banner_key)
+        {
+            self.want_image(banner_key, banner_url, cx);
+        }
+        if let Some(url) = user.tag.as_ref().and_then(|tag| tag.badge_url())
+            && !self.images.contains_key(&url)
+        {
+            self.want_image(url.clone(), url, cx);
+        }
+        let palette = self.profile_palette(user.id, self.guild, false);
+        let themed = palette.theme.is_some();
+        let light = palette
+            .theme
+            .as_ref()
+            .is_some_and(super::profile_theme::ProfileTheme::light);
+        let strong: Hsla = palette.text;
+        let subtle: Hsla = palette.subtle;
+        let banner = if palette.themed {
+            palette.top
+        } else {
+            self.banner_color(&user)
+        };
         let banner_img = self.profile_banner_image(user.id);
-        let badges = self.profile_badges("popout", user.id, cx);
+        let live_banner = self.live_banner(user.id, 300., 105., cx);
+        let for_guild = self.guild.is_some_and(|guild| {
+            body_json.is_some_and(|body| {
+                body["guild_member_profile"].is_object()
+                    && body["guild_member_profile"]["guild_id"]
+                        .as_str()
+                        .is_none_or(|id| id == guild.to_string().as_str())
+            })
+        });
+        let pronouns = body_json
+            .and_then(|body| {
+                for_guild
+                    .then(|| {
+                        body["guild_member_profile"]["pronouns"]
+                            .as_str()
+                            .filter(|pronouns| !pronouns.is_empty())
+                    })
+                    .flatten()
+                    .or_else(|| body["user_profile"]["pronouns"].as_str())
+            })
+            .filter(|pronouns| !pronouns.is_empty())
+            .map(str::to_owned);
+        let bio = body_json
+            .and_then(|body| {
+                for_guild
+                    .then(|| {
+                        body["guild_member_profile"]["bio"]
+                            .as_str()
+                            .filter(|bio| !bio.is_empty())
+                    })
+                    .flatten()
+                    .or_else(|| body["user_profile"]["bio"].as_str())
+            })
+            .filter(|bio| !bio.is_empty())
+            .map(str::to_owned);
+        let bio = super::dm_profile::shown_bio(user.id, bio);
         let header = div()
             .relative()
+            .flex_none()
             .h(px(152.5))
             .child(
                 div()
                     .h(px(105.))
-                    .rounded_t(px(8.))
+                    .rounded_t(px(6.))
                     .overflow_hidden()
                     .relative()
                     .bg(banner)
                     .children(banner_img.map(|image| {
                         img(image)
                             .size_full()
-                            .rounded_t(px(8.))
+                            .rounded_t(px(6.))
                             .object_fit(gpui::ObjectFit::Cover)
-                    })),
+                    }))
+                    .children(live_banner),
             )
             // `avatar_WRLIGC`: 80px, ringed by 6px of the card, its status dot at the lower right.
             .child(
                 div()
                     .absolute()
-                    .left(px(10.))
-                    .top(px(55.))
+                    .left(px(8.))
+                    .top(px(53.))
                     .size(px(92.))
                     .rounded_full()
-                    .bg(color("--background-surface-high"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .bg(palette.top)
                     .child(
-                        self.with_tip(
-                            "self-popout-avatar-tip",
-                            super::tooltip::Tip::text(
-                                dc_intl::t!("+Xp3hq"),
-                                super::tooltip::Side::Top,
-                            ),
-                            div()
-                                .id("self-popout-avatar")
-                                .group("self-popout-avatar")
-                                .relative()
-                                .size(px(80.))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .children(
-                                    avatar.map(|picture| img(picture).size(px(80.)).rounded_full()),
-                                )
-                                .child(popout_avatar_hover_overlay("self-popout-avatar"))
-                                .child(status_dot_large(
-                                    &self.stores.status,
-                                    "--background-surface-high",
-                                ))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.profile = None;
-                                    this.open_full_profile(user.id, window, cx);
-                                })),
-                            cx,
-                        ),
+                        div()
+                            .size(px(92.))
+                            .rounded_full()
+                            .bg(palette.overlay)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(self.with_tip(
+                                "self-popout-avatar-tip",
+                                super::tooltip::Tip::text(
+                                    dc_intl::t!("+Xp3hq"),
+                                    super::tooltip::Side::Top,
+                                ),
+                                div()
+                                    .id("self-popout-avatar")
+                                    .group("self-popout-avatar")
+                                    .relative()
+                                    .size(px(80.))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .child(self.profile_avatar(&user, &self.stores.status, cx))
+                                    .child(popout_avatar_hover_overlay("self-popout-avatar"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.profile = None;
+                                        this.open_full_profile(user.id, window, cx);
+                                    })),
+                                cx,
+                            )),
                     ),
             )
-            .when(own, |this| {
+            .child({
                 let prompt = popout.prompt;
                 let custom = self
                     .stores
@@ -415,14 +471,12 @@ impl Root {
                     .and_then(|state| state.custom)
                     .filter(|custom| !custom.text.is_empty());
                 let opens = custom.is_none().then_some(prompt);
-                this.child(
-                    status_bubble(prompt, custom.map(|custom| custom.text)).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            // `onCloseProfile`, then the "Set your status" modal.
-                            this.profile = None;
-                            this.open_custom_status_with(opens, window, cx);
-                        },
-                    )),
+                status_bubble(prompt, custom.map(|custom| custom.text), &palette).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        // `onCloseProfile`, then the "Set your status" modal.
+                        this.profile = None;
+                        this.open_custom_status_with(opens, window, cx);
+                    }),
                 )
             });
         // The button on the banner is on the top layer, above the profile effect, so it is drawn after it.
@@ -473,11 +527,11 @@ impl Root {
                             .text_size(px(20.))
                             .line_height(px(24.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--text-default"))
+                            .text_color(strong)
                             .child(super::name_styles::probed(
                                 super::name_styles::name(
                                     format!("popout-name-{}", user.id),
-                                    user.display_name().to_owned(),
+                                    self.guild_display_name(&user),
                                     self.name_styles(&user, self.guild).as_ref(),
                                     super::name_styles::Display::Animated,
                                 ),
@@ -495,10 +549,15 @@ impl Root {
             )
             .child(
                 div()
-                    .h(px(24.))
+                    .min_h(px(24.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(if has_platform { 6. } else { 9.33 }))
+                    .gap_x(px(6.))
+                    .gap_y(px(2.))
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .text_color(strong)
                     .child({
                         let (shown, concealed) = self.profile_username(&user);
                         let line = div()
@@ -509,9 +568,6 @@ impl Root {
                                 this.profile = None;
                                 this.open_full_profile(user.id, window, cx);
                             }))
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .text_color(color("--text-strong"))
                             .child(shown);
                         // Module 297413: a concealed name carries "Streamer Mode Enabled".
                         if concealed {
@@ -530,31 +586,24 @@ impl Root {
                         }
                     })
                     .when_some(platform, |this, icons| {
-                        this.child(
-                            div()
-                                .mx(px(1.))
-                                .size(px(4.))
-                                .rounded_full()
-                                .bg(color("--text-default")),
-                        )
-                        .child(icons)
+                        this.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(strong))
+                            .child(icons)
                     })
-                    .when(!badges.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .h(px(22.))
-                                .px(px(3.))
-                                .py(px(1.))
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(color("--border-muted"))
-                                .bg(color("--background-mod-subtle"))
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .children(badges),
-                        )
-                    }),
+                    .when_some(pronouns, |this, pronouns| {
+                        this.when(!has_platform, |row| {
+                            row.child(div().size(px(4.)).rounded_full().bg(strong))
+                        })
+                        .child(pronouns)
+                    })
+                    .when_some(user.tag.as_ref(), |this, tag| {
+                        this.child(self.profile_server_tag_button(
+                            tag,
+                            &palette,
+                            format!("self-popout-tag-{}", user.id),
+                            cx,
+                        ))
+                    })
+                    .children(self.badge_pill("popout", user.id, &palette, cx)),
             );
         let body = div()
             .pl(px(16.))
@@ -566,78 +615,143 @@ impl Root {
             .flex_col()
             .gap(px(12.))
             .child(names)
-            .when(own && self.profile_upsell_shown(), |this| {
+            .when(self.profile_upsell_shown(), |this| {
                 this.child(upsell(self.premium().is_subscriber(), false, cx))
             })
+            .when_some(bio, |this, bio| {
+                this.children(self.clamped_bio_with_opts(
+                    user.id,
+                    &bio,
+                    strong,
+                    &palette,
+                    super::profile_other::ClampedBioOpts {
+                        hide_personal_info: self.streamer_hides_personal(),
+                        view_full_bio_disabled: false,
+                        close_popout: true,
+                    },
+                    cx,
+                ))
+            })
             // Module 646986: the live activity cards (the Spotify track among them) come before the voice card.
+            .children(self.live_activity_cards(
+                user.id,
+                super::live_activity::Surface::Popout,
+                strong,
+                subtle,
+                cx,
+            ))
+            .children(self.popout_voice_card(user.id, cx))
             .children(
-                own.then(|| {
-                    self.live_activity_cards(
-                        user.id,
-                        super::live_activity::Surface::Popout,
-                        color("--text-strong").into(),
-                        color("--text-subtle").into(),
-                        cx,
-                    )
-                })
-                .into_iter()
-                .flatten(),
-            )
-            .children(own.then(|| self.popout_voice_card(user.id, cx)).flatten())
-            .children(
-                own.then_some(self.guild)
-                    .flatten()
+                self.guild
                     .and_then(|guild| self.popout_roles(guild, user.id, cx)),
             )
-            .children(
-                own.then(|| self.song_spotlight_profile_section(user.id, false, cx))
-                    .flatten(),
-            );
-        let footer = own.then(|| {
-            div().px(px(16.)).pb(px(12.)).child(
-                div()
-                    .id("profile-edit-profile")
-                    .relative()
-                    .cursor_pointer()
-                    // Module 822775: in a server the button anchors the Profile Actions popout (`AXIHpV`,
-                    // `PKQB/H`/`VYHWKJ`, `HmFaFB`/`+EERMk`) to the button bounds.
-                    .child(self.anchor_probe("profile-edit-profile"))
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                        if let Some(guild) = this.guild {
-                            let at = this
-                                .tip_anchors
-                                .borrow()
-                                .get("profile-edit-profile")
-                                .copied()
-                                .map(|bounds| gpui::point(bounds.left(), bounds.bottom() + px(8.)))
-                                .unwrap_or_else(|| event.position());
-                            this.open_context_menu(
-                                super::context_menu::Target::EditProfileMenu(guild),
-                                at,
-                                cx,
-                            );
-                            return;
-                        }
-                        this.profile = None;
-                        this.open_profile_editor(cx);
-                    }))
-                    .h(px(32.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(hsla(0., 0., 1., 0.08))
-                    .bg(color("--control-primary-background-default"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.))
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .font_weight(FontWeight(500.))
-                    .text_color(gpui::white())
-                    .child(icon("msg_edit", 16., "--white"))
-                    .child(dc_intl::t("s5vZlQ")),
+            .children(self.song_spotlight_profile_section(user.id, false, cx));
+        let primary_fg = palette.token("--control-primary-text-default");
+        let primary_bg = palette.token("--control-primary-background-default");
+        let primary_border = if themed {
+            palette.token("--user-profile-border").into()
+        } else {
+            hsla(0., 0., 1., 0.08)
+        };
+        let footer = div().flex_none().px(px(16.)).pb(px(12.)).child(
+            div()
+                .id("profile-edit-profile")
+                .relative()
+                .cursor_pointer()
+                // Module 822775: in a server the button anchors the Profile Actions popout (`AXIHpV`,
+                // `PKQB/H`/`VYHWKJ`, `HmFaFB`/`+EERMk`) to the button bounds.
+                .child(self.anchor_probe("profile-edit-profile"))
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                    if let Some(guild) = this.guild {
+                        let at = this
+                            .tip_anchors
+                            .borrow()
+                            .get("profile-edit-profile")
+                            .copied()
+                            .map(|bounds| gpui::point(bounds.left(), bounds.bottom() + px(8.)))
+                            .unwrap_or_else(|| event.position());
+                        this.open_context_menu(
+                            super::context_menu::Target::EditProfileMenu(guild),
+                            at,
+                            cx,
+                        );
+                        return;
+                    }
+                    this.profile = None;
+                    this.open_profile_editor(cx);
+                }))
+                .h(px(32.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(primary_border)
+                .bg(primary_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(500.))
+                .text_color(primary_fg)
+                .child(
+                    svg()
+                        .path("icons/msg_edit.svg")
+                        .size(px(16.))
+                        .flex_none()
+                        .text_color(primary_fg),
+                )
+                .child(dc_intl::t("s5vZlQ")),
+        );
+        let window_height = f32::from(window.viewport_size().height);
+        let (frame_back, frame_front) = self.profile_frame_layers(
+            user.id,
+            304.,
+            None,
+            super::profile_frames::FrameSurface::Popout,
+            window_height,
+        );
+        let framed = self
+            .profile_frame_margins(
+                user.id,
+                super::profile_frames::FrameSurface::Popout,
+                themed,
+                window_height,
             )
+            .zip(self.profile_frame(user.id));
+        let (frame_bottom, height_cut) = framed.as_ref().map_or((0., 0.), |(margins, frame)| {
+            (margins.bottom, frame.popout_height_cut(themed))
         });
+        let shadows = if framed.is_some() {
+            vec![BoxShadow {
+                color: hsla(
+                    0.,
+                    0.,
+                    0.,
+                    super::profile_frames::drop_shadow_opacity(super::theme()),
+                ),
+                offset: point(px(20.), px(20.)),
+                blur_radius: px(30.),
+                spread_radius: px(0.),
+                inset: false,
+            }]
+        } else {
+            vec![
+                BoxShadow {
+                    color: hsla(0., 0., if light { 0. } else { 1. }, 0.08),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: hsla(0., 0., 0., 0.24),
+                    offset: point(px(0.), px(12.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        };
         let card = div()
             .id("profile-popout")
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
@@ -645,24 +759,44 @@ impl Root {
             }))
             .occlude()
             .relative()
-            .w(px(300.))
+            .w(px(304.))
+            .max_h(window.viewport_size().height - px(20. + height_cut))
+            .p(px(2.))
+            .children(frame_back)
             .rounded(px(8.))
-            .overflow_hidden()
-            .bg(color("--background-surface-high"))
-            .shadow(vec![super::shadow_border(), super::shadow_high()])
-            .pb(px(4.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(header)
-            .child(body)
-            .children(footer)
-            .children(effect)
-            .child(more);
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(palette.top, 0.),
+                linear_color_stop(palette.bottom, 1.),
+            ))
+            .shadow(shadows)
+            .child(
+                div()
+                    .relative()
+                    .rounded(px(6.))
+                    .overflow_hidden()
+                    .max_h(window.viewport_size().height - px(24. + height_cut))
+                    .bg(palette.overlay)
+                    .pb(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(header)
+                    .child(
+                        div()
+                            .id("self-popout-body-scroll")
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .child(footer)
+                    .children(effect)
+                    .child(more),
+            )
+            .children(frame_front);
         let at: Point<Pixels> = if popout.left {
-            // The 300px card ends 8px before the member list's edge, 16px before the row (menus2/self-popout: row
-            // at 1024, card 708 to 1008; popouts/pt-member-game the same).
-            point(popout.anchor.left() - px(316.), popout.anchor.top())
+            // The 304px card ends 16px before the row (matching `other_popout`).
+            point(popout.anchor.left() - px(320.), popout.anchor.top())
         } else {
             point(
                 popout.anchor.right() + px(popout.gap),
@@ -675,14 +809,14 @@ impl Root {
             deferred(
                 anchored()
                     .position(at)
-                    // 12px kept below the card (menus2/self-popout: its border ends at y=708 of 720).
+                    // 12px kept below the card (`other_popout`).
                     .snap_to_window_with_margin(gpui::Edges {
                         top: px(8.),
                         right: px(8.),
                         bottom: px(12.),
                         left: px(8.),
                     })
-                    .child(card.popout(
+                    .child(div().pb(px(frame_bottom)).child(card.popout(
                         "user-popout",
                         PopKind::Translate,
                         if popout.left {
@@ -690,7 +824,7 @@ impl Root {
                         } else {
                             PopSide::Right
                         },
-                    )),
+                    ))),
             )
             .with_priority(1)
             .into_any_element(),
@@ -866,8 +1000,7 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
 }
 
 /// The bubble's text: an inline add icon, then the placeholder in italic, wrapping at 155px.
-fn status_text(prompt: &str) -> impl IntoElement {
-    let muted: Rgba = color("--text-muted");
+pub(super) fn status_text(prompt: &str, muted: Rgba) -> impl IntoElement {
     let hex = format!(
         "#{:02x}{:02x}{:02x}",
         (muted.r * 255.).round() as u8,
@@ -921,8 +1054,23 @@ fn status_text(prompt: &str) -> impl IntoElement {
 /// `outer_rmCN9_`: this client's empty custom status, a speech bubble with two thought dots trailing to the avatar.
 ///
 /// With a custom status set (`shown`) the bubble reads it; without one it is the add button with the `prompt`.
-fn status_bubble(prompt: &str, shown: Option<String>) -> gpui::Stateful<gpui::Div> {
-    let surface = color("--background-surface-highest");
+fn status_bubble(
+    prompt: &str,
+    shown: Option<String>,
+    palette: &super::dm_profile::Palette,
+) -> gpui::Stateful<gpui::Div> {
+    let light_theme = palette
+        .theme
+        .as_ref()
+        .is_some_and(super::profile_theme::ProfileTheme::light);
+    let surface = palette.token("--background-surface-highest");
+    let border = palette.token(if palette.themed && !light_theme {
+        "--border-strong"
+    } else {
+        "--border-muted"
+    });
+    let default = palette.token("--text-default");
+    let muted = palette.token("--text-muted");
     let dot = |size: f32, left: f32, top: f32| {
         div()
             .absolute()
@@ -932,13 +1080,13 @@ fn status_bubble(prompt: &str, shown: Option<String>) -> gpui::Stateful<gpui::Di
             .rounded_full()
             .bg(surface)
             .border_1()
-            .border_color(color("--border-muted"))
+            .border_color(border)
     };
     div()
         .id("self-popout-status-bubble")
         .absolute()
-        .left(px(105.))
-        .top(px(98.))
+        .left(px(103.))
+        .top(px(96.))
         .w(px(181.))
         .cursor_pointer()
         .child(
@@ -946,7 +1094,7 @@ fn status_bubble(prompt: &str, shown: Option<String>) -> gpui::Stateful<gpui::Di
                 .relative()
                 .rounded(px(16.))
                 .border_1()
-                .border_color(color("--border-muted"))
+                .border_color(border)
                 .bg(surface)
                 .shadow(vec![BoxShadow {
                     color: hsla(0., 0., 0., 0.14),
@@ -958,15 +1106,13 @@ fn status_bubble(prompt: &str, shown: Option<String>) -> gpui::Stateful<gpui::Di
                 .child(dot(20., 10., -8.))
                 .child(dot(10., -3., -15.))
                 // `content_rmCN9_`: the add icon is inline (16px, 4px after it), so the text wraps under it.
-                .child(div().px(px(12.)).py(px(8.)).map(|content| {
-                    match shown {
-                        Some(text) => content
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .text_color(color("--text-default"))
-                            .child(text),
-                        None => content.child(status_text(prompt)),
-                    }
+                .child(div().px(px(12.)).py(px(8.)).map(|content| match shown {
+                    Some(text) => content
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .text_color(default)
+                        .child(text),
+                    None => content.child(status_text(prompt, muted)),
                 })),
         )
 }

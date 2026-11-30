@@ -393,7 +393,11 @@ impl Root {
             return None;
         }
         let body = self.fetched.get(&format!("profile:{user}"))?;
-        let known = self.stores.users.get(&user);
+        let known = self
+            .stores
+            .users
+            .get(&user)
+            .or_else(|| self.stores.current_user.as_ref().filter(|me| me.id == user));
         let palette = known.and_then(|known| self.avatar_palette_pair(known));
         let colours = super::plugin_hooks::fake_profile_themes::profile_colors(
             body,
@@ -577,7 +581,18 @@ impl Root {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let mut badges = self.profile_badges(place, user, cx);
+        self.badge_pill_in(place, user, self.guild, palette, cx)
+    }
+
+    pub(super) fn badge_pill_in(
+        &self,
+        place: &'static str,
+        user: Id,
+        guild: Option<Id>,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mut badges = self.profile_badges_in(place, user, guild, cx);
         if badges.is_empty() {
             return None;
         }
@@ -593,6 +608,7 @@ impl Root {
             .stores
             .users
             .get(&user)
+            .or_else(|| self.stores.current_user.as_ref().filter(|me| me.id == user))
             .map(|known| known.display_name().to_owned());
         let hover = palette.pill_background(true);
         let overflow_button = (overflow > 0).then(|| {

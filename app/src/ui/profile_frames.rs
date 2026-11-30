@@ -269,8 +269,12 @@ fn natural_size(image: &gpui::Image) -> Option<(f32, f32)> {
 impl Root {
     /// The frame `user`'s fetched profile carries, once its product was read.
     pub(super) fn profile_frame(&self, user: Id) -> Option<Frame> {
+        self.profile_frame_in(user, self.guild)
+    }
+
+    pub(super) fn profile_frame_in(&self, user: Id, guild: Option<Id>) -> Option<Frame> {
         let body = self.fetched.get(&format!("profile:{user}"))?;
-        let sku = equipped_frame(body, self.guild, chrono::Utc::now().timestamp_millis())?;
+        let sku = equipped_frame(body, guild, chrono::Utc::now().timestamp_millis())?;
         parse_frame(self.fetched.get(&format!("{PRODUCT_PREFIX}{sku}"))?)
     }
 
@@ -279,11 +283,18 @@ impl Root {
         let Some(body) = self.fetched.get(&format!("profile:{user}")) else {
             return;
         };
-        let Some(sku) = equipped_frame(body, self.guild, chrono::Utc::now().timestamp_millis())
-        else {
-            return;
-        };
-        self.request_frame_product(&sku);
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut skus = Vec::new();
+        for guild in [self.guild, None] {
+            if let Some(sku) = equipped_frame(body, guild, now)
+                && !skus.contains(&sku)
+            {
+                skus.push(sku);
+            }
+        }
+        for sku in skus {
+            self.request_frame_product(&sku);
+        }
     }
 
     /// The frame of product `sku` once it was read (the editor's pending or saved choice).
@@ -327,12 +338,23 @@ impl Root {
         themed: bool,
         window_height: f32,
     ) -> Option<FrameMargins> {
+        self.profile_frame_margins_in(user, self.guild, surface, themed, window_height)
+    }
+
+    pub(super) fn profile_frame_margins_in(
+        &self,
+        user: Id,
+        guild: Option<Id>,
+        surface: FrameSurface,
+        themed: bool,
+        window_height: f32,
+    ) -> Option<FrameMargins> {
         if super::plugin_hooks::declutter::hides_profile_frame()
             || !frame_shown(surface, window_height)
         {
             return None;
         }
-        let frame = self.profile_frame(user)?;
+        let frame = self.profile_frame_in(user, guild)?;
         Some(frame.margins(surface, themed))
     }
 
@@ -362,10 +384,22 @@ impl Root {
         surface: FrameSurface,
         window_height: f32,
     ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        self.profile_frame_layers_in(user, self.guild, width, height, surface, window_height)
+    }
+
+    pub(super) fn profile_frame_layers_in(
+        &self,
+        user: Id,
+        guild: Option<Id>,
+        width: f32,
+        height: Option<f32>,
+        surface: FrameSurface,
+        window_height: f32,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         if super::plugin_hooks::declutter::hides_profile_frame() {
             return (Vec::new(), Vec::new());
         }
-        match self.profile_frame(user) {
+        match self.profile_frame_in(user, guild) {
             Some(frame) => self.frame_layers(&frame, width, height, surface, window_height),
             None => (Vec::new(), Vec::new()),
         }

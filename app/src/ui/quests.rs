@@ -364,6 +364,14 @@ impl Root {
         cx.notify();
     }
 
+    /// Ensures the Orbs balance has been requested (e.g. when opening the bottom-left account popout).
+    pub(super) fn quests_ensure_balance(&mut self) {
+        if self.quests.currency.should_fetch() {
+            self.quests_fetch(BALANCE_KEY, dc_state::quests::BALANCE_ROUTE);
+            self.quests.currency.begin();
+        }
+    }
+
     fn quests_fetch(&mut self, key: &str, route: &str) {
         if super::plugin_hooks::questify::blocks_quest_fetch()
             && (key == CURRENT_KEY || key == CLAIMED_KEY)

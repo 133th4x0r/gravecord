@@ -559,11 +559,15 @@ impl Root {
     /// The sku of the effect `user`'s profile shows, from the profile that was read for it (the harness can stand one
     /// in): see `Equipped::from_profile`.
     pub(super) fn profile_effect_sku(&self, user: Id) -> Option<Id> {
+        self.profile_effect_sku_in(user, self.guild)
+    }
+
+    pub(super) fn profile_effect_sku_in(&self, user: Id, guild: Option<Id>) -> Option<Id> {
         if let Some(over) = &self.profile_effects.borrow().harness {
             return Some(over.sku);
         }
         let body = self.fetched.get(&format!("profile:{user}"))?;
-        Equipped::from_profile(body, self.guild, now_ms()).map(|effect| effect.sku_id)
+        Equipped::from_profile(body, guild, now_ms()).map(|effect| effect.sku_id)
     }
 
     pub(super) fn profile_effect_hovered(&self, key: &str) -> bool {

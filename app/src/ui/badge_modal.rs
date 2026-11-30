@@ -394,10 +394,11 @@ impl Root {
 
     /// The badges of a profile (`eJ`): each draws its picture, shows its tooltip on hover and opens the directory
     /// on its tab when pressed. `place` names the surface so every tooltip has its own key.
-    pub(super) fn profile_badges(
+    pub(super) fn profile_badges_in(
         &self,
         place: &'static str,
         user: Id,
+        guild: Option<Id>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(body) = self.fetched.get(&format!("profile:{user}")) else {
@@ -410,11 +411,12 @@ impl Root {
             .stores
             .users
             .get(&user)
+            .or_else(|| self.stores.current_user.as_ref().filter(|me| me.id == user))
             .map(|user| user.display_name().to_owned());
         leading
             .into_iter()
             .chain(
-                super::profile::display_badges(body, self.guild)
+                super::profile::display_badges(body, guild)
                     .into_iter()
                     .enumerate()
                     .filter_map(|(index, badge)| {
@@ -425,7 +427,11 @@ impl Root {
                             &id,
                             badge["description"].as_str().unwrap_or_default(),
                         );
-                        let picture = self.images.get(&format!("badge:{icon_hash}")).cloned();
+                        let key = format!("badge:{icon_hash}");
+                        let picture = self.images.get(&key).cloned();
+                        if picture.is_none() {
+                            self.want_image(key, super::cdn::badge_icon(icon_hash), cx);
+                        }
                         let tip = Tip::body(self.badge_tip(user, &id, &description), Side::Top)
                             .after(300);
                         let username = name.clone();

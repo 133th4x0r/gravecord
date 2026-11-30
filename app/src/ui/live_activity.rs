@@ -321,8 +321,8 @@ impl Root {
         if let Some(profile) = &self.full_profile {
             users.push(profile.user);
         }
-        // The editor is your own full profile (module 927071 in editing mode): its Activity tab shows your cards.
-        if self.profile_editor.is_some()
+        // The editor and bottom-left account popout show your own Activity cards too.
+        if (self.profile_editor.is_some() || self.status_popout.is_some())
             && let Some(me) = self.stores.current_user.as_ref()
         {
             users.push(me.id);
@@ -656,16 +656,25 @@ impl Root {
             return Vec::new();
         };
         let bot = self.stores.users.get(&user).is_some_and(|u| u.bot);
-        let palette = self.profile_palette(user, self.guild, surface == Surface::Sidebar);
+        let guild = if surface == Surface::Popout
+            && self.status_popout.is_some()
+            && self.profile.is_none()
+            && self
+                .stores
+                .current_user
+                .as_ref()
+                .is_some_and(|me| me.id == user)
+        {
+            None
+        } else {
+            self.guild
+        };
+        let palette = self.profile_palette(user, guild, surface == Surface::Sidebar);
         let profile_theme = palette
             .theme
             .as_ref()
             .map_or_else(super::theme, |theme| theme.tokens);
-        let card_background = if self.dm_palette(user).themed {
-            color("--background-mod-normal")
-        } else {
-            color("--user-profile-overlay-background")
-        };
+        let card_background = palette.token("--user-profile-overlay-background");
         let now = chrono::Utc::now().timestamp_millis();
         let activities = presence.visible_activities();
         let stacked = pick.is_none() && !large && activities.len() > 1;
