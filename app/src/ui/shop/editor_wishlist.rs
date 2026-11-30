@@ -19,6 +19,6 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let product = self.shop_product(sku)?;
-        Some(self.shop_preview(&product, size, false, false, window, cx))
+        Some(self.shop_preview(&product, "wishlist", size, false, false, window, cx))
     }
 }

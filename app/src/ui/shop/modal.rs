@@ -4,7 +4,7 @@
 //! followed: 987421 (the buttons), 44120 (the checkout), 786953 (the modal).
 
 use super::cards::{decoration_preview_label, item_static, nameplate_preview_label, orbs_badge};
-use super::data::{self, Product};
+use super::data::{self, Product, item_animated};
 use super::{Root, color, icon, text};
 use crate::parity::Parity;
 use crate::ui::motion::Posed as _;
@@ -502,13 +502,20 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let nitro = self.shop_has_nitro();
-        let orbs_only = product.orbs_exclusive();
+        let selected_variant = self.shop_active_variant_index(product);
+        let resolved_variant = product.resolved_variant(selected_variant);
+        let orbs_only = resolved_variant.orbs_exclusive();
         let sku = product.sku_id.clone();
+        let action_sku = if resolved_variant.sku_id.is_empty() {
+            sku.clone()
+        } else {
+            resolved_variant.sku_id.clone()
+        };
         let slide = self
             .shop
             .bundle_slide
-            .min(product.items.len().saturating_sub(1));
-        let view = product.slide(slide);
+            .min(resolved_variant.items.len().saturating_sub(1));
+        let view = resolved_variant.slide(slide);
         let kind = view.kind;
         let category = self
             .shop
@@ -526,16 +533,16 @@ impl Root {
             .and_then(|url| self.shop_img(&url));
         let collection = category.map(|category| category.name);
         let wished = self.shop.wishlist.contains(&sku);
-        let price = product
+        let price = resolved_variant
             .fiat_price(nitro)
-            .or_else(|| product.price(data::PRICE_DEFAULT, Some(data::ORB)))
+            .or_else(|| resolved_variant.price(data::PRICE_DEFAULT, Some(data::ORB)))
             .cloned();
         let nitro_price = (!nitro && !orbs_only)
-            .then(|| product.fiat_price(true).cloned())
+            .then(|| resolved_variant.fiat_price(true).cloned())
             .flatten();
-        let left_preview = self.shop_preview(&view, 330., true, true, window, cx);
-        let claimable = self.shop_claimable(&sku);
-        let orb_state = self.shop_orb_state(product);
+        let left_preview = self.shop_preview(&view, "modal", 330., true, true, window, cx);
+        let claimable = self.shop_claimable(&action_sku);
+        let orb_state = self.shop_orb_state(&resolved_variant);
         let orb_amount = price.as_ref().map(|price| price.amount).unwrap_or_default();
         let buy_label = match (&price, orbs_only) {
             (Some(_), false) if claimable => "Add to your collection".to_owned(),
@@ -544,7 +551,7 @@ impl Root {
             _ => "Unavailable".to_owned(),
         };
         let buy = {
-            let sku = sku.clone();
+            let sku = action_sku.clone();
             let blocked = orbs_only && orb_state != data::OrbButton::Ready;
             let button = div()
                 .id("shop-modal-buy")
@@ -588,7 +595,7 @@ impl Root {
         };
         // Module 878112: "Send a gift" over the button, which is named "Send a gift, {product}".
         let gift = {
-            let sku = sku.clone();
+            let sku = action_sku.clone();
             let button = div()
                 .id("shop-modal-gift")
                 .aria_label(super::cards::gift_button_label(&product.name))
@@ -849,15 +856,37 @@ impl Root {
             .map(|user| user.username.clone())
             .unwrap_or_default();
         let user_name = user.clone();
-        let deco_art = (kind == data::KIND_AVATAR_DECORATION)
-            .then(|| {
-                let id = view
-                    .items
-                    .first()
-                    .map_or(view.sku_id.clone(), |item| item.sku_id.clone());
-                self.shop_img(&item_static(&id))
-            })
-            .flatten();
+        let deco_id = (kind == data::KIND_AVATAR_DECORATION).then(|| {
+            view.items
+                .first()
+                .map_or(view.sku_id.clone(), |item| item.sku_id.clone())
+        });
+        let profile_deco = deco_id.as_deref().and_then(|id| {
+            self.shop_animated_media(
+                &format!("shop-modal-profile-deco-{id}"),
+                &item_animated(id),
+                &item_static(id),
+                true,
+                (80. * 1.2, 80. * 1.2),
+                0.,
+                false,
+                window,
+                cx,
+            )
+        });
+        let chat_deco = deco_id.as_deref().and_then(|id| {
+            self.shop_animated_media(
+                &format!("shop-modal-chat-deco-{id}"),
+                &item_animated(id),
+                &item_static(id),
+                true,
+                (32. * 1.2, 32. * 1.2),
+                0.,
+                false,
+                window,
+                cx,
+            )
+        });
         let deco_label = (kind == data::KIND_AVATAR_DECORATION)
             .then(|| {
                 view.items
@@ -865,7 +894,7 @@ impl Root {
                     .map(|item| decoration_preview_label(&item.label))
             })
             .flatten();
-        let avatar = |size: f32, art: Option<std::sync::Arc<gpui::Image>>| {
+        let avatar = |size: f32, art: Option<AnyElement>| {
             div()
                 .relative()
                 .size(px(size * 1.2))
@@ -883,14 +912,7 @@ impl Root {
                         .justify_center()
                         .child(icon("sb_discord", size * 0.6, "--white")),
                 )
-                .children(art.map(|art| {
-                    img(art)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size(px(size * 1.2))
-                        .object_fit(ObjectFit::Contain)
-                }))
+                .children(art)
         };
         let ring = |inner: AnyElement| {
             div()
@@ -964,12 +986,17 @@ impl Root {
         } else {
             Vec::new()
         };
+        let effect_sku = view
+            .items
+            .first()
+            .and_then(|item| item.sku_id.parse::<u64>().ok())
+            .or_else(|| view.sku_id.parse::<u64>().ok());
         let effect = (kind == data::KIND_PROFILE_EFFECT)
-            .then(|| view.sku_id.parse::<u64>().ok())
+            .then_some(effect_sku)
             .flatten()
             .and_then(|sku| {
                 let surface = crate::ui::profile_effects::Surface::shop_preview(302., true, true);
-                self.profile_effect_layer("shop-modal", sku, surface, window, cx)
+                self.profile_effect_layer(&format!("shop-modal-card-{sku}"), sku, surface, window, cx)
             });
         let profile = div()
             .relative()
@@ -992,7 +1019,7 @@ impl Root {
                         div()
                             .id("shop-modal-decoration-preview")
                             .when_some(deco_label, |preview, label| preview.aria_label(label))
-                            .child(avatar(80., deco_art.clone()))
+                            .child(avatar(80., profile_deco))
                             .into_any_element(),
                     ))
                     .child(status),
@@ -1055,7 +1082,7 @@ impl Root {
                     div()
                         .flex()
                         .gap(px(12.))
-                        .child(avatar(32., deco_art))
+                        .child(avatar(32., chat_deco))
                         .child(
                             div()
                                 .flex()
@@ -1095,7 +1122,7 @@ impl Root {
         } else if external && !orb_badge_shown {
             self.shop_external_preview(product).into_any_element()
         } else if kind == data::KIND_NAMEPLATE {
-            self.shop_nameplate_pane(&view, &user_name)
+            self.shop_nameplate_pane(&view, &user_name, window, cx)
                 .into_any_element()
         } else {
             div()
@@ -1282,12 +1309,28 @@ impl Root {
 
     /// The nameplate's right pane (`eB` of module 355735): a member list of five other members with the shopper's own
     /// row, wearing the nameplate, among them.
-    fn shop_nameplate_pane(&mut self, view: &Product, user: &str) -> impl IntoElement {
+    fn shop_nameplate_pane(
+        &mut self,
+        view: &Product,
+        user: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let plate = view
             .items
             .first()
             .map_or(view.sku_id.clone(), |item| item.sku_id.clone());
-        let art = self.shop_img(&item_static(&plate));
+        let art = self.shop_animated_media(
+            &format!("shop-modal-plate-{plate}"),
+            &item_animated(&plate),
+            &item_static(&plate),
+            true,
+            (224., 42.),
+            8.,
+            true,
+            window,
+            cx,
+        );
         // Module 872200 on the shopper's row (`role: img`).
         let plate_label =
             nameplate_preview_label(view.items.first().map(|item| item.label.as_str()));
@@ -1322,14 +1365,7 @@ impl Root {
             .mx(px(8.))
             .rounded(px(8.))
             .overflow_hidden()
-            .children(art.map(|art| {
-                img(art)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-            }))
+            .children(art)
             .child(
                 div()
                     .absolute()
@@ -1532,7 +1568,7 @@ impl Root {
                     .children(art.map(|art| img(art).size_full().object_fit(ObjectFit::Contain)))
                     .into_any_element()
             }
-            None => self.shop_preview(product, 64., false, false, window, cx),
+            None => self.shop_preview(product, "orb-checkout", 64., false, false, window, cx),
         };
         let summary = self.shop_summary(product);
         let notice = error.map(|message| {
@@ -1843,7 +1879,7 @@ impl Root {
             data::KIND_NAMEPLATE | data::KIND_AVATAR_DECORATION | data::KIND_BUNDLE
         );
         let height = if wide { 162. } else { 192. };
-        let art = self.shop_preview(product, 288., false, false, window, cx);
+        let art = self.shop_preview(product, "collected", 288., false, true, window, cx);
         let panel = div()
             .id("shop-collected")
             .parity("shop-collected")

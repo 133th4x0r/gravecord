@@ -60,7 +60,13 @@ pub const KIND_PROFILE_EFFECT: i64 = 1;
 pub const KIND_NAMEPLATE: i64 = 2;
 pub const KIND_PROFILE_FRAME: i64 = 3;
 pub const KIND_BUNDLE: i64 = 1000;
+pub const KIND_VARIANTS_GROUP: i64 = 2000;
 pub const KIND_EXTERNAL: i64 = 3000;
+
+/// Animated Shop item URL (`/animated`) matching `item_static`.
+pub(super) fn item_animated(id: &str) -> String {
+    format!("https://cdn.discordapp.com/media/v1/collectibles-shop/{id}/animated")
+}
 
 /// External skus with their own art (`EXTERNAL_FRACTIONAL_NITRO` coins and `EXTERNAL_ORB_BADGE`).
 pub const NITRO_3_DAY: &str = "1333912750274904064";
@@ -137,6 +143,13 @@ pub struct ProductVariant {
     /// CSS color string (e.g. `"#ff6b9d"` or `"5865f2"`) painted inside the circular swatch.
     pub variant_value: String,
     pub purchased: bool,
+    pub kind: i64,
+    pub name: String,
+    pub items: Vec<Item>,
+    pub prices: Vec<(String, Vec<Price>)>,
+    pub fg_static: Option<String>,
+    pub fg_animated: Option<String>,
+    pub bg_static: Option<String>,
 }
 
 /// Parses a `#RRGGBB` / `RRGGBB` swatch color string to `0xRRGGBB`, falling back to Blurple.
@@ -182,13 +195,7 @@ pub enum DiscountSource {
     ThirdParty,
 }
 
-/// One product as the storefront and `/collectibles-products` return it (`fromServer` of module 623373):
-/// `{sku_id, name, summary, type, premium_type, category_sku_id, prices{<type>:{country_prices:{prices:[{amount,
-/// currency, exponent}]}}}, preview_assets{fg_static, bg_static, fg_video}, items[{type, sku_id, asset, label}],
-/// bundled_products[...], is_first_party, styles{background_colors, button_colors}}`.
-pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
-    let sku_id = value["sku_id"].as_str()?.to_owned();
-    let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+fn parse_prices_map(value: &serde_json::Value) -> Vec<(String, Vec<Price>)> {
     let mut prices: Vec<(String, Vec<Price>)> = value["prices"]
         .as_object()
         .map(|map| {
@@ -216,6 +223,42 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
         })
         .unwrap_or_default();
     prices.sort_by(|a, b| a.0.cmp(&b.0));
+    prices
+}
+
+fn parse_items_list(value: &serde_json::Value) -> Vec<Item> {
+    value["items"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|item| Item {
+                    kind: item["type"].as_i64().unwrap_or(-1),
+                    sku_id: item["sku_id"].as_str().unwrap_or_default().to_owned(),
+                    asset: item["asset"].as_str().unwrap_or_default().to_owned(),
+                    label: item["label"].as_str().unwrap_or_default().to_owned(),
+                    thumbnail: item["thumbnailPreviewSrc"].as_str().map(str::to_owned),
+                    layers: item["layers"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|layer| layer["id"].as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One product as the storefront and `/collectibles-products` return it (`fromServer` of module 623373):
+/// `{sku_id, name, summary, type, premium_type, category_sku_id, prices{<type>:{country_prices:{prices:[{amount,
+/// currency, exponent}]}}}, preview_assets{fg_static, bg_static, fg_video}, items[{type, sku_id, asset, label}],
+/// bundled_products[...], is_first_party, styles{background_colors, button_colors}}`.
+pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
+    let sku_id = value["sku_id"].as_str()?.to_owned();
+    let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+    let prices = parse_prices_map(value);
     let colors = |key: &str| -> Vec<u32> {
         value["styles"][key]
             .as_array()
@@ -245,28 +288,7 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
         bg_static: value["preview_assets"]["bg_static"]
             .as_str()
             .map(str::to_owned),
-        items: value["items"]
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .map(|item| Item {
-                        kind: item["type"].as_i64().unwrap_or(-1),
-                        sku_id: item["sku_id"].as_str().unwrap_or_default().to_owned(),
-                        asset: item["asset"].as_str().unwrap_or_default().to_owned(),
-                        label: item["label"].as_str().unwrap_or_default().to_owned(),
-                        thumbnail: item["thumbnailPreviewSrc"].as_str().map(str::to_owned),
-                        layers: item["layers"]
-                            .as_array()
-                            .map(|list| {
-                                list.iter()
-                                    .filter_map(|layer| layer["id"].as_str().map(str::to_owned))
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        items: parse_items_list(value),
         bundled: value["bundled_products"]
             .as_array()
             .map(|list| list.iter().filter_map(parse_product).collect())
@@ -296,6 +318,19 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
                                 .unwrap_or_default()
                                 .to_owned(),
                             purchased: v["purchased"].as_bool().unwrap_or(false),
+                            kind: v["type"].as_i64().unwrap_or(-1),
+                            name: v["name"].as_str().unwrap_or_default().to_owned(),
+                            items: parse_items_list(v),
+                            prices: parse_prices_map(v),
+                            fg_static: v["preview_assets"]["fg_static"]
+                                .as_str()
+                                .map(str::to_owned),
+                            fg_animated: v["preview_assets"]["fg_animated"]
+                                .as_str()
+                                .map(str::to_owned),
+                            bg_static: v["preview_assets"]["bg_static"]
+                                .as_str()
+                                .map(str::to_owned),
                         })
                     })
                     .collect()
@@ -308,6 +343,59 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
 }
 
 impl Product {
+    /// Resolves a `KIND_VARIANTS_GROUP` (`2000`) container to the chosen variant's concrete product fields.
+    pub fn resolved_variant(&self, selected: usize) -> Product {
+        if self.kind != KIND_VARIANTS_GROUP {
+            return self.clone();
+        }
+        let Some(v) = self
+            .variants
+            .get(selected)
+            .or_else(|| self.variants.first())
+        else {
+            return self.clone();
+        };
+        let kind = if v.kind >= 0 && v.kind != KIND_VARIANTS_GROUP {
+            v.kind
+        } else if let Some(item) = v.items.first() {
+            item.kind
+        } else {
+            self.kind
+        };
+        Product {
+            sku_id: if v.sku_id.is_empty() {
+                self.sku_id.clone()
+            } else {
+                v.sku_id.clone()
+            },
+            store_listing_id: if v.store_listing_id.is_empty() {
+                self.store_listing_id.clone()
+            } else {
+                v.store_listing_id.clone()
+            },
+            name: if v.name.is_empty() {
+                self.name.clone()
+            } else {
+                v.name.clone()
+            },
+            kind,
+            prices: if v.prices.is_empty() {
+                self.prices.clone()
+            } else {
+                v.prices.clone()
+            },
+            fg_static: v.fg_static.clone().or_else(|| self.fg_static.clone()),
+            fg_animated: v.fg_animated.clone().or_else(|| self.fg_animated.clone()),
+            bg_static: v.bg_static.clone().or_else(|| self.bg_static.clone()),
+            items: if v.items.is_empty() {
+                self.items.clone()
+            } else {
+                v.items.clone()
+            },
+            ..self.clone()
+        }
+    }
+
     /// What the modal previews for the bundle's selected slide (`selectedBundleSlide` of module 355735): the item
     /// alone, as a product of its own kind. Any other product previews itself.
     pub fn slide(&self, index: usize) -> Product {
@@ -887,6 +975,9 @@ fn collect_effects_from_product(
     }
     for sub in product["bundled_products"].as_array().into_iter().flatten() {
         collect_effects_from_product(sub, out);
+    }
+    for variant in product["variants"].as_array().into_iter().flatten() {
+        collect_effects_from_product(variant, out);
     }
     for sku in product["skus"].as_array().into_iter().flatten() {
         collect_effects_from_sku(sku, out);
@@ -2473,5 +2564,52 @@ mod tests {
         assert_eq!(effects[0].0, 200);
         assert_eq!(effects[0].1.sku_id, 201);
         assert_eq!(effects[0].1.layers.len(), 1);
+    }
+
+    #[test]
+    fn variants_group_resolves_selected_variant_and_extracts_effects() {
+        let group_json = json!({
+            "sku_id": "900",
+            "name": "Aura Group",
+            "type": 2000,
+            "variants": [
+                {
+                    "sku_id": "901",
+                    "store_listing_id": "911",
+                    "variant_label": "Crimson",
+                    "variant_value": "#ff0000",
+                    "type": 0,
+                    "items": [{"type": 0, "sku_id": "901", "label": "Crimson Halo"}]
+                },
+                {
+                    "sku_id": "902",
+                    "store_listing_id": "912",
+                    "variant_label": "Azure Effect",
+                    "variant_value": "#0000ff",
+                    "type": 1,
+                    "items": [{
+                        "type": 1,
+                        "sku_id": "902",
+                        "label": "Azure Spark",
+                        "effects": [{"src": "https://cdn.discordapp.com/azure.png", "zIndex": 1}]
+                    }]
+                }
+            ]
+        });
+        let p = parse_product(&group_json).expect("group product");
+        assert_eq!(p.kind, KIND_VARIANTS_GROUP);
+        let first = p.resolved_variant(0);
+        assert_eq!(first.sku_id, "901");
+        assert_eq!(first.kind, KIND_AVATAR_DECORATION);
+        let second = p.resolved_variant(1);
+        assert_eq!(second.sku_id, "902");
+        assert_eq!(second.kind, KIND_PROFILE_EFFECT);
+        assert_eq!(
+            item_animated("901"),
+            "https://cdn.discordapp.com/media/v1/collectibles-shop/901/animated"
+        );
+        let effects = parse_profile_effects(&json!({"products": [group_json]}));
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].0, 902);
     }
 }

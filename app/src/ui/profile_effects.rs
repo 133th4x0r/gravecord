@@ -112,6 +112,12 @@ impl Surface {
             delay_intro: true,
         }
     }
+
+    /// Starts the preview animation immediately without the 500 ms profile intro pause.
+    pub fn without_intro_delay(mut self) -> Self {
+        self.delay_intro = false;
+        self
+    }
 }
 
 /// What the component draws for one render (`I`, `p` and the null cases of `M`).
@@ -1421,5 +1427,13 @@ mod tests {
             pixel[0] > 240,
             "premultiplied averaging keeps the colour: {pixel:?}"
         );
+    }
+
+    #[test]
+    fn shop_preview_without_intro_delay_disables_delay() {
+        let s = Surface::shop_preview(242., true, false);
+        assert!(s.delay_intro);
+        let immediate = s.without_intro_delay();
+        assert!(!immediate.delay_intro);
     }
 }

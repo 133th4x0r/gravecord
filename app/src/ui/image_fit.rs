@@ -5,8 +5,11 @@ use image::{DynamicImage, ImageFormat, imageops::FilterType};
 use std::io::Cursor;
 
 /// `bytes` scaled so its longest side is `side` pixels, in the same format (a JPEG stays a JPEG, everything else
-/// becomes a PNG so no edge or transparency is lost), or `None` when it is already that small or cannot be read.
+/// becomes a PNG so no edge or transparency is lost), or `None` when animated, already that small, or cannot be read.
 pub(crate) fn fit(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
+    if crate::ui::gif_tiles::animated(bytes) {
+        return None;
+    }
     let format = image::guess_format(bytes).ok()?;
     if !matches!(
         format,
@@ -154,5 +157,22 @@ mod tests {
         assert_eq!(side_for(1280., 720., 2.), 3200);
         assert_eq!(side_for(800., 600., 1.), 1280);
         assert_eq!(side_for(3840., 2160., 2.), 4096);
+    }
+
+    #[test]
+    fn animated_apng_and_webp_are_never_flattened() {
+        let apng = include_bytes!("../../../tests/fixtures/profile_effect_layer.png");
+        assert!(crate::ui::gif_tiles::animated(apng));
+        assert!(fit(apng, 2).is_none());
+
+        // Minimal RIFF WEBP header with VP8X animation flag (0x02).
+        let mut anim_webp = b"RIFF".to_vec();
+        anim_webp.extend_from_slice(&26u32.to_le_bytes());
+        anim_webp.extend_from_slice(b"WEBP");
+        anim_webp.extend_from_slice(b"VP8X");
+        anim_webp.extend_from_slice(&10u32.to_le_bytes());
+        anim_webp.extend_from_slice(&[0x02, 0, 0, 0, 0xff, 0x07, 0, 0xff, 0x07, 0]);
+        assert!(crate::ui::gif_tiles::animated(&anim_webp));
+        assert!(fit(&anim_webp, 64).is_none());
     }
 }

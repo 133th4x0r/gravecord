@@ -1,7 +1,7 @@
 //! The product card (`productCardContainer_UGbKo5`, module 987421): a 246px square with the preview, a footer gradient
 //! and, on hover, the Buy and gift buttons in place of the price line.
 
-use super::data::{self, Product};
+use super::data::{self, Product, item_animated};
 use super::{Root, color, icon, text};
 use crate::parity::Parity;
 use gpui::{
@@ -79,7 +79,77 @@ pub(super) fn shop_price_aria_label(
 
 impl Root {
     pub(super) fn shop_product(&self, sku: &str) -> Option<Product> {
-        self.shop.products.get(sku).cloned()
+        self.shop.products.get(sku).cloned().or_else(|| {
+            self.shop.products.values().find_map(|parent| {
+                let idx = parent.variants.iter().position(|v| v.sku_id == sku)?;
+                Some(parent.resolved_variant(idx))
+            })
+        })
+    }
+
+    /// Active variant index for `product`, preferring swatch hover over persisted selection.
+    pub(super) fn shop_active_variant_index(&self, product: &Product) -> usize {
+        self.shop
+            .variant_hover
+            .as_ref()
+            .and_then(|(sku, idx)| (sku == &product.sku_id).then_some(*idx))
+            .or_else(|| self.shop.variant_selections.get(&product.sku_id).copied())
+            .unwrap_or(0)
+            .min(product.variants.len().saturating_sub(1))
+    }
+
+    /// Draws an animated Shop asset via `media_tile` when active, falling back to its `/static` image.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn shop_animated_media(
+        &mut self,
+        tile_key: &str,
+        animated_url: &str,
+        static_url: &str,
+        animate: bool,
+        size: (f32, f32),
+        radius: f32,
+        cover: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let live = animate && window.is_window_active() && !crate::ui::motion::reduced();
+        if live
+            && let Some(art) = self.shop_img(animated_url)
+            && crate::ui::gif_tiles::animated(art.bytes())
+        {
+            let scale = window.scale_factor().max(1.);
+            let pixels = (
+                (size.0 * scale).round().max(1.) as u32,
+                (size.1 * scale).round().max(1.) as u32,
+            );
+            return Some(self.media_tile(
+                tile_key,
+                art,
+                crate::ui::gif_tiles::TileLook {
+                    pixels,
+                    radius,
+                    cover,
+                    post: None,
+                    wanted: true,
+                },
+                cx,
+            ));
+        }
+        let art = self.shop_img(static_url)?;
+        Some(
+            img(art)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .when(radius > 0., |el| el.rounded(px(radius)))
+                .object_fit(if cover {
+                    ObjectFit::Cover
+                } else {
+                    ObjectFit::Contain
+                })
+                .into_any_element(),
+        )
     }
 
     /// Whether the account has Nitro (the Nitro price list applies).
@@ -90,22 +160,42 @@ impl Root {
     /// The card's art by product kind: bundle backdrop and cut-out, avatar with its decoration, the nameplate strip on a
     /// mock member row, or the profile mock for an effect.
     ///
-    /// `brand` paints the avatar behind a decoration in the brand color (the modal) instead of the card's gray;
-    /// an effect is drawn by the shared profile-effect renderer (`hovering`: the pointer is over the card).
+    /// `surface` separates card, modal, wishlist, and checkout animation instances; `brand` paints the avatar
+    /// behind a decoration in the brand color (the modal) instead of the card's gray.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn shop_preview(
         &mut self,
         product: &Product,
+        surface: &str,
         size: f32,
         brand: bool,
         hovering: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let resolved = product.resolved_variant(self.shop_active_variant_index(product));
+        let product = &resolved;
         let item = product.items.first();
         // Module 929283: the avatar with its decoration, "Avatar Decoration Preview: {label}".
-        let deco =
-            move |this: &mut Root, id: &str, label: &str, avatar: f32, ring: f32| -> AnyElement {
-                let art = this.shop_img_box(&item_static(id), avatar.max(ring), avatar.max(ring));
+        let deco = |this: &mut Root,
+                    window: &mut Window,
+                    cx: &mut Context<Root>,
+                    id: &str,
+                    label: &str,
+                    avatar: f32,
+                    ring: f32|
+         -> AnyElement {
+            let art = this.shop_animated_media(
+                &format!("shop-deco-{surface}-{id}"),
+                &item_animated(id),
+                &item_static(id),
+                hovering || brand,
+                (ring, ring),
+                0.,
+                false,
+                window,
+                cx,
+            );
                 div()
                     .id(gpui::SharedString::from(format!(
                         "shop-card-decoration-{id}"
@@ -140,19 +230,14 @@ impl Root {
                                         if brand { "--white" } else { "--text-muted" },
                                     )),
                             )
-                            .children(art.map(|art| {
-                                img(art)
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size(px(ring))
-                                    .object_fit(ObjectFit::Contain)
-                            })),
+                            .children(art),
                     )
                     .into_any_element()
             };
         match product.kind {
-            data::KIND_BUNDLE => self.shop_bundle_preview(product, size, hovering, brand),
+            data::KIND_BUNDLE => {
+                self.shop_bundle_preview(product, surface, size, hovering, brand, window, cx)
+            }
             data::KIND_EXTERNAL => {
                 let url = data::external_art_url(&product.sku_id);
                 let badge = product.sku_id == data::ORB_BADGE;
@@ -197,7 +282,7 @@ impl Root {
                 let id = item.map_or(product.sku_id.clone(), |item| item.sku_id.clone());
                 let label = item.map_or(product.name.as_str(), |item| item.label.as_str());
                 if brand {
-                    deco(self, &id, label, size * 0.46, size * 0.55)
+                    deco(self, window, cx, &id, label, size * 0.46, size * 0.55)
                 } else {
                     // `SIZE_120` with its 144px decoration, centred in the preview area above the 56px foot
                     // (`productPreviewContainer_UGbKo5.hasBottomContent`), at the scale of a 242px card.
@@ -206,13 +291,25 @@ impl Root {
                         .size_full()
                         .px(px(8. * scale))
                         .pb(px(56. * scale))
-                        .child(deco(self, &id, label, 120. * scale, 144. * scale))
+                        .child(deco(self, window, cx, &id, label, 120. * scale, 144. * scale))
                         .into_any_element()
                 }
             }
             data::KIND_NAMEPLATE => {
                 let id = item.map_or(product.sku_id.clone(), |item| item.sku_id.clone());
-                let art = self.shop_img(&item_static(&id));
+                let w = size - 34.;
+                let h = w * 0.1875;
+                let art = self.shop_animated_media(
+                    &format!("shop-plate-{surface}-{id}"),
+                    &item_animated(&id),
+                    &item_static(&id),
+                    hovering,
+                    (w, h),
+                    4.,
+                    true,
+                    window,
+                    cx,
+                );
                 div()
                     .size_full()
                     .flex()
@@ -224,13 +321,11 @@ impl Root {
                     .child(
                         div()
                             .relative()
-                            .w(px(size - 34.))
-                            .h(px((size - 34.) * 0.1875))
+                            .w(px(w))
+                            .h(px(h))
                             .rounded(px(4.))
                             .overflow_hidden()
-                            .children(
-                                art.map(|art| img(art).size_full().object_fit(ObjectFit::Cover)),
-                            )
+                            .children(art)
                             .child(
                                 div()
                                     .absolute()
@@ -267,17 +362,22 @@ impl Root {
                         ));
                     }
                 }
+                let effect_sku = item
+                    .and_then(|item| item.sku_id.parse::<u64>().ok())
+                    .or_else(|| product.sku_id.parse::<u64>().ok());
                 let effect = (product.kind == data::KIND_PROFILE_EFFECT)
-                    .then(|| product.sku_id.parse::<u64>().ok())
+                    .then_some(effect_sku)
                     .flatten()
                     .and_then(|sku| {
-                        let surface = crate::ui::profile_effects::Surface::shop_preview(
-                            size, hovering, false,
-                        );
+                        let mut surface_cfg =
+                            crate::ui::profile_effects::Surface::shop_preview(size, hovering, false);
+                        if surface == "card" {
+                            surface_cfg = surface_cfg.without_intro_delay();
+                        }
                         self.profile_effect_layer(
-                            &format!("shop-{}", product.sku_id),
+                            &format!("shop-{surface}-{sku}"),
                             sku,
-                            surface,
+                            surface_cfg,
                             window,
                             cx,
                         )
@@ -331,17 +431,38 @@ impl Root {
     /// (`preview_4ZmCSI`: `object-fit: cover; object-position: bottom`), the animated art in its place and 8% larger
     /// while hovered. Without it the bundle's own items are laid out (`container_4ZmCSI`): the profile effect at the
     /// left, the avatar decoration at the right and, with all three kinds, the nameplate across the foot.
+    #[allow(clippy::too_many_arguments)]
     fn shop_bundle_preview(
         &mut self,
         product: &Product,
+        surface: &str,
         size: f32,
         hovering: bool,
         brand: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         if brand {
             // The product modal: backdrop and foreground over the whole preview.
             let bg = self.shop_cover_at(product.bg_static.as_deref(), size, size, (0.5, 0.5));
-            let fg = self.shop_cover_at(product.fg_static.as_deref(), size, size, (0.5, 1.));
+            let fg = if let (Some(anim), Some(stat)) = (
+                product.fg_animated.as_deref(),
+                product.fg_static.as_deref(),
+            ) {
+                self.shop_animated_media(
+                    &format!("shop-bundle-fg-{surface}-{}", product.sku_id),
+                    anim,
+                    stat,
+                    true,
+                    (size, size),
+                    0.,
+                    true,
+                    window,
+                    cx,
+                )
+            } else {
+                self.shop_cover_at(product.fg_static.as_deref(), size, size, (0.5, 1.))
+            };
             return div()
                 .relative()
                 .size_full()
@@ -351,15 +472,27 @@ impl Root {
                 .into_any_element();
         }
         if let Some(fg_static) = product.fg_static.clone() {
-            let animated = product
-                .fg_animated
-                .as_deref()
-                .filter(|_| hovering && !crate::ui::motion::reduced());
+            let live = hovering && window.is_window_active() && !crate::ui::motion::reduced();
             let grow = if hovering { 1.08 } else { 1. };
             let drawn = size * grow;
-            let art = animated
-                .and_then(|url| self.shop_cover_at(Some(url), drawn, drawn, (0.5, 1.)))
-                .or_else(|| self.shop_cover_at(Some(&fg_static), drawn, drawn, (0.5, 1.)));
+            let art = if live
+                && let Some(url) = product.fg_animated.as_deref()
+                && let Some(anim) = self.shop_animated_media(
+                    &format!("shop-bundle-fg-{surface}-{}", product.sku_id),
+                    url,
+                    &fg_static,
+                    true,
+                    (drawn, drawn),
+                    0.,
+                    true,
+                    window,
+                    cx,
+                )
+            {
+                Some(anim)
+            } else {
+                self.shop_cover_at(Some(&fg_static), drawn, drawn, (0.5, 1.))
+            };
             return div()
                 .relative()
                 .size_full()
@@ -398,11 +531,25 @@ impl Root {
             let height = area_height * 0.8;
             let width = height * if three { 0.8 } else { 0.86 };
             let mock = self.shop_cover_at(Some(PROFILE_MOCK), width, height, (0.5, 0.));
-            let still = item
-                .thumbnail
-                .clone()
-                .unwrap_or_else(|| item_static(&item.sku_id));
-            let art = self.shop_cover_at(Some(&still), width, height, (0.5, 0.));
+            let live_fx = item.sku_id.parse::<u64>().ok().and_then(|sku| {
+                let surface_cfg =
+                    crate::ui::profile_effects::Surface::shop_preview(width, hovering, false)
+                        .without_intro_delay();
+                self.profile_effect_layer(
+                    &format!("shop-bundle-fx-{surface}-{}", item.sku_id),
+                    sku,
+                    surface_cfg,
+                    window,
+                    cx,
+                )
+            });
+            let art = live_fx.or_else(|| {
+                let still = item
+                    .thumbnail
+                    .clone()
+                    .unwrap_or_else(|| item_static(&item.sku_id));
+                self.shop_cover_at(Some(&still), width, height, (0.5, 0.))
+            });
             div()
                 .absolute()
                 .left(px(box_width * 0.06))
@@ -417,7 +564,17 @@ impl Root {
         let avatar = if three { 72. } else { 80. } * scale;
         let decoration_art = decoration.as_ref().map(|item| {
             let ring = avatar * 1.2;
-            let art = self.shop_img_box(&item_static(&item.sku_id), ring, ring);
+            let art = self.shop_animated_media(
+                &format!("shop-bundle-deco-{surface}-{}", item.sku_id),
+                &item_animated(&item.sku_id),
+                &item_static(&item.sku_id),
+                hovering,
+                (ring, ring),
+                0.,
+                false,
+                window,
+                cx,
+            );
             div()
                 .absolute()
                 .right(px(box_width * 0.06))
@@ -436,29 +593,28 @@ impl Root {
                         .justify_center()
                         .child(icon("sb_discord", avatar * 0.55, "--text-muted")),
                 )
-                .children(art.map(|art| {
-                    img(art)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size(px(ring))
-                        .object_fit(ObjectFit::Contain)
-                }))
+                .children(art)
         });
         let nameplate_art = nameplate.filter(|_| three).map(|item| {
             let width = box_width * 0.96;
-            let art = self.shop_cover_at(
-                Some(&item_static(&item.sku_id)),
-                width,
-                42. * scale,
-                (0.5, 0.5),
+            let np_height = 42. * scale;
+            let art = self.shop_animated_media(
+                &format!("shop-bundle-plate-{surface}-{}", item.sku_id),
+                &item_animated(&item.sku_id),
+                &item_static(&item.sku_id),
+                hovering,
+                (width, np_height),
+                8.,
+                true,
+                window,
+                cx,
             );
             div()
                 .absolute()
                 .left(px(box_width * 0.02))
                 .bottom(px(area_height * 0.14))
                 .w(px(width))
-                .h(px(42. * scale))
+                .h(px(np_height))
                 .rounded(px(8.))
                 .overflow_hidden()
                 .bg(color("--background-base-low"))
@@ -595,7 +751,7 @@ impl Root {
             .cloned();
         let limited = self.shop_limited_text(&product);
         let hovering = self.shop.hover_card.as_deref() == Some(sku);
-        let preview = self.shop_preview(&product, 242., false, hovering, window, cx);
+        let preview = self.shop_preview(&product, "card", 242., false, hovering, window, cx);
         // `tb` of module 987421: a bundle with a static foreground does not lift on hover.
         let static_bundle = product.kind == data::KIND_BUNDLE && product.fg_static.is_some();
         let lift = hovering && !static_bundle;
