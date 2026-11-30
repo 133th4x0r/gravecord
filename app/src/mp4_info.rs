@@ -144,12 +144,20 @@ fn track(trak: &[u8]) -> Option<Track> {
     };
     let body = entry.payload;
     if &handler == b"vide" {
-        track.width = body
+        let mut width = body
             .get(24..26)
             .map(|bytes| u32::from(u16::from_be_bytes([bytes[0], bytes[1]])));
-        track.height = body
+        let mut height = body
             .get(26..28)
             .map(|bytes| u32::from(u16::from_be_bytes([bytes[0], bytes[1]])));
+        if child(trak, b"tkhd")
+            .map(crate::video_container::VideoTransform::from_tkhd)
+            .is_some_and(crate::video_container::VideoTransform::swaps_axes)
+        {
+            std::mem::swap(&mut width, &mut height);
+        }
+        track.width = width;
+        track.height = height;
         let children = body.get(78..).unwrap_or_default();
         track.codec = video_codec(&kind, children);
     } else if &handler == b"soun" {

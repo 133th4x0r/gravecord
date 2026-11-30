@@ -52,6 +52,7 @@ pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
     }
     let durations = track.durations().ok_or("invalid clip timing")?;
     let dims = track.dimensions();
+    let transform = track.transform();
     let mut decoder = VodDecoder::new(VodConfig {
         codec: track.codec(),
         width: dims.map(|(w, _)| w),
@@ -71,10 +72,11 @@ pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
         if pixels > 4096 * 4096 {
             return Err("decoded frame exceeds canvas budget".into());
         }
-        let (out_width, out_height) =
-            fitted(picture.width, picture.height, track.len(), maximum).ok_or("empty frame")?;
         let frame = picture_to_rgba(picture).ok_or("invalid frame")?;
-        let frame = if (out_width, out_height) == (picture.width, picture.height) {
+        let frame = transform.apply_rgba(frame);
+        let (out_width, out_height) =
+            fitted(frame.width(), frame.height(), track.len(), maximum).ok_or("empty frame")?;
+        let frame = if (out_width, out_height) == (frame.width(), frame.height()) {
             frame
         } else {
             image::imageops::resize(
@@ -124,6 +126,7 @@ pub(crate) fn mp4_first_frame_rgba(bytes: &[u8]) -> Option<RgbaImage> {
         return None;
     }
     let dims = track.dimensions();
+    let transform = track.transform();
     let mut decoder = VodDecoder::new(VodConfig {
         codec: track.codec(),
         width: dims.map(|(w, _)| w),
@@ -138,13 +141,13 @@ pub(crate) fn mp4_first_frame_rgba(bytes: &[u8]) -> Option<RgbaImage> {
             && let Some((_, picture)) = decoded.into_iter().next()
             && let Some(frame) = picture_to_rgba(&picture)
         {
-            return Some(frame);
+            return Some(transform.apply_rgba(frame));
         }
     }
     if let Ok(remaining) = decoder.finish()
         && let Some((_, picture)) = remaining.into_iter().next()
     {
-        return picture_to_rgba(&picture);
+        return picture_to_rgba(&picture).map(|frame| transform.apply_rgba(frame));
     }
     None
 }

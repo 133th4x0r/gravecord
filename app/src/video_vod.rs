@@ -998,7 +998,9 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         let (samples, total_100ns, reorder_depth) = track.vod_timing();
         (samples.to_vec(), total_100ns, reorder_depth)
     };
+    let transform = track.transform();
     let mut dimensions = track.dimensions();
+    let mut display_dimensions = track.display_dimensions();
     let config = VodConfig {
         codec: track.codec(),
         width: dimensions.map(|(w, _)| w),
@@ -1039,7 +1041,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         .map_or(video_secs, |clip| video_secs.max(clip.seconds()));
 
     if let Ok(mut shared) = sync.shared.lock() {
-        shared.dimensions = dimensions;
+        shared.dimensions = display_dimensions;
         shared.duration_secs = Some(duration_secs);
         shared.audio = audio;
         shared.loaded_at = Some(Instant::now());
@@ -1144,11 +1146,13 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 for (pts_100ns, picture) in frames {
                     if dimensions.is_none() {
                         dimensions = Some((picture.width, picture.height));
+                        display_dimensions =
+                            Some(transform.display_dimensions(picture.width, picture.height));
                     }
                     if pts_100ns < target_100ns && lookahead.is_empty() {
                         pre_target = Some((pts_100ns, picture));
                     } else {
-                        let Some(image) = picture_to_render_image(&picture) else {
+                        let Some(image) = picture_to_render_image(&picture, transform) else {
                             continue;
                         };
                         lookahead.push(DecodedFrame {
@@ -1173,7 +1177,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     Some(DecodedFrame {
                         pts_secs: (pts_100ns as f64) / 10_000_000.0,
                         duration_secs: lookup_duration(pts_100ns),
-                        image: picture_to_render_image(&picture)?,
+                        image: picture_to_render_image(&picture, transform)?,
                     })
                 })
             };
@@ -1187,7 +1191,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     }
                 } else {
                     if shared.dimensions.is_none() {
-                        shared.dimensions = dimensions;
+                        shared.dimensions = display_dimensions;
                     }
                     if let Some(frame) = pre_target {
                         shared.ring.push_back(frame);
@@ -1252,6 +1256,8 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         for (pts_100ns, picture) in frames {
             if dimensions.is_none() {
                 dimensions = Some((picture.width, picture.height));
+                display_dimensions =
+                    Some(transform.display_dimensions(picture.width, picture.height));
             }
             let pts_secs = (pts_100ns as f64) / 10_000_000.0;
             let duration_secs = lookup_duration(pts_100ns);
@@ -1265,7 +1271,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 continue;
             }
             skipped_in_a_row = 0;
-            if let Some(image) = picture_to_render_image(&picture) {
+            if let Some(image) = picture_to_render_image(&picture, transform) {
                 converted.push(DecodedFrame {
                     pts_secs,
                     duration_secs,
@@ -1282,7 +1288,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 continue;
             }
             if shared.dimensions.is_none() {
-                shared.dimensions = dimensions;
+                shared.dimensions = display_dimensions;
             }
             shared.decoded_frames += late;
             shared.dropped_frames += late;
@@ -1304,9 +1310,19 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
     }
 }
 
-fn picture_to_render_image(picture: &Picture) -> Option<Arc<RenderImage>> {
-    let (w, h, bgra) = if picture.width > 1920 || picture.height > 1080 {
-        let (w, h, mut rgba) = dc_clips::preview::scaled_rgba_area(picture, 1920, 1080)?;
+fn picture_to_render_image(
+    picture: &Picture,
+    transform: crate::video_container::VideoTransform,
+) -> Option<Arc<RenderImage>> {
+    let (w, h, bgra) = if picture.width.max(picture.height) > 1920
+        || picture.width.min(picture.height) > 1080
+    {
+        let (max_w, max_h) = if picture.height > picture.width {
+            (1080, 1920)
+        } else {
+            (1920, 1080)
+        };
+        let (w, h, mut rgba) = dc_clips::preview::scaled_rgba_area(picture, max_w, max_h)?;
         for px in rgba.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
@@ -1314,7 +1330,10 @@ fn picture_to_render_image(picture: &Picture) -> Option<Arc<RenderImage>> {
     } else {
         (picture.width, picture.height, picture.to_bgra()?)
     };
-    let buffer = image::RgbaImage::from_raw(w, h, bgra)?;
+    let mut buffer = image::RgbaImage::from_raw(w, h, bgra)?;
+    if !transform.is_identity() {
+        buffer = transform.apply_rgba(buffer);
+    }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 

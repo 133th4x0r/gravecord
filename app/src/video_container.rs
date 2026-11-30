@@ -83,12 +83,108 @@ enum CodecParams {
     Raw,
 }
 
+/// Orthogonal rotation from an MP4 track header (`tkhd`) transformation matrix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Rotation {
+    #[default]
+    R0,
+    R90,
+    R180,
+    R270,
+}
+
+/// Display orientation metadata parsed from an MP4 `tkhd` box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct VideoTransform {
+    pub rotation: Rotation,
+    pub flip_x: bool,
+}
+
+impl VideoTransform {
+    /// Parses the 3x3 fixed-point transformation matrix of an ISO BMFF `tkhd` FullBox payload.
+    pub(crate) fn from_tkhd(payload: &[u8]) -> Self {
+        let matrix_off = match payload.first() {
+            Some(0) => 40,
+            Some(1) => 52,
+            _ => return Self::default(),
+        };
+        if payload.len() < matrix_off + 36 {
+            return Self::default();
+        }
+        let fixed = |idx: usize| -> f64 {
+            let off = matrix_off + idx * 4;
+            let raw = i32::from_be_bytes([
+                payload[off],
+                payload[off + 1],
+                payload[off + 2],
+                payload[off + 3],
+            ]);
+            f64::from(raw) / 65536.0
+        };
+        let mut a = fixed(0);
+        let mut b = fixed(1);
+        let c = fixed(3);
+        let d = fixed(4);
+        if a * a + b * b < 1e-6 || c * c + d * d < 1e-6 {
+            return Self::default();
+        }
+        let det = a * d - b * c;
+        let flip_x = det < 0.0;
+        if flip_x {
+            // Undo pre-rotation horizontal reflection (`x -> -x`) so `(a, b)` encodes pure rotation.
+            a = -a;
+            b = -b;
+        }
+        let angle = b.atan2(a).to_degrees().rem_euclid(360.0);
+        let rotation = if (45.0..135.0).contains(&angle) {
+            Rotation::R90
+        } else if (135.0..225.0).contains(&angle) {
+            Rotation::R180
+        } else if (225.0..315.0).contains(&angle) {
+            Rotation::R270
+        } else {
+            Rotation::R0
+        };
+        Self { rotation, flip_x }
+    }
+
+    pub(crate) fn is_identity(self) -> bool {
+        self.rotation == Rotation::R0 && !self.flip_x
+    }
+
+    pub(crate) fn swaps_axes(self) -> bool {
+        matches!(self.rotation, Rotation::R90 | Rotation::R270)
+    }
+
+    pub(crate) fn display_dimensions(self, width: u32, height: u32) -> (u32, u32) {
+        if self.swaps_axes() {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
+    /// Reorients a decoded 4-channel pixel buffer (`RgbaImage` / byte-per-channel BGRA) into display orientation.
+    pub(crate) fn apply_rgba(self, mut img: image::RgbaImage) -> image::RgbaImage {
+        if self.flip_x {
+            img = image::imageops::flip_horizontal(&img);
+        }
+        match self.rotation {
+            Rotation::R0 => img,
+            Rotation::R90 => image::imageops::rotate90(&img),
+            Rotation::R180 => image::imageops::rotate180(&img),
+            Rotation::R270 => image::imageops::rotate270(&img),
+        }
+    }
+}
+
 /// One demuxed video track from an MP4/MOV or WebM/MKV file.
 pub(crate) struct VideoTrack<'a> {
     file: &'a [u8],
     container: ContainerFormat,
     codec: VideoCodec,
     dimensions: Option<(u32, u32)>,
+    transform: VideoTransform,
     params: CodecParams,
     located: Vec<(usize, usize)>,
     samples: Vec<VodSample>,
@@ -120,6 +216,15 @@ impl<'a> VideoTrack<'a> {
 
     pub(crate) fn dimensions(&self) -> Option<(u32, u32)> {
         self.dimensions
+    }
+
+    pub(crate) fn transform(&self) -> VideoTransform {
+        self.transform
+    }
+
+    pub(crate) fn display_dimensions(&self) -> Option<(u32, u32)> {
+        self.dimensions
+            .map(|(w, h)| self.transform.display_dimensions(w, h))
     }
 
     pub(crate) fn extra_data(&self) -> Vec<u8> {
@@ -384,6 +489,9 @@ fn parse_mp4_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError>
         if hdlr.get(8..12) != Some(b"vide") {
             continue;
         }
+        let transform = child(trak.payload, b"tkhd")
+            .map(VideoTransform::from_tkhd)
+            .unwrap_or_default();
         let Some(mdhd) = child(mdia, b"mdhd") else {
             continue;
         };
@@ -421,6 +529,7 @@ fn parse_mp4_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError>
                             VideoCodec::H264,
                             params,
                             sps_dims.or(entry_dims),
+                            transform,
                         ));
                         break;
                     }
@@ -432,25 +541,47 @@ fn parse_mp4_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError>
                             config_obus: Vec::new(),
                         }
                     });
-                    selected = Some((mdhd, stbl, VideoCodec::Av1, params, entry_dims));
+                    selected = Some((mdhd, stbl, VideoCodec::Av1, params, entry_dims, transform));
                     break;
                 }
                 b"vp09" => {
-                    selected = Some((mdhd, stbl, VideoCodec::Vp9, CodecParams::Raw, entry_dims));
+                    selected = Some((
+                        mdhd,
+                        stbl,
+                        VideoCodec::Vp9,
+                        CodecParams::Raw,
+                        entry_dims,
+                        transform,
+                    ));
                     break;
                 }
                 b"vp08" => {
-                    selected = Some((mdhd, stbl, VideoCodec::Vp8, CodecParams::Raw, entry_dims));
+                    selected = Some((
+                        mdhd,
+                        stbl,
+                        VideoCodec::Vp8,
+                        CodecParams::Raw,
+                        entry_dims,
+                        transform,
+                    ));
                     break;
                 }
                 b"hvc1" | b"hev1" => {
                     if let Some(hvcc_payload) = child(children, b"hvcC")
                         && let Some(params) = parse_hvcc(hvcc_payload)
                     {
-                        selected = Some((mdhd, stbl, VideoCodec::Hevc, params, entry_dims));
+                        selected =
+                            Some((mdhd, stbl, VideoCodec::Hevc, params, entry_dims, transform));
                         break;
                     }
-                    selected = Some((mdhd, stbl, VideoCodec::Hevc, CodecParams::Raw, entry_dims));
+                    selected = Some((
+                        mdhd,
+                        stbl,
+                        VideoCodec::Hevc,
+                        CodecParams::Raw,
+                        entry_dims,
+                        transform,
+                    ));
                     break;
                 }
                 other => {
@@ -465,7 +596,7 @@ fn parse_mp4_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError>
         }
     }
 
-    let Some((mdhd, stbl, codec, params, dimensions)) = selected else {
+    let Some((mdhd, stbl, codec, params, dimensions, transform)) = selected else {
         return match unsupported_codec {
             Some(codec) => Err(ContainerError::UnsupportedCodec {
                 container: ContainerFormat::Mp4,
@@ -500,6 +631,7 @@ fn parse_mp4_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError>
         container: ContainerFormat::Mp4,
         codec,
         dimensions,
+        transform,
         params,
         located,
         samples,
@@ -1203,6 +1335,7 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
         container: parsed.container,
         codec,
         dimensions,
+        transform: VideoTransform::default(),
         params,
         located,
         samples,
@@ -1476,5 +1609,114 @@ mod tests {
         let pts: Vec<i64> = samples.iter().map(|s| s.pts_100ns).collect();
         assert_eq!(pts, vec![0, 1_000_000, 333_333, 666_666]);
         assert!(reorder > 0);
+    }
+
+    fn tkhd_payload(version: u8, a: i32, b: i32, c: i32, d: i32) -> Vec<u8> {
+        let matrix_off = if version == 1 { 52 } else { 40 };
+        let mut out = vec![0u8; matrix_off + 36];
+        out[0] = version;
+        let put = |buf: &mut [u8], idx: usize, val: i32| {
+            let off = matrix_off + idx * 4;
+            buf[off..off + 4].copy_from_slice(&val.to_be_bytes());
+        };
+        let one = 1i32 << 16;
+        put(&mut out, 0, a * one);
+        put(&mut out, 1, b * one);
+        put(&mut out, 3, c * one);
+        put(&mut out, 4, d * one);
+        put(&mut out, 8, 0x4000_0000);
+        out
+    }
+
+    #[test]
+    fn tkhd_parses_orthogonal_rotations_flips_and_versions() {
+        assert_eq!(
+            VideoTransform::from_tkhd(&tkhd_payload(0, 1, 0, 0, 1)),
+            VideoTransform {
+                rotation: Rotation::R0,
+                flip_x: false
+            }
+        );
+        assert_eq!(
+            VideoTransform::from_tkhd(&tkhd_payload(0, 0, 1, -1, 0)),
+            VideoTransform {
+                rotation: Rotation::R90,
+                flip_x: false
+            }
+        );
+        assert_eq!(
+            VideoTransform::from_tkhd(&tkhd_payload(0, -1, 0, 0, -1)),
+            VideoTransform {
+                rotation: Rotation::R180,
+                flip_x: false
+            }
+        );
+        assert_eq!(
+            VideoTransform::from_tkhd(&tkhd_payload(1, 0, -1, 1, 0)),
+            VideoTransform {
+                rotation: Rotation::R270,
+                flip_x: false
+            }
+        );
+        assert_eq!(
+            VideoTransform::from_tkhd(&tkhd_payload(0, -1, 0, 0, 1)),
+            VideoTransform {
+                rotation: Rotation::R0,
+                flip_x: true
+            }
+        );
+        assert_eq!(
+            VideoTransform::from_tkhd(&tkhd_payload(1, 0, -1, -1, 0)),
+            VideoTransform {
+                rotation: Rotation::R90,
+                flip_x: true
+            }
+        );
+        assert_eq!(
+            VideoTransform {
+                rotation: Rotation::R90,
+                flip_x: false
+            }
+            .display_dimensions(1920, 1080),
+            (1080, 1920)
+        );
+    }
+
+    #[test]
+    fn apply_rgba_orients_pixels_and_swaps_axes() {
+        // 2x1 horizontal image: left pixel red, right pixel blue.
+        let mut src = image::RgbaImage::new(2, 1);
+        src.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        src.put_pixel(1, 0, image::Rgba([0, 0, 255, 255]));
+
+        // 90deg clockwise -> 1x2 vertical: top pixel red, bottom pixel blue.
+        let r90 = VideoTransform {
+            rotation: Rotation::R90,
+            flip_x: false,
+        }
+        .apply_rgba(src.clone());
+        assert_eq!(r90.dimensions(), (1, 2));
+        assert_eq!(r90.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(r90.get_pixel(0, 1).0, [0, 0, 255, 255]);
+
+        // 270deg clockwise -> 1x2 vertical: top pixel blue, bottom pixel red.
+        let r270 = VideoTransform {
+            rotation: Rotation::R270,
+            flip_x: false,
+        }
+        .apply_rgba(src.clone());
+        assert_eq!(r270.dimensions(), (1, 2));
+        assert_eq!(r270.get_pixel(0, 0).0, [0, 0, 255, 255]);
+        assert_eq!(r270.get_pixel(0, 1).0, [255, 0, 0, 255]);
+
+        // Horizontal flip -> 2x1: left pixel blue, right pixel red.
+        let flip = VideoTransform {
+            rotation: Rotation::R0,
+            flip_x: true,
+        }
+        .apply_rgba(src);
+        assert_eq!(flip.dimensions(), (2, 1));
+        assert_eq!(flip.get_pixel(0, 0).0, [0, 0, 255, 255]);
+        assert_eq!(flip.get_pixel(1, 0).0, [255, 0, 0, 255]);
     }
 }
