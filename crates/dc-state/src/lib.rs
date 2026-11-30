@@ -4720,7 +4720,24 @@ impl Stores {
         if spec.truncate && spec.is_before() != spec.is_after() {
             let limit = spec.truncate_limit.unwrap_or(message_window::TRUNCATE_LIMIT);
             let keep = spec.truncate_keep.unwrap_or(message_window::TRUNCATE_KEEP);
-            window.truncate_with(list, spec.is_before(), spec.is_after(), limit, keep);
+            if spec.is_before() {
+                if window.at_bottom {
+                    if list.len() > limit {
+                        window.truncate_top(list, keep);
+                    }
+                } else {
+                    let anchor_survives = window.anchor_message_id.is_none_or(|anchor| {
+                        list.iter()
+                            .position(|m| m.id >= anchor)
+                            .is_some_and(|idx| idx < keep)
+                    });
+                    if list.len() > limit && anchor_survives {
+                        window.truncate_bottom(list, keep);
+                    }
+                }
+            } else {
+                window.truncate_with(list, false, true, limit, keep);
+            }
         }
     }
 

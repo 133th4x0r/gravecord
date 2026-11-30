@@ -64,9 +64,8 @@ pub(super) fn home_sidebar_scroll() -> gpui::ScrollHandle {
 
 impl Root {
     pub(super) fn select_home(&mut self, channel: Option<Id>) {
-        if channel != self.channel {
-            self.better_backreading_save_current();
-        }
+        let same_channel = channel == self.channel;
+        self.better_backreading_save_current();
         // `CHANNEL_SELECT` of module 578818: opening the system DM clears the urgent message flag.
         self.urgent_message_channel_selected(channel);
         super::last_channel::remember_home();
@@ -117,7 +116,7 @@ impl Root {
         if let Some(channel) = channel {
             // `CHANNEL_SELECT` of module 528607: "Leave group?" for a group with blocked or ignored people.
             self.warn_group_blocked(channel);
-            self.open_channel_messages(channel);
+            self.open_channel_messages_reselecting(channel, same_channel);
             // `CHANNEL_SELECT` asks the gateway for the channel's call (module 470710 `A`).
             let private = self
                 .stores

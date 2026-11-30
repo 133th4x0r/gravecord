@@ -287,13 +287,17 @@ impl Root {
     }
 
     /// The page size of the window now (module 326337).
-    fn page(&self) -> u32 {
+    pub(super) fn page(&self) -> u32 {
         message_window::page_size(self.viewport.1, false, 16.)
     }
 
     /// `MessageManager` on a channel select (module 123363): the jump state is cleared, and the channel's newest
     /// page is fetched unless the route carries a message, which is fetched instead.
     pub(super) fn open_channel_messages(&mut self, channel: Id) {
+        self.open_channel_messages_reselecting(channel, false);
+    }
+
+    pub(super) fn open_channel_messages_reselecting(&mut self, channel: Id, same_channel: bool) {
         super::motion::arrival::clear();
         super::motion::reactions::clear();
         self.jump.pending = None;
@@ -324,7 +328,9 @@ impl Root {
         if self.jump.route.is_some_and(|(routed, _)| routed == channel) {
             return;
         }
-        if self.better_backreading_open_channel(channel) {
+        if !(same_channel && self.stores.window(channel).ready)
+            && self.better_backreading_open_channel(channel)
+        {
             return;
         }
         // 123363 `P` on `CHANNEL_SELECT`: a channel whose messages are loading, or loaded and kept current by the
@@ -442,6 +448,7 @@ impl Root {
             return;
         };
         super::unread::set_window_detached(channel, false);
+        self.better_backreading_clear_channel(channel);
         let spec = FetchSpec {
             channel,
             limit,
@@ -484,6 +491,9 @@ impl Root {
             .plugins_loaded_page(channel, newest, first, &page)
             .unwrap_or(page);
         let anchor = self.scroll_anchor();
+        if Some(channel) == self.channel {
+            self.sync_window_scroll_state(channel);
+        }
         self.stores.messages_loaded(&spec, &page);
         self.message_peek_on_messages_loaded(channel);
         self.reinsert_local_sends(channel);
@@ -508,6 +518,9 @@ impl Root {
         if window.jumped_to_present && !window.has_more_after {
             self.list.scroll_to_end();
             self.jump.pending = None;
+            if let Some(w) = self.stores.windows.get_mut(&channel) {
+                w.clear_jump();
+            }
         } else if let (true, Some(target)) = (window.jumped, window.jump_target_id) {
             self.jump.flash = None;
             self.jump.pending = Some(Pending {
@@ -625,16 +638,34 @@ impl Root {
             .position(|row| matches!(row, Row::Message { .. }))
     }
 
+    /// Whether the open channel list is following the bottom rather than detached or scrolled up.
+    pub(super) fn is_at_bottom(&self) -> bool {
+        !self.window_detached()
+            && (self.list.logical_scroll_top().item_ix >= self.list.item_count()
+                || self.list.is_scrolled_to_end() == Some(true))
+    }
+
+    /// Synchronizes the open channel's `at_bottom` and `anchor_message_id` fields before a window transition.
+    pub(super) fn sync_window_scroll_state(&mut self, channel: Id) {
+        let at_bottom = self.is_at_bottom();
+        let anchor = if at_bottom {
+            None
+        } else {
+            self.scroll_anchor().map(|(id, _)| id)
+        };
+        if let Some(state) = self.stores.windows.get_mut(&channel) {
+            state.at_bottom = at_bottom;
+            state.anchor_message_id = anchor;
+        }
+    }
+
     /// Called every frame, before the rows are built: moves a jump along, starts the loads the scroll position
     /// asks for, and tells the store whether the view is at the bottom.
     pub(super) fn pump_window(&mut self, window: &mut Window) {
         let Some(channel) = self.channel else {
             return;
         };
-        let at_bottom = !self.window_detached() && self.list.is_scrolled_to_end() == Some(true);
-        if let Some(state) = self.stores.windows.get_mut(&channel) {
-            state.at_bottom = at_bottom;
-        }
+        self.sync_window_scroll_state(channel);
         if self
             .jump
             .flash
@@ -754,6 +785,9 @@ impl Root {
     }
 
     fn finish_jump(&mut self, pending: &Pending) {
+        if let Some(w) = self.stores.windows.get_mut(&pending.channel) {
+            w.clear_jump();
+        }
         if pending.flash {
             self.jump.flash = Some(Flash {
                 channel: pending.channel,

@@ -459,7 +459,7 @@ index a9878f4..3695099 100644
                          .style
                          .object_fit
 diff --git a/crates/gpui/src/elements/list.rs b/crates/gpui/src/elements/list.rs
-index 4268774..68fab34 100644
+index 4268774..4ebb5ec 100644
 --- a/crates/gpui/src/elements/list.rs
 +++ b/crates/gpui/src/elements/list.rs
 @@ -10,8 +10,8 @@
@@ -536,6 +536,15 @@ index 4268774..68fab34 100644
      fn apply_uniform_item_height(&self, height: Pixels) {
          let size_hint = Size {
              width: px(0.),
+@@ -482,7 +531,7 @@ impl ListState {
+             return None;
+         }
+         let scroll_top = state.scroll_top(&state.logical_scroll_top());
+-        Some(scroll_top >= scroll_max)
++        Some(scroll_top >= scroll_max - px(1.0))
+     }
+ 
+     /// Inform the list state that the items in `old_range` have been replaced
 @@ -557,7 +606,7 @@ impl ListState {
              return;
          }
@@ -545,7 +554,37 @@ index 4268774..68fab34 100644
          let state = &mut *self.0.borrow_mut();
  
          if distance < px(0.) {
-@@ -715,7 +764,7 @@ impl ListState {
+@@ -580,6 +629,20 @@ impl ListState {
+             offset_in_item: new_pixel_offset - cursor.start().height,
+         };
+         drop(cursor);
++        if state.alignment == ListAlignment::Bottom && distance > px(0.) {
++            if let Some(bounds) = state.last_layout_bounds
++                && !state.items.summary().has_unknown_height
++            {
++                let padding = state.last_padding.unwrap_or_default();
++                let scroll_max =
++                    (state.items.summary().height + padding.top + padding.bottom - bounds.size.height)
++                        .max(px(0.));
++                if new_pixel_offset >= scroll_max - px(1.0) {
++                    state.set_scroll_anchor(None);
++                    return;
++                }
++            }
++        }
+         state.set_scroll_anchor(Some(scroll_top));
+     }
+ 
+@@ -680,7 +743,7 @@ impl ListState {
+     pub fn scroll_to_reveal_item(&self, ix: usize) {
+         let state = &mut *self.0.borrow_mut();
+ 
+-        let mut scroll_top = state.logical_scroll_top();
++        let mut scroll_top = state.visual_scroll_top();
+         let height = state
+             .last_layout_bounds
+             .map_or(px(0.), |bounds| bounds.size.height);
+@@ -715,7 +778,7 @@ impl ListState {
  
          let bounds = state.last_layout_bounds.unwrap_or_default();
          let padding = state.last_padding.unwrap_or_default();
@@ -554,7 +593,7 @@ index 4268774..68fab34 100644
          if ix < scroll_top.item_ix {
              return None;
          }
-@@ -874,9 +923,9 @@ impl StateInner {
+@@ -874,9 +937,9 @@ impl StateInner {
          window: &mut Window,
          cx: &mut App,
      ) {
@@ -567,7 +606,16 @@ index 4268774..68fab34 100644
              return;
          }
  
-@@ -939,6 +988,26 @@ impl StateInner {
+@@ -887,7 +950,7 @@ impl StateInner {
+             .max(px(0.))
+             .min(scroll_max);
+ 
+-        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
++        if self.alignment == ListAlignment::Bottom && new_scroll_top >= scroll_max - px(1.0) {
+             self.set_scroll_anchor(None);
+         } else {
+             let (start, ..) =
+@@ -939,6 +1002,26 @@ impl StateInner {
              })
      }
  
@@ -594,7 +642,16 @@ index 4268774..68fab34 100644
      fn scroll_top(&self, logical_scroll_top: &ListOffset) -> Pixels {
          let (start, ..) = self.items.find::<ListItemSummary, _>(
              (),
-@@ -1573,7 +1642,7 @@ impl Element for List {
+@@ -1418,7 +1501,7 @@ impl StateInner {
+ 
+         self.follow_state.stop_following();
+ 
+-        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
++        if self.alignment == ListAlignment::Bottom && new_scroll_top >= scroll_max - px(1.0) {
+             self.set_scroll_anchor(None);
+         } else {
+             let (start, _, _) =
+@@ -1573,7 +1656,7 @@ impl Element for List {
          {
              let new_items = SumTree::from_iter(
                  state.items.iter().map(|item| ListItem::Unmeasured {
@@ -603,7 +660,7 @@ index 4268774..68fab34 100644
                      focus_handle: item.focus_handle(),
                  }),
                  (),
-@@ -1625,14 +1694,13 @@ impl Element for List {
+@@ -1625,14 +1708,13 @@ impl Element for List {
          // div-based scroll containers.
          let list_state = self.state.clone();
          let height = bounds.size.height;
@@ -622,7 +679,7 @@ index 4268774..68fab34 100644
                      &scroll_top,
                      height,
                      pixel_delta,
-@@ -1762,9 +1830,9 @@ mod test {
+@@ -1762,9 +1844,9 @@ mod test {
  
      use crate::{
          self as gpui, AnyElement, AppContext, Bounds, Context, Element, FollowMode,
@@ -635,7 +692,7 @@ index 4268774..68fab34 100644
      };
  
      #[gpui::test]
-@@ -1863,6 +1931,44 @@ mod test {
+@@ -1863,6 +1945,44 @@ mod test {
          assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
      }
  
@@ -680,7 +737,7 @@ index 4268774..68fab34 100644
      #[gpui::test]
      fn test_scroll_by_positive_and_negative_distance(cx: &mut TestAppContext) {
          let cx = cx.add_empty_window();
-@@ -3889,4 +3995,52 @@ mod test {
+@@ -3889,4 +4009,52 @@ mod test {
              .h_full()
          }
      }

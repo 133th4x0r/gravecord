@@ -265,6 +265,21 @@ impl Root {
         crate::plugins::note(ID);
     }
 
+    /// Clears any saved scroll position for `channel` (e.g. when explicitly jumping to present).
+    pub(in crate::ui) fn better_backreading_clear_channel(&self, channel: Id) {
+        if current().is_none() {
+            return;
+        }
+        let uid = self.better_backreading_account_id();
+        RUNTIME.with(|cell| {
+            let mut rt = cell.borrow_mut();
+            ensure_account_loaded(&mut rt, uid);
+            rt.opening_offsets.remove(&channel);
+            rt.history.delete_channel(channel);
+            persist_history(&rt);
+        });
+    }
+
     /// Called from `open_channel_messages`: restores saved scroll position or oldest unread when configured.
     /// Returns `true` if BetterBackreading took over loading/jumping for `channel`.
     pub(in crate::ui) fn better_backreading_open_channel(&mut self, channel: Id) -> bool {

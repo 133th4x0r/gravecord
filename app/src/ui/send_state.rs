@@ -514,6 +514,17 @@ impl Root {
         // Not in the pinned client: Phoenix's `MessageArrival` (`motion/arrival.rs`), for a send made while the open
         // channel's list shows its bottom.
         let arrives = shown && self.channel == Some(channel) && self.shows_present();
+        if self.channel == Some(channel) {
+            if !self.window_detached() {
+                if let Some(w) = self.stores.windows.get_mut(&channel) {
+                    w.at_bottom = true;
+                    w.anchor_message_id = None;
+                }
+            } else {
+                let page = self.page();
+                self.jump_to_present_with(page);
+            }
+        }
         if shown && let Some(message) = message.clone() {
             self.insert_local(message);
         }

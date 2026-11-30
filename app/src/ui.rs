@@ -2628,6 +2628,19 @@ impl Root {
                 let dispatching = std::time::Instant::now();
                 // Not in the pinned client: MessageLogger keeps deletes and edits (`plugin_hooks/message_logger.rs`).
                 self.message_logger_before(&name, &data);
+                if name == "MESSAGE_CREATE"
+                    && affects_open_channel
+                    && let Some(ch) = self.channel
+                {
+                    self.sync_window_scroll_state(ch);
+                }
+                if name == "MESSAGE_UPDATE"
+                    && affects_open_channel
+                    && let Some(id) = data["id"].as_str().and_then(|s| s.parse::<Id>().ok())
+                {
+                    self.row_heights.remove(&RowKey::Message { id, head: true });
+                    self.row_heights.remove(&RowKey::Message { id, head: false });
+                }
                 self.stores.dispatch(&name, &data);
                 plugin_hooks::unread_count_badge::dispatch_event(&name, &data, &self.stores);
                 self.incoming_arrival_after(incoming_arrival);
@@ -4378,9 +4391,10 @@ impl Root {
     }
 
     fn select(&mut self, guild: Id, channel: Option<Id>) {
+        let same_channel = channel == self.channel;
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
-        if channel != self.channel {
-            self.better_backreading_save_current();
+        self.better_backreading_save_current();
+        if !same_channel {
             self.thread_side = None;
             motion::arrival::clear();
             motion::reactions::clear();
@@ -4442,7 +4456,7 @@ impl Root {
                 if self.current_channel().is_some_and(Channel::is_forum) {
                     self.ready = true;
                 } else {
-                    self.open_channel_messages(channel);
+                    self.open_channel_messages_reselecting(channel, same_channel);
                 }
             }
         }

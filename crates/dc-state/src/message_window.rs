@@ -297,6 +297,8 @@ pub struct ChannelWindow<T = crate::Message> {
     pub jump_sequence_id: u64,
     /// `isAtBottom` of the scroller store, set by the view.
     pub at_bottom: bool,
+    /// Message anchored near the viewport top when `!at_bottom`, used to keep newer-half viewports intact.
+    pub anchor_message_id: Option<Id>,
     before: Cache<T>,
     after: Cache<T>,
 }
@@ -318,6 +320,7 @@ impl<T> Default for ChannelWindow<T> {
             jump_return_target_id: None,
             jump_sequence_id: 1,
             at_bottom: false,
+            anchor_message_id: None,
             before: Cache {
                 messages: Vec::new(),
                 was_at_edge: false,
@@ -461,6 +464,16 @@ impl<T: Windowed> ChannelWindow<T> {
         }
     }
 
+    /// Clears consumed jump state so subsequent cache loads do not re-trigger an old jump.
+    pub fn clear_jump(&mut self) {
+        self.jumped = false;
+        self.jumped_to_present = false;
+        self.jump_target_id = None;
+        self.jump_target_offset = 0;
+        self.jump_flash = false;
+        self.jump_return_target_id = None;
+    }
+
     /// `loadFromCache(before, count)`.
     pub fn load_from_cache(&mut self, array: &mut Vec<T>, before: bool, count: usize) {
         let side = if before {
@@ -476,6 +489,7 @@ impl<T: Windowed> ChannelWindow<T> {
         } else {
             self.has_more_after = more;
         }
+        self.clear_jump();
         self.ready = true;
         self.loading_more = false;
     }
@@ -545,6 +559,7 @@ impl<T: Windowed> ChannelWindow<T> {
                     let count = loaded.limit.unwrap_or(new.len());
                     self.load_from_cache(array, loaded.is_before, count);
                 } else {
+                    self.clear_jump();
                     self.loading_more = false;
                 }
                 return;
@@ -630,7 +645,17 @@ impl<T: Windowed> ChannelWindow<T> {
         if self.at_bottom {
             self.truncate_top(array, TRUNCATE_KEEP);
         } else if array.len() > TRUNCATE_LIMIT {
-            self.truncate_bottom(array, TRUNCATE_KEEP);
+            let anchor_in_bottom_half = self.anchor_message_id.is_some_and(|anchor| {
+                array
+                    .iter()
+                    .position(|m| m.message_id() >= anchor)
+                    .is_some_and(|idx| idx >= TRUNCATE_KEEP)
+            });
+            if anchor_in_bottom_half {
+                self.truncate_top(array, TRUNCATE_KEEP);
+            } else {
+                self.truncate_bottom(array, TRUNCATE_KEEP);
+            }
         }
         true
     }
@@ -1094,5 +1119,26 @@ mod tests {
         window.remove(&mut array, 5);
         assert_eq!(window.before_cache().len(), 69);
         assert!(!window.before_cache().has(5));
+    }
+
+    #[test]
+    fn receive_message_keeps_newer_half_viewport_and_cache_load_clears_stale_jump() {
+        let mut window = ready();
+        window.at_bottom = false;
+        window.anchor_message_id = Some(90);
+        let mut array = range(1, 120);
+        window.receive_message(&mut array, M(200));
+        assert!(!window.has_more_after);
+        assert!(window.has_more_before);
+        assert_eq!(array.last(), Some(&M(200)));
+        assert!(array.iter().any(|m| m.message_id() == 90));
+
+        window.jump_to_message(&Jump::to_message(10, true, None));
+        assert!(window.jumped);
+        assert_eq!(window.jump_target_id, Some(10));
+        window.load_from_cache(&mut array, true, 10);
+        assert!(!window.jumped);
+        assert!(!window.jumped_to_present);
+        assert_eq!(window.jump_target_id, None);
     }
 }
