@@ -72,6 +72,66 @@ pub(super) fn counter_state(length: usize, limit: usize, longer: bool) -> Option
     })
 }
 
+fn same_png(path: &std::path::Path, picture: &[u8]) -> bool {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        || !picture.starts_with(b"\x89PNG\r\n\x1a\n")
+    {
+        return false;
+    }
+    let Ok(file) = std::fs::read(path) else {
+        return false;
+    };
+    if file == picture {
+        return true;
+    }
+    // A clipboard DIB converted to PNG and the Snipping Tool file can use different encoders.
+    if file.get(..24) != picture.get(..24) {
+        return false;
+    }
+    let decode = |bytes: &[u8]| {
+        image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .map(|img| img.into_rgba8())
+    };
+    matches!((decode(&file), decode(picture)), (Ok(a), Ok(b)) if a == b)
+}
+
+fn clipboard_files(item: &ClipboardItem) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = item
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(paths) => Some(paths.paths()),
+            _ => None,
+        })
+        .flatten()
+        .cloned()
+        .collect();
+    let mut images = Vec::new();
+    for entry in item.entries() {
+        let ClipboardEntry::Image(picture) = entry else {
+            continue;
+        };
+        let Some((bytes, extension)) = picture_file(picture.format, &picture.bytes) else {
+            continue;
+        };
+        let Some(dir) = scratch_dir() else {
+            continue;
+        };
+        let path = dir.join(format!("{PASTED_IMAGE}.{extension}"));
+        if std::fs::write(&path, &bytes).is_ok() {
+            // Snipping Tool offers one capture as both a file and clipboard pixels.
+            if files.len() == 1 && same_png(&files[0], &bytes) {
+                files.clear();
+            }
+            images.push(path);
+        }
+    }
+    files.extend(images);
+    files
+}
+
 impl Root {
     /// The longest message the account may send.
     pub(super) fn max_message_length(&self) -> usize {
@@ -85,23 +145,7 @@ impl Root {
         item: &ClipboardItem,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut files: Vec<PathBuf> = Vec::new();
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().iter().cloned()),
-                ClipboardEntry::Image(picture) => {
-                    if let Some((bytes, extension)) = picture_file(picture.format, &picture.bytes)
-                        && let Some(dir) = scratch_dir()
-                    {
-                        let path = dir.join(format!("{PASTED_IMAGE}.{extension}"));
-                        if std::fs::write(&path, bytes).is_ok() {
-                            files.push(path);
-                        }
-                    }
-                }
-                ClipboardEntry::String(_) => {}
-            }
-        }
+        let files = clipboard_files(item);
         if files.is_empty() {
             return false;
         }
@@ -265,6 +309,44 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snipping_tool_pastes_one_image_in_either_format_order() {
+        let dir = super::scratch_dir().unwrap();
+        let path = dir.join("capture.png");
+        let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 80, 160, 255]));
+        image.save(&path).unwrap();
+        for reversed in [false, true] {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut buf, image::ImageFormat::Bmp).unwrap();
+            let mut item = gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+                gpui::ImageFormat::Bmp,
+                buf.into_inner(),
+            ));
+            item.entries
+                .push(gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                    vec![path.clone()].into(),
+                )));
+            if reversed {
+                item.entries.reverse();
+            }
+            let files = super::clipboard_files(&item);
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].file_name().unwrap(), "image.png");
+            assert_eq!(image::open(&files[0]).unwrap().into_rgba8(), image);
+            let parent = files[0].parent().unwrap();
+            std::fs::remove_file(&files[0]).unwrap();
+            std::fs::remove_dir(parent).unwrap();
+        }
+        let distinct = image::RgbaImage::from_pixel(8, 8, image::Rgba([1u8, 2, 3, 255]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        distinct
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        assert!(!super::same_png(&path, buf.get_ref()));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn the_counter_shows_a_tenth_of_the_limit_before_it_for_every_tier() {

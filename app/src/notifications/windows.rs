@@ -40,6 +40,7 @@ pub(super) fn run(
     commands: Receiver<Command>,
     updates: UnboundedSender<Update>,
     generation: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    buttons: std::sync::Arc<std::sync::Mutex<super::call_toolbar::Buttons>>,
 ) {
     // This thread owns its WinRT apartment and all retained toast objects.
     if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
@@ -70,12 +71,18 @@ pub(super) fn run(
                     }
                 }
             }
+            if let Some(taskbar) = &mut taskbar {
+                let desired = *buttons.lock().unwrap();
+                if let Err(error) = taskbar.call_buttons(desired) {
+                    tracing::warn!(code=?error.code(), "taskbar call buttons unavailable");
+                }
+            }
             match command {
                 Command::Window(handle) => {
                     taskbar = Some(Taskbar::new(handle));
                     applied_generation = 0;
                 }
-                Command::TaskbarReady => {}
+                Command::TaskbarReady | Command::CallButtonsChanged => {}
                 Command::Badge(count, set) => {
                     if let Some(taskbar) = &mut taskbar
                         && let Err(error) = taskbar.set_badge(count, set)

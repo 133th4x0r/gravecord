@@ -9,6 +9,12 @@ use std::time::{Duration, Instant};
 /// most however often the view renders.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(30);
 
+pub(super) fn private_guild_profile(body: &Value) -> bool {
+    is_fetch_failure(body)
+        && body["status"] == 403
+        && body["body"]["code"].as_u64() == Some(super::discover::profile::MISSING_ACCESS)
+}
+
 /// Keys whose readers inspect the failure body themselves.
 fn reads_own_failure(key: &str) -> bool {
     key.starts_with("invite:")
@@ -38,7 +44,10 @@ impl Root {
         body: &Value,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        if !is_fetch_failure(body) || reads_own_failure(key) {
+        if !is_fetch_failure(body)
+            || reads_own_failure(key)
+            || (key.starts_with("guildprof:") && private_guild_profile(body))
+        {
             return false;
         }
         self.fetch_failures.insert(key.to_owned(), Instant::now());
@@ -67,6 +76,18 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_missing_access_is_a_private_guild_profile() {
+        let mut body =
+            serde_json::json!({"fetch_failed": true, "status": 403, "body": {"code": 50001}});
+        assert!(private_guild_profile(&body));
+        body["status"] = 500.into();
+        assert!(!private_guild_profile(&body));
+        body["status"] = 403.into();
+        body["body"]["code"] = 50013.into();
+        assert!(!private_guild_profile(&body));
+    }
 
     #[test]
     fn the_server_profile_reads_its_own_failure() {

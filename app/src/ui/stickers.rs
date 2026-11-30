@@ -1652,6 +1652,8 @@ impl Root {
         let interacting = self.hovered == Some(message);
         Some(
             div()
+                .flex_none()
+                .min_h(px(MESSAGE_STICKER))
                 .flex()
                 .flex_wrap()
                 .gap(px(4.))

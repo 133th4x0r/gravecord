@@ -3,11 +3,9 @@
 //! (`J_(50)` of 588224) the popout opens 17px to the right of the row, unless the row is the account on another
 //! client or the row's profile popout is open; it closes 175ms after the pointer has left the row and the popout.
 //!
-//! With the guild in `2026-04_voice_user_duration` (module 402313, `T`) it starts with `F`: the avatar, the name and
-//! how long the person has been in the channel (`connectedAt`); then, or without `T` alone, the person's cards: the
-//! stream (`S.P`), the Activities running in the call (`R`), what they play or listen to (`K`, each through `L`) and
-//! Ask to Stream (`E.B`). With none of them and no `T`, nothing opens. Styles: `*_utcclU` (module 8936, stylesheet
-//! 847810) over `popover_81IzEA` (module 489387).
+//! The header identifies the hovered member. The voice duration experiment adds the connection timer.
+//! Each activity or stream card beneath it belongs to that member. Styles come from module 8936 and the
+//! popover in module 489387.
 
 use super::live_activity::{asset_url, millis, party_text};
 use super::member_avatars::HIDDEN_STATUS;
@@ -439,12 +437,6 @@ impl Root {
         let game_card = self.guild_experiment_on(REQUEST_TO_STREAM_EXPERIMENT, guild)
             && request.is_some()
             && games == 0;
-        // `Z`: something to show opens the popout; `J`: or the duration header.
-        let has_cards =
-            stream_card.is_some() || !listed.is_empty() || !apps.is_empty() || request.is_some();
-        if !has_cards && !duration {
-            return None;
-        }
         let mut cards: Vec<AnyElement> = Vec::new();
         if let Some(stream) = stream_card {
             cards.push(self.voice_stream_card(
@@ -483,17 +475,13 @@ impl Root {
         }
         // `scroller_utcclU` (inside `experimentContainer_utcclU`) or `container_utcclU`: the cards 12px apart, each
         // after the first under a 1px rule with 12px above it.
-        let header_layout = duration || game_card;
-        let rule = if header_layout {
-            "--border-subtle"
-        } else {
-            "--border-muted"
-        };
         let list = |cards: Vec<AnyElement>| {
             cards.into_iter().enumerate().map(move |(index, card)| {
                 div()
                     .when(index > 0, |this| {
-                        this.border_t_1().border_color(color(rule)).pt(px(12.))
+                        this.border_t_1()
+                            .border_color(color("--border-subtle"))
+                            .pt(px(12.))
                     })
                     .child(card)
                     .into_any_element()
@@ -517,26 +505,17 @@ impl Root {
                 .flex()
                 .flex_col()
         };
-        if !header_layout {
-            // `container_utcclU`: 280px, 16px inside, at most 90% of the window tall.
-            return Some(
-                popover()
-                    .parity("voice-user-popout")
-                    .w(px(280.))
-                    .p(px(16.))
-                    .gap(px(12.))
-                    .children(list(cards))
-                    .into_any_element(),
-            );
-        }
-        let header = self.voice_user_duration(guild, channel, user, cx)?;
+        let header = self.voice_user_header(guild, channel, user, duration, cx);
         let any = !cards.is_empty();
+        if header.is_none() && !any {
+            return None;
+        }
         Some(
             popover()
                 .parity("voice-user-popout")
                 .w(px(280.))
-                .child(header)
-                .when(has_cards && any, |this| {
+                .children(header)
+                .when(any, |this| {
                     // `scroller_utcclU`: a popover of its own with square top corners, 16px inside, at most 404px, scrolling.
                     this.child(
                         popover()
@@ -1105,11 +1084,12 @@ impl Root {
     /// `F`: `durationContainer_utcclU` on `--opacity-4` with the top corners round, 12px by 16px inside: the 32px avatar
     /// (streaming, or the status unless offline), then the name (`body-sm/medium`, the member's nick or the display
     /// name, one line) and the time since `connectedAt`, 12px apart and pushed to the two ends.
-    fn voice_user_duration(
+    fn voice_user_header(
         &self,
         guild: Id,
         channel: Id,
         user: Id,
+        duration: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let known = self
@@ -1117,6 +1097,12 @@ impl Root {
             .users
             .get(&user)
             .cloned()
+            .or_else(|| {
+                self.stores
+                    .members
+                    .get(guild, user)
+                    .map(|member| member.user.clone())
+            })
             .or_else(|| self.stores.current_user.clone().filter(|me| me.id == user))?;
         let name = self
             .stores
@@ -1134,6 +1120,7 @@ impl Root {
             .iter()
             .find(|state| state.user_id == user)
             .and_then(|state| state.connected_at)
+            .filter(|_| duration)
             .map(|seconds| seconds * 1000);
         Some(
             div()

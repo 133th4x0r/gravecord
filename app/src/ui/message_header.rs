@@ -441,7 +441,7 @@ impl Root {
         // Not in the pinned client: PlatformIndicators (`plugin_hooks/platform_indicators.rs`).
         chips.extend(self.platform_icons(
             author.id,
-            super::plugin_hooks::PlatformPlace::Message,
+            super::plugin_hooks::PlatformPlace::Message(id),
             cx,
         ));
         // Not in the pinned client: Streaks' badge (`plugin_hooks/streaks.rs`).
@@ -989,7 +989,11 @@ impl Root {
         }
     }
 
-    pub(super) fn header_popout_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn header_popout_layer(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let open = self.header_popout.as_ref()?;
         let (card, anchor): (AnyElement, Bounds<Pixels>) = match open {
             HeaderPopout::RoleIcon {
@@ -998,7 +1002,7 @@ impl Root {
                 anchor,
             } => (self.role_icon_card(*guild, *role, cx)?, *anchor),
             HeaderPopout::GuildTag { guild, anchor, .. } => {
-                (self.guild_profile_card(*guild, cx), *anchor)
+                (self.guild_profile_card(*guild, window, cx), *anchor)
             }
             HeaderPopout::CommunityUpdates { anchor } => (self.community_updates_card(cx), *anchor),
         };
@@ -1091,7 +1095,12 @@ impl Root {
 
     /// `191565` and `42780`: the banner, the server's picture, its name with the tag, the counts and the date, and the
     /// button under them (`461888`).
-    fn guild_profile_card(&self, guild: Id, cx: &mut Context<Self>) -> AnyElement {
+    fn guild_profile_card(
+        &self,
+        guild: Id,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let key = profile_key(guild);
         let body = self.fetched.get(&key);
         let failed = self.fetch_failures.contains_key(&key);
@@ -1112,6 +1121,14 @@ impl Root {
                 }))
                 .into_any_element();
         };
+        if super::fetch_failures::private_guild_profile(body) {
+            return self.private_server_card(guild, None, 300.);
+        }
+        let profile = super::discover::profile::parse_profile(body);
+        let verification = profile.as_ref().and_then(Self::profile_badge);
+        let traits = profile
+            .as_ref()
+            .and_then(|p| self.profile_traits(p, window));
         let name = body["name"]
             .as_str()
             .unwrap_or(dc_intl::tr("Unknown Server"))
@@ -1222,6 +1239,7 @@ impl Root {
                                     .truncate()
                                     .child(SharedString::from(name)),
                             )
+                            .children(verification)
                             .children(tag.map(|tag| {
                                 div()
                                     .flex_none()
@@ -1259,17 +1277,32 @@ impl Root {
                             .child(SharedString::from(established(guild))),
                     ),
             )
+            .children(
+                body["description"]
+                    .as_str()
+                    .filter(|d| !d.is_empty())
+                    .map(|d| {
+                        text(14., 18., 400., "--text-subtle")
+                            .px(px(16.))
+                            .mb(px(8.))
+                            .child(d.to_owned())
+                    }),
+            )
+            .children(traits.map(|chips| div().px(px(16.)).mb(px(12.)).child(chips)))
             .children(button.map(|(id, label)| {
                 div().flex().w_full().px(px(16.)).pb(px(16.)).child(
-                    small_button(id, label, true).w_full().on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    small_button(id, label, true)
+                        .bg(color("--control-connected-background-default"))
+                        .w_full()
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.close_header_popout(cx);
                             if joined {
                                 this.select(guild, None);
                                 cx.notify();
+                            } else {
+                                this.servers_join(guild, cx);
                             }
-                        },
-                    )),
+                        })),
                 )
             }))
             .into_any_element()

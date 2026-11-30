@@ -591,7 +591,7 @@ fn run(
             let active_capture = gate.capture();
             let active_loopback = gate.loopback();
             let gate_open = (active_capture || active_loopback)
-                && process_frame(&mut frame, &mut processor, &mut voice);
+                && process_frame(&mut frame, &mut processor, &mut voice, &prefs().processing);
             if let Some(recorder) = &mut recorder {
                 recorder.record(crate::recorder::Track::Sent, &frame);
             }
@@ -668,14 +668,18 @@ fn run_simulated(
 }
 
 /// One microphone frame through the processors and the voice gate; the meter follows. True when it goes out.
-fn process_frame(
+pub(crate) fn process_frame(
     frame: &mut Frame,
     processor: &mut crate::process::Processor,
     voice: &mut crate::gate::Gate,
+    processing: &crate::process::ProcessingPrefs,
 ) -> bool {
-    let processing = &prefs().processing;
+    // A manual threshold is calibrated against the microphone. If it listens after noise
+    // suppression, changing filters can close it on a quiet syllable at the very same input level.
+    let manual = (!processing.auto_threshold() && !processing.push_to_talk())
+        .then(|| voice.update(frame, processing));
     processor.capture(frame, processing);
-    let (level, open) = voice.update(frame, processing);
+    let (level, open) = manual.unwrap_or_else(|| voice.update(frame, processing));
     processing.set_meter(level, open);
     open
 }

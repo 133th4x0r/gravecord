@@ -215,6 +215,11 @@ struct Deep {
     /// in time (loading, a full queue, a late answer) goes out from here, so the voice keeps one timing: sent as
     /// captured, it jumped about 30 ms ahead of the model's frames around it and that much speech played twice.
     line: DelayLine,
+    /// Level of the enhanced signal relative to the time-aligned input. A missed deadline
+    /// should not switch a quiet syllable back to full microphone volume for 20 ms.
+    fallback_gain: f32,
+    using_fallback: bool,
+    reset_pending: bool,
 }
 
 /// A fixed delay over frames: what went in `len` samples ago comes out.
@@ -272,7 +277,8 @@ impl Deep {
         std::thread::Builder::new()
             .name("dc-voice-denoise".into())
             .spawn(move || {
-                let params = df::tract::RuntimeParams::default_with_ch(1);
+                // Retain some of a consonant even if the model classifies it as noise.
+                let params = df::tract::RuntimeParams::default_with_ch(1).with_atten_lim(18.0);
                 // The bundled DeepFilterNet 3 model (`default-model`); a bad archive panics here, which drops the
                 // channels and leaves the microphone as it is.
                 let mut model =
@@ -329,6 +335,9 @@ impl Deep {
             sequence: 0,
             delay,
             line: DelayLine::new(DEEP_DEFAULT_DELAY),
+            fallback_gain: 1.0,
+            using_fallback: true,
+            reset_pending: false,
         })
     }
 
@@ -348,34 +357,69 @@ impl Deep {
         if !self.ready() {
             return;
         }
-        self.sequence += 1;
-        if self
-            .send
-            .try_send(ToDeep::Frame(self.sequence, captured))
-            .is_err()
-        {
-            return;
+        if let Some(enhanced) = self.enhance(captured) {
+            self.use_enhanced(frame, enhanced);
+        } else {
+            self.using_fallback = true;
+            // Release to bypass gradually (0.5 dB per 20 ms) if the overload lasts.
+            let start = self.fallback_gain;
+            self.fallback_gain = (start * 1.059_254).min(1.0);
+            let step = (self.fallback_gain - start) / frame.len() as f32;
+            for (i, sample) in frame.iter_mut().enumerate() {
+                *sample *= start + step * (i + 1) as f32;
+            }
         }
+    }
+
+    fn use_enhanced(&mut self, frame: &mut Frame, mut enhanced: Frame) {
+        let dry_power = frame.iter().map(|s| s * s).sum::<f32>();
+        let previous = self.fallback_gain;
+        if dry_power > 1e-8 {
+            let wet_power = enhanced.iter().map(|s| s * s).sum::<f32>();
+            self.fallback_gain = (wet_power / dry_power).sqrt().clamp(0.125, 1.0);
+        }
+        if self.using_fallback {
+            // Crossfade the first 5 ms back into the time-aligned model output.
+            for (i, (wet, dry)) in enhanced[..240].iter_mut().zip(frame.iter()).enumerate() {
+                let mix = (i + 1) as f32 / 240.0;
+                *wet = mix * *wet + (1.0 - mix) * previous * dry;
+            }
+        }
+        self.using_fallback = false;
+        *frame = enhanced;
+    }
+
+    fn enhance(&mut self, captured: Frame) -> Option<Frame> {
+        // Release late results even when both bounded queues are full, so the model can catch up.
+        while self.receive.try_recv().is_ok() {}
+        if self.reset_pending {
+            self.send.try_send(ToDeep::Reset).ok()?;
+            self.reset_pending = false;
+        }
+        self.sequence += 1;
+        self.send
+            .try_send(ToDeep::Frame(self.sequence, captured))
+            .ok()?;
         let deadline = Instant::now() + DEEP_WAIT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.receive.recv_timeout(left) {
                 // A frame that came back too late for its turn is dropped.
-                Ok((sequence, done)) if sequence == self.sequence => {
-                    *frame = done;
-                    return;
-                }
+                Ok((sequence, done)) if sequence == self.sequence => return Some(done),
                 Ok(_) => continue,
                 Err(_) => {
-                    debug!("DeepFilterNet fell behind; a frame went out as captured");
-                    return;
+                    debug!("DeepFilterNet fell behind; using level-matched microphone audio");
+                    return None;
                 }
             }
         }
     }
 
     fn reset(&mut self) {
-        let _ = self.send.try_send(ToDeep::Reset);
+        self.line = DelayLine::new(self.line.len);
+        self.fallback_gain = 1.0;
+        self.using_fallback = true;
+        self.reset_pending = true;
     }
 }
 
@@ -396,17 +440,18 @@ fn webrtc(config: Config) -> AudioProcessing {
         .build()
 }
 
-/// The official `automaticGainControlConfig` when on (754712 `eQ`): AGC2, digital only, 5 dB headroom, at most 50 dB
-/// of gain starting at 15, changing at most 6 dB a second, noise kept under -50 dBFS, no fixed gain.
-fn gain_config() -> Config {
+/// A denoiser changes the level that AGC measures. Start filtered speech at unity and let AGC
+/// track it slowly, so a quiet stretch does not store up a large boost for the next syllable.
+/// The unfiltered path keeps the desktop client's AGC2 parameters (754712 `eQ`).
+fn gain_config(filtered: bool) -> Config {
     Config {
         gain_controller2: Some(GainController2 {
             input_volume_controller: false,
             adaptive_digital: Some(AdaptiveDigital {
                 headroom_db: 5.0,
-                max_gain_db: 50.0,
-                initial_gain_db: 15.0,
-                max_gain_change_db_per_second: 6.0,
+                max_gain_db: if filtered { 24.0 } else { 50.0 },
+                initial_gain_db: if filtered { 0.0 } else { 15.0 },
+                max_gain_change_db_per_second: if filtered { 3.0 } else { 6.0 },
                 max_output_noise_level_dbfs: -50.0,
             }),
             fixed_digital: FixedDigital { gain_db: 0.0 },
@@ -423,7 +468,9 @@ fn webrtc_config(settings: Settings) -> Config {
         }),
         noise_suppression: (settings.suppression == Suppression::Standard).then(|| {
             NoiseSuppression {
-                level: NoiseSuppressionLevel::High,
+                // The high (18 dB) setting can mistake the quiet part of a word for
+                // background, then release it at full level. WebRTC's default is 12 dB.
+                level: NoiseSuppressionLevel::Moderate,
                 ..Default::default()
             }
         }),
@@ -473,8 +520,19 @@ impl Processor {
         }
         if !settings.agc {
             self.gain = None;
-        } else if self.gain.is_none() {
-            self.gain = Some(webrtc(gain_config()));
+        } else {
+            let filtered = settings.suppression != Suppression::None;
+            match &mut self.gain {
+                Some(gain)
+                    if self
+                        .settings
+                        .is_some_and(|old| (old.suppression != Suppression::None) != filtered) =>
+                {
+                    gain.apply_config(gain_config(filtered));
+                }
+                None => self.gain = Some(webrtc(gain_config(filtered))),
+                _ => {}
+            }
         }
         if !settings.room_echo {
             self.room = None;
@@ -591,6 +649,36 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_late_denoiser_keeps_the_last_level_and_recovers_without_a_step() {
+        let (send, _requests) = mpsc::sync_channel(1);
+        let (_results, receive) = mpsc::sync_channel(1);
+        let mut deep = Deep {
+            send,
+            receive,
+            ready: Arc::new(AtomicBool::new(true)),
+            failed: Arc::new(AtomicBool::new(false)),
+            sequence: 0,
+            delay: Arc::new(AtomicU32::new(0)),
+            line: DelayLine::new(0),
+            fallback_gain: 1.0,
+            using_fallback: true,
+            reset_pending: false,
+        };
+        // Simulate a running model that attenuates a steady input by 12 dB.
+        let mut frame = [0.5; 960];
+        deep.use_enhanced(&mut frame, [0.125; 960]);
+        assert_eq!(frame[959], 0.125);
+        // Fill the model's queue: the next frame must go through bypass immediately.
+        deep.send.try_send(ToDeep::Reset).ok().unwrap();
+        let mut frame = [0.5; 960];
+        deep.process(&mut frame);
+        assert!((frame[0] - 0.125).abs() < 0.0001);
+        assert!((0.125..0.133).contains(&frame[959]));
+        deep.reset();
+        assert_eq!(deep.fallback_gain, 1.0);
+    }
 
     fn energy(frames: &[Frame]) -> f32 {
         frames
