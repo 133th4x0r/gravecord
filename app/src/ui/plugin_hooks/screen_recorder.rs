@@ -65,36 +65,67 @@ impl Root {
         crate::plugins::with(|state| plus_label_in(state, recording))
     }
 
+    fn screen_recorder_finish(
+        &mut self,
+        mut rec: ActiveRecording,
+        toast: &str,
+        cx: &mut Context<Self>,
+    ) {
+        drop(rec.worker.take());
+        let collector = rec.collector;
+        let toast = toast.to_owned();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { collector.finish(&recordings_dir()) })
+                .await;
+            let _ = this.update(cx, |root, cx| match res {
+                Ok(path) => {
+                    root.attach_files(vec![path], cx);
+                    root.put_app_toast(toast, true, cx);
+                }
+                Err(err) => {
+                    root.put_app_toast(err, false, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn screen_recorder_check_finished(&mut self, cx: &mut Context<Self>) -> bool {
+        let finished = RECORDER.with(|r| {
+            let mut st = r.borrow_mut();
+            let done = st.active.as_ref().is_some_and(|rec| {
+                rec.worker
+                    .as_ref()
+                    .is_some_and(dc_media::screen::Worker::finished)
+            });
+            if done { st.active.take() } else { None }
+        });
+        if let Some(rec) = finished {
+            let toast = rec
+                .worker
+                .as_ref()
+                .and_then(dc_media::screen::Worker::error)
+                .map_or_else(
+                    || "Screen recording attached to composer.".to_owned(),
+                    |err| format!("{err}; screen recording attached to composer."),
+                );
+            self.screen_recorder_finish(rec, &toast, cx);
+            return false;
+        }
+        RECORDER.with(|r| r.borrow().active.is_some())
+    }
+
     pub(in crate::ui) fn screen_recorder_plus_clicked(&mut self, cx: &mut Context<Self>) {
         if !on() {
             return;
         }
         crate::plugins::note(ID);
         let active = RECORDER.with(|r| r.borrow_mut().active.take());
-        if let Some(mut rec) = active {
-            drop(rec.worker.take());
-            let collector = rec.collector;
-            cx.spawn(async move |this, cx| {
-                let res = cx
-                    .background_executor()
-                    .spawn(async move { collector.finish(&recordings_dir()) })
-                    .await;
-                let _ = this.update(cx, |root, cx| match res {
-                    Ok(path) => {
-                        root.attach_files(vec![path], cx);
-                        root.put_app_toast(
-                            "Screen recording attached to composer.".to_owned(),
-                            true,
-                            cx,
-                        );
-                    }
-                    Err(err) => {
-                        root.put_app_toast(err, false, cx);
-                    }
-                });
-            })
-            .detach();
-            cx.notify();
+        if let Some(rec) = active {
+            self.screen_recorder_finish(rec, "Screen recording attached to composer.", cx);
             return;
         }
 
@@ -183,6 +214,22 @@ impl Root {
                         collector,
                     });
                 });
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(250))
+                            .await;
+                        let Ok(keep_going) =
+                            this.update(cx, |root, cx| root.screen_recorder_check_finished(cx))
+                        else {
+                            break;
+                        };
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                })
+                .detach();
                 self.put_app_toast(
                     "Recording started. Use + -> Stop Recording when finished.".to_owned(),
                     true,

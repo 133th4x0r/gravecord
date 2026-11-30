@@ -1801,13 +1801,20 @@ impl Root {
                 self.stream_was_full(key.to_string(), cx);
             }
             if let Some(live) = self.video.streams.remove(&key) {
+                let focused =
+                    self.vv.focus.tile == Some((key.owner(), super::video_tiles::TileKind::Stream));
                 if live.last.role == Role::Send {
                     self.streamer_mode_on_stream(false);
+                    self.video.pending_restart = None;
+                    if focused {
+                        self.vv.focus.tile = None;
+                    }
+                    self.video.frames.retain(|&(user, source)| {
+                        !(user == key.owner() && source == VideoSource::Stream(key.owner()))
+                    });
                 }
                 // `STREAM_DELETE` (module 616356): ENDED unless unavailable or unauthorized; kept only for the
                 // stream on screen (`b !== r && w(r)`), and never in a Stage (module 566331 closes it there).
-                let focused =
-                    self.vv.focus.tile == Some((key.owner(), super::video_tiles::TileKind::Stream));
                 if !tell_gateway
                     && live.last.role == Role::Watch
                     && focused
