@@ -392,7 +392,7 @@ impl Root {
                         cx,
                     )),
             )
-            .with_priority(1)
+            .with_priority(4)
             .into_any_element(),
         )
     }

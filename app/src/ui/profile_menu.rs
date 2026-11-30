@@ -600,7 +600,7 @@ impl Root {
                         .children(rows),
                 ),
         )
-        .with_priority(2)
+        .with_priority(4)
         .into_any_element();
         Some(menu_layer)
     }

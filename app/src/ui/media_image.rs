@@ -347,6 +347,11 @@ pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> 
     let Ok(mut url) = reqwest::Url::parse(base) else {
         return base.to_owned();
     };
+    // Direct CDN assets use `?size=N` (486020 / ViewIcons) rather than media proxy `width=`/`height=` params;
+    // rewriting `?size=` to `width=`/`height=` causes the CDN to ignore sizing and return 128px.
+    if url.host_str() == Some("cdn.discordapp.com") {
+        return base.trim_end_matches(['?', '&']).to_owned();
+    }
     // A proxy URL may already describe a thumbnail. Replace its sizing parameters instead of sending two
     // widths (the proxy can keep the first), while retaining the attachment's signed query.
     let retained: Vec<(String, String)> = url
@@ -1564,6 +1569,8 @@ mod tests {
         let animated = image_url(&result, true, 960, 480);
         assert!(!animated.contains("format="));
         assert!(!animated.contains("quality="));
+        let cdn_avatar = "https://cdn.discordapp.com/avatars/1/abc.webp?size=1024";
+        assert_eq!(image_url(cdn_avatar, false, 512, 512), cdn_avatar);
     }
 
     fn sample_attachment(filename: &str, flags: u64, proxy_url: &str) -> Attachment {

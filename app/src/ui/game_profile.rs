@@ -1561,7 +1561,7 @@ impl Root {
                     .child(panel.on_click(|_, _, cx| cx.stop_propagation()))
                     .children(platform_picker_overlay),
             )
-            .with_priority(1)
+            .with_priority(4)
             .into_any_element(),
         )
     }

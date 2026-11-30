@@ -991,15 +991,16 @@ impl Root {
     /// account's; nothing for the default avatar.
     fn avatar_viewer_url(&self, user: &dc_state::User, guild: Option<Id>) -> Option<String> {
         let animate = !super::motion::reduced();
+        let side = super::cdn::side_for(1024., super::media_image::pixel_ratio()).clamp(1024, 2048);
         let member = guild.and_then(|guild| {
             let hash = self.stores.members.get(guild, user.id)?.avatar.clone()?;
             Some(super::cdn::member_avatar(
-                guild, user.id, &hash, 1024, animate,
+                guild, user.id, &hash, side, animate,
             ))
         });
         member.or_else(|| {
             let hash = user.avatar.as_deref()?;
-            Some(super::cdn::user_avatar(user.id, hash, 1024, animate))
+            Some(super::cdn::user_avatar(user.id, hash, side, animate))
         })
     }
 
@@ -1685,18 +1686,35 @@ impl Root {
                 .into_any_element()
         };
         if let Some(eid) = id {
-            let key = format!("custom:{eid}");
-            let url = if animated {
+            let animate = animated && self.pref_on("animate_emojis", true);
+            let key = if animate {
+                format!("custom-animated:{eid}")
+            } else {
+                format!("custom:{eid}")
+            };
+            let url = if animate {
                 format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=96&animated=true")
             } else {
                 format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=96")
             };
-            return Some(if let Some(pic) = self.images.get(&key).cloned() {
-                img(pic).size(px(size)).flex_none().into_any_element()
+            let fallback = if animate {
+                format!("custom:{eid}")
             } else {
-                self.want_image(key, url, cx);
-                div().size(px(size)).flex_none().into_any_element()
-            });
+                format!("custom-animated:{eid}")
+            };
+            return Some(
+                if let Some(pic) = self
+                    .images
+                    .get(&key)
+                    .or_else(|| self.images.get(&fallback))
+                    .cloned()
+                {
+                    img(pic).size(px(size)).flex_none().into_any_element()
+                } else {
+                    self.images.want(key, url);
+                    div().size(px(size)).flex_none().into_any_element()
+                },
+            );
         }
         let ename = name?;
         let Some(file) = dc_tokens::emoji_file(ename) else {
@@ -3242,6 +3260,8 @@ impl Root {
             .children(status_bubble);
         let platform = self.platform_icons(id, super::plugin_hooks::PlatformPlace::Profile, cx);
         let has_platform = platform.is_some();
+        let has_pronouns = pronouns.is_some();
+        let has_tag = user.tag.is_some() && !super::plugin_hooks::declutter::hides_clan_tag();
         let names = div()
             .flex()
             .flex_col()
@@ -3275,10 +3295,15 @@ impl Root {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(6.))
+                    .gap_x(px(if has_pronouns || has_platform || has_tag {
+                        6.
+                    } else {
+                        9.33
+                    }))
+                    .gap_y(px(2.))
                     .text_size(px(14.))
                     .line_height(px(18.))
-                    .text_color(default)
+                    .text_color(strong)
                     .child({
                         let (shown, concealed) = self.profile_username(&user);
                         self.streamer_tip(
@@ -3289,14 +3314,28 @@ impl Root {
                         )
                     })
                     .when_some(platform, |this, icons| {
-                        this.child(div().size(px(4.)).rounded_full().bg(default))
+                        this.child(div().mx(px(1.)).flex_none().size(px(4.)).rounded_full().bg(default))
                             .child(icons)
                     })
                     .when_some(pronouns, |this, pronouns| {
+                        let tip = super::tooltip::Tip::text(
+                            dc_intl::t!("GI2A8C"),
+                            super::tooltip::Side::Top,
+                        )
+                        .after(300);
+                        let target = div()
+                            .id(SharedString::from(format!("full-profile-pronouns-{id}")))
+                            .mr(px(2.))
+                            .child(pronouns);
                         this.when(!has_platform, |row| {
-                            row.child(div().size(px(4.)).rounded_full().bg(default))
+                            row.child(div().mx(px(1.)).flex_none().size(px(4.)).rounded_full().bg(default))
                         })
-                        .child(pronouns)
+                        .child(self.with_tip(
+                            format!("full-profile-pronouns-tip-{id}"),
+                            tip,
+                            target,
+                            cx,
+                        ))
                     })
                     .children(
                         (!super::plugin_hooks::declutter::hides_clan_tag())

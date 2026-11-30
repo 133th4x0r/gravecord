@@ -43,7 +43,16 @@ fn component(value: &str) -> String {
 }
 
 pub(super) fn millis(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+    let raw = value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|f| f as i64))
+        .or_else(|| value.as_str()?.parse::<i64>().ok())
+        .or_else(|| value.as_str()?.parse::<f64>().ok().map(|f| f as i64))?;
+    Some(if (1_000_000_000..10_000_000_000).contains(&raw) {
+        raw * 1000
+    } else {
+        raw
+    })
 }
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value[key].as_str().filter(|s| !s.is_empty())
@@ -458,6 +467,7 @@ impl Root {
                             let has_overlay = this.profile.is_some()
                                 || this.full_profile.is_some()
                                 || this.profile_editor.is_some()
+                                || this.status_popout.is_some()
                                 || this.voice_popout_user().is_some();
                             if has_overlay {
                                 cx.notify();
@@ -708,8 +718,13 @@ impl Root {
                 let has_large = asset_url(activity, "large_image").is_some()
                     || application.and_then(|app| field(app, "icon")).is_some();
                 let art = asset_url(activity, "large_image")
-                    .and_then(|url| self.images.get(&url))
-                    .cloned()
+                    .and_then(|url| {
+                        let cached = self.images.get(&url).cloned();
+                        if cached.is_none() {
+                            self.want_image(url.clone(), url, cx);
+                        }
+                        cached
+                    })
                     .or_else(|| {
                         app_id.and_then(|id| self.images.get(&format!("app-icon:{id}")).cloned())
                     })
@@ -731,8 +746,13 @@ impl Root {
                 // 325158 `b`: a Crunchyroll activity's small image is not drawn.
                 let small = asset_url(activity, "small_image")
                     .filter(|_| !platform_presence::is_crunchyroll(activity))
-                    .and_then(|url| self.images.get(&url))
-                    .cloned();
+                    .and_then(|url| {
+                        let cached = self.images.get(&url).cloned();
+                        if cached.is_none() {
+                            self.want_image(url.clone(), url, cx);
+                        }
+                        cached
+                    });
                 let kind = activity["type"].as_u64().unwrap_or(0);
                 let spotify = dc_state::now_playing::is_spotify(activity);
                 let missing_spotify_art = spotify && asset_url(activity, "large_image").is_none();

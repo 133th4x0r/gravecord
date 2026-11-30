@@ -752,6 +752,8 @@ impl Root {
     fn badge_cta_pressed(&mut self, badge_id: u64, cx: &mut Context<Self>) {
         self.badge_modal = None;
         self.profile = None;
+        self.full_profile = None;
+        self.profile_editor = None;
         if badge_id == PREMIUM_TENURE {
             self.open_nitro(cx);
         } else if badge_id == GUILD_BOOSTER {
@@ -767,6 +769,8 @@ impl Root {
         } else if badge_id == 14 {
             // QUEST_COMPLETED: `QUEST_HOME`.
             self.open_quests(cx);
+        } else if badge_id == 17 {
+            self.open_purchase(true, cx);
         }
         cx.notify();
     }
@@ -1068,7 +1072,7 @@ impl Root {
                     }))
                     .child(card),
             )
-            .with_priority(1)
+            .with_priority(5)
             .into_any_element(),
         )
     }

@@ -9732,7 +9732,7 @@ impl Root {
                         .child(super::menu::menu_scrollbar(self.menu_scroll.clone())),
                 ),
         )
-        .with_priority(3)
+        .with_priority(100)
         .into_any_element();
         let sub = open.sub.and_then(|(act, row)| {
             if act == Act::Apps
@@ -10022,7 +10022,7 @@ impl Root {
                         .flex_col()
                         .children(rows),
                 )
-                .with_priority(4)
+                .with_priority(101)
                 .into_any_element(),
             )
         });

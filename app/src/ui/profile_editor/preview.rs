@@ -1121,6 +1121,7 @@ impl Root {
         if tag.is_none() && !any_tag_server {
             return None;
         }
+        let tag_guild_id = tag.as_ref().map(|tag| tag.guild_id);
         let placeholder = tag.is_none();
         let editable = open.guild.is_none();
         let expanded = open.tag_select_open && editable;
@@ -1174,6 +1175,21 @@ impl Root {
                         }
                         this.profile_editor_request_tag_art();
                         cx.notify();
+                    }))
+            })
+            .when(!editable && tag_guild_id.is_some(), |this| {
+                let guild = tag_guild_id.expect("checked");
+                this.hover(move |style| style.bg(pill_hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let anchor = this
+                            .tip_anchors
+                            .borrow()
+                            .get("profile-editor-server-tag")
+                            .copied();
+                        if let Some(anchor) = anchor {
+                            this.open_guild_tag_popout(guild, anchor, cx);
+                        }
                     }))
             })
             .flex()

@@ -393,7 +393,7 @@ impl Root {
         })) else {
             return;
         };
-        let proxy = format!("{url}{}", if url.contains('?') { "&" } else { "?" });
+        let proxy = url.trim_end_matches(['?', '&']).to_owned();
         let filename = filename_of(&original);
         let animated =
             filename.to_ascii_lowercase().ends_with(".gif") || url.contains("animated=true");
@@ -523,6 +523,10 @@ impl Root {
             })
             .map(|delta| {
                 let item = &open.items[step(open.index, open.items.len(), *delta)];
+                let key = format!("lightbox:original:{}", item.key);
+                if open.plain {
+                    return (key, item.proxy.clone());
+                }
                 // Not in the pinned client: FixImagesQuality loads the original file (`plugin_hooks.rs`).
                 let fixed = (!item.is_video)
                     .then(|| {
@@ -535,7 +539,7 @@ impl Root {
                     })
                     .flatten();
                 (
-                    format!("lightbox:original:{}", item.key),
+                    key,
                     fixed.unwrap_or_else(|| {
                         super::media_image::image_url(
                             &item.proxy,

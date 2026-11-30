@@ -2568,7 +2568,7 @@ impl Root {
                         .child(menu_scrollbar(self.menu_scroll.clone())),
                 ),
         )
-        .with_priority(3);
+        .with_priority(100);
         Some(
             div()
                 .child(self.menu_backdrop(cx))
@@ -2657,7 +2657,7 @@ impl Root {
                 .flex_col()
                 .children(rows.into_iter().map(|(element, _)| element)),
         )
-        .with_priority(4)
+        .with_priority(101)
         .into_any_element()
     }
 

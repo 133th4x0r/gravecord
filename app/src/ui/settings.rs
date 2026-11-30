@@ -1164,6 +1164,9 @@ impl Root {
     }
 
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.full_profile = None;
+        self.profile_editor = None;
+        self.profile = None;
         self.settings = Some(Open::new(Page::Account));
         self.guild_search_ready(cx);
         self.settings_search_ready(cx);

@@ -1089,20 +1089,23 @@ impl Root {
         let y = (geometry.system_bar + 332.)
             .min(geometry.height - 260.)
             .max(8.);
-        let popout = self.profile_editor_colour_popout(x, y, cx)?;
+        let popout = self.profile_editor_colour_popout(geometry.left + x, geometry.top + y, cx)?;
         Some(
-            div()
-                .id("profile-editor-colour-away")
-                .absolute()
-                .inset_0()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(open) = this.profile_editor.as_mut() {
-                        open.banner_color = None;
-                    }
-                    cx.notify();
-                }))
-                .child(popout)
-                .into_any_element(),
+            gpui::deferred(
+                div()
+                    .id("profile-editor-colour-away")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(open) = this.profile_editor.as_mut() {
+                            open.banner_color = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(popout),
+            )
+            .with_priority(3)
+            .into_any_element(),
         )
     }
 

@@ -100,6 +100,14 @@ pub(crate) fn reminder_choices(
     ]
 }
 
+fn clamped_toast_duration_ms(raw_ms: u64) -> u64 {
+    raw_ms.clamp(3000, 20_000)
+}
+
+fn should_clear_toast(current_until: Instant, expected_until: Instant, now: Instant) -> bool {
+    current_until == expected_until || current_until <= now
+}
+
 impl Root {
     pub(super) fn request_saved(&mut self) {
         let _ = self.requests.send(Request::Fetch {
@@ -119,20 +127,20 @@ impl Root {
         icon: ToastIcon,
         cx: &mut Context<Self>,
     ) {
+        let duration = std::time::Duration::from_secs(5);
+        let until = Instant::now() + duration;
         self.toast = Some(Toast {
             message: message.into(),
             icon,
-            until: Instant::now() + std::time::Duration::from_secs(5),
+            until,
         });
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(5))
-                .await;
+            cx.background_executor().timer(duration).await;
             let _ = this.update(cx, |this, cx| {
                 if this
                     .toast
                     .as_ref()
-                    .is_some_and(|toast| toast.until <= Instant::now())
+                    .is_some_and(|toast| should_clear_toast(toast.until, until, Instant::now()))
                 {
                     this.toast = None;
                     cx.notify();
@@ -185,12 +193,14 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         // `minToastDurationMs` (Accessibility, Notification Duration) lengthens the toast; never below the 3s default.
-        let duration = std::time::Duration::from_millis(self.toast_duration_ms().max(3000));
+        let duration =
+            std::time::Duration::from_millis(clamped_toast_duration_ms(self.toast_duration_ms()));
+        let until = Instant::now() + duration;
         self.app_toast = Some(AppToast {
             message,
             icon: None,
             success,
-            until: Instant::now() + duration,
+            until,
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(duration).await;
@@ -198,7 +208,7 @@ impl Root {
                 if this
                     .app_toast
                     .as_ref()
-                    .is_some_and(|toast| toast.until <= Instant::now())
+                    .is_some_and(|toast| should_clear_toast(toast.until, until, Instant::now()))
                 {
                     this.app_toast = None;
                     cx.notify();
@@ -212,14 +222,14 @@ impl Root {
     /// `wrapper_O41c2-`: 12px padding and radius on `--background-surface-highest` with a `--border-normal` edge,
     /// an 18px icon in `--icon-feedback-positive`, 16/20 text; 40px from the top, centred.
     pub(super) fn app_toast_layer(&self) -> Vec<AnyElement> {
+        let now = Instant::now();
+        let active = self.app_toast.as_ref().filter(|toast| toast.until > now);
         crate::ui::motion::toasts::frames(
-            self.app_toast
-                .as_ref()
-                .map(|toast| (toast.message.as_str(), toast.success, toast.until)),
+            active.map(|toast| (toast.message.as_str(), toast.success, toast.until)),
         )
         .into_iter()
         .map(|(message, success, opacity, offset)| {
-            let icon = self.app_toast.as_ref().and_then(|toast| toast.icon);
+            let icon = active.and_then(|toast| toast.icon);
             // A name with emoji in it ("Switched to ...") shows Discord's pictures (`.emoji`, 1.375em of 16px).
             let message = match self.emoji_text(
                 &message,
@@ -498,8 +508,9 @@ impl Root {
     /// The toast under the Inbox button: a rich tooltip with its caret at the end, pointing up at the button.
     pub(super) fn toast_layer(&self) -> Option<AnyElement> {
         // Module 113367: the toast while it shows, else the overdue reminders (a clock in `TEXT_STRONG`).
-        let (message, icon, icon_color): (SharedString, ToastIcon, &str) = match self.toast.as_ref()
-        {
+        let now = Instant::now();
+        let active_toast = self.toast.as_ref().filter(|toast| toast.until > now);
+        let (message, icon, icon_color): (SharedString, ToastIcon, &str) = match active_toast {
             Some(toast) => (toast.message.clone(), toast.icon, "--status-positive"),
             None => (
                 self.overdue_notice()?.into(),
@@ -638,5 +649,33 @@ mod tests {
         let choices = reminder_choices(tuesday);
         assert_eq!(choices[3].0, "Tomorrow at 9:00am");
         assert_eq!(choices[4].1.date_naive().to_string(), "2026-11-16");
+    }
+
+    #[test]
+    fn app_toast_duration_clamps_and_early_wake_still_clears_matching_toast() {
+        use super::{clamped_toast_duration_ms, should_clear_toast};
+        use std::time::{Duration, Instant};
+
+        assert_eq!(clamped_toast_duration_ms(0), 3000);
+        assert_eq!(clamped_toast_duration_ms(5000), 5000);
+        assert_eq!(clamped_toast_duration_ms(99_000), 20_000);
+
+        let now = Instant::now();
+        let expected = now + Duration::from_millis(3000);
+        // Windows timer wakes 1ms early: the same toast must still clear.
+        assert!(should_clear_toast(
+            expected,
+            expected,
+            expected - Duration::from_millis(1)
+        ));
+        // A newer replacement toast has a later deadline and must not be cleared by the old timer.
+        let newer = expected + Duration::from_millis(500);
+        assert!(!should_clear_toast(newer, expected, now + Duration::from_secs(3)));
+        // Once past its deadline, even a replacement toast would clear.
+        assert!(should_clear_toast(
+            newer,
+            expected,
+            newer + Duration::from_millis(1)
+        ));
     }
 }

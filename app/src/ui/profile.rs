@@ -305,11 +305,66 @@ impl Root {
             .filter_map(super::dm_profile::mutual_user)
             .map(|user| super::avatar_source(&user))
             .collect();
+        let mutual_guilds: Vec<(String, String)> = body["mutual_guilds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(3)
+            .filter_map(|guild| guild["id"].as_str()?.parse::<Id>().ok())
+            .filter_map(|gid| {
+                let guild = self.stores.guild(gid)?;
+                let hash = guild.icon.as_deref()?;
+                Some((format!("guild:{gid}"), super::guild_icon_url(gid, hash)))
+            })
+            .collect();
+        let animate_emojis = self.pref_on("animate_emojis", true);
+        let mut bio_emoji: Vec<(String, String)> = Vec::new();
+        for bio_text in [
+            body["user_profile"]["bio"].as_str(),
+            body["guild_member_profile"]["bio"].as_str(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for block in dc_markdown::parse(bio_text) {
+                for span in super::block_spans(&block) {
+                    match &span.kind {
+                        dc_markdown::Kind::Unicode => {
+                            if let Some(file) = dc_tokens::emoji_file(&span.text) {
+                                bio_emoji.push((
+                                    format!("emoji:{}", span.text),
+                                    format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                                ));
+                            }
+                        }
+                        dc_markdown::Kind::Emoji { id, animated, .. }
+                            if *animated && animate_emojis =>
+                        {
+                            bio_emoji.push((
+                                format!("custom-animated:{id}"),
+                                format!(
+                                    "https://cdn.discordapp.com/emojis/{id}.webp?size=96&animated=true"
+                                ),
+                            ));
+                        }
+                        dc_markdown::Kind::Emoji { id, .. } => {
+                            bio_emoji.push((
+                                format!("custom:{id}"),
+                                format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96"),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let banner = super::profile_art::banner_source(user, self.guild, body);
         let global_banner = super::profile_art::banner_source(user, None, body);
         for (key, url) in wanted
             .into_iter()
             .chain(mutuals)
+            .chain(mutual_guilds)
+            .chain(bio_emoji)
             .chain(banner)
             .chain(global_banner)
         {
@@ -361,6 +416,7 @@ impl Root {
             .as_ref()
             .is_some_and(super::profile_theme::ProfileTheme::light);
         let strong: Hsla = palette.text;
+        let default: Hsla = palette.token("--text-default").into();
         let subtle: Hsla = palette.subtle;
         let banner = if palette.themed {
             palette.top
@@ -506,6 +562,8 @@ impl Root {
         let platform =
             self.platform_icons(user.id, super::plugin_hooks::PlatformPlace::Profile, cx);
         let has_platform = platform.is_some();
+        let has_pronouns = pronouns.is_some();
+        let has_tag = user.tag.is_some();
         let names = div()
             .flex()
             .flex_col()
@@ -553,7 +611,11 @@ impl Root {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x(px(6.))
+                    .gap_x(px(if has_pronouns || has_platform || has_tag {
+                        6.
+                    } else {
+                        9.33
+                    }))
                     .gap_y(px(2.))
                     .text_size(px(14.))
                     .line_height(px(18.))
@@ -586,14 +648,28 @@ impl Root {
                         }
                     })
                     .when_some(platform, |this, icons| {
-                        this.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(strong))
+                        this.child(div().mx(px(1.)).flex_none().size(px(4.)).rounded_full().bg(default))
                             .child(icons)
                     })
                     .when_some(pronouns, |this, pronouns| {
+                        let tip = super::tooltip::Tip::text(
+                            dc_intl::t!("GI2A8C"),
+                            super::tooltip::Side::Top,
+                        )
+                        .after(300);
+                        let target = div()
+                            .id(SharedString::from(format!("self-popout-pronouns-{}", user.id)))
+                            .mr(px(2.))
+                            .child(pronouns);
                         this.when(!has_platform, |row| {
-                            row.child(div().size(px(4.)).rounded_full().bg(strong))
+                            row.child(div().mx(px(1.)).flex_none().size(px(4.)).rounded_full().bg(default))
                         })
-                        .child(pronouns)
+                        .child(self.with_tip(
+                            format!("self-popout-pronouns-tip-{}", user.id),
+                            tip,
+                            target,
+                            cx,
+                        ))
                     })
                     .when_some(user.tag.as_ref(), |this, tag| {
                         this.child(self.profile_server_tag_button(

@@ -372,6 +372,14 @@ impl Root {
         }
     }
 
+    /// Retries the Orbs balance fetch when no balance is known yet (e.g. an earlier startup attempt failed).
+    pub(super) fn quests_refresh_balance_if_missing(&mut self) {
+        if self.quests.currency.balance.is_none() && !self.quests.currency.is_fetching_balance {
+            self.quests_fetch(BALANCE_KEY, dc_state::quests::BALANCE_ROUTE);
+            self.quests.currency.begin();
+        }
+    }
+
     fn quests_fetch(&mut self, key: &str, route: &str) {
         if super::plugin_hooks::questify::blocks_quest_fetch()
             && (key == CURRENT_KEY || key == CLAIMED_KEY)

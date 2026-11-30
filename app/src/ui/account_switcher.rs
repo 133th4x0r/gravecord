@@ -294,7 +294,7 @@ impl Root {
                         .bg(color("--interactive-background-hover"))
                         .rounded(px(4.))
                 })
-                .child("Manage Accounts")
+                .child(dc_intl::t!("WbFpq4"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.status_popout = None;
                     this.account_switcher.manage = true;

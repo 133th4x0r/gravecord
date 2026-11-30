@@ -1095,11 +1095,7 @@ impl Root {
         let main_height = (main_width / aspect).floor();
         // `actionRow`: 16px under the tile with the strip, else inside it, 40px (and what the bar needs) from its end.
         let tile_bottom = main_top + (room + main_height) / 2.;
-        let toggle_top = if strip_shown {
-            tile_bottom + 16.
-        } else {
-            tile_bottom - 40. - (72. - (height - main_height) / 2.).max(0.) - 32.
-        };
+        let toggle_top = focus_toggle_top(strip_shown, tile_bottom, strip_top, height, main_height);
         let big = GridLayout {
             columns: 1,
             rows: 1,
@@ -1141,8 +1137,23 @@ impl Root {
                     .justify_center()
                     .child(self.tile(&people[index], big, cx)),
             )
+            .when(!strip.is_empty(), |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(8.))
+                        .right(px(8.))
+                        .top(px(strip_top))
+                        .h(px(112.))
+                        .flex()
+                        .justify_center()
+                        .gap(px(TILE_GAP))
+                        .children(strip),
+                )
+            })
             .when(toggle_shown && self.controls_shown(), |this| {
                 // Module 80051: the chevron and the group, "Hide Members" while they show.
+                // Painted after the strip so it stays above FullVCPFP / participant tiles (`actionRow` z-index 10).
                 this.child(
                     div()
                         .absolute()
@@ -1173,8 +1184,12 @@ impl Root {
                                             .id("call-members-toggle")
                                             .h(px(32.))
                                             .px(px(8.))
-                                            .rounded(px(8.))
-                                            .bg(gpui::hsla(0., 0., 0., 0.6))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(color("--border-subtle"))
+                                            .bg(color("--primary-630"))
+                                            .hover(|style| style.bg(color("--primary-700")))
+                                            .shadow(vec![super::shadow_high()])
                                             .flex()
                                             .items_center()
                                             .gap(px(4.))
@@ -1205,20 +1220,6 @@ impl Root {
                                     ),
                                 ),
                         ),
-                )
-            })
-            .when(!strip.is_empty(), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left(px(8.))
-                        .right(px(8.))
-                        .top(px(strip_top))
-                        .h(px(112.))
-                        .flex()
-                        .justify_center()
-                        .gap(px(TILE_GAP))
-                        .children(strip),
                 )
             })
             .into_any_element()
@@ -5353,6 +5354,20 @@ impl Root {
     }
 }
 
+fn focus_toggle_top(
+    strip_shown: bool,
+    tile_bottom: f32,
+    strip_top: f32,
+    height: f32,
+    main_height: f32,
+) -> f32 {
+    if strip_shown {
+        (tile_bottom + 16.).min(strip_top - 16.)
+    } else {
+        tile_bottom - 40. - (72. - (height - main_height) / 2.).max(0.) - 32.
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -5556,5 +5571,18 @@ mod tests {
         assert_eq!(rendered.size(0), gpui::size(gpui::DevicePixels(128), gpui::DevicePixels(128)));
         let raw = rendered.as_bytes(0).expect("bgra bytes present");
         assert_eq!(&raw[0..4], &[30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn focus_toggle_stays_clear_of_member_strip_when_strip_is_shown() {
+        let strip_top = 800. - 192.;
+        assert_eq!(
+            super::focus_toggle_top(true, strip_top - 8., strip_top, 800., 500.),
+            strip_top - 16.
+        );
+        assert_eq!(
+            super::focus_toggle_top(false, 650., strip_top, 800., 500.),
+            650. - 40. - 0. - 32.
+        );
     }
 }

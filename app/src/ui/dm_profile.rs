@@ -398,10 +398,16 @@ impl Root {
             .users
             .get(&user)
             .or_else(|| self.stores.current_user.as_ref().filter(|me| me.id == user));
+        let own_nitro = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|me| me.id == user)
+            && self.premium() == dc_state::premium::PremiumType::Nitro;
         let palette = known.and_then(|known| self.avatar_palette_pair(known));
         let colours = super::plugin_hooks::fake_profile_themes::profile_colors(
             body,
-            profile_theme::profile_colours(body, palette, guild),
+            profile_theme::profile_colours_for(body, palette, guild, own_nitro),
             guild,
         )?;
         let viewer = super::theme();
@@ -424,15 +430,22 @@ impl Root {
                 themed: true,
                 theme: Some(theme),
             },
-            None => Palette {
-                top: color("--chat-background-default"),
-                bottom: color("--chat-background-default"),
-                overlay: hsla(0., 0., 0., 0.),
-                text: color("--text-default").into(),
-                subtle: color("--interactive-text-default").into(),
-                themed: false,
-                theme: None,
-            },
+            None => {
+                let surface = color(if super::settings::client_theme::active().is_some() {
+                    "--background-surface-high"
+                } else {
+                    "--chat-background-default"
+                });
+                Palette {
+                    top: surface,
+                    bottom: surface,
+                    overlay: hsla(0., 0., 0., 0.),
+                    text: color("--text-default").into(),
+                    subtle: color("--interactive-text-default").into(),
+                    themed: false,
+                    theme: None,
+                }
+            }
         }
     }
 
@@ -569,6 +582,58 @@ impl Root {
                     .rounded_full()
                     .when(index != last, |this| this.mr(px(-3.)))
                     .children(picture.map(|picture| img(picture).size(px(16.)).rounded_full()))
+            }))
+    }
+
+    pub(super) fn mutual_guild_icons(
+        &self,
+        body: Option<&serde_json::Value>,
+        palette: &Palette,
+    ) -> impl IntoElement {
+        let specs = mutual_guild_icon_specs(body, &self.stores.guilds);
+        let last = specs.len().saturating_sub(1);
+        let bg = palette.token("--background-surface-highest");
+        div()
+            .flex()
+            .items_center()
+            .children(specs.into_iter().enumerate().map(move |(index, spec)| {
+                let picture = self.images.get(&format!("guild:{}", spec.id)).cloned();
+                if picture.is_none()
+                    && let Some(hash) = spec.icon_hash.as_deref()
+                {
+                    self.images.want(
+                        format!("guild:{}", spec.id),
+                        super::guild_icon_url(spec.id, hash),
+                    );
+                }
+                div()
+                    .size(px(18.))
+                    .rounded(px(6.))
+                    .p(px(1.))
+                    .bg(bg)
+                    .when(index != last, |this| this.mr(px(-3.)))
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .rounded(px(5.))
+                            .overflow_hidden()
+                            .bg(color("--background-mod-muted"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(8.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(palette.text)
+                            .children(picture.map(|img_arc| {
+                                img(img_arc)
+                                    .size(px(16.))
+                                    .rounded(px(5.))
+                                    .object_fit(gpui::ObjectFit::Cover)
+                            }))
+                            .when(!self.images.contains_key(&format!("guild:{}", spec.id)), |this| {
+                                this.child(spec.acronym)
+                            }),
+                    )
             }))
     }
 
@@ -890,7 +955,7 @@ impl Root {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_y(px(2.))
+                    .gap_y(px(if large { 4. } else { 2. }))
                     .gap_x(px(if has_pronouns || has_platform || tag_kind.is_some() {
                         6.
                     } else {
@@ -913,18 +978,18 @@ impl Root {
                     // even without pronouns (`plugin_hooks/platform_indicators.rs`).
                     .children(voice)
                     .when_some(platform, |this, icons| {
-                        this.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(default))
+                        this.child(div().mx(px(1.)).flex_none().size(px(4.)).rounded_full().bg(default))
                             .child(icons)
                     })
                     .when_some(pronouns, |this, pronouns| {
-                        let tip = Tip::text(dc_intl::tr("Pronouns"), Side::Top).after(300);
+                        let tip = Tip::text(dc_intl::t!("GI2A8C"), Side::Top).after(300);
                         let target = div()
                             .id(SharedString::from(format!("{place}-pronouns-{user_id}")))
                             .mr(px(2.))
                             .child(pronouns);
                         // `dotSpacer_C2XpHA`: 4px in `--text-default`, 1px of margin each side.
                         this.when(!has_platform, |row| {
-                            row.child(div().mx(px(1.)).size(px(4.)).rounded_full().bg(default))
+                            row.child(div().mx(px(1.)).flex_none().size(px(4.)).rounded_full().bg(default))
                         })
                         .child(self.with_tip(
                             format!("{place}-pronouns-tip-{user_id}"),
@@ -1272,6 +1337,7 @@ impl Root {
                 .items_center()
                 .gap(px(4.))
                 .cursor_pointer()
+                .hover(|style| style.underline())
                 .text_size(px(size))
                 .line_height(px(line))
                 .text_color(subtle)
@@ -1315,6 +1381,9 @@ impl Root {
                                     cx,
                                 )
                             }))
+                            .when(friends == 0, |row| {
+                                row.child(self.mutual_guild_icons(body, palette))
+                            })
                             // Module 791556: the count through 186272 (`eE3oep`).
                             .child(dc_intl::t!("eE3oep", count = servers)),
                     )
@@ -1488,7 +1557,7 @@ impl Root {
 
     /// The collection breadcrumb (`eo` of module 312294): "Game Collection" and up to four game icons, the last one
     /// counting the rest. Pressing it opens the full profile's Board.
-    fn game_collection(
+    pub(super) fn game_collection(
         &self,
         place: &str,
         user: Id,
@@ -1586,6 +1655,7 @@ impl Root {
             )
             .child(div().flex().items_center().gap(px(4.)).children(icons))
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.status_popout = None;
                 this.open_full_profile_tab(user, super::full_profile::Tab::Board, window, cx);
             }));
         // `container_M2WrKU`: with more than one card a background card peeks 8px under the first.
@@ -2797,6 +2867,38 @@ impl Root {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MutualGuildIcon {
+    id: Id,
+    icon_hash: Option<String>,
+    acronym: String,
+}
+
+fn mutual_guild_icon_specs(
+    body: Option<&serde_json::Value>,
+    guilds: &[dc_state::Guild],
+) -> Vec<MutualGuildIcon> {
+    body.and_then(|body| body["mutual_guilds"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry["id"].as_str()?.parse::<Id>().ok()?;
+            let guild = guilds.iter().find(|g| g.id == id);
+            let icon_hash = guild.and_then(|g| g.icon.clone());
+            let name = guild
+                .map(|g| g.name.as_str())
+                .or_else(|| entry["nick"].as_str())
+                .unwrap_or("?");
+            Some(MutualGuildIcon {
+                id,
+                icon_hash,
+                acronym: dc_state::Guild::acronym_of(name),
+            })
+        })
+        .take(3)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2924,5 +3026,50 @@ mod tests {
         assert_eq!(assignments.variant(SIDEBAR_REDESIGN), None);
         assignments.force(SIDEBAR_REDESIGN, 1);
         assert_eq!(assignments.variant(SIDEBAR_REDESIGN), Some(1));
+    }
+
+    #[test]
+    fn mutual_guild_icons_take_top_three_with_acronym_fallback() {
+        let g1 = dc_state::Guild {
+            id: 10,
+            name: "Alpha Beta".into(),
+            icon: Some("h10".into()),
+            ..dc_state::Guild::default()
+        };
+        let g2 = dc_state::Guild {
+            id: 20,
+            name: "Gamma Delta".into(),
+            icon: None,
+            ..dc_state::Guild::default()
+        };
+        let body = json!({
+            "mutual_guilds": [
+                {"id": "10"},
+                {"id": "20"},
+                {"id": "30", "nick": "Unknown Guild"},
+                {"id": "40"}
+            ]
+        });
+        let specs = mutual_guild_icon_specs(Some(&body), &[g1, g2]);
+        assert_eq!(
+            specs,
+            vec![
+                MutualGuildIcon {
+                    id: 10,
+                    icon_hash: Some("h10".into()),
+                    acronym: "AB".into()
+                },
+                MutualGuildIcon {
+                    id: 20,
+                    icon_hash: None,
+                    acronym: "GD".into()
+                },
+                MutualGuildIcon {
+                    id: 30,
+                    icon_hash: None,
+                    acronym: "UG".into()
+                },
+            ]
+        );
     }
 }

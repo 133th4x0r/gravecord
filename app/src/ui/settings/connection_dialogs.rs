@@ -804,7 +804,7 @@ impl Root {
             form.error.as_deref(),
             cx,
         );
-        modal::render(
+        modal::render_over_layers(
             modal::Spec {
                 id: "settings-connect-handle",
                 title: format!("Connect your {name} Account").into(),
@@ -854,7 +854,7 @@ impl Root {
                 form.error.as_deref(),
                 cx,
             );
-            return modal::render(
+            return modal::render_over_layers(
                 modal::Spec {
                     id: "settings-connect-domain",
                     title: title.into(),
@@ -984,7 +984,7 @@ impl Root {
             }))
             .child(content)
             .into_any_element();
-        modal::render(
+        modal::render_over_layers(
             modal::Spec {
                 id: "settings-connect-domain-proof",
                 title: title.into(),
@@ -1730,7 +1730,7 @@ impl Root {
                         .child(modal),
                 ),
         )
-        .with_priority(1)
+        .with_priority(4)
         .into_any_element()
     }
 }

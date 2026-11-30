@@ -43,6 +43,9 @@ const MIN_WIDTH: f32 = 200.;
 const MAX_WIDTH: f32 = 960.;
 /// `I` of module 457864: the edge offsets of the corners.
 const TOP: f32 = 80.;
+/// Origami spring constants for PiP follow (`PIP_DRAG_SPRING`) and corner docking (`PIP_DOCK_SPRING`).
+const PIP_DRAG_SPRING: super::motion::SpringConfig = super::motion::SpringConfig::new(375., 25.);
+const PIP_DOCK_SPRING: super::motion::SpringConfig = super::motion::SpringConfig::new(230.2, 22.);
 const BOTTOM: f32 = 132.;
 const LEFT: f32 = 80.;
 const RIGHT: f32 = 80.;
@@ -224,6 +227,8 @@ pub(super) struct VideoPip {
     idle_check: bool,
     /// `openPosition` and `pipWidths[VIDEO]`, read from storage the first time.
     place: Option<(Corner, f32)>,
+    /// Last rendered top-left corner so mid-flight re-grabs never jump.
+    drawn_at: std::cell::Cell<Option<(f32, f32)>>,
     drag: Option<Drag>,
     resize: Option<Resize>,
 }
@@ -385,7 +390,8 @@ impl Root {
 
     /// The press on the window (`handleMouseDown` with `dragAnywhere`).
     fn video_pip_press(&mut self, pointer: (f32, f32), max: (f32, f32)) {
-        let (_, at) = self.video_pip_rect(max);
+        let (_, rect_at) = self.video_pip_rect(max);
+        let at = self.video_pip.drawn_at.get().unwrap_or(rect_at);
         self.video_pip.drag = Some(Drag {
             start: pointer,
             offset: (pointer.0 - at.0, pointer.1 - at.1),
@@ -659,8 +665,37 @@ impl Root {
         let own_stream = on_screen == OnScreen::Stream(me);
         let size = window.viewport_size();
         let max = (f32::from(size.width), f32::from(size.height));
-        let ((width, height), (x, y)) = self.video_pip_rect(max);
+        let ((target_width, _), _) = self.video_pip_rect(max);
+        let width = if self.video_pip.resize.is_some() {
+            target_width
+        } else {
+            super::motion::value(
+                super::motion::key("video-pip:width"),
+                target_width,
+                super::motion::css(200., super::motion::Ease::EaseInOut).full_motion(),
+            )
+        };
+        let height = (width * 9. / 16.).round();
         let (corner, _) = self.video_pip_place();
+        let docked_at = docked(corner, (width, height), max);
+        let dragging = self.video_pip.drag.filter(|drag| drag.dragging);
+        let (target_at, spring) = match dragging {
+            Some(drag) => (drag.at, PIP_DRAG_SPRING),
+            None => (docked_at, PIP_DOCK_SPRING),
+        };
+        let x = super::motion::spring_from(
+            super::motion::key("video-pip:x"),
+            docked_at.0,
+            target_at.0,
+            spring,
+        );
+        let y = super::motion::spring_from(
+            super::motion::key("video-pip:y"),
+            docked_at.1,
+            target_at.1,
+            spring,
+        );
+        self.video_pip.drawn_at.set(Some((x, y)));
         // The picture, or the person's 80px avatar (module 806911 renders the video component's avatar fallback).
         let content = match picture {
             Some(picture) => img(picture)
@@ -804,15 +839,22 @@ impl Root {
                 .text_color(color("--white"))
                 .child(user.display_name().to_owned())
         });
-        let shift = if idle { 8. } else { 0. };
+        let controls_vis = super::motion::value(
+            super::motion::key("video-pip:controls"),
+            if idle { 0. } else { 1. },
+            super::motion::css(200., super::motion::Ease::EaseInOut).full_motion(),
+        );
+        let shift = (1. - controls_vis) * 8.;
         let controls = div()
             .absolute()
             .inset_0()
             .p(px(8.))
+            .rounded(px(8.))
+            .overflow_hidden()
             .flex()
             .flex_col()
             .justify_between()
-            .opacity(if idle { 0. } else { 1. })
+            .opacity(controls_vis)
             .bg(gpui::linear_gradient(
                 180.,
                 gpui::linear_color_stop(gpui::hsla(0., 0., 0., 1.), 0.),
@@ -825,6 +867,7 @@ impl Root {
                     .right_0()
                     .bottom_0()
                     .h(px(height * 0.4))
+                    .rounded_b(px(8.))
                     .bg(gpui::linear_gradient(
                         180.,
                         gpui::linear_color_stop(gpui::hsla(0., 0., 0., 0.), 0.),
@@ -962,7 +1005,7 @@ impl Root {
                 .cursor(if self.video_pip.resize.is_some() {
                     gpui::CursorStyle::ResizeLeftRight
                 } else {
-                    gpui::CursorStyle::ClosedHand
+                    gpui::CursorStyle::PointingHand
                 })
                 .on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -998,8 +1041,9 @@ impl Root {
                                     .size_full()
                                     .rounded(px(8.))
                                     .overflow_hidden()
+                                    .shadow(vec![super::shadow_high()])
                                     .bg(color("--primary-800"))
-                                    .cursor(gpui::CursorStyle::OpenHand)
+                                    .cursor(gpui::CursorStyle::PointingHand)
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         cx.listener(
@@ -1181,5 +1225,34 @@ mod tests {
             pip_switch_label(PipSwitchTarget::Stream("Lorean")),
             "Switch to Lorean's Stream"
         );
+    }
+
+    #[test]
+    fn pip_drag_and_dock_springs_converge_to_target() {
+        let mut drag = super::super::motion::Spring::new(PIP_DRAG_SPRING, 0., 0.);
+        drag.retarget(240., 0.);
+        for ms in (16..=150).step_by(16) {
+            drag.step_to(ms as f64);
+        }
+        drag.step_to(150.);
+        let mid = drag.position();
+        assert!(mid > 100. && mid < 280., "mid={mid}");
+        for ms in (166..=2000).step_by(16) {
+            drag.step_to(ms as f64);
+        }
+        assert!((drag.position() - 240.).abs() < 1.0);
+
+        let mut dock = super::super::motion::Spring::new(PIP_DOCK_SPRING, 240., 0.);
+        dock.retarget(880., 0.);
+        for ms in (16..=200).step_by(16) {
+            dock.step_to(ms as f64);
+        }
+        dock.step_to(200.);
+        let settle = dock.position();
+        assert!(settle > 500., "settle={settle}");
+        for ms in (216..=2500).step_by(16) {
+            dock.step_to(ms as f64);
+        }
+        assert!((dock.position() - 880.).abs() < 1.0);
     }
 }

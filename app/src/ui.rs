@@ -4272,6 +4272,15 @@ impl Root {
         self.request_emoji_button();
         self.request_frecency();
         self.request_saved();
+        if let Some(me) = self.stores.current_user.as_ref().map(|user| user.id) {
+            self.fetch_user_profile(
+                me,
+                format!(
+                    "/users/{me}/profile?type=popout&with_mutual_guilds=false&with_mutual_friends=false&with_mutual_friends_count=false"
+                ),
+            );
+        }
+        self.quests_ensure_balance();
         // `POST_CONNECTION_OPEN` of `CollectiblesMarketingManager` (module 596339).
         self.maybe_open_frames_announcement();
     }
@@ -10329,22 +10338,39 @@ impl Root {
         } else {
             None
         };
-        let emoji_key = match &span.kind {
-            Kind::Unicode => Some(format!("emoji:{}", span.text)),
-            Kind::Emoji { id, animated, .. } => Some(if *animated {
-                format!("custom-animated:{id}")
-            } else {
-                format!("custom:{id}")
+        let emoji_req = match &span.kind {
+            Kind::Unicode => dc_tokens::emoji_file(&span.text).map(|file| {
+                (
+                    format!("emoji:{}", span.text),
+                    format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                )
             }),
+            Kind::Emoji { id, animated, .. } => {
+                if *animated && self.pref_on("animate_emojis", true) {
+                    Some((
+                        format!("custom-animated:{id}"),
+                        format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96&animated=true"),
+                    ))
+                } else {
+                    Some((
+                        format!("custom:{id}"),
+                        format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96"),
+                    ))
+                }
+            }
             _ => None,
         };
-        let image = emoji_key
-            .and_then(|key| {
-                self.images.get(&key).cloned().or_else(|| {
+        let image = emoji_req
+            .and_then(|(key, url)| {
+                let found = self.images.get(&key).cloned().or_else(|| {
                     // The still picture until the animated one is in, or when the setting is off.
                     let still = key.replace("custom-animated:", "custom:");
                     self.images.get(&still).cloned()
-                })
+                });
+                if found.is_none() {
+                    self.images.want(key, url);
+                }
+                found
             })
             .map(|image| (image, px(emoji_size)));
         Piece {

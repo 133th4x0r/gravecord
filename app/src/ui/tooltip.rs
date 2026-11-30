@@ -450,7 +450,7 @@ pub(super) fn placed_content(anchor: Bounds<Pixels>, content: AnyElement) -> Any
         inverted: Some(caret(Side::Bottom).into_any_element()),
         flipped: false,
     })
-    .with_priority(10)
+    .with_priority(200)
     .into_any_element()
 }
 
@@ -1194,7 +1194,7 @@ impl Root {
                         inverted: None,
                         flipped: false,
                     })
-                    .with_priority(10)
+                    .with_priority(200)
                     .into_any_element(),
                 )
             })

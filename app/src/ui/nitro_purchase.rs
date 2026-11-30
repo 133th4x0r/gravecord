@@ -1703,7 +1703,7 @@ impl Root {
                 .on_click(scrim_close)
                 .child(modal.posed(pose)),
         )
-        .with_priority(1)
+        .with_priority(5)
         .into_any_element()
     }
 
