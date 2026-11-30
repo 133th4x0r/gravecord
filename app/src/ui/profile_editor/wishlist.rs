@@ -4,9 +4,17 @@
 //! Measured in `design/dom/settings/profile-editor-wishlist-tab-darker-cozy.json`.
 
 use super::{FETCH_PREFIX, text};
+use crate::ui::tooltip::{Side, Tip};
 use crate::ui::{Root, color, icon};
-use gpui::{Context, Div, IntoElement, Window, div, prelude::*, px, rgba};
+use gpui::{AnyElement, Context, Div, IntoElement, SharedString, Window, div, prelude::*, px, rgba};
 use serde_json::Value;
+
+pub(super) const NITRO_TIER_2_SKU: &str = "521847234246082599";
+
+/// Whether the suggestions header shows a dismiss (`×`) button (module 927071: shown once >= 3 items are hearted).
+pub(super) fn shows_suggestions_dismiss(hearted_count: usize, dismissed: bool) -> bool {
+    hearted_count >= 3 && !dismissed
+}
 
 /// `USER_WISHLIST_RECOMMENDATIONS` with the application ids the tab passes: the collectibles shop's own application
 /// (`FYj` of module 652215) and this user.
@@ -67,10 +75,136 @@ impl Root {
                     });
                 }
             }
-            "wishlist" => self.editor_wishlist_need(&wishlist_skus(&body)),
+            "wishlist" => {
+                self.shop_take_wishlist(&body);
+                self.editor_wishlist_need(&wishlist_skus(&body));
+            }
             "gifts" => self.editor_wishlist_need(&gift_skus(&body)),
             _ => {}
         }
+    }
+
+    fn editor_wishlist_hearted(&self) -> Vec<String> {
+        if !self.shop.wishlist_order.is_empty() || !self.shop.wishlist.is_empty() {
+            let mut ordered: Vec<String> = self
+                .shop
+                .wishlist_order
+                .iter()
+                .filter(|sku| self.shop.wishlist.contains(*sku))
+                .cloned()
+                .collect();
+            for sku in &self.shop.wishlist {
+                if !ordered.contains(sku) {
+                    ordered.push(sku.clone());
+                }
+            }
+            ordered
+        } else {
+            self.fetched
+                .get(&format!("{FETCH_PREFIX}wishlist"))
+                .map(wishlist_skus)
+                .unwrap_or_default()
+        }
+    }
+
+    fn wishlist_heart_overlay(
+        &self,
+        id_prefix: &str,
+        group_name: SharedString,
+        sku: String,
+        wished: bool,
+        tip_key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tip = if tip_key == "1YLUuN" {
+            Tip::text(dc_intl::t!("1YLUuN"), Side::Top)
+        } else if tip_key == "Hcgz2S" {
+            Tip::text(dc_intl::t!("Hcgz2S"), Side::Top)
+        } else {
+            Tip::text(dc_intl::t!("19b82d"), Side::Top)
+        };
+        let target_sku = sku.clone();
+        let button = div()
+            .id(SharedString::from(format!("{id_prefix}-heart-{sku}")))
+            .size(px(26.))
+            .rounded_full()
+            .bg(color("--background-surface-highest"))
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .invisible()
+            .group_hover(group_name, |s| s.visible())
+            .child(icon(
+                "shop_heart_16",
+                16.,
+                if wished {
+                    "--text-feedback-critical"
+                } else {
+                    "--text-strong"
+                },
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.shop_toggle_wishlist(&target_sku, cx);
+            }));
+        div()
+            .absolute()
+            .top(px(6.))
+            .right(px(6.))
+            .child(self.with_tip(format!("{id_prefix}-heart-tip-{sku}"), tip, button, cx))
+            .into_any_element()
+    }
+
+    fn profile_editor_hearted_tile(
+        &mut self,
+        sku: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let art = if sku == NITRO_TIER_2_SKU {
+            Some(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("settings_nitro", 48., "--text-strong"))
+                    .into_any_element(),
+            )
+        } else {
+            self.editor_wishlist_preview(sku, 133., window, cx)
+        };
+        let group_name = SharedString::from(format!("profile-editor-wishlist-hearted-{sku}"));
+        let heart = self.wishlist_heart_overlay(
+            "pe-wl-h",
+            group_name.clone(),
+            sku.to_owned(),
+            true,
+            "19b82d",
+            cx,
+        );
+        div()
+            .id(group_name.clone())
+            .group(group_name)
+            .relative()
+            .size(px(133.))
+            .flex_none()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(color("--user-profile-overlay-background"))
+            .children(art)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgba(0x97979f1f)),
+            )
+            .child(heart)
     }
 
     fn profile_editor_tile(
@@ -78,8 +212,11 @@ impl Root {
         sku: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let art = if sku.is_empty() {
+    ) -> gpui::Stateful<Div> {
+        let is_nitro = sku.is_empty();
+        let target_sku = if is_nitro { NITRO_TIER_2_SKU } else { sku };
+        let tip_key = if is_nitro { "1YLUuN" } else { "Hcgz2S" };
+        let art = if is_nitro {
             Some(
                 div()
                     .size_full()
@@ -92,7 +229,18 @@ impl Root {
         } else {
             self.editor_wishlist_preview(sku, 90., window, cx)
         };
+        let group_name = SharedString::from(format!("profile-editor-wishlist-suggest-{target_sku}"));
+        let heart = self.wishlist_heart_overlay(
+            "pe-wl-s",
+            group_name.clone(),
+            target_sku.to_owned(),
+            false,
+            tip_key,
+            cx,
+        );
         div()
+            .id(group_name.clone())
+            .group(group_name)
             .relative()
             .size(px(90.))
             .flex_none()
@@ -108,6 +256,7 @@ impl Root {
                     .border_1()
                     .border_color(rgba(0x97979f1f)),
             )
+            .child(heart)
     }
 
     /// The tab's content.
@@ -116,18 +265,36 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let hearted = self
-            .fetched
-            .get(&format!("{FETCH_PREFIX}wishlist"))
-            .map(wishlist_skus)
-            .unwrap_or_default();
+        let hearted = self.editor_wishlist_hearted();
         let gifts = self
             .fetched
             .get(&format!("{FETCH_PREFIX}gifts"))
             .map(gift_skus)
             .unwrap_or_default();
-        let items = suggested(&gifts, &hearted, true);
-        let mut rows: Vec<Vec<Div>> = Vec::new();
+        let dismissed = self
+            .profile_editor
+            .as_ref()
+            .is_some_and(|open| open.wishlist_suggestions_dismissed);
+        let takeover = !hearted.iter().any(|sku| sku == NITRO_TIER_2_SKU);
+        let items = suggested(&gifts, &hearted, takeover);
+
+        let mut hearted_rows: Vec<Vec<gpui::Stateful<Div>>> = Vec::new();
+        for sku in &hearted {
+            let tile = self.profile_editor_hearted_tile(sku, window, cx);
+            match hearted_rows.last_mut() {
+                Some(row) if row.len() < 3 => row.push(tile),
+                _ => hearted_rows.push(vec![tile]),
+            }
+        }
+        let hearted_grid = (!hearted_rows.is_empty()).then(|| {
+            div().w(px(413.)).flex().flex_col().gap(px(7.)).children(
+                hearted_rows
+                    .into_iter()
+                    .map(|row| div().flex().gap(px(7.)).children(row)),
+            )
+        });
+
+        let mut rows: Vec<Vec<gpui::Stateful<Div>>> = Vec::new();
         for sku in &items {
             let tile = self.profile_editor_tile(sku, window, cx);
             match rows.last_mut() {
@@ -191,7 +358,8 @@ impl Root {
                         })),
                 )
         });
-        let suggestions = (!rows.is_empty()).then(|| {
+        let show_dismiss = shows_suggestions_dismiss(hearted.len(), dismissed);
+        let suggestions = (!dismissed && !rows.is_empty()).then(|| {
             div()
                 .mt(px(32.))
                 .w(px(413.))
@@ -203,13 +371,39 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .child(text(
-                    "Suggested items for you",
-                    12.,
-                    16.,
-                    400.,
-                    "--text-subtle",
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(text(
+                            "Suggested items for you",
+                            12.,
+                            16.,
+                            400.,
+                            "--text-subtle",
+                        ))
+                        .when(show_dismiss, |header| {
+                            header.child(
+                                div()
+                                    .id("profile-editor-wishlist-dismiss")
+                                    .size(px(20.))
+                                    .rounded(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(color("--interactive-background-hover")))
+                                    .child(icon("modal_close", 14., "--interactive-icon-default"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(open) = this.profile_editor.as_mut() {
+                                            open.wishlist_suggestions_dismissed = true;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
                 .child(
                     div().flex().flex_col().gap(px(10.)).children(
                         rows.into_iter()
@@ -221,6 +415,39 @@ impl Root {
             .flex()
             .flex_col()
             .children(empty)
+            .children(hearted_grid)
             .children(suggestions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wishlist_suggestions_and_dismiss_threshold() {
+        assert_eq!(NITRO_TIER_2_SKU, "521847234246082599");
+
+        let gifts = vec![
+            "sku1".to_owned(),
+            "sku2".to_owned(),
+            "sku3".to_owned(),
+            "sku4".to_owned(),
+        ];
+        let hearted = vec!["sku2".to_owned(), NITRO_TIER_2_SKU.to_owned()];
+        // Already hearted Nitro SKU disables the empty-SKU takeover tile; hearted gifts are omitted.
+        assert_eq!(suggested(&gifts, &hearted, false), vec!["sku1", "sku3", "sku4"]);
+        assert_eq!(
+            suggested(&gifts, &["sku2".to_owned()], true),
+            vec!["", "sku1", "sku3", "sku4"]
+        );
+
+        assert!(!shows_suggestions_dismiss(0, false));
+        assert!(!shows_suggestions_dismiss(2, false));
+        assert!(shows_suggestions_dismiss(3, false));
+        assert!(!shows_suggestions_dismiss(3, true));
+        assert_eq!(dc_intl::t!("1YLUuN"), "Add Nitro to your Wishlist");
+        assert_eq!(dc_intl::t!("Hcgz2S"), "Add to your Wishlist");
+        assert_eq!(dc_intl::t!("19b82d"), "Remove from your Wishlist");
     }
 }

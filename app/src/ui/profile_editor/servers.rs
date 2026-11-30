@@ -106,6 +106,7 @@ impl Root {
         open.banner_color = None;
         open.styles = None;
         open.tag_select_open = false;
+        open.badge_customize_open = false;
         open.game_picker = None;
         open.widget_modal = None;
         open.widget_confirm_remove = None;

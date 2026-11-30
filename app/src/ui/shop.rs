@@ -577,7 +577,7 @@ impl Root {
     }
 
     /// The wishlist an answer carries: its id, its skus, and the products behind them.
-    fn shop_take_wishlist(&mut self, list: &serde_json::Value) {
+    pub(super) fn shop_take_wishlist(&mut self, list: &serde_json::Value) {
         if let Some(id) = list["id"].as_str() {
             self.shop.wishlist_id = Some(id.to_owned());
         }

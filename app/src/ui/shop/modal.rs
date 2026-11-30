@@ -103,6 +103,7 @@ impl Root {
         if removed {
             match self.shop.wishlist_id.clone() {
                 Some(id) => {
+                    self.shop.wishlist_order.retain(|s| s != sku);
                     self.shop_send(data::wishlist_remove(&id, sku));
                     self.put_app_toast(dc_intl::t("DSXOiP").to_owned(), true, cx);
                 }
@@ -113,6 +114,9 @@ impl Root {
             }
         } else {
             self.shop.wishlist.insert(sku.to_owned());
+            if !self.shop.wishlist_order.iter().any(|s| s == sku) {
+                self.shop.wishlist_order.push(sku.to_owned());
+            }
             self.shop_send(data::wishlist_add(sku));
             self.put_app_toast(dc_intl::t("3T2jbf").to_owned(), true, cx);
             if !self.shop.wishlist_nux_seen {

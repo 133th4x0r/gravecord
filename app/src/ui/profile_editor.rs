@@ -29,7 +29,7 @@ use crate::parity::Parity;
 use dc_state::{Id, User};
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, SharedString, Subscription, Window,
-    deferred, div, hsla, prelude::*, px,
+    anchored, deferred, div, hsla, img, prelude::*, px,
 };
 use save::{Equipped, Pending, UserWidget, Write};
 use serde_json::Value;
@@ -90,7 +90,7 @@ pub(super) struct Saved {
 
 pub(super) struct Open {
     /// `None` edits the main profile; `Some` a server profile.
-    guild: Option<Id>,
+    pub(super) guild: Option<Id>,
     pub(in crate::ui) pending: Pending,
     saved: Saved,
     mode: Mode,
@@ -105,6 +105,8 @@ pub(super) struct Open {
     bio: Entity<Editor>,
     select_open: bool,
     tag_select_open: bool,
+    pub(super) badge_customize_open: bool,
+    pub(super) wishlist_suggestions_dismissed: bool,
     tag_search: Entity<Editor>,
     board_widgets: Vec<UserWidget>,
     widget_modal: Option<widgets::ModalState>,
@@ -296,6 +298,8 @@ impl Root {
             bio,
             select_open: false,
             tag_select_open: false,
+            badge_customize_open: false,
+            wishlist_suggestions_dismissed: false,
             tag_search,
             board_widgets: Vec::new(),
             widget_modal: None,
@@ -380,6 +384,8 @@ impl Root {
             open.banner_color = None;
         } else if open.styles.is_some() {
             open.styles = None;
+        } else if open.badge_customize_open {
+            open.badge_customize_open = false;
         } else if open.tag_select_open {
             open.tag_select_open = false;
         } else if open.select_open {
@@ -700,6 +706,8 @@ impl Root {
         open.game_picker = None;
         let saved_snapshot = open.saved.clone();
         let saved_widgets = open.saved.widgets.clone();
+        let badges_changed =
+            pending.badge_display_order.is_some() || pending.badge_hidden_badges.is_some();
 
         let new_tag = pending.primary_guild_id.map(|choice| {
             choice.and_then(|guild_id| {
@@ -802,6 +810,14 @@ impl Root {
         }
         if pending.primary_guild_id.is_some() {
             self.request_profile_images(me_id);
+        }
+        if badges_changed {
+            self.requested.remove(&super::badge_modal::catalog_key("me"));
+            self.request_badge_catalog(me_id);
+            let _ = self.requests.send(Request::Fetch {
+                key: super::profile::profile_key(me_id),
+                route: profile_route(me_id, None),
+            });
         }
         self.better_image_editor_profile_saved(guild);
     }
@@ -1015,6 +1031,7 @@ impl Root {
             .children(expand)
             .child(close)
             .children(self.profile_editor_banner_popout(cx))
+            .children(self.profile_editor_badge_popout(cx))
             .children(self.profile_editor_server_list(cx))
             .children(self.profile_editor_tag_select_popout(cx))
             .children(self.profile_editor_game_picker_popout(cx))
@@ -1105,6 +1122,539 @@ impl Root {
                     .child(popout),
             )
             .with_priority(3)
+            .into_any_element(),
+        )
+    }
+
+    /// Seeds session badge order from the signed-in user's profile badges when uninitialized.
+    pub(super) fn seed_badge_customization(&mut self) {
+        if let Some(open) = self
+            .profile_editor
+            .as_ref()
+            .filter(|ed| ed.guild.is_none())
+        {
+            if let Some(order) = &open.pending.badge_display_order {
+                self.context.badge_display_order = order.clone();
+            }
+            if let Some(hidden) = &open.pending.badge_hidden_badges {
+                self.context.badge_hidden_badges = hidden.clone();
+            }
+        }
+        if !self.context.badge_display_order.is_empty() {
+            return;
+        }
+        let Some(me_id) = self.stores.current_user.as_ref().map(|user| user.id) else {
+            return;
+        };
+        let Some(body) = self.fetched.get(&format!("profile:{me_id}")) else {
+            return;
+        };
+        let mut ids = Vec::new();
+        for (index, badge) in super::profile::display_badges(body, None)
+            .into_iter()
+            .enumerate()
+        {
+            let bid = badge["id"]
+                .as_str()
+                .and_then(super::badge_modal::catalog_id)
+                .unwrap_or(index as u64 + 1);
+            if !ids.contains(&bid) {
+                ids.push(bid);
+            }
+        }
+        if ids.contains(&super::badge_modal::STAFF) {
+            ids = super::badge_modal::reorder_badge_ids(&ids, super::badge_modal::STAFF, 0);
+        }
+        self.context.badge_display_order = ids;
+    }
+
+    /// The "Customize your badges" popout over the editor (module 567556 / 927071).
+    fn profile_editor_badge_popout(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.profile_editor.as_ref()?;
+        if !open.badge_customize_open || open.guild.is_some() {
+            return None;
+        }
+        let geometry = open.geometry;
+        let is_nitro = self.profile_editor_premium();
+        let me_id = self.stores.current_user.as_ref().map(|user| user.id)?;
+        let order: Vec<u64> = open
+            .pending
+            .badge_display_order
+            .as_ref()
+            .unwrap_or(&self.context.badge_display_order)
+            .clone();
+        let hidden: Vec<u64> = open
+            .pending
+            .badge_hidden_badges
+            .as_ref()
+            .unwrap_or(&self.context.badge_hidden_badges)
+            .clone();
+
+        #[derive(Clone)]
+        struct BadgeItem {
+            bid: u64,
+            icon_hash: String,
+            label: String,
+            orig: usize,
+        }
+
+        let all_items: Vec<BadgeItem> = self
+            .fetched
+            .get(&format!("profile:{me_id}"))
+            .map(|body| {
+                super::profile::display_badges(body, None)
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, badge)| {
+                        let icon_hash = badge["icon"].as_str()?.to_owned();
+                        let id = badge["id"].as_str().unwrap_or_default();
+                        let bid = super::badge_modal::catalog_id(id).unwrap_or(index as u64 + 1);
+                        let label = super::badge_modal::badge_description(
+                            body,
+                            id,
+                            badge["description"].as_str().unwrap_or_default(),
+                        );
+                        Some(BadgeItem {
+                            bid,
+                            icon_hash,
+                            label,
+                            orig: index,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for item in &all_items {
+            let key = format!("badge:{}", item.icon_hash);
+            if !self.images.contains_key(&key) {
+                self.want_image(key, super::cdn::badge_icon(&item.icon_hash), cx);
+            }
+        }
+
+        let mut visible: Vec<BadgeItem> = Vec::new();
+        let mut hidden_items: Vec<BadgeItem> = Vec::new();
+        for item in all_items {
+            if item.bid != super::badge_modal::STAFF && hidden.contains(&item.bid) {
+                hidden_items.push(item);
+            } else {
+                visible.push(item);
+            }
+        }
+        visible.sort_by_key(|item| {
+            let is_staff = item.bid == super::badge_modal::STAFF;
+            let order_pos = if order.is_empty() {
+                usize::MAX
+            } else {
+                order
+                    .iter()
+                    .position(|&entry| entry == item.bid)
+                    .unwrap_or(usize::MAX - 1)
+            };
+            (!is_staff, order_pos, item.orig)
+        });
+        let visible_len = visible.len();
+        let visible_ids: Vec<u64> = visible.iter().map(|b| b.bid).collect();
+        let min_move_idx = usize::from(
+            visible
+                .first()
+                .is_some_and(|b| b.bid == super::badge_modal::STAFF),
+        );
+        let subtitle = if is_nitro {
+            dc_intl::t!("VHaYM7")
+        } else {
+            dc_intl::t!("7Qs/YX")
+        };
+
+        let badge_row = |idx: usize, item: BadgeItem, is_hidden: bool| -> AnyElement {
+            let bid = item.bid;
+            let is_staff = bid == super::badge_modal::STAFF;
+            let key = format!("badge:{}", item.icon_hash);
+            let picture = self.images.get(&key).cloned();
+            let can_up = !is_hidden && is_nitro && !is_staff && idx > min_move_idx;
+            let can_down = !is_hidden && is_nitro && !is_staff && idx + 1 < visible_len;
+            let base_order = visible_ids.clone();
+            let label = item.label.clone();
+            let menu_label = item.label.clone();
+            let hide_icon = if is_hidden { "clips_eye" } else { "eye_slash" };
+            div()
+                .id(SharedString::from(format!("pe-badge-row-{bid}-{is_hidden}")))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .hover(|s| s.bg(color("--interactive-background-hover")))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .size(px(20.))
+                        .flex_none()
+                        .when(is_hidden, |d| d.opacity(0.45))
+                        .children(picture.map(|pic| img(pic).size(px(20.)))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color(if is_hidden {
+                            "--text-muted"
+                        } else {
+                            "--text-strong"
+                        }))
+                        .child(label),
+                )
+                .when(can_up, |row| {
+                    let order_up = base_order.clone();
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("pe-badge-up-{bid}")))
+                            .size(px(24.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color("--background-mod-strong")))
+                            .child(super::icon(
+                                "discover_select_chevron_up",
+                                12.,
+                                "--interactive-icon-default",
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let next = super::badge_modal::reorder_badge_ids(
+                                    &order_up,
+                                    bid,
+                                    idx.saturating_sub(1),
+                                );
+                                this.context.badge_display_order = next.clone();
+                                if let Some(ed) = this.profile_editor.as_mut() {
+                                    ed.pending.badge_display_order = Some(next);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(can_down, |row| {
+                    let order_down = base_order.clone();
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("pe-badge-down-{bid}")))
+                            .size(px(24.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color("--background-mod-strong")))
+                            .child(super::icon(
+                                "chevron_down",
+                                12.,
+                                "--interactive-icon-default",
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let next =
+                                    super::badge_modal::reorder_badge_ids(&order_down, bid, idx + 1);
+                                this.context.badge_display_order = next.clone();
+                                if let Some(ed) = this.profile_editor.as_mut() {
+                                    ed.pending.badge_display_order = Some(next);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(!is_staff, |row| {
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("pe-badge-vis-{bid}")))
+                            .size(px(24.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color("--background-mod-strong")))
+                            .child(super::icon(hide_icon, 14., "--interactive-icon-default"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.seed_badge_customization();
+                                if is_hidden {
+                                    this.context.badge_hidden_badges.retain(|&id| id != bid);
+                                    if !this.context.badge_display_order.contains(&bid) {
+                                        this.context.badge_display_order.push(bid);
+                                    }
+                                } else {
+                                    if !this.context.badge_hidden_badges.contains(&bid) {
+                                        this.context.badge_hidden_badges.push(bid);
+                                    }
+                                    this.context.badge_display_order.retain(|&id| id != bid);
+                                }
+                                let next_hidden = this.context.badge_hidden_badges.clone();
+                                let next_order = this.context.badge_display_order.clone();
+                                if let Some(ed) = this.profile_editor.as_mut() {
+                                    ed.pending.badge_hidden_badges = Some(next_hidden);
+                                    ed.pending.badge_display_order = Some(next_order);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("pe-badge-more-{bid}")))
+                        .size(px(24.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color("--background-mod-strong")))
+                        .child(super::icon(
+                            "more_dots",
+                            14.,
+                            "--interactive-icon-default",
+                        ))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.open_badge_customization_menu(
+                                    bid,
+                                    menu_label.clone(),
+                                    ev.position,
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+                .into_any_element()
+        };
+
+        let empty_badges = visible.is_empty() && hidden_items.is_empty();
+        let list_body: AnyElement = if empty_badges {
+            div()
+                .p(px(12.))
+                .rounded(px(8.))
+                .bg(color("--background-surface-high"))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_center()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(color("--text-muted"))
+                        .child(dc_intl::t!("VT02mI")),
+                )
+                .child(
+                    div()
+                        .id("pe-badge-view-directory")
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded(px(6.))
+                        .bg(color("--control-primary-background-default"))
+                        .hover(|s| s.bg(color("--control-primary-background-hover")))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--control-primary-text-default"))
+                        .child(dc_intl::t!("fN2how"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(open) = this.profile_editor.as_mut() {
+                                open.badge_customize_open = false;
+                            }
+                            this.open_badge_modal(None, None, None, true, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            let visible_rows: Vec<AnyElement> = visible
+                .into_iter()
+                .enumerate()
+                .map(|(i, item)| badge_row(i, item, false))
+                .collect();
+            let hidden_rows: Vec<AnyElement> = hidden_items
+                .into_iter()
+                .enumerate()
+                .map(|(i, item)| badge_row(i, item, true))
+                .collect();
+            div()
+                .id("pe-badge-scroll")
+                .min_h_0()
+                .flex_1()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(visible_rows)
+                .when(!hidden_rows.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .my(px(4.))
+                            .h(px(1.))
+                            .bg(color("--border-subtle")),
+                    )
+                    .children(hidden_rows)
+                })
+                .into_any_element()
+        };
+
+        let panel = div()
+            .id("profile-editor-badge-popout")
+            .occlude()
+            .w(px(300.))
+            .max_h(px(460.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .bg(color("--background-surface-higher"))
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .shadow(vec![super::shadow_high()])
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-strong"))
+                                    .child(dc_intl::t!("PXIyjF")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(color("--text-muted"))
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("pe-badge-popout-close")
+                            .size(px(24.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color("--interactive-background-hover")))
+                            .child(super::icon("x_small", 16., "--interactive-icon-default"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(open) = this.profile_editor.as_mut() {
+                                    open.badge_customize_open = false;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(!is_nitro && !empty_badges, |col| {
+                col.child(
+                    div()
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .bg(color("--background-surface-high"))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(color("--text-default"))
+                                .child(dc_intl::t!("cKIIzk")),
+                        )
+                        .child(
+                            div()
+                                .id("pe-badge-get-nitro")
+                                .h(px(26.))
+                                .px(px(10.))
+                                .rounded(px(6.))
+                                .bg(color("--control-primary-background-default"))
+                                .hover(|s| s.bg(color("--control-primary-background-hover")))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(color("--control-primary-text-default"))
+                                .child(dc_intl::t!("pj0XBN"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.profile_editor = None;
+                                    this.close_settings(cx);
+                                    this.open_purchase(true, cx);
+                                })),
+                        ),
+                )
+            })
+            .child(list_body);
+
+        let anchor = self
+            .tip_anchors
+            .borrow()
+            .get("profile-editor-badge-edit")
+            .copied();
+        let pos = anchor.map_or_else(
+            || {
+                gpui::point(
+                    px(geometry.left + geometry.panel_width + geometry.padding + 16.),
+                    px(geometry.top + geometry.content_top() + 300.),
+                )
+            },
+            |bounds| gpui::point(bounds.left(), bounds.bottom() + px(6.)),
+        );
+        Some(
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::TopLeft)
+                    .position(pos)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(panel.on_mouse_down_out(cx.listener(
+                        |this, event: &gpui::MouseDownEvent, _, cx| {
+                            if this.context.open.is_some() {
+                                return;
+                            }
+                            if let Some(open) = this.profile_editor.as_mut() {
+                                open.badge_customize_open = false;
+                            }
+                            if event.button != gpui::MouseButton::Right {
+                                cx.stop_propagation();
+                            }
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .with_priority(4)
             .into_any_element(),
         )
     }

@@ -262,11 +262,55 @@ impl Root {
             });
         let palette = self.profile_editor_palette();
         let upsell = self.profile_editor_upsell_shown();
+        let is_main_profile = self
+            .profile_editor
+            .as_ref()
+            .is_some_and(|open| open.guild.is_none());
         let badge_pill = if nitro {
             None
         } else {
             self.badge_pill("profile-editor", user.id, &palette, cx)
         };
+        let badge_edit_trigger = (!nitro && is_main_profile).then(|| {
+            let hover_bg = palette.pill_background(true);
+            let target = div()
+                .id("profile-editor-badge-edit")
+                .relative()
+                .size(px(24.))
+                .rounded_full()
+                .bg(palette.pill_background(false))
+                .hover(move |s| s.bg(hover_bg))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(self.anchor_probe("profile-editor-badge-edit"))
+                .child(tinted_icon(
+                    "pm_edit",
+                    14.,
+                    palette.token("--interactive-text-default"),
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.seed_badge_customization();
+                    if let Some(open) = this.profile_editor.as_mut() {
+                        open.badge_customize_open = !open.badge_customize_open;
+                        open.avatar_menu_open = false;
+                        open.banner_color = None;
+                        open.tag_select_open = false;
+                    }
+                    cx.notify();
+                }));
+            self.with_tip(
+                "profile-editor-badge-edit-tip",
+                super::super::tooltip::Tip::text(
+                    dc_intl::t!("PXIyjF"),
+                    super::super::tooltip::Side::Top,
+                ),
+                target,
+                cx,
+            )
+            .into_any_element()
+        });
         let server_tag = if nitro {
             None
         } else {
@@ -717,7 +761,8 @@ impl Root {
                     .child(pronouns),
             )
             .children(server_tag)
-            .children(badge_pill);
+            .children(badge_pill)
+            .children(badge_edit_trigger);
         let buttons = div()
             .flex()
             .gap(px(8.))
@@ -1583,6 +1628,7 @@ impl Root {
             open.picker = None;
             open.banner_color = None;
             open.tag_select_open = false;
+            open.badge_customize_open = false;
             open.game_picker = None;
             open.widget_modal = None;
             open.widget_confirm_remove = None;
@@ -1595,6 +1641,8 @@ impl Root {
             pronouns.update(cx, |editor, _| editor.set_text(&saved_pronouns));
             bio.update(cx, |editor, _| editor.set_text(&saved_bio));
         }
+        self.context.badge_display_order.clear();
+        self.context.badge_hidden_badges.clear();
         self.better_image_editor_profile_discarded();
         cx.notify();
     }

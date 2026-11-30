@@ -103,7 +103,61 @@ const ACCOUNT_AGE: u64 = 18;
 const STREAMING: u64 = 19;
 const GAME_TIME: u64 = 20;
 const GAME_VARIETY: u64 = 21;
-const STAFF: u64 = 22;
+pub(super) const STAFF: u64 = 22;
+
+/// Moves `id` to `to_index` in `order` while keeping `STAFF` (`22`) pinned at index 0 whenever present.
+pub(super) fn reorder_badge_ids(order: &[u64], id: u64, to_index: usize) -> Vec<u64> {
+    let mut ids: Vec<u64> = Vec::with_capacity(order.len() + 1);
+    for &entry in order {
+        if !ids.contains(&entry) {
+            ids.push(entry);
+        }
+    }
+    if id == STAFF {
+        ids.retain(|&entry| entry != STAFF);
+        ids.insert(0, STAFF);
+        return ids;
+    }
+    let had_staff = ids.contains(&STAFF);
+    ids.retain(|&entry| entry != id && entry != STAFF);
+    let min_idx = usize::from(had_staff);
+    let insert_at = to_index.saturating_sub(min_idx).min(ids.len());
+    ids.insert(insert_at, id);
+    if had_staff {
+        ids.insert(0, STAFF);
+    }
+    ids
+}
+
+/// Applies badge visibility (`hidden_badges`) and order (`display_order`), always keeping `STAFF` (`22`) visible and first.
+pub(super) fn apply_badge_customization<'a>(
+    badges: Vec<&'a Value>,
+    display_order: Option<&[u64]>,
+    hidden_badges: Option<&[u64]>,
+) -> Vec<&'a Value> {
+    let hidden = hidden_badges.unwrap_or(&[]);
+    let order = display_order.unwrap_or(&[]);
+    let mut out: Vec<(usize, &'a Value)> = badges
+        .into_iter()
+        .enumerate()
+        .filter(|(_, badge)| {
+            let bid = badge["id"].as_str().and_then(catalog_id);
+            bid == Some(STAFF) || !bid.is_some_and(|id| hidden.contains(&id))
+        })
+        .collect();
+    out.sort_by_key(|(orig, badge)| {
+        let bid = badge["id"].as_str().and_then(catalog_id);
+        let is_staff = bid == Some(STAFF);
+        let order_pos = if order.is_empty() {
+            usize::MAX
+        } else {
+            bid.and_then(|id| order.iter().position(|&entry| entry == id))
+                .unwrap_or(usize::MAX - 1)
+        };
+        (!is_staff, order_pos, *orig)
+    });
+    out.into_iter().map(|(_, badge)| badge).collect()
+}
 
 /// The catalog id of a profile badge id (`w0`, module 731309): the legacy names map to numbers, and the rest are the
 /// enum's names in lower case.
@@ -413,10 +467,41 @@ impl Root {
             .get(&user)
             .or_else(|| self.stores.current_user.as_ref().filter(|me| me.id == user))
             .map(|user| user.display_name().to_owned());
+        let me = self.stores.current_user.as_ref().map(|me| me.id);
+        let raw_badges = super::profile::display_badges(body, guild);
+        let badges = if Some(user) == me && guild.is_none() {
+            let (order, hidden): (Option<&[u64]>, Option<&[u64]>) = match self
+                .profile_editor
+                .as_ref()
+                .filter(|ed| ed.guild.is_none())
+            {
+                Some(ed) => (
+                    ed.pending.badge_display_order.as_deref().or((!self
+                        .context
+                        .badge_display_order
+                        .is_empty())
+                    .then_some(self.context.badge_display_order.as_slice())),
+                    ed.pending.badge_hidden_badges.as_deref().or((!self
+                        .context
+                        .badge_hidden_badges
+                        .is_empty())
+                    .then_some(self.context.badge_hidden_badges.as_slice())),
+                ),
+                None => (
+                    (!self.context.badge_display_order.is_empty())
+                        .then_some(self.context.badge_display_order.as_slice()),
+                    (!self.context.badge_hidden_badges.is_empty())
+                        .then_some(self.context.badge_hidden_badges.as_slice()),
+                ),
+            };
+            apply_badge_customization(raw_badges, order, hidden)
+        } else {
+            raw_badges
+        };
         leading
             .into_iter()
             .chain(
-                super::profile::display_badges(body, guild)
+                badges
                     .into_iter()
                     .enumerate()
                     .filter_map(|(index, badge)| {
@@ -967,7 +1052,7 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(color("--control-secondary-text-default"))
                             .child(left_footer_label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, _window, cx| {
                                 if other {
                                     // `W`: View Your Badges.
                                     let (target, username) = this
@@ -977,12 +1062,15 @@ impl Root {
                                         .unwrap_or_default();
                                     this.badge_modal = None;
                                     this.open_badge_modal(target, username, None, true, cx);
-                                } else if let Some(me) =
-                                    this.stores.current_user.as_ref().map(|me| me.id)
-                                {
-                                    // `ee`: Customize Your Badges closes the directory and opens the own profile editor.
+                                } else {
+                                    // `ee`: Customize Your Badges closes the directory and opens the own profile editor with badge popout open.
                                     this.badge_modal = None;
-                                    this.open_full_profile(me, window, cx);
+                                    this.open_profile_editor(cx);
+                                    this.seed_badge_customization();
+                                    if let Some(ed) = this.profile_editor.as_mut() {
+                                        ed.badge_customize_open = true;
+                                    }
+                                    cx.notify();
                                 }
                             })),
                     ),
@@ -2148,5 +2236,39 @@ mod tests {
         for key in ["f/OGgM", "hsvh0i", "erUSmA", "qOdyDe"] {
             assert!(dc_intl::has_key(key), "missing 748579 key {key}");
         }
+    }
+
+    #[test]
+    fn badge_customization_pins_staff_filters_hidden_and_reorders() {
+        assert_eq!(
+            reorder_badge_ids(&[STAFF, 1, 2, 3], 3, 0),
+            vec![STAFF, 3, 1, 2]
+        );
+        assert_eq!(
+            reorder_badge_ids(&[STAFF, 1, 2, 3], 1, 99),
+            vec![STAFF, 2, 3, 1]
+        );
+        assert_eq!(
+            reorder_badge_ids(&[1, 2, 3], 3, 0),
+            vec![3, 1, 2]
+        );
+        assert_eq!(
+            reorder_badge_ids(&[1, STAFF, 2], STAFF, 2),
+            vec![STAFF, 1, 2]
+        );
+
+        let b_staff = json!({"id": "staff", "icon": "s", "description": "Staff"});
+        let b_nitro = json!({"id": "premium", "icon": "p", "description": "Nitro"});
+        let b_hs = json!({"id": "hypesquad_house_1", "icon": "h", "description": "HS"});
+        let b_age = json!({"id": "account_age", "icon": "a", "description": "Age"});
+        let raw = vec![&b_hs, &b_nitro, &b_staff, &b_age];
+        let out = apply_badge_customization(
+            raw,
+            Some(&[STAFF, ACCOUNT_AGE, PREMIUM_TENURE]),
+            Some(&[STAFF, 5]),
+        );
+        let ids: Vec<_> = out.iter().map(|b| b["id"].as_str().unwrap()).collect();
+        // STAFF stays visible and first even if passed in hidden_badges; 5 (hypesquad_house_1) is hidden; ACCOUNT_AGE before PREMIUM_TENURE.
+        assert_eq!(ids, vec!["staff", "account_age", "premium"]);
     }
 }

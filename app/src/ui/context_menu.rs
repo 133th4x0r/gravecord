@@ -7397,12 +7397,15 @@ impl Root {
                 self.open_badge_modal(None, None, Some(badge_id), true, cx);
             }
             (Act::MoveBadgeFront, Target::BadgeCustomization { badge_id }) => {
-                self.context
-                    .badge_display_order
-                    .retain(|&id| id != badge_id);
-                self.context.badge_display_order.insert(0, badge_id);
+                self.seed_badge_customization();
+                self.context.badge_display_order = super::badge_modal::reorder_badge_ids(
+                    &self.context.badge_display_order,
+                    badge_id,
+                    0,
+                );
                 if let Some(ed) = self.profile_editor.as_mut() {
-                    ed.pending.badge_display_order = Some(self.context.badge_display_order.clone());
+                    ed.pending.badge_display_order =
+                        Some(self.context.badge_display_order.clone());
                 } else {
                     let _ = self.requests.send(Request::Rest {
                         key: None,
@@ -7413,12 +7416,16 @@ impl Root {
                 }
             }
             (Act::MoveBadgeBack, Target::BadgeCustomization { badge_id }) => {
-                self.context
-                    .badge_display_order
-                    .retain(|&id| id != badge_id);
-                self.context.badge_display_order.push(badge_id);
+                self.seed_badge_customization();
+                let len = self.context.badge_display_order.len();
+                self.context.badge_display_order = super::badge_modal::reorder_badge_ids(
+                    &self.context.badge_display_order,
+                    badge_id,
+                    len,
+                );
                 if let Some(ed) = self.profile_editor.as_mut() {
-                    ed.pending.badge_display_order = Some(self.context.badge_display_order.clone());
+                    ed.pending.badge_display_order =
+                        Some(self.context.badge_display_order.clone());
                 } else {
                     let _ = self.requests.send(Request::Rest {
                         key: None,
@@ -7429,6 +7436,10 @@ impl Root {
                 }
             }
             (Act::HideBadge, Target::BadgeCustomization { badge_id }) => {
+                if badge_id == super::badge_modal::STAFF {
+                    return;
+                }
+                self.seed_badge_customization();
                 if !self.context.badge_hidden_badges.contains(&badge_id) {
                     self.context.badge_hidden_badges.push(badge_id);
                 }
@@ -7436,8 +7447,10 @@ impl Root {
                     .badge_display_order
                     .retain(|&id| id != badge_id);
                 if let Some(ed) = self.profile_editor.as_mut() {
-                    ed.pending.badge_hidden_badges = Some(self.context.badge_hidden_badges.clone());
-                    ed.pending.badge_display_order = Some(self.context.badge_display_order.clone());
+                    ed.pending.badge_hidden_badges =
+                        Some(self.context.badge_hidden_badges.clone());
+                    ed.pending.badge_display_order =
+                        Some(self.context.badge_display_order.clone());
                 } else {
                     let _ = self.requests.send(Request::Rest {
                         key: None,
@@ -7448,11 +7461,18 @@ impl Root {
                 }
             }
             (Act::UnhideBadge, Target::BadgeCustomization { badge_id }) => {
+                self.seed_badge_customization();
                 self.context
                     .badge_hidden_badges
                     .retain(|&id| id != badge_id);
+                if !self.context.badge_display_order.contains(&badge_id) {
+                    self.context.badge_display_order.push(badge_id);
+                }
                 if let Some(ed) = self.profile_editor.as_mut() {
-                    ed.pending.badge_hidden_badges = Some(self.context.badge_hidden_badges.clone());
+                    ed.pending.badge_hidden_badges =
+                        Some(self.context.badge_hidden_badges.clone());
+                    ed.pending.badge_display_order =
+                        Some(self.context.badge_display_order.clone());
                 } else {
                     let _ = self.requests.send(Request::Rest {
                         key: None,
