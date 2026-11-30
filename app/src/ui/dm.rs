@@ -102,7 +102,7 @@ pub(super) fn small_button(
 }
 
 /// A run of a message drawn between flex children: its edge spaces kept as no-break spaces, as the line wraps.
-fn spaced(text: &str) -> String {
+pub(super) fn spaced(text: &str) -> String {
     let start = text.len() - text.trim_start_matches(' ').len();
     let end = text.trim_end_matches(' ').len().max(start);
     format!(
@@ -457,6 +457,7 @@ impl Root {
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-strong"))
                 .cursor_pointer()
+                .hover(|style| style.underline())
                 .child(text)
         };
         let target = message.reference_id;
@@ -468,17 +469,11 @@ impl Root {
             .items_center()
             .line_height(px(22.))
             .text_color(color("--channels-default"))
-            .child(
-                self.profile_trigger(
-                    format!("pin-notice-name-{}", message.id),
-                    message.author.id,
-                    div()
-                        .font_weight(FontWeight(500.))
-                        .text_color(color("--text-strong"))
-                        .child(message.author.display_name().to_owned()),
-                    cx,
-                ),
-            )
+            .child(self.system_username(
+                format!("pin-notice-name-{}", message.id),
+                &message.author,
+                cx,
+            ))
             // `yIDvPL`'s runs: name, " pinned ", the message link, " to this channel. See all ", the pins link, ".".
             .child(spaced(&super::message_part(
                 "yIDvPL",
@@ -809,8 +804,12 @@ impl Root {
                     .flex()
                     .flex_wrap()
                     .line_height(px(22.))
-                    .text_color(color("--text-muted"))
-                    .child(bold(message.author.display_name().to_owned()))
+                    .text_color(color("--channels-default"))
+                    .child(self.system_username(
+                        format!("thread-created-name-{}", message.id),
+                        &message.author,
+                        cx,
+                    ))
                     // `cZ9Uf2`'s runs: actor, " started a thread: ", the thread, ". See all ", "threads", ".".
                     .child(spaced(&super::message_part(
                         "cZ9Uf2",
@@ -852,22 +851,21 @@ impl Root {
     }
 
     /// USER_JOIN's line with the green arrow in the gutter.
-    fn join_message_line(&self, message: &Message) -> AnyElement {
+    fn join_message_line(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
         let (before, after) = Self::join_line(message);
         div()
             .py(px(2.))
             .flex()
             .flex_wrap()
             .line_height(px(22.))
-            .text_color(color("--text-muted"))
-            .child(before)
-            .child(
-                div()
-                    .font_weight(FontWeight(500.))
-                    .text_color(color("--text-strong"))
-                    .child(message.author.display_name().to_owned()),
-            )
-            .child(after)
+            .text_color(color("--channels-default"))
+            .child(spaced(&before))
+            .child(self.system_username(
+                format!("join-name-{}", message.id),
+                &message.author,
+                cx,
+            ))
+            .child(spaced(&after))
             .child(
                 div()
                     .ml(px(4.))
@@ -925,7 +923,7 @@ impl Root {
                         this.child(self.thread_created_line(message, cx))
                     })
                     .when(message.kind == USER_JOIN, |this| {
-                        this.child(self.join_message_line(message))
+                        this.child(self.join_message_line(message, cx))
                             .children(self.welcome_cta(message, cx))
                     })
                     .when(
@@ -941,22 +939,11 @@ impl Root {
                                     .items_center()
                                     .line_height(px(22.))
                                     .text_color(color("--channels-default"))
-                                    .child(
-                                        self.profile_trigger(
-                                            format!("system-name-{}", message.id),
-                                            message.author.id,
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "system-name-link-{}",
-                                                    message.id
-                                                )))
-                                                .font_weight(FontWeight(500.))
-                                                .text_color(color("--text-strong"))
-                                                .hover(|style| style.underline())
-                                                .child(message.author.display_name().to_owned()),
-                                            cx,
-                                        ),
-                                    )
+                                    .child(self.system_username(
+                                        format!("system-name-{}", message.id),
+                                        &message.author,
+                                        cx,
+                                    ))
                                     .child(tail)
                                     .child(
                                         div()

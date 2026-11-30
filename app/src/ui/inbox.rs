@@ -1213,16 +1213,16 @@ impl Root {
                     div()
                         .py(px(2.))
                         .flex()
+                        .flex_wrap()
                         .line_height(px(22.))
-                        .text_color(color("--text-muted"))
-                        .child(before)
-                        .child(
-                            div()
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-strong"))
-                                .child(message.author.display_name().to_owned()),
-                        )
-                        .child(after)
+                        .text_color(color("--channels-default"))
+                        .child(super::dm::spaced(&before))
+                        .child(self.system_username(
+                            format!("inbox-join-name-{}", message.id),
+                            &message.author,
+                            cx,
+                        ))
+                        .child(super::dm::spaced(&after))
                         .child(
                             div()
                                 .ml(px(4.))

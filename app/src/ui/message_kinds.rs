@@ -250,22 +250,11 @@ impl Root {
                 Part::Text(text) => pieces.extend(words(text, false)),
                 Part::Bold(text) => pieces.extend(words(text, true)),
                 Part::Link(text) | Part::Name(text) => pieces.extend(words(text, true)),
-                Part::User(user) => pieces.push(
-                    self.profile_trigger(
-                        format!("system-{}-{index}", message.id),
-                        user.id,
-                        div()
-                            .id(SharedString::from(format!(
-                                "system-name-{}-{index}",
-                                message.id
-                            )))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--interactive-text-active"))
-                            .hover(|style| style.underline())
-                            .child(self.guild_display_name(user)),
-                        cx,
-                    ),
-                ),
+                Part::User(user) => pieces.push(self.system_username(
+                    format!("system-{}-{index}", message.id),
+                    user,
+                    cx,
+                )),
             }
         }
         // 4wLp25, geP3rU, AI1ZZr: the group's name and icon lines end with an inline "Edit Group" link (`$link`) that
@@ -332,7 +321,12 @@ impl Root {
     }
 
     /// `nV`: the bar above a command's reply, the avatar and "{user} used /{command}" (`rg7U+C` of module 267508).
-    pub(super) fn interaction_bar(&self, message: &Message, compact: bool) -> Option<AnyElement> {
+    pub(super) fn interaction_bar(
+        &self,
+        message: &Message,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (name, user) = message.extra.interaction.as_ref()?;
         let avatar = self.images.get(&self.guild_avatar_source(user).0).cloned();
         let (margin_left, spine_left, spine_width) = self.reply_spine_geometry(compact);
@@ -364,15 +358,43 @@ impl Root {
                         .flex_none()
                         .children(avatar.map(|image| img(image).size(px(16.)).rounded_full())),
                 )
-                .children(self.interaction_words(name, user))
+                .children(self.interaction_words(message.id, name, user, cx))
                 .into_any_element(),
         )
     }
 }
 
 impl Root {
+    /// Clickable username in a system message: role-coloured (else `--interactive-text-active`), medium weight,
+    /// hover underline, left-click profile popout, and right-click user context menu.
+    pub(super) fn system_username(
+        &self,
+        key: String,
+        user: &dc_state::User,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = self.guild_display_name(user);
+        self.profile_trigger(
+            key.clone(),
+            user.id,
+            div()
+                .id(SharedString::from(format!("system-user-{key}")))
+                .font_weight(FontWeight(500.))
+                .text_color(self.guild_author_color(user.id, "--interactive-text-active"))
+                .hover(|style| style.underline())
+                .child(self.role_named(user, name)),
+            cx,
+        )
+    }
+
     /// `rg7U+C`'s runs: the name (`userHook`), the words, the command (`commandHook`), each 4px after a space.
-    fn interaction_words(&self, command: &str, user: &dc_state::User) -> Vec<AnyElement> {
+    fn interaction_words(
+        &self,
+        message_id: dc_state::Id,
+        command: &str,
+        user: &dc_state::User,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let runs = dc_intl::format_runs(
             "rg7U+C",
             &[
@@ -386,13 +408,21 @@ impl Root {
             let piece = div().flex_none();
             match tag.as_deref() {
                 Some("userHook") => out.push(
-                    piece
-                        .when(gap, |this| this.ml(px(4.)))
-                        .opacity(0.64)
-                        .font_weight(FontWeight(500.))
-                        .text_color(color("--text-strong"))
-                        .child(self.guild_display_name(user))
-                        .into_any_element(),
+                    self.profile_trigger(
+                        format!("interaction-user-{message_id}"),
+                        user.id,
+                        piece
+                            .id(SharedString::from(format!(
+                                "interaction-name-{message_id}"
+                            )))
+                            .when(gap, |this| this.ml(px(4.)))
+                            .opacity(0.64)
+                            .font_weight(FontWeight(500.))
+                            .text_color(self.guild_author_color(user.id, "--text-strong"))
+                            .hover(|style| style.underline())
+                            .child(self.role_named(user, self.guild_display_name(user))),
+                        cx,
+                    ),
                 ),
                 Some("commandHook") => out.push(
                     piece

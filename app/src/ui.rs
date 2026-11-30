@@ -12063,7 +12063,7 @@ impl Root {
                 let reference = self.reply_reference(message);
                 // A command's reply has the "used /command" bar where a reply has its preview.
                 let command_bar = if reference.is_none() {
-                    self.interaction_bar(message, compact)
+                    self.interaction_bar(message, compact, cx)
                 } else {
                     None
                 };
