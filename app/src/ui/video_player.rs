@@ -106,7 +106,9 @@ struct Entry {
 }
 
 impl Entry {
+    #[allow(clippy::too_many_arguments)]
     fn new(
+        engine_key: String,
         key: &str,
         src: &str,
         aspect_size: (u32, u32),
@@ -115,7 +117,7 @@ impl Entry {
         volume: f32,
         muted: bool,
     ) -> Self {
-        let mut player = VodPlayer::new(format!("{KEY_PREFIX}{key}"), src, preloaded);
+        let mut player = VodPlayer::new(engine_key, src, preloaded);
         if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
             player.set_playback_rate(super::plugin_hooks::media_playback_speed::speed_for(
                 key, cfg.video,
@@ -174,6 +176,7 @@ pub(super) struct VideoHub {
     volume_drag: Option<String>,
     pub(super) fullscreen: Option<FullscreenVideo>,
     epoch: u64,
+    next_instance: u64,
     /// The view being built and its render's frame, and the frame a view last rendered in: `motion`'s, replaced in
     /// tests.
     building_view: fn() -> Option<(gpui::EntityId, u64)>,
@@ -205,6 +208,7 @@ impl VideoHub {
             volume_drag: None,
             fullscreen: None,
             epoch: 0,
+            next_instance: 0,
             building_view: super::motion::building_view,
             view_frame: super::motion::view_frame,
             timer_generation: 0,
@@ -339,6 +343,11 @@ impl VideoHub {
         }
     }
 
+    fn next_engine_key(&mut self, key: &str) -> String {
+        self.next_instance = self.next_instance.wrapping_add(1);
+        format!("{KEY_PREFIX}{key}#{}", self.next_instance)
+    }
+
     fn ensure_entry(
         &mut self,
         key: &str,
@@ -354,7 +363,9 @@ impl VideoHub {
             if auto_play {
                 self.pause_others(key);
             }
+            let engine_key = self.next_engine_key(key);
             let entry = Entry::new(
+                engine_key,
                 key,
                 src,
                 aspect_size,
@@ -370,13 +381,14 @@ impl VideoHub {
             if auto_play {
                 self.pause_others(key);
             }
+            let engine_key = self.next_engine_key(key);
             let mut old_images = Vec::new();
             if let Some(entry) = self.entries.get_mut(key) {
                 old_images = entry.player.take_all_images();
                 entry.src = src.to_owned();
                 entry.aspect_size = aspect_size;
                 entry.has_clicked_play = auto_play;
-                entry.player = VodPlayer::new(format!("{KEY_PREFIX}{key}"), src, preloaded);
+                entry.player = VodPlayer::new(engine_key, src, preloaded);
                 if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
                     entry.player.set_playback_rate(
                         super::plugin_hooks::media_playback_speed::speed_for(key, cfg.video),
@@ -754,6 +766,16 @@ impl VideoHub {
             .cloned()
             .collect();
         for key in keys {
+            if self
+                .scrub_drag
+                .as_ref()
+                .is_some_and(|drag| drag.key == key)
+            {
+                self.scrub_drag = None;
+            }
+            if self.volume_drag.as_deref() == Some(key.as_str()) {
+                self.volume_drag = None;
+            }
             if let Some(mut entry) = self.entries.remove(&key) {
                 if entry.player.playing() {
                     entry.player.pause();
@@ -932,13 +954,19 @@ impl Root {
         // clip editor's preview is not a message's media and keeps playing.
         let engine = dc_voice::voice_player::engine();
         let lightbox = self.video_hub.borrow().fullscreen_or_lightbox_playing();
-        if !lightbox
-            && !engine
-                .status()
-                .key
+        if !lightbox {
+            let active_key = engine.status().key;
+            if active_key
+                .as_deref()
                 .is_some_and(|key| key.starts_with("clip-editor:"))
-        {
-            engine.pause();
+            {
+            } else if active_key.as_deref().is_some_and(|key| {
+                key.starts_with(crate::video_vod::KEY_PREFIX) && !key.starts_with("video:lb:")
+            }) {
+                engine.stop();
+            } else {
+                engine.pause();
+            }
         }
     }
 
@@ -3601,5 +3629,46 @@ mod tests {
             error_overlay_detail("HTTP 404"),
             "Could not load the video file."
         );
+    }
+
+    #[test]
+    fn channel_switch_release_inline_clears_drags_and_rotates_engine_key() {
+        let palette = [[230, 30, 30], [30, 220, 30], [30, 80, 235], [235, 200, 30]];
+        let mp4 = Arc::new(crate::video_vod::synthetic_mp4(64, 48, 2, &palette, 2).unwrap());
+        let src = "https://example.invalid/switch.mp4";
+        let key = "attachment:switch-1";
+
+        let mut hub = VideoHub::new();
+        hub.seed_bytes(src, mp4.clone());
+        hub.ensure_entry(key, src, (64, 48), false);
+        let first_engine_key = hub.entries[key].player.engine_key().to_owned();
+
+        let t0 = Instant::now();
+        hub.play_or_toggle(key, t0);
+        assert!(hub.entries[key].has_clicked_play);
+        assert!(hub.entries[key].tick.playing);
+        hub.scrub_drag = Some(ScrubDrag {
+            key: key.to_owned(),
+            fraction: 0.4,
+            resume_after: true,
+        });
+        hub.volume_drag = Some(key.to_owned());
+
+        hub.release_inline();
+        assert!(hub.scrub_drag.is_none());
+        assert!(hub.volume_drag.is_none());
+        assert!(!hub.entries.contains_key(key));
+
+        // Returning to the channel mounts a fresh Entry and player with a new instance key.
+        hub.seed_bytes(src, mp4);
+        hub.ensure_entry(key, src, (64, 48), false);
+        let entry = &hub.entries[key];
+        assert!(!entry.has_clicked_play);
+        assert_eq!(entry.tick.position, 0.0);
+        assert!(!entry.tick.ended);
+        assert!(!entry.tick.playing);
+        assert!(!hub.controls_visible(key, entry, false, Instant::now()));
+        assert_ne!(entry.player.engine_key(), first_engine_key);
+        hub.release_inline();
     }
 }
