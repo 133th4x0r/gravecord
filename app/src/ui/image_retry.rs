@@ -217,6 +217,12 @@ impl Retries {
         std::mem::take(&mut self.failing)
     }
 
+    /// Drops any tracked retry or resting state for `key` without resetting `failing`.
+    pub(super) fn forget(&mut self, key: &str) {
+        self.resting.remove(key);
+        self.entries.remove(key);
+    }
+
     /// The network is back at `now_ms` (the gateway connected, or a picture arrived after failures): the keys resting
     /// after transient failures, which their next demand now sends at once.
     pub(super) fn online(&mut self, now_ms: u64) -> Vec<String> {
@@ -305,6 +311,19 @@ impl Images {
                 self.urls.insert(key.to_owned(), url.to_owned());
             }
         }
+    }
+
+    pub(super) fn remembered_url(&self, key: &str) -> Option<&str> {
+        self.urls.get(key).map(String::as_str)
+    }
+
+    /// Drops cached bytes, remembered URL, and retry state for `key` so an updated asset fetches immediately.
+    pub(super) fn invalidate(&mut self, key: &str) {
+        self.map.remove(key);
+        self.urls.remove(key);
+        self.evicted.remove(key);
+        self.touched.borrow_mut().remove(key);
+        self.retries.forget(key);
     }
 
     /// Inserts a picture and stamps its recency.

@@ -2869,6 +2869,19 @@ impl Root {
                 if name == "GUILD_MEMBER_LIST_UPDATE" {
                     self.member_list_applied(&data);
                 }
+                if matches!(name.as_str(), "GUILD_CREATE" | "GUILD_UPDATE")
+                    && let Some(gid) = data["id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                        .or_else(|| {
+                            data["properties"]["id"]
+                                .as_str()
+                                .and_then(|id| id.parse::<Id>().ok())
+                        })
+                {
+                    self.sync_guild_icon(gid);
+                    self.request_role_icon_images();
+                }
                 if name == "GUILD_CREATE"
                     && let Some(joined) = self.pending_join
                     && self.stores.guilds.iter().any(|guild| guild.id == joined)
@@ -4316,24 +4329,24 @@ impl Root {
     }
 
     fn request_image(&mut self, key: String, url: String) {
-        self.images.remember_url(&key, &url);
-        if self.requested.insert(key.clone()) {
-            self.images.retries.sent(&key, &url);
-            let _ = self.requests.send(Request::Image { key, url });
-        } else if !self.images.contains_key(&key) {
-            // It failed and rests: asked for again once the rest is over (`image_retry`).
-            match self
-                .images
-                .retries
-                .demand(&key, Some(&url), image_retry::now_ms())
-            {
-                image_retry::Demand::Send(url) => {
-                    let _ = self.requests.send(Request::Image { key, url });
-                }
-                image_retry::Demand::Later(due) => self.images.wake_at(due),
-                image_retry::Demand::Busy => {}
-            }
-        }
+        let requests = &self.requests;
+        request_image_in(
+            &mut self.images,
+            &mut self.requested,
+            |req| {
+                let _ = requests.send(req);
+            },
+            key,
+            url,
+        );
+    }
+
+    fn sync_guild_icon(&mut self, guild_id: Id) {
+        let requests = &self.requests;
+        let guild = self.stores.guild(guild_id);
+        sync_guild_icon_in(guild, guild_id, &mut self.images, &mut self.requested, |req| {
+            let _ = requests.send(req);
+        });
     }
 
     /// Failed downloads of `key` since it last arrived (harness state lines).
@@ -4485,10 +4498,7 @@ impl Root {
             .filter_map(|guild| Some((guild.id, guild.icon.clone()?)))
             .collect();
         for (id, icon) in guilds {
-            self.request_image(
-                format!("guild:{id}"),
-                format!("https://cdn.discordapp.com/icons/{id}/{icon}.webp?size=96"),
-            );
+            self.request_image(format!("guild:{id}"), guild_icon_url(id, &icon));
         }
         if let Some(me) = self.stores.current_user.clone() {
             let (key, url) = avatar_source(&me);
@@ -6959,6 +6969,12 @@ impl Root {
         let selected = self.guild == Some(id) && !self.in_favorites();
         let counts = self.guild_rail_counts(guild);
         let image = self.images.get(&format!("guild:{id}")).cloned();
+        if image.is_none()
+            && let Some(hash) = guild.icon.as_deref()
+        {
+            self.images
+                .want(format!("guild:{id}"), guild_icon_url(id, hash));
+        }
         let row_key = format!("guild-{id}");
         // An animated icon plays while the pointer is over its rail item (`live_guild_icon`).
         let hover_key = format!("rail-guild:{id}");
@@ -17803,6 +17819,59 @@ impl Root {
     }
 }
 
+pub(super) fn guild_icon_url(guild_id: Id, hash: &str) -> String {
+    format!("https://cdn.discordapp.com/icons/{guild_id}/{hash}.webp?size=96")
+}
+
+fn request_image_in(
+    images: &mut image_retry::Images,
+    requested: &mut HashSet<String>,
+    mut send: impl FnMut(Request),
+    key: String,
+    url: String,
+) {
+    images.remember_url(&key, &url);
+    if requested.insert(key.clone()) {
+        images.retries.sent(&key, &url);
+        send(Request::Image { key, url });
+    } else if !images.contains_key(&key) {
+        // It failed and rests: asked for again once the rest is over (`image_retry`).
+        match images.retries.demand(&key, Some(&url), image_retry::now_ms()) {
+            image_retry::Demand::Send(url) => send(Request::Image { key, url }),
+            image_retry::Demand::Later(due) => images.wake_at(due),
+            image_retry::Demand::Busy => {}
+        }
+    }
+}
+
+fn sync_guild_icon_in(
+    guild: Option<&Guild>,
+    guild_id: Id,
+    images: &mut image_retry::Images,
+    requested: &mut HashSet<String>,
+    send: impl FnMut(Request),
+) {
+    let key = format!("guild:{guild_id}");
+    let url = guild
+        .and_then(|known| known.icon.as_deref())
+        .map(|hash| guild_icon_url(guild_id, hash));
+    match url {
+        Some(url) => {
+            if images.remembered_url(&key) != Some(url.as_str()) {
+                images.invalidate(&key);
+                requested.remove(&key);
+                request_image_in(images, requested, send, key, url);
+            } else if !images.contains_key(&key) {
+                request_image_in(images, requested, send, key, url);
+            }
+        }
+        None => {
+            images.invalidate(&key);
+            requested.remove(&key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{block_gaps, relative_time};
@@ -17904,5 +17973,74 @@ mod tests {
         // A window started hidden/inactive and shown after the initial grace emits on first focus.
         let mut hidden = super::ActivationTracker::new(false, start);
         assert!(hidden.observe(true, start + std::time::Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn sync_guild_icon_fetches_new_guild_updates_changed_hash_and_clears_removed_icon() {
+        let mut stores = dc_state::Stores::default();
+        let mut images = super::image_retry::Images::default();
+        let mut requested = std::collections::HashSet::new();
+        let sync = |stores: &dc_state::Stores,
+                    images: &mut super::image_retry::Images,
+                    requested: &mut std::collections::HashSet<String>| {
+            let mut sent = Vec::new();
+            super::sync_guild_icon_in(stores.guild(555), 555, images, requested, |req| {
+                if let super::Request::Image { key, url } = req {
+                    sent.push((key, url));
+                } else {
+                    panic!("unexpected non-Image request");
+                }
+            });
+            sent
+        };
+
+        // New guild arrives via GUILD_CREATE (e.g. after joining from a browser invite) without switching channel.
+        stores.dispatch(
+            "GUILD_CREATE",
+            &serde_json::json!({
+                "id": "555",
+                "name": "Joined Guild",
+                "icon": "hash_v1",
+                "channels": [],
+                "roles": []
+            }),
+        );
+        assert_eq!(
+            sync(&stores, &mut images, &mut requested),
+            vec![(
+                "guild:555".to_owned(),
+                "https://cdn.discordapp.com/icons/555/hash_v1.webp?size=96".to_owned()
+            )]
+        );
+
+        // GUILD_UPDATE with a new icon hash invalidates old cache and requests the new URL immediately.
+        stores.dispatch(
+            "GUILD_UPDATE",
+            &serde_json::json!({
+                "id": "555",
+                "name": "Joined Guild",
+                "icon": "hash_v2"
+            }),
+        );
+        assert_eq!(
+            sync(&stores, &mut images, &mut requested),
+            vec![(
+                "guild:555".to_owned(),
+                "https://cdn.discordapp.com/icons/555/hash_v2.webp?size=96".to_owned()
+            )]
+        );
+
+        // GUILD_UPDATE removing the icon clears requested/remembered state so the acronym shows cleanly.
+        stores.dispatch(
+            "GUILD_UPDATE",
+            &serde_json::json!({
+                "id": "555",
+                "name": "Joined Guild",
+                "icon": null
+            }),
+        );
+        assert!(sync(&stores, &mut images, &mut requested).is_empty());
+        assert!(!requested.contains("guild:555"));
+        assert_eq!(images.remembered_url("guild:555"), None);
     }
 }
