@@ -115,13 +115,13 @@ impl Shell {
         }
     }
 
-    /// What reaches the main view from the network task.
-    fn route(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+    /// What reaches the main view from the network task. Returns `false` when the session or app ended.
+    fn route(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // Quit is not a main-view matter: the tray menu and the installer's quit request must work from the login
         // screen and while a session is still starting, where the main view does not exist to act on it.
         if quits_from_any_screen(&update) {
             cx.quit();
-            return;
+            return false;
         }
         // Whether the start cache's key (the account read from the login) is READY's account. Only the answer is
         // kept, never the id: a token of another shape would make every start a cold one without this saying so.
@@ -144,8 +144,12 @@ impl Shell {
                 debug!("the stored login is dead");
                 root.update(cx, |root, cx| root.leave_for_logout(cx));
                 self.end_session(false, window, cx);
+                false
             }
-            (Update::TokenRenewed(token), Screen::Main(_)) => self.adopt_token(token),
+            (Update::TokenRenewed(token), Screen::Main(_)) => {
+                self.adopt_token(token);
+                true
+            }
             (Update::Tray(action), Screen::Main(root)) => {
                 root.update(cx, |root, cx| {
                     root.update(Update::Tray(action), cx);
@@ -153,6 +157,7 @@ impl Shell {
                         crate::notifications::restore_window(window);
                     }
                 });
+                true
             }
             (update, Screen::Main(root)) => {
                 if matches!(
@@ -162,8 +167,9 @@ impl Shell {
                     crate::notifications::restore_window(window);
                 }
                 root.update(cx, |root, cx| root.update(update, cx));
+                true
             }
-            _ => {}
+            _ => true,
         }
     }
 
@@ -245,9 +251,23 @@ impl Shell {
         ];
         self.screen = Screen::Main(root);
         self._pump = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Some(update) = update_rx.recv().await {
+            while let Some(first) = update_rx.recv().await {
+                let mut batch = Vec::with_capacity(16);
+                batch.push(first);
+                while batch.len() < 64 {
+                    match update_rx.try_recv() {
+                        Ok(next) => batch.push(next),
+                        Err(_) => break,
+                    }
+                }
                 if this
-                    .update_in(cx, |this, window, cx| this.route(update, window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        for update in batch {
+                            if !this.route(update, window, cx) {
+                                break;
+                            }
+                        }
+                    })
                     .is_err()
                 {
                     return;

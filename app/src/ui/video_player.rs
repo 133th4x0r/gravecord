@@ -375,7 +375,11 @@ impl VideoHub {
             );
             self.entries.insert(key.to_owned(), entry);
         }
-        let need_swap = self.entries.get(key).is_some_and(|entry| entry.src != src);
+        let canonical_src = super::shop::art_cache::canonical_url(src);
+        let need_swap = self
+            .entries
+            .get(key)
+            .is_some_and(|entry| super::shop::art_cache::canonical_url(&entry.src) != canonical_src);
         if need_swap {
             if auto_play {
                 self.pause_others(key);
@@ -399,6 +403,8 @@ impl VideoHub {
                 entry.tick = entry.player.tick();
             }
             self.pending_retired.extend(old_images);
+        } else if let Some(entry) = self.entries.get_mut(key) {
+            entry.src = src.to_owned();
         }
         let entry = self
             .entries
@@ -3676,6 +3682,31 @@ mod tests {
         assert!(!entry.tick.playing);
         assert!(!hub.controls_visible(key, entry, false, Instant::now()));
         assert_ne!(entry.player.engine_key(), first_engine_key);
+        hub.release_inline();
+    }
+
+    #[test]
+    fn ensure_entry_keeps_player_when_only_signature_query_changes() {
+        let palette = [[230, 30, 30], [30, 220, 30], [30, 80, 235], [235, 200, 30]];
+        let mp4 = Arc::new(crate::video_vod::synthetic_mp4(64, 48, 2, &palette, 2).unwrap());
+        let src_a = "https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=1111&is=2222&hm=aaaa";
+        let src_b = "https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=3333&is=4444&hm=bbbb";
+        let other = "https://cdn.discordapp.com/attachments/1/2/other.mp4?ex=3333&is=4444&hm=bbbb";
+        let key = "attachment:sig-1";
+
+        let mut hub = VideoHub::new();
+        hub.seed_bytes(src_a, mp4.clone());
+        hub.ensure_entry(key, src_a, (64, 48), false);
+        let engine_a = hub.entries[key].player.engine_key().to_owned();
+
+        hub.seed_bytes(src_b, mp4.clone());
+        hub.ensure_entry(key, src_b, (64, 48), false);
+        assert_eq!(hub.entries[key].player.engine_key(), engine_a);
+        assert_eq!(hub.entries[key].src, src_b);
+
+        hub.seed_bytes(other, mp4);
+        hub.ensure_entry(key, other, (64, 48), false);
+        assert_ne!(hub.entries[key].player.engine_key(), engine_a);
         hub.release_inline();
     }
 }

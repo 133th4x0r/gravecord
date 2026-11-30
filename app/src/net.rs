@@ -649,6 +649,43 @@ pub(crate) const MESSAGE_PAGE: u32 = dc_state::message_window::INITIAL_PAGE;
 /// Pictures downloaded at once. Opening a picker or a shop asks for hundreds together; without a limit they all start
 /// at once and the connections, the memory and the CPU are shared out among them.
 static IMAGE_FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(48);
+/// Low-priority background/bulk image fetches share at most 8 slots so chat media retains priority.
+static IMAGE_FETCHES_BG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+type InFlightImageResult = Result<Arc<Vec<u8>>, (String, u16)>;
+type InFlightImageMap =
+    std::collections::HashMap<String, tokio::sync::broadcast::Sender<InFlightImageResult>>;
+
+static IMAGE_INFLIGHT: std::sync::LazyLock<std::sync::Mutex<InFlightImageMap>> =
+    std::sync::LazyLock::new(Default::default);
+
+struct InFlightUrlGuard {
+    key: String,
+}
+
+impl Drop for InFlightUrlGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = IMAGE_INFLIGHT.lock() {
+            map.remove(&self.key);
+        }
+    }
+}
+
+pub(crate) fn is_high_priority_image(key: &str) -> bool {
+    key.starts_with("attachment:")
+        || key.starts_with("embed:")
+        || key.starts_with("gifv:")
+        || key.starts_with("sticker:")
+        || key.starts_with("stickeranim:")
+        || key.starts_with("custom:")
+        || key.starts_with("custom-animated:")
+        || key.starts_with("emoji-id:")
+        || key.starts_with("avatar:")
+        || key.starts_with("avatar-live:")
+        || key.starts_with("rail-image:")
+        || key.starts_with("full:")
+        || key.starts_with("notif-icon:")
+}
 /// The longest one picture download may take before it counts as failed.
 /// How long the open channel's page may go unanswered before it is asked again on a new connection
 /// (`Client::get_hedged`). A page answers in a few hundred ms; a connection routed to a dead address hung about 7 s.
@@ -852,28 +889,59 @@ static IMAGE_DRAWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6
 /// a time draw a picker's forty stills in about 150 ms instead of 90, and the picker fills in as soon (one at a time
 /// left some cells blank 100 ms longer).
 static LOTTIE_STILLS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Pure classification of whether an asset kind is suitable for `img-cache` raw disk persistence.
+pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
+    if url.starts_with("data:")
+        || url.starts_with("file:")
+        || key == "nitro-art:gift-box-lottie"
+        || key.starts_with(crate::ui::GIFT_BOX_KEY)
+        || key.starts_with("text:")
+        || url
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|p| p.ends_with(".riv"))
+        || url.starts_with(crate::ui::cdn::SPOTIFY_IMAGES)
+    {
+        return false;
+    }
+    key.starts_with("avatar:")
+        || key.starts_with("avatar-live:")
+        || key.starts_with("guild:")
+        || key.starts_with("guild-live:")
+        || key.starts_with("rail-image:")
+        || key.starts_with("avatar-decoration:")
+        || key.starts_with("nameplate:")
+        || key.starts_with(crate::ui::profile_effects::ART_PREFIX)
+        || key.starts_with("gif:")
+        || key.starts_with("gif-category:")
+        || key.starts_with("gifv:")
+        || key.starts_with("attachment:")
+        || key.starts_with("embed:")
+        || key.starts_with("custom:")
+        || key.starts_with("custom-animated:")
+        || key.starts_with("emoji-id:")
+        || key.starts_with("guide-icon:")
+        || key.starts_with("badge:")
+        || key.starts_with("nitro")
+        || key.starts_with("profile-game:")
+        || url.contains("/collectibles-shop/")
+        || url.contains("/clan-badges/")
+        || url.contains("/app-icons/")
+        || url.contains("/app-assets/")
+        || url.contains("/banners/")
+        || url.contains("/stickers/")
+        || url.contains("/role-icons/")
+        || url.contains("/assets/")
+        || url.contains("/emojis/")
+        || url.contains("/attachments/")
+        || url.contains("/external/")
+        || url.contains("/avatars/")
+        || url.contains("/home-headers/")
+}
+
 /// Content-addressed CDN assets cached raw on disk under `img-cache` when the start cache is active.
 pub(crate) fn disk_cacheable_raw_image(key: &str, url: &str) -> bool {
-    crate::ui::start_cache::enabled()
-        && !url.starts_with("data:")
-        && (key.starts_with("avatar:")
-            || key.starts_with("guild:")
-            || key.starts_with("rail-image:")
-            || key.starts_with("avatar-decoration:")
-            || key.starts_with("nameplate:")
-            || key.starts_with(crate::ui::profile_effects::ART_PREFIX)
-            || key.starts_with("gif:")
-            || key.starts_with("gif-category:")
-            || key.starts_with("badge:")
-            || key.starts_with("nitro")
-            || key.starts_with("profile-game:")
-            || url.contains("/collectibles-shop/")
-            || url.contains("/clan-badges/")
-            || url.contains("/app-icons/")
-            || url.contains("/banners/")
-            || url.contains("/stickers/")
-            || url.contains("/role-icons/")
-            || url.contains("/assets/"))
+    crate::ui::start_cache::enabled() && disk_cacheable_raw_image_kind(key, url)
 }
 
 async fn fetch_cached_sheet(client: &Arc<Client>, url: &str) -> Result<Vec<u8>, dc_http::Error> {
@@ -3960,19 +4028,26 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         .ok()
                         .flatten();
                         if let Some(cached) = cached {
-                            let image_key = key.clone();
-                            let pool = if lottie_still {
-                                &LOTTIE_STILLS
+                            let needs_mp4_decode = (key.starts_with("gif:")
+                                || key.starts_with("gif-category:"))
+                                && cached.bytes.get(4..8) == Some(b"ftyp");
+                            let decoded = if lottie_still || needs_mp4_decode {
+                                let image_key = key.clone();
+                                let pool = if lottie_still {
+                                    &LOTTIE_STILLS
+                                } else {
+                                    &IMAGE_DRAWS
+                                };
+                                let _slot = pool.acquire().await;
+                                tokio::task::spawn_blocking(move || {
+                                    cached_image_bytes(&image_key, lottie_still, cached.bytes)
+                                })
+                                .await
+                                .ok()
+                                .flatten()
                             } else {
-                                &IMAGE_DRAWS
+                                cached_image_bytes(&key, false, cached.bytes)
                             };
-                            let _slot = pool.acquire().await;
-                            let decoded = tokio::task::spawn_blocking(move || {
-                                cached_image_bytes(&image_key, lottie_still, cached.bytes)
-                            })
-                            .await
-                            .ok()
-                            .flatten();
                             if let Some(bytes) = decoded {
                                 let _ = updates.send(Update::Image {
                                     key: key.clone(),
@@ -3986,20 +4061,55 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     }
                     #[cfg(feature = "capture")]
                     let asked = std::time::Instant::now();
-                    let fetched = {
-                        let _slot = IMAGE_FETCHES.acquire().await;
-                        #[cfg(feature = "capture")]
-                        let started = std::time::Instant::now();
-                        // The client has no timeout of its own: a request that stalls would hold its slot for ever
-                        // and its picture would never arrive. It fails after `IMAGE_TIMEOUT` instead, and the UI
-                        // asks again.
-                        #[cfg(feature = "capture")]
-                        let injected = injected_image_failure(&key);
-                        #[cfg(not(feature = "capture"))]
-                        let injected = false;
-                        if injected {
-                            Err(("injected failure".to_owned(), injected_image_status()))
+                    #[cfg(feature = "capture")]
+                    let injected = injected_image_failure(&key);
+                    #[cfg(not(feature = "capture"))]
+                    let injected = false;
+                    let fetched = if injected {
+                        Err(("injected failure".to_owned(), injected_image_status()))
+                    } else {
+                        let dedup_key = crate::ui::shop::art_cache::canonical_url(&url);
+                        let existing_rx = {
+                            IMAGE_INFLIGHT
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&dedup_key).map(|tx| tx.subscribe()))
+                        };
+                        let waited = if let Some(mut rx) = existing_rx {
+                            rx.recv()
+                                .await
+                                .ok()
+                                .map(|res| res.map(|bytes| (*bytes).clone()))
                         } else {
+                            None
+                        };
+                        if let Some(res) = waited {
+                            res
+                        } else {
+                            let (tx, _guard) = {
+                                let (tx, _) = tokio::sync::broadcast::channel(8);
+                                let inserted = if let Ok(mut map) = IMAGE_INFLIGHT.lock() {
+                                    map.insert(dedup_key.clone(), tx.clone());
+                                    true
+                                } else {
+                                    false
+                                };
+                                (
+                                    tx,
+                                    inserted.then(|| InFlightUrlGuard { key: dedup_key }),
+                                )
+                            };
+                            let _bg_slot = if !is_high_priority_image(&key) {
+                                Some(IMAGE_FETCHES_BG.acquire().await)
+                            } else {
+                                None
+                            };
+                            let _slot = IMAGE_FETCHES.acquire().await;
+                            #[cfg(feature = "capture")]
+                            let started = std::time::Instant::now();
+                            // The client has no timeout of its own: a request that stalls would hold its slot for ever
+                            // and its picture would never arrive. It fails after `IMAGE_TIMEOUT` instead, and the UI
+                            // asks again.
                             let answer = tokio::time::timeout(
                                 IMAGE_TIMEOUT,
                                 client.fetch_public_timed(&url),
@@ -4007,27 +4117,33 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .await;
                             #[cfg(feature = "capture")]
                             note_image_timing(&key, &url, asked, started, &answer);
-                            match answer {
+                            let raw_fetched = match answer {
                                 Ok(result) => result
                                     .map(|fetched| fetched.bytes)
                                     .map_err(|error| (error.to_string(), http_status(&error))),
                                 Err(_) => {
                                     Err((format!("no answer in {} s", IMAGE_TIMEOUT.as_secs()), 0))
                                 }
-                            }
+                            };
+                            // A body cut short (a connection dropped mid-transfer) would be stored and fail to decode for
+                            // good, on disk too: it is a failure to retry instead.
+                            let checked = raw_fetched.and_then(|bytes| {
+                                if crate::ui::image_retry::complete(&bytes)
+                                    || same_length_again(&url, bytes.len())
+                                {
+                                    Ok(bytes)
+                                } else {
+                                    Err((format!("body cut short at {} bytes", bytes.len()), 0))
+                                }
+                            });
+                            let shared = checked
+                                .as_ref()
+                                .map(|b| Arc::new(b.clone()))
+                                .map_err(Clone::clone);
+                            let _ = tx.send(shared);
+                            checked
                         }
                     };
-                    // A body cut short (a connection dropped mid-transfer) would be stored and fail to decode for
-                    // good, on disk too: it is a failure to retry instead.
-                    let fetched = fetched.and_then(|bytes| {
-                        if crate::ui::image_retry::complete(&bytes)
-                            || same_length_again(&url, bytes.len())
-                        {
-                            Ok(bytes)
-                        } else {
-                            Err((format!("body cut short at {} bytes", bytes.len()), 0))
-                        }
-                    });
                     match fetched {
                         // (`nitro-art:gift-box` is the Gift Inventory's PNG, a different picture.)
                         Ok(bytes)
@@ -4093,6 +4209,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         }
                         Ok(bytes) if is_lottie_still(&key, &url) => {
                             // Lottie sticker art: one frame at twice the picker's cell, drawn off the UI thread.
+                            let raw_for_cache = cache_raw.then(|| bytes.clone());
                             let _slot = LOTTIE_STILLS.acquire().await;
                             match tokio::task::spawn_blocking(move || {
                                 crate::lottie::first_frame_png(&bytes, 192)
@@ -4100,6 +4217,12 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .await
                             {
                                 Ok(Some(bytes)) => {
+                                    if let Some(raw) = raw_for_cache {
+                                        let at = url.clone();
+                                        tokio::task::spawn_blocking(move || {
+                                            crate::ui::shop::art_cache::write_raw(&at, &raw);
+                                        });
+                                    }
                                     let _ = updates.send(Update::Image { key, bytes });
                                 }
                                 _ => {
@@ -5691,6 +5814,60 @@ Connection: close
         );
         // A picture cut short on disk is fetched again instead of drawn.
         assert!(super::cached_image_bytes("gif:cut", false, b"GIF89a".to_vec()).is_none());
+    }
+
+    #[test]
+    fn raw_disk_cache_classification_and_priority_lanes() {
+        assert!(super::disk_cacheable_raw_image_kind(
+            "attachment:1",
+            "https://cdn.discordapp.com/attachments/1/2/a.png?ex=1&is=2&hm=3"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "embed:1",
+            "https://images-ext-1.discordapp.net/external/abc/https/example.com/a.jpg"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "gifv:1",
+            "https://media.tenor.com/abc/clip.mp4"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "emoji-id:42",
+            "https://cdn.discordapp.com/emojis/42.webp?size=48"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "guide-icon:7",
+            "https://cdn.discordapp.com/home-headers/7/a.png"
+        ));
+        assert!(!super::disk_cacheable_raw_image_kind(
+            "nitro-art:gift-box-lottie",
+            "https://discord.com/assets/box.json"
+        ));
+        assert!(!super::disk_cacheable_raw_image_kind(
+            "gift-box:1:idle",
+            "https://discord.com/assets/box.json"
+        ));
+        assert!(!super::disk_cacheable_raw_image_kind(
+            "shop:riv:1",
+            "https://cdn.discordapp.com/assets/coin.riv#Artboard"
+        ));
+        assert!(!super::disk_cacheable_raw_image_kind(
+            "spotify:1",
+            "https://i.scdn.co/image/ab67616d"
+        ));
+        assert!(!super::disk_cacheable_raw_image_kind(
+            "userpfp:1",
+            "data:image/png;base64,AAAA"
+        ));
+
+        assert!(super::is_high_priority_image("attachment:123"));
+        assert!(super::is_high_priority_image("embed:123"));
+        assert!(super::is_high_priority_image("gifv:123"));
+        assert!(super::is_high_priority_image("sticker:123"));
+        assert!(super::is_high_priority_image("avatar:123"));
+        assert!(!super::is_high_priority_image("guild:123"));
+        assert!(!super::is_high_priority_image("shop:img:123"));
+        assert!(!super::is_high_priority_image("gif:fav:123"));
+        assert!(!super::is_high_priority_image("avatar-decoration:123"));
     }
     #[test]
     fn a_password_change_answer_gives_up_its_token() {

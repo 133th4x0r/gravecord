@@ -11,12 +11,52 @@
 //! content-addressed URL). Copies not used for `KEEP_DAYS` are removed.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// `max-age` of the CDN's answers.
 pub(crate) const FRESH: Duration = Duration::from_secs(86_400);
 /// Copies untouched for this long are deleted.
 const KEEP_DAYS: u64 = 14;
+/// Maximum total size per cache bucket before oldest entries are evicted.
+const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+/// Run a byte-cap sweep periodically after writing this many bytes.
+const PERIODIC_PRUNE_BYTES: u64 = 32 * 1024 * 1024;
+/// Stale incomplete temp files older than this are swept on prune.
+const PART_KEEP: Duration = Duration::from_secs(3_600);
+
+/// Strips URL fragments and ephemeral Discord signature parameters (`ex`, `is`, `hm`) while
+/// preserving sizing and format parameters (`width`, `height`, `size`, `format`, etc.).
+pub(crate) fn canonical_url(url: &str) -> String {
+    let no_fragment = url.split('#').next().unwrap_or_default();
+    let Some((path, query)) = no_fragment.split_once('?') else {
+        return no_fragment.to_owned();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|part| {
+            !part.is_empty()
+                && !matches!(
+                    part.split_once('=').map_or(*part, |(k, _)| k),
+                    "ex" | "is" | "hm"
+                )
+        })
+        .collect();
+    if kept.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{}", kept.join("&"))
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
 
 /// What the disk holds for a picture.
 pub(crate) struct Cached {
@@ -33,9 +73,11 @@ fn dir_for(folder: &str) -> Option<PathBuf> {
 
 /// The file name for `url` drawn in a `box_` (logical width, height and the scale, when the Shop gave one).
 pub(crate) fn file_name(url: &str, box_: Option<(f32, f32, f32)>) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let no_fragment = rest.split('#').next().unwrap_or_default();
-    let (path, query) = no_fragment.split_once('?').unwrap_or((no_fragment, ""));
+    let normalized = canonical_url(url);
+    let rest = normalized
+        .split_once("://")
+        .map_or(normalized.as_str(), |(_, rest)| rest);
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let sanitize = |part: &str| -> String {
         part.chars()
             .map(|c| {
@@ -52,9 +94,10 @@ pub(crate) fn file_name(url: &str, box_: Option<(f32, f32, f32)>) -> String {
     } else {
         format!("{}_{}", sanitize(path), sanitize(query))
     };
-    // Keep the end of long paths: the hash or the sku (plus query) is there.
+    // Keep the end of long paths with a content hash prefix-suffix split to prevent collisions.
     if name.len() > 150 {
-        name = name[name.len() - 150..].to_owned();
+        let hash = fnv1a_64(normalized.as_bytes());
+        name = format!("{}_{hash:016x}", &name[name.len() - 133..]);
     }
     match box_ {
         Some((width, height, scale)) => format!(
@@ -91,11 +134,24 @@ fn write_in(
     box_: Option<(f32, f32, f32)>,
     bytes: &[u8],
 ) {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    static WRITTEN_BYTES: AtomicU64 = AtomicU64::new(0);
+
     let Some(dir) = dir_for(folder) else { return };
     let name = file_name(url, box_);
-    let temporary = dir.join(format!("{name}.part"));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temporary = dir.join(format!("{name}.{}.{seq}.part", std::process::id()));
     if std::fs::write(&temporary, bytes).is_ok() {
-        let _ = std::fs::rename(&temporary, dir.join(name));
+        if std::fs::rename(&temporary, dir.join(name)).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        } else if WRITTEN_BYTES.fetch_add(bytes.len() as u64, Ordering::Relaxed)
+            >= PERIODIC_PRUNE_BYTES
+        {
+            WRITTEN_BYTES.store(0, Ordering::Relaxed);
+            prune_dir(&dir, SystemTime::now(), MAX_CACHE_BYTES);
+        }
+    } else {
+        let _ = std::fs::remove_file(&temporary);
     }
     prune_once(&dir, prune);
 }
@@ -121,25 +177,57 @@ pub(crate) fn write_raw(url: &str, bytes: &[u8]) {
     write_in("img-cache", &PRUNED, url, None, bytes);
 }
 
-/// Removes copies from `dir` that have not been written for `KEEP_DAYS`, once per bucket per run.
-fn prune_once(dir: &std::path::Path, gate: &'static std::sync::Once) {
-    gate.call_once(|| {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+/// Removes stale temp files, entries untouched for `KEEP_DAYS`, and oldest entries over `max_bytes`.
+fn prune_dir(dir: &std::path::Path, now: SystemTime, max_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let keep = Duration::from_secs(KEEP_DAYS * 86_400);
+    let mut live: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
         };
-        let now = SystemTime::now();
-        let keep = Duration::from_secs(KEEP_DAYS * 86_400);
-        for entry in entries.flatten() {
-            let old = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|modified| now.duration_since(modified).ok())
-                .is_some_and(|age| age > keep);
-            if old {
-                let _ = std::fs::remove_file(entry.path());
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(now);
+        let age = now.duration_since(modified).unwrap_or_default();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("part") {
+            if age > PART_KEEP {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
+        if age > keep {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let len = meta.len();
+        total = total.saturating_add(len);
+        live.push((path, len, modified));
+    }
+
+    if total > max_bytes {
+        live.sort_by_key(|(_, _, modified)| *modified);
+        for (path, len, _) in live {
+            if total <= max_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
             }
         }
+    }
+}
+
+/// Removes copies from `dir` that are stale or exceed the bucket byte limit, once per bucket per run.
+fn prune_once(dir: &std::path::Path, gate: &'static std::sync::Once) {
+    gate.call_once(|| {
+        prune_dir(dir, SystemTime::now(), MAX_CACHE_BYTES);
     });
 }
 
@@ -171,5 +259,49 @@ mod tests {
         let now = SystemTime::now();
         assert!(is_fresh(now - Duration::from_secs(3_600), now));
         assert!(!is_fresh(now - Duration::from_secs(90_000), now));
+    }
+
+    #[test]
+    fn canonical_url_strips_ephemeral_signature_params_and_keeps_sizing() {
+        let a = "https://cdn.discordapp.com/attachments/1/2/photo.png?ex=6740abcd&is=673f5a4d&hm=deadbeef&width=800&format=webp#frag";
+        let b = "https://cdn.discordapp.com/attachments/1/2/photo.png?width=800&format=webp&ex=99999999&is=11111111&hm=cafebabe";
+        assert_eq!(
+            canonical_url(a),
+            "https://cdn.discordapp.com/attachments/1/2/photo.png?width=800&format=webp"
+        );
+        assert_eq!(canonical_url(a), canonical_url(b));
+        assert_eq!(file_name(a, None), file_name(b, None));
+        assert_eq!(
+            canonical_url("https://cdn.discordapp.com/attachments/1/2/raw.png?ex=1&is=2&hm=3"),
+            "https://cdn.discordapp.com/attachments/1/2/raw.png"
+        );
+    }
+
+    #[test]
+    fn prune_dir_enforces_byte_cap_oldest_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "gravecord-art-cache-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.bin");
+        let mid = dir.join("mid.bin");
+        let new = dir.join("new.bin");
+        std::fs::write(&old, vec![1u8; 60]).unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        std::fs::write(&mid, vec![2u8; 60]).unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        std::fs::write(&new, vec![3u8; 60]).unwrap();
+
+        prune_dir(&dir, SystemTime::now(), 120);
+        assert!(!old.exists(), "oldest file should be evicted first");
+        assert!(mid.exists(), "middle file should remain under cap");
+        assert!(new.exists(), "newest file should remain under cap");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

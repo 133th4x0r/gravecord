@@ -2464,6 +2464,10 @@ impl Root {
             Update::Image { .. } => Some("img_first_recv"),
             _ => None,
         };
+        let is_image = matches!(
+            &update,
+            Update::Image { .. } | Update::ImageFailed { .. } | Update::Images(_)
+        );
         let applying = std::time::Instant::now();
         self.apply_update(update, cx);
         if let Some(stage) = stage {
@@ -2474,10 +2478,12 @@ impl Root {
                 _ => {}
             }
         }
-        self.data_revision += 1;
+        if !is_image {
+            self.data_revision += 1;
+            // Native indicators must update even while the window is hidden and not rendering.
+            self.refresh_notification_badge_soon(cx);
+        }
         self.splash_check();
-        // Native indicators must update even while the window is hidden and not rendering.
-        self.refresh_notification_badge_soon(cx);
     }
 
     fn apply_update(&mut self, update: Update, cx: &mut Context<Self>) {
