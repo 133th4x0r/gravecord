@@ -1079,11 +1079,11 @@ impl Root {
             && height > 384.
             && !others.is_empty()
             && self.call_layout_is_full();
-        // The toggle exists outside the layouts that share the column with a chat (`et`).
-        let toggle_shown = height > 384. && !others.is_empty() && self.call_layout_is_full();
         let strip_top = height - 192.;
         let (main_top, main_bottom) = if strip_shown {
-            (80., strip_top - 8.)
+            // Reserve 44px between the focused tile and the 112px strip so the 32px Hide Members pill
+            // sits cleanly in the gap with 6px vertical clearance on both sides.
+            (80., strip_top - 44.)
         } else {
             (0., height)
         };
@@ -1093,9 +1093,6 @@ impl Root {
         let aspect = self.focus_aspect(&people[index]);
         let main_width = (room * aspect).min(width);
         let main_height = (main_width / aspect).floor();
-        // `actionRow`: 16px under the tile with the strip, else inside it, 40px (and what the bar needs) from its end.
-        let tile_bottom = main_top + (room + main_height) / 2.;
-        let toggle_top = focus_toggle_top(strip_shown, tile_bottom, strip_top, height, main_height);
         let big = GridLayout {
             columns: 1,
             rows: 1,
@@ -1121,7 +1118,6 @@ impl Root {
         } else {
             Vec::new()
         };
-        let members_open = !self.vv.members_hidden;
         div()
             .absolute()
             .inset_0()
@@ -1151,78 +1147,110 @@ impl Root {
                         .children(strip),
                 )
             })
-            .when(toggle_shown && self.controls_shown(), |this| {
-                // Module 80051: the chevron and the group, "Hide Members" while they show.
-                // Painted after the strip so it stays above FullVCPFP / participant tiles (`actionRow` z-index 10).
-                this.child(
+            .into_any_element()
+    }
+
+    /// Module 80051: the Hide/Show Members focus toggle pill, painted in `call_view` above the
+    /// bottom gradient fade and above both the focused tile and participant strip.
+    fn focus_members_toggle(
+        &self,
+        people: &[Participant],
+        index: usize,
+        width: f32,
+        height: f32,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let has_others = people.iter().enumerate().any(|(at, _)| at != index);
+        // The toggle exists outside the layouts that share the column with a chat (`et`).
+        if height <= 384. || !has_others || !self.call_layout_is_full() {
+            return None;
+        }
+        let fade_t = self.call_idle_t(shown);
+        if !shown && fade_t <= 0.01 {
+            return None;
+        }
+        let strip_shown = !self.vv.members_hidden;
+        let strip_top = height - 192.;
+        let (main_top, main_bottom) = if strip_shown {
+            (80., strip_top - 44.)
+        } else {
+            (0., height)
+        };
+        let room = (main_bottom - main_top).max(120.);
+        let aspect = self.focus_aspect(&people[index]);
+        let main_width = (room * aspect).min(width);
+        let main_height = (main_width / aspect).floor();
+        let tile_bottom = main_top + (room + main_height) / 2.;
+        let toggle_top = focus_toggle_top(strip_shown, tile_bottom, strip_top, height, main_height);
+        let members_open = !self.vv.members_hidden;
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(toggle_top))
+                .opacity(fade_t)
+                .flex()
+                .justify_center()
+                .child(
                     div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(toggle_top))
-                        .flex()
-                        .justify_center()
+                        .id("call-members-toggle-wrap")
+                        .occlude()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
-                            div()
-                                .id("call-members-toggle-wrap")
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(
-                                    self.with_tip(
-                                        "call-members-toggle-tip",
-                                        Tip::text(
-                                            if members_open {
-                                                "Hide Members"
-                                            } else {
-                                                "Show Members"
-                                            },
-                                            Side::Top,
-                                        ),
-                                        div()
-                                            .id("call-members-toggle")
-                                            .h(px(32.))
-                                            .px(px(8.))
-                                            .rounded_full()
-                                            .border_1()
-                                            .border_color(color("--border-subtle"))
-                                            .bg(color("--primary-630"))
-                                            .hover(|style| style.bg(color("--primary-700")))
-                                            .shadow(vec![super::shadow_high()])
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .cursor_pointer()
-                                            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                                                this.set_control_hover(
-                                                    "call-members-toggle",
-                                                    *inside,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(icon(
-                                                if members_open {
-                                                    "clips_chevron_down"
-                                                } else {
-                                                    "clips_chevron_up"
-                                                },
-                                                24.,
-                                                "--white",
-                                            ))
-                                            .child(icon("members", 24., "--white"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.vv.members_hidden = !this.vv.members_hidden;
-                                                cx.notify();
-                                            })),
-                                        cx,
-                                    ),
+                            self.with_tip(
+                                "call-members-toggle-tip",
+                                Tip::text(
+                                    if members_open {
+                                        "Hide Members"
+                                    } else {
+                                        "Show Members"
+                                    },
+                                    Side::Top,
                                 ),
+                                div()
+                                    .id("call-members-toggle")
+                                    .occlude()
+                                    .h(px(32.))
+                                    .px(px(8.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(color("--border-subtle"))
+                                    .bg(color("--primary-630"))
+                                    .hover(|style| style.bg(color("--primary-700")))
+                                    .shadow(vec![super::shadow_high()])
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .cursor_pointer()
+                                    .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                                        this.set_control_hover("call-members-toggle", *inside, cx);
+                                    }))
+                                    .child(icon(
+                                        if members_open {
+                                            "clips_chevron_down"
+                                        } else {
+                                            "clips_chevron_up"
+                                        },
+                                        24.,
+                                        "--white",
+                                    ))
+                                    .child(icon("members", 24., "--white"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.vv.members_hidden = !this.vv.members_hidden;
+                                        cx.notify();
+                                    })),
+                                cx,
+                            ),
                         ),
                 )
-            })
-            .into_any_element()
+                .into_any_element(),
+        )
     }
 
     /// Whether the call has its whole area to itself (`NO_CHAT`, `FULL_SCREEN`, a server's voice channel) and not
@@ -1558,6 +1586,9 @@ impl Root {
                     .child(fade(true))
                     .child(fade(false)),
             )
+            .children((!activity_stage).then(|| focused).flatten().and_then(|index| {
+                self.focus_members_toggle(&people, index, width, height, shown, cx)
+            }))
             .when(guild != 0, |this| {
                 // `q` of module 416528: with the non-video participants hidden, the header counts the users.
                 let members = (!show_non_video).then_some(user_count);
@@ -5375,7 +5406,7 @@ fn focus_toggle_top(
     main_height: f32,
 ) -> f32 {
     if strip_shown {
-        (tile_bottom + 16.).min(strip_top - 16.)
+        (tile_bottom + 6.).min(strip_top - 38.)
     } else {
         tile_bottom - 40. - (72. - (height - main_height) / 2.).max(0.) - 32.
     }
@@ -5589,10 +5620,9 @@ mod tests {
     #[test]
     fn focus_toggle_stays_clear_of_member_strip_when_strip_is_shown() {
         let strip_top = 800. - 192.;
-        assert_eq!(
-            super::focus_toggle_top(true, strip_top - 8., strip_top, 800., 500.),
-            strip_top - 16.
-        );
+        let top = super::focus_toggle_top(true, strip_top - 44., strip_top, 800., 500.);
+        assert_eq!(top, strip_top - 38.);
+        assert!(top + 32. <= strip_top - 6.);
         assert_eq!(
             super::focus_toggle_top(false, 650., strip_top, 800., 500.),
             650. - 40. - 0. - 32.
