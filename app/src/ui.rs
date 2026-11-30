@@ -15870,6 +15870,10 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                if keys.key == "escape" && this.shop_escape_checkout(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if keys.key == "escape"
                     && this.picker.as_ref().is_some_and(|picker| {
                         matches!(picker.target, picker::Target::InventoryReply(_))

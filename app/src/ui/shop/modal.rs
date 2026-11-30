@@ -42,6 +42,7 @@ impl Root {
         self.shop.modal = Some(sku.to_owned());
         self.shop.bundle_slide = 0;
         self.shop.checkout = None;
+        self.shop.fiat_checkout = None;
         self.shop
             .modal_scroll
             .set_offset(gpui::point(px(0.), px(0.)));
@@ -52,6 +53,9 @@ impl Root {
     }
 
     pub(in crate::ui) fn shop_close_modal(&mut self, cx: &mut Context<Self>) {
+        if self.shop_escape_checkout(cx) {
+            return;
+        }
         if self.shop.checkout.is_some() {
             self.shop.checkout = None;
         } else {
@@ -60,7 +64,7 @@ impl Root {
         cx.notify();
     }
 
-    /// "Buy for ..." and the gift button: opens the checkout summary (module 661925 gates unverified accounts).
+    /// "Buy for ..." and the gift button: opens the checkout flow (module 661925 gates unverified accounts).
     pub(super) fn shop_buy(&mut self, sku: &str, gift: bool, cx: &mut Context<Self>) {
         #[cfg(not(feature = "capture"))]
         if !self.stores.account.verified {
@@ -76,19 +80,28 @@ impl Root {
             && self
                 .shop_product(sku)
                 .is_some_and(|product| product.orbs_exclusive());
-        self.shop.checkout = Some(Checkout {
-            sku: sku.to_owned(),
-            gift,
-            orbs,
-            stage: ClaimStage::Review,
-            error: None,
-            reads: 0,
-            consumed: false,
-        });
+        if orbs {
+            self.shop.fiat_checkout = None;
+            self.shop.checkout = Some(Checkout {
+                sku: sku.to_owned(),
+                gift,
+                orbs,
+                stage: ClaimStage::Review,
+                error: None,
+                reads: 0,
+                consumed: false,
+            });
+            if self.shop.modal.is_none() {
+                self.shop.modal = Some(sku.to_owned());
+            }
+            cx.notify();
+            return;
+        }
+        self.shop.checkout = None;
         if self.shop.modal.is_none() {
             self.shop.modal = Some(sku.to_owned());
         }
-        cx.notify();
+        self.shop_open_fiat_checkout(sku, gift, cx);
     }
 
     /// The heart (module 124557): optimistic toggle guarded by `wishlist_busy`, announces
@@ -462,7 +475,9 @@ impl Root {
             Some(product) => self.shop_modal_body(&product, window, cx),
             None => div().into_any_element(),
         };
-        let checkout = self.shop_checkout(window, cx);
+        let checkout = self
+            .shop_fiat_checkout_modal(window, cx)
+            .or_else(|| self.shop_checkout(window, cx));
         let modal = div()
             .parity("shop-modal")
             .occlude()
@@ -806,6 +821,7 @@ impl Root {
                     cx.stop_propagation();
                     this.shop.modal = None;
                     this.shop.checkout = None;
+                    this.shop.fiat_checkout = None;
                     cx.notify();
                 }))
                 .child(icon("shop_close_16", 16., "--text-strong"))
@@ -1456,88 +1472,17 @@ impl Root {
         data::product_summary(product)
     }
 
-    /// The checkout summary (`payment-modal` / `gift-payment-modal`): what is bought, for whom and the total. The
-    /// payment step is not reached from here: nothing is sent.
+    /// Renders the Orbs claim checkout modal; fiat Buy/Gift checkout is handled by `shop_fiat_checkout_modal`.
     fn shop_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let checkout = self.shop.checkout.clone()?;
-        let product = self.shop_product(&checkout.sku)?;
-        let nitro = self.shop_has_nitro();
-        let total = product
-            .fiat_price(nitro)
-            .or_else(|| product.price(data::PRICE_DEFAULT, Some(data::ORB)))
-            .map(|price| price.text())
-            .unwrap_or_default();
-        if checkout.orbs {
-            if checkout.stage == ClaimStage::Done {
-                return Some(self.shop_collected(&product, checkout.consumed, window, cx));
-            }
-            return Some(self.shop_orb_checkout(&product, checkout.stage, window, cx));
+        if !checkout.orbs {
+            return None;
         }
-        let title = if checkout.gift {
-            "Send a Gift"
-        } else {
-            "Checkout"
-        };
-        Some(
-            div()
-                .id("shop-checkout")
-                .parity("shop-checkout")
-                .occlude()
-                .absolute()
-                .w(px(480.))
-                .rounded(px(8.))
-                .bg(color("--modal-background"))
-                .flex()
-                .flex_col()
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .px(px(24.))
-                        .pt(px(24.))
-                        .pb(px(16.))
-                        .child(text(24., 32., 600., "--text-strong").child(title)),
-                )
-                .child(
-                    div()
-                        .px(px(24.))
-                        .py(px(16.))
-                        .flex()
-                        .justify_between()
-                        .child(text(16., 20., 500., "--text-default").child(product.name))
-                        .child(text(16., 20., 600., "--text-strong").child(total)),
-                )
-                .child(
-                    div()
-                        .px(px(24.))
-                        .py(px(16.))
-                        .flex()
-                        .justify_between()
-                        .bg(color("--background-base-low"))
-                        .child(
-                            div()
-                                .id(SharedString::from("shop-checkout-back"))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.shop.checkout = None;
-                                    cx.notify();
-                                }))
-                                .child(text(14., 18., 600., "--text-strong").child("Back")),
-                        )
-                        .child(
-                            div()
-                                .h(px(32.))
-                                .px(px(16.))
-                                .rounded(px(8.))
-                                .bg(color("--background-brand"))
-                                .opacity(0.5)
-                                .flex()
-                                .items_center()
-                                .child(text(14., 18., 500., "--white").child("Add Payment Method")),
-                        ),
-                )
-                .into_any_element(),
-        )
+        let product = self.shop_product(&checkout.sku)?;
+        if checkout.stage == ClaimStage::Done {
+            return Some(self.shop_collected(&product, checkout.consumed, window, cx));
+        }
+        Some(self.shop_orb_checkout(&product, checkout.stage, window, cx))
     }
 
     /// The Orbs "Review" step of the unified checkout (`ORB_CHECKOUT`, module 141393 `sc`): the "Checkout" header, the
@@ -1783,6 +1728,7 @@ impl Root {
             return;
         }
         self.shop.checkout = None;
+        self.shop.fiat_checkout = None;
         self.shop.modal = None;
         match action {
             Close | UseNow => {}
@@ -1816,13 +1762,14 @@ impl Root {
             self.show_success_toast(text.to_owned(), cx);
         }
         self.shop.checkout = None;
+        self.shop.fiat_checkout = None;
         self.shop.modal = None;
         cx.notify();
     }
 
     /// The celebration modal after a claim (`COLLECTIBLES_COLLECTED_MODAL`, modules 393870 and 328064): the
     /// item, a title, the line under it and the buttons. The product modal closes behind it.
-    fn shop_collected(
+    pub(super) fn shop_collected(
         &mut self,
         product: &Product,
         consumed: bool,

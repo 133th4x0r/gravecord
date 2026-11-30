@@ -1811,6 +1811,214 @@ pub fn shelf_page_target(
     (next != index).then(|| target(next))
 }
 
+/// Payment source types that execute `POST /store/skus/{sku_id}/purchase` directly without a browser
+/// redirect setup (`DYY` table from Discord module 44120 / 773882).
+pub(crate) const DYY_DIRECT_PAYMENT_TYPES: &[u64] = &[1, 2, 6, 8, 10, 11, 12, 13, 17, 19, 21];
+
+pub(crate) fn supports_direct_purchase(payment_source_type: u64) -> bool {
+    DYY_DIRECT_PAYMENT_TYPES.contains(&payment_source_type)
+}
+
+pub(crate) fn validate_gift_recipient_route(sku_id: &str, recipient_id: dc_state::Id) -> String {
+    format!(
+        "/users/@me/valid-collectibles-gift-recipient?sku_id={sku_id}&recipient_id={recipient_id}"
+    )
+}
+
+pub(crate) fn sku_purchase_preview_route(
+    sku_id: &str,
+    gift: bool,
+    payment_source_id: Option<&str>,
+    currency: Option<&str>,
+) -> String {
+    let mut route = format!("/store/skus/{sku_id}/purchase?gift={gift}");
+    if let Some(ps) = payment_source_id.filter(|id| !id.is_empty()) {
+        route.push_str(&format!("&payment_source_id={ps}"));
+    }
+    if let Some(curr) = currency.filter(|c| !c.is_empty()) {
+        route.push_str(&format!("&currency={}", curr.to_ascii_lowercase()));
+    }
+    route
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OtpInvoicePreview {
+    pub subtotal: i64,
+    pub tax: i64,
+    pub total: i64,
+    pub currency: String,
+    pub tax_inclusive: bool,
+    pub available_currencies: Vec<String>,
+}
+
+pub(crate) fn parse_otp_invoice_preview(body: &serde_json::Value) -> Option<OtpInvoicePreview> {
+    let preview = if body
+        .get("invoice_preview")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        &body["invoice_preview"]
+    } else if body.get("currency").is_some() || body.get("total").is_some() {
+        body
+    } else {
+        return None;
+    };
+    let currency = preview["currency"]
+        .as_str()
+        .or_else(|| body["currency"].as_str())?
+        .to_ascii_lowercase();
+    let subtotal = preview["subtotal"].as_i64().unwrap_or(0);
+    let tax = preview["tax"].as_i64().unwrap_or(0);
+    let total = preview["total"].as_i64().unwrap_or(subtotal + tax);
+    let tax_inclusive = preview["tax_inclusive"].as_bool().unwrap_or(false);
+    let available_currencies = body["available_currencies"]
+        .as_array()
+        .or_else(|| preview["available_currencies"].as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_ascii_lowercase)
+                .collect::<Vec<_>>()
+        })
+        .filter(|list| !list.is_empty())
+        .unwrap_or_else(|| vec![currency.clone()]);
+    Some(OtpInvoicePreview {
+        subtotal,
+        tax,
+        total,
+        currency,
+        tax_inclusive,
+        available_currencies,
+    })
+}
+
+fn currency_exponent(currency: &str) -> u32 {
+    match currency.to_ascii_lowercase().as_str() {
+        "bhd" | "jod" | "kwd" | "omr" | "tnd" => 3,
+        "bif" | "clp" | "djf" | "gnf" | "isk" | "jpy" | "kmf" | "krw" | "mga" | "pyg"
+        | "rwf" | "ugx" | "vnd" | "vuv" | "xaf" | "xof" | "xpf" => 0,
+        _ => 2,
+    }
+}
+
+pub(crate) fn format_minor_amount(amount: i64, currency: &str) -> String {
+    if currency.eq_ignore_ascii_case(ORB) {
+        return amount.to_string();
+    }
+    let exponent = currency_exponent(currency);
+    let price = Price {
+        amount: amount.saturating_abs(),
+        currency: currency.to_owned(),
+        exponent,
+        sale_amount: None,
+    };
+    let formatted = if exponent == 0 {
+        price.text()
+    } else {
+        price.text_exact()
+    };
+    if amount < 0 {
+        format!("-{formatted}")
+    } else {
+        formatted
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SkuGiftInfoOptions {
+    pub recipient_id: dc_state::Id,
+    pub custom_message: String,
+    pub gift_style: Option<u32>,
+    pub sound_id: Option<String>,
+    pub emoji_id: Option<dc_state::Id>,
+    pub emoji_name: Option<String>,
+}
+
+pub(crate) fn sku_purchase_body(
+    gift: bool,
+    payment_source_id: &str,
+    expected_amount: i64,
+    expected_currency: &str,
+    purchase_token: &str,
+    load_id: &str,
+    country_code: Option<&str>,
+    gift_info: Option<&SkuGiftInfoOptions>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "gift": gift,
+        "payment_source_id": payment_source_id,
+        "payment_source_token": serde_json::Value::Null,
+        "gateway_checkout_context": serde_json::Value::Null,
+        "expected_amount": expected_amount,
+        "expected_currency": expected_currency.to_ascii_lowercase(),
+        "purchase_token": purchase_token,
+        "load_id": load_id,
+        "quantity": 1,
+        "apply_wallet_balance": false,
+    });
+    if let Some(country) = country_code.filter(|c| !c.is_empty()) {
+        body["country_code"] = serde_json::json!(country.to_ascii_uppercase());
+    }
+    if let Some(info) = gift_info {
+        let mut opt = serde_json::json!({
+            "recipient_id": info.recipient_id.to_string(),
+            "custom_message": info.custom_message,
+        });
+        if let Some(style) = info.gift_style {
+            opt["gift_style"] = serde_json::json!(style);
+        }
+        if let Some(sound_id) = info.sound_id.as_deref().filter(|id| !id.is_empty()) {
+            opt["sound_effect"] = serde_json::json!({ "sound_id": sound_id });
+        }
+        if info.emoji_id.is_some()
+            || info
+                .emoji_name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty())
+        {
+            opt["emoji_confetti"] = serde_json::json!({
+                "id": info.emoji_id.map(|id| id.to_string()),
+                "name": info.emoji_name,
+            });
+        }
+        body["gift_info_options"] = opt;
+    }
+    body
+}
+
+pub(crate) fn resend_payment_verification_body(purchase_token: &str) -> serde_json::Value {
+    serde_json::json!({ "purchase_token": purchase_token })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PurchaseError {
+    EmailVerificationRequired,
+    RequiresAuthentication { redirect_url: Option<String> },
+    Message(String),
+}
+
+pub(crate) fn parse_purchase_error(status: u16, body: &serde_json::Value) -> PurchaseError {
+    let code = body["code"].as_u64().unwrap_or(0);
+    if code == 100027 {
+        return PurchaseError::EmailVerificationRequired;
+    }
+    let redirect_url = body["redirect_url"]
+        .as_str()
+        .or_else(|| body["payment_gateway_url"].as_str())
+        .or_else(|| body["confirmation_url"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if code == 100029 || (body.get("payment_id").is_some() && redirect_url.is_some()) {
+        return PurchaseError::RequiresAuthentication { redirect_url };
+    }
+    let msg = body["message"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Purchase failed (HTTP {status})."));
+    PurchaseError::Message(msg)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2611,5 +2819,91 @@ mod tests {
         let effects = parse_profile_effects(&json!({"products": [group_json]}));
         assert_eq!(effects.len(), 1);
         assert_eq!(effects[0].0, 902);
+    }
+
+    #[test]
+    fn checkout_builders_and_error_parsers_match_discord_routes() {
+        assert!(supports_direct_purchase(1));
+        assert!(supports_direct_purchase(21));
+        assert!(!supports_direct_purchase(3));
+        assert_eq!(
+            validate_gift_recipient_route("123", 456),
+            "/users/@me/valid-collectibles-gift-recipient?sku_id=123&recipient_id=456"
+        );
+        assert_eq!(
+            sku_purchase_preview_route("123", true, Some("ps1"), Some("USD")),
+            "/store/skus/123/purchase?gift=true&payment_source_id=ps1&currency=usd"
+        );
+        let preview = parse_otp_invoice_preview(&json!({
+            "invoice_preview": {
+                "subtotal": 499,
+                "tax": 50,
+                "total": 549,
+                "currency": "USD",
+                "tax_inclusive": false
+            },
+            "available_currencies": ["usd", "eur"]
+        }))
+        .expect("preview");
+        assert_eq!(preview.subtotal, 499);
+        assert_eq!(preview.tax, 50);
+        assert_eq!(preview.total, 549);
+        assert_eq!(preview.currency, "usd");
+        assert_eq!(preview.available_currencies, vec!["usd", "eur"]);
+        assert_eq!(format_minor_amount(549, "usd"), "USD 5.49");
+        assert_eq!(format_minor_amount(500, "jpy"), "JPY 500");
+
+        let gift_body = sku_purchase_body(
+            true,
+            "ps_1",
+            549,
+            "USD",
+            "pt_1",
+            "ld_1",
+            Some("us"),
+            Some(&SkuGiftInfoOptions {
+                recipient_id: 999,
+                custom_message: "Enjoy!".to_owned(),
+                gift_style: Some(1),
+                sound_id: Some("snd_1".to_owned()),
+                emoji_id: None,
+                emoji_name: Some("✨".to_owned()),
+            }),
+        );
+        assert_eq!(gift_body["gift"], true);
+        assert_eq!(gift_body["payment_source_id"], "ps_1");
+        assert_eq!(gift_body["payment_source_token"], serde_json::Value::Null);
+        assert_eq!(gift_body["expected_currency"], "usd");
+        assert_eq!(gift_body["country_code"], "US");
+        assert_eq!(gift_body["gift_info_options"]["recipient_id"], "999");
+        assert_eq!(
+            gift_body["gift_info_options"]["sound_effect"]["sound_id"],
+            "snd_1"
+        );
+        assert_eq!(
+            gift_body["gift_info_options"]["emoji_confetti"]["name"],
+            "✨"
+        );
+        assert_eq!(
+            resend_payment_verification_body("pt_1"),
+            json!({ "purchase_token": "pt_1" })
+        );
+        assert_eq!(
+            parse_purchase_error(400, &json!({ "code": 100027 })),
+            PurchaseError::EmailVerificationRequired
+        );
+        assert_eq!(
+            parse_purchase_error(
+                400,
+                &json!({ "code": 100029, "redirect_url": "https://stripe.test/3ds" })
+            ),
+            PurchaseError::RequiresAuthentication {
+                redirect_url: Some("https://stripe.test/3ds".to_owned()),
+            }
+        );
+        assert_eq!(
+            parse_purchase_error(402, &json!({ "message": "Card declined" })),
+            PurchaseError::Message("Card declined".to_owned())
+        );
     }
 }

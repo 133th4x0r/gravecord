@@ -2189,8 +2189,13 @@ impl Root {
                 .child(picker_box)
                 .when(menu, |this| this.child(self.soundboard_menu(None, cx)))
         };
-        // Under the tooltips (priority 2), which open over its buttons.
-        Some(deferred(wrapper).with_priority(1).into_any_element())
+        // Under the tooltips (priority 2) for Nitro; above Shop modal layer (priority 3) during Shop gift checkout.
+        let priority = if self.shop.fiat_checkout.is_some() {
+            4
+        } else {
+            1
+        };
+        Some(deferred(wrapper).with_priority(priority).into_any_element())
     }
 
     /// `keybindHint_mb9pZg` at the foot of Gift Nitro's picker: a warning icon, the line with its "Edit Keybind"

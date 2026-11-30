@@ -448,9 +448,9 @@ pub(crate) fn confirm_paragraphs(plan: ConfirmPlan, state: &ConfirmState) -> Vec
 
 /// `ZkOo1U`: the message a gift to a person starts with (module 418200 `$` state, set when the recipient can get a
 /// custom message).
-const DEFAULT_GIFT_MESSAGE: &str = "You\u{2019}re awesome, just like this gift. Enjoy!";
+pub(super) const DEFAULT_GIFT_MESSAGE: &str = "You\u{2019}re awesome, just like this gift. Enjoy!";
 /// `maxCharacterCount: 190` of the message field (module 968060).
-const GIFT_MESSAGE_LIMIT: usize = 190;
+pub(super) const GIFT_MESSAGE_LIMIT: usize = 190;
 /// The Standard Box gift animation's loop file (module 446263 `STANDARD_BOX`, `LOOP`), drawn at its resting pose.
 pub(super) const GIFT_BOX_ART: &str = "https://cdn.discordapp.com/assets/content/13050a4f904230e1617429a7f6f42ab959e81a99c099d4542eb43af9beb612d2.lottiejson";
 
@@ -463,7 +463,7 @@ fn savings_percent(month: i64, year: i64) -> Option<i64> {
 }
 
 /// The characters left of the message (`N = maxLength - text.length`, module 246049; `length` counts UTF-16 units).
-fn characters_left(text: &str) -> i64 {
+pub(super) fn characters_left(text: &str) -> i64 {
     GIFT_MESSAGE_LIMIT as i64 - text.encode_utf16().count() as i64
 }
 
@@ -1409,8 +1409,11 @@ impl Root {
 
     /// The sound chosen in "Add sound effect" (module 650588 `onSelect` into module 418200 `setSoundEffect`).
     pub(super) fn set_gift_sound(&mut self, id: String, name: String, emoji: Option<String>) {
+        let sound = GiftSound { id, name, emoji };
         if let Some(purchase) = self.nitro.purchase.as_mut() {
-            purchase.sound = Some(GiftSound { id, name, emoji });
+            purchase.sound = Some(sound);
+        } else if let Some(checkout) = self.shop.fiat_checkout.as_mut() {
+            checkout.sound = Some(sound);
         }
     }
 
@@ -1421,8 +1424,11 @@ impl Root {
         name: String,
         id: Option<dc_state::Id>,
     ) {
+        let confetti = GiftConfetti { glyph, name, id };
         if let Some(purchase) = self.nitro.purchase.as_mut() {
-            purchase.confetti = Some(GiftConfetti { glyph, name, id });
+            purchase.confetti = Some(confetti);
+        } else if let Some(checkout) = self.shop.fiat_checkout.as_mut() {
+            checkout.confetti = Some(confetti);
         }
     }
 

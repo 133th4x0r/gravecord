@@ -464,17 +464,8 @@ impl SubscribeRequest<'_> {
     }
 }
 
-/// The page "Pay Here" opens in the browser (module 36167 and the route table of 901123): the billing login
-/// handoff, which redirects to the standalone checkout of the chosen plan once the handoff token is attached.
-pub fn checkout_handoff_url(
-    plan_id: u64,
-    gift: bool,
-    load_id: &str,
-    key: &str,
-    token: &str,
-) -> String {
-    let redirect =
-        format!("/billing/premium/subscribe?plan_id={plan_id}&gift={gift}&load_id={load_id}");
+/// Builds Discord's browser `/billing/login/handoff` URL redirecting to `redirect_to` once authenticated.
+pub fn billing_handoff_url(redirect_to: &str, key: &str, token: &str) -> String {
     let encode = |text: &str| {
         text.bytes()
             .map(|byte| match byte {
@@ -489,9 +480,23 @@ pub fn checkout_handoff_url(
     format!(
         "https://discord.com/billing/login/handoff?handoff_key={}&redirect_to={}&handoff_token={}",
         encode(key),
-        encode(&redirect),
+        encode(redirect_to),
         encode(token)
     )
+}
+
+/// The page "Pay Here" opens in the browser (module 36167 and the route table of 901123): the billing login
+/// handoff, which redirects to the standalone checkout of the chosen plan once the handoff token is attached.
+pub fn checkout_handoff_url(
+    plan_id: u64,
+    gift: bool,
+    load_id: &str,
+    key: &str,
+    token: &str,
+) -> String {
+    let redirect =
+        format!("/billing/premium/subscribe?plan_id={plan_id}&gift={gift}&load_id={load_id}");
+    billing_handoff_url(&redirect, key, token)
 }
 
 /// Premium plans the subscription record can hold that `plan_id` does not list: the legacy and the group plans
@@ -1440,5 +1445,20 @@ mod tests {
             UserOfferBadge::from_user_offer(&expired, now, false, false),
             None
         );
+    }
+
+    #[test]
+    fn billing_handoff_url_encodes_redirect_and_preserves_checkout_url() {
+        let url = billing_handoff_url(
+            "/billing/payment-sources/create",
+            "key-1",
+            "tok+en/=",
+        );
+        assert_eq!(
+            url,
+            "https://discord.com/billing/login/handoff?handoff_key=key-1&redirect_to=%2Fbilling%2Fpayment-sources%2Fcreate&handoff_token=tok%2Ben%2F%3D"
+        );
+        let sub = checkout_handoff_url(511651885459963904, true, "load-9", "k", "t");
+        assert!(sub.starts_with("https://discord.com/billing/login/handoff?handoff_key=k&redirect_to=%2Fbilling%2Fpremium%2Fsubscribe%3Fplan_id%3D511651885459963904%26gift%3Dtrue%26load_id%3Dload-9&handoff_token=t"));
     }
 }

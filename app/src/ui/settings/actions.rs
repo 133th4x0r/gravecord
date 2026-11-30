@@ -757,6 +757,38 @@ impl Root {
                 ],
                 close: Box::new(|this, _, _| this.settings_extra.dialog = None),
             },
+            Dialog::Account(kind) if kind == "payment" => modal::Spec {
+                id: "settings-account-dialog",
+                title: dc_intl::tr("Add Payment Method").into(),
+                subtitle: Some(div().child(dc_intl::t("xfG7Jp")).into_any_element()),
+                body: None,
+                buttons: vec![
+                    modal::button(
+                        "settings-account-cancel",
+                        dc_intl::tr("Cancel"),
+                        modal::Tone::Secondary,
+                        |this, _, _| this.settings_extra.dialog = None,
+                    ),
+                    modal::button(
+                        "settings-payment-refresh",
+                        dc_intl::t("wzzjk9"),
+                        modal::Tone::Secondary,
+                        |this, _, _| {
+                            this.refresh_payment_sources();
+                            this.settings_extra.dialog = None;
+                        },
+                    ),
+                    modal::button(
+                        "settings-account-ok",
+                        dc_intl::tr("Add Payment Method"),
+                        modal::Tone::Primary,
+                        |this, _, _| {
+                            this.open_billing_browser_handoff("/billing/payment-sources/create");
+                        },
+                    ),
+                ],
+                close: Box::new(|this, _, _| this.settings_extra.dialog = None),
+            },
             Dialog::Account(kind) => {
                 let (title, body, confirm, tone) = account_dialog(kind);
                 modal::Spec {

@@ -6,6 +6,7 @@
 pub(crate) mod art_cache;
 mod browse;
 pub(in crate::ui) mod cards;
+pub(crate) mod checkout;
 pub(crate) mod checkout_review;
 pub(in crate::ui) mod collections;
 pub(super) mod data;
@@ -113,6 +114,7 @@ pub(super) struct State {
     pub shelves: HashMap<String, ScrollHandle>,
     pub notice: Option<String>,
     pub checkout: Option<modal::Checkout>,
+    pub(crate) fiat_checkout: Option<checkout::FiatCheckout>,
     /// The sort of the "Find your style" feed, its select being open, and how many times Shuffle was pressed.
     /// The feed's chosen sort; `None` is the block's default ("For You" when it has recommendations).
     pub feed_sort: Option<Sort>,
@@ -418,6 +420,10 @@ impl Root {
         }
         if key.starts_with("shop:order:") {
             self.shop_order_fetched(key, &body, cx);
+            return;
+        }
+        if key.starts_with("shop:checkout:") {
+            self.shop_checkout_fetched(key, &body, cx);
             return;
         }
         if body["fetch_failed"] == true {

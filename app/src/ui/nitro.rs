@@ -25,6 +25,9 @@ mod trinkets;
 pub(super) const NITRO_PREFIX: &str = "nitro:";
 const PLANS_KEY: &str = "nitro:plans:";
 const SOURCES_KEY: &str = "nitro:sources";
+const COUNTRY_CODE_KEY: &str = "nitro:country-code";
+#[cfg(not(feature = "capture"))]
+const BILLING_HANDOFF_KEY: &str = "nitro:billing-handoff";
 const SUBSCRIPTIONS_KEY: &str = "nitro:subscriptions";
 const PAYMENTS_KEY: &str = "nitro:payments";
 const GIFT_CODES_KEY: &str = "nitro:gift-codes";
@@ -139,6 +142,10 @@ pub(crate) struct NitroState {
     /// The key and load id of a browser hand-off in flight.
     #[cfg(not(feature = "capture"))]
     pub(super) handoff: Option<(String, String)>,
+    /// The key and redirect target of a billing browser hand-off in flight.
+    #[cfg(not(feature = "capture"))]
+    pub(super) billing_handoff: Option<(String, String)>,
+    pub(super) country_code: Option<String>,
     pub(super) sources: Option<Value>,
     /// A capture step set `sources`: the account's own read must not replace it.
     pub(super) sources_injected: bool,
@@ -181,6 +188,9 @@ impl Default for NitroState {
             purchase: None,
             #[cfg(not(feature = "capture"))]
             handoff: None,
+            #[cfg(not(feature = "capture"))]
+            billing_handoff: None,
+            country_code: None,
             sources: None,
             sources_injected: false,
             gift_card_promotion: None,
@@ -673,6 +683,7 @@ impl Root {
         self.nitro.billing_requested = true;
         for (key, route) in [
             (SOURCES_KEY, "/users/@me/billing/payment-sources"),
+            (COUNTRY_CODE_KEY, "/users/@me/billing/country-code"),
             (
                 SUBSCRIPTIONS_KEY,
                 "/users/@me/billing/subscriptions?sync_level=1",
@@ -692,11 +703,60 @@ impl Root {
         }
     }
 
+    /// Re-fetches saved payment sources (and country code if still unset) after a browser billing handoff.
+    pub(super) fn refresh_payment_sources(&mut self) {
+        let _ = self.requests.send(Request::Rest {
+            key: Some(SOURCES_KEY.to_owned()),
+            method: reqwest::Method::GET,
+            route: "/users/@me/billing/payment-sources".to_owned(),
+            body: None,
+        });
+        if self.nitro.country_code.is_none() {
+            let _ = self.requests.send(Request::Rest {
+                key: Some(COUNTRY_CODE_KEY.to_owned()),
+                method: reqwest::Method::GET,
+                route: "/users/@me/billing/country-code".to_owned(),
+                body: None,
+            });
+        }
+    }
+
+    /// `POST /auth/handoff` for any billing redirect path (e.g. `/billing/payment-sources/create`).
+    #[cfg(not(feature = "capture"))]
+    pub(super) fn open_billing_browser_handoff(&mut self, redirect_to: &str) {
+        let key = uuid::Uuid::new_v4().to_string();
+        self.nitro.billing_handoff = Some((key.clone(), redirect_to.to_owned()));
+        let _ = self.requests.send(Request::Rest {
+            key: Some(BILLING_HANDOFF_KEY.to_owned()),
+            method: reqwest::Method::POST,
+            route: "/auth/handoff".to_owned(),
+            body: Some(serde_json::json!({ "key": key })),
+        });
+    }
+
+    #[cfg(feature = "capture")]
+    pub(super) fn open_billing_browser_handoff(&mut self, _redirect_to: &str) {}
+
     pub(super) fn nitro_fetched(&mut self, key: &str, cx: &mut Context<Self>) {
         let report = self.fetched.get(key).cloned().unwrap_or_default();
         #[cfg(not(feature = "capture"))]
         if key == super::nitro_purchase::HANDOFF_KEY {
             self.checkout_handoff_ready(cx);
+            return;
+        }
+        #[cfg(not(feature = "capture"))]
+        if key == BILLING_HANDOFF_KEY {
+            if let (Some((handoff_key, redirect_to)), Some(token)) = (
+                self.nitro.billing_handoff.take(),
+                report["body"]["handoff_token"].as_str(),
+            ) {
+                cx.open_url(&premium::billing_handoff_url(
+                    &redirect_to,
+                    &handoff_key,
+                    token,
+                ));
+            }
+            cx.notify();
             return;
         }
         if key == home::REWARDS_KEY {
@@ -714,10 +774,17 @@ impl Root {
                     .retain(|plan| !incoming.iter().any(|new| new.sku_id == plan.sku_id));
                 self.nitro.plans.extend(incoming);
             }
+        } else if key == COUNTRY_CODE_KEY {
+            if report["ok"] == true {
+                self.nitro.country_code = report["body"]["country_code"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
         } else if key == SOURCES_KEY {
             if report["ok"] == true && !self.nitro.sources_injected {
                 self.nitro.sources = Some(report["body"].clone());
                 self.request_payment_source_art();
+                self.shop_checkout_sources_updated(cx);
             }
         } else if key == GIFT_CODES_KEY {
             if report["ok"] == true {

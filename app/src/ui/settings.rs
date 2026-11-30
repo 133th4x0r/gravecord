@@ -12,7 +12,7 @@ pub(in crate::ui) use account_panels::LOGOUT_KEY as SESSIONS_LOGOUT_KEY;
 pub(in crate::ui) use mfa::{CREDENTIALS_KEY as MFA_CREDENTIALS_KEY, MFA_KEY};
 mod actions;
 mod appearance;
-mod billing;
+pub(in crate::ui) mod billing;
 pub(in crate::ui) mod client_theme;
 mod clips;
 mod connection_card;

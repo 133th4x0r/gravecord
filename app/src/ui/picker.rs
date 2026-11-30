@@ -2628,8 +2628,14 @@ impl Root {
                             )
                     })),
             )
-            // Over the "Set your status" modal when it stacks on the profile editor.
-            .with_priority(if status_target { 5 } else { 1 })
+            // Over the "Set your status" modal (5) and over Shop gift checkout modal (priority 3).
+            .with_priority(
+                if status_target || (self.shop.fiat_checkout.is_some() && gift_confetti) {
+                    5
+                } else {
+                    1
+                },
+            )
             .into_any_element(),
         )
     }
