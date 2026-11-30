@@ -70,6 +70,9 @@ pub fn client() -> reqwest::Client {
         .get_or_init(|| {
             builder()
                 .pool_max_idle_per_host(8)
+                .http2_keep_alive_interval(Duration::from_secs(15))
+                .http2_keep_alive_timeout(Duration::from_secs(10))
+                .http2_keep_alive_while_idle(true)
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         })

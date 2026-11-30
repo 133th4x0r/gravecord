@@ -682,6 +682,9 @@ pub(crate) fn is_high_priority_image(key: &str) -> bool {
         || key.starts_with("emoji-id:")
         || key.starts_with("avatar:")
         || key.starts_with("avatar-live:")
+        || key.starts_with("avatar-full:")
+        || key.starts_with("userpfp:")
+        || key.contains("/avatars/")
         || key.starts_with("rail-image:")
         || key.starts_with("full:")
         || key.starts_with("notif-icon:")
@@ -906,6 +909,8 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
     }
     key.starts_with("avatar:")
         || key.starts_with("avatar-live:")
+        || key.starts_with("avatar-full:")
+        || key.starts_with("userpfp:")
         || key.starts_with("guild:")
         || key.starts_with("guild-live:")
         || key.starts_with("rail-image:")
@@ -942,6 +947,43 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
 /// Content-addressed CDN assets cached raw on disk under `img-cache` when the start cache is active.
 pub(crate) fn disk_cacheable_raw_image(key: &str, url: &str) -> bool {
     crate::ui::start_cache::enabled() && disk_cacheable_raw_image_kind(key, url)
+}
+
+/// Whether `url` asks for an animated Collectibles Shop media file.
+pub(crate) fn is_shop_animated_url(url: &str) -> bool {
+    url.split(['?', '#'])
+        .next()
+        .is_some_and(|path| path.contains("/collectibles-shop/") && path.ends_with("/animated"))
+}
+
+/// Whether `url` points to an immutable content-addressed path on Discord's CDN.
+pub(crate) fn is_immutable_cdn_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if !host.eq_ignore_ascii_case("cdn.discordapp.com")
+        && !host.eq_ignore_ascii_case("media.discordapp.net")
+    {
+        return false;
+    }
+    let path = parsed.path();
+    [
+        "/avatars/",
+        "/guilds/",
+        "/attachments/",
+        "/emojis/",
+        "/stickers/",
+        "/collectibles-shop/",
+        "/icons/",
+        "/banners/",
+        "/avatar-decoration-presets/",
+        "/assets/content/",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix))
 }
 
 async fn fetch_cached_sheet(client: &Arc<Client>, url: &str) -> Result<Vec<u8>, dc_http::Error> {
@@ -4010,12 +4052,16 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         .ok()
                         .flatten();
                         if let Some(cached) = cached {
-                            let _ = updates.send(Update::Image {
-                                key: key.clone(),
-                                bytes: cached.bytes,
-                            });
-                            if !cached.stale {
-                                return;
+                            let flattened_anim = is_shop_animated_url(&url)
+                                && !crate::ui::gif_tiles::animated(&cached.bytes);
+                            if !flattened_anim {
+                                let _ = updates.send(Update::Image {
+                                    key: key.clone(),
+                                    bytes: cached.bytes,
+                                });
+                                if !cached.stale || is_immutable_cdn_url(&url) {
+                                    return;
+                                }
                             }
                         }
                     } else if cache_raw {
@@ -4053,7 +4099,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                     key: key.clone(),
                                     bytes,
                                 });
-                                if !cached.stale {
+                                if !cached.stale || is_immutable_cdn_url(&url) {
                                     return;
                                 }
                             }
@@ -4068,7 +4114,14 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let fetched = if injected {
                         Err(("injected failure".to_owned(), injected_image_status()))
                     } else {
-                        let dedup_key = crate::ui::shop::art_cache::canonical_url(&url);
+                        // Acquire background concurrency budget before entering IMAGE_INFLIGHT so high-priority
+                        // requests never stall behind queued background requests for the same URL.
+                        let _bg_slot = if !is_high_priority_image(&key) {
+                            Some(IMAGE_FETCHES_BG.acquire().await)
+                        } else {
+                            None
+                        };
+                        let dedup_key = url.clone();
                         let existing_rx = {
                             IMAGE_INFLIGHT
                                 .lock()
@@ -4098,11 +4151,6 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                     tx,
                                     inserted.then(|| InFlightUrlGuard { key: dedup_key }),
                                 )
-                            };
-                            let _bg_slot = if !is_high_priority_image(&key) {
-                                Some(IMAGE_FETCHES_BG.acquire().await)
-                            } else {
-                                None
                             };
                             let _slot = IMAGE_FETCHES.acquire().await;
                             #[cfg(feature = "capture")]
@@ -6594,5 +6642,45 @@ mod sheet_tests {
             assert!(calls[5].starts_with("GET /oauth2/tokens "));
             assert!(calls[6].starts_with("DELETE /oauth2/tokens/grant-99 "));
         });
+    }
+
+    #[test]
+    fn high_priority_and_immutable_cdn_classification_match_expected_assets() {
+        use super::{
+            disk_cacheable_raw_image_kind, is_high_priority_image, is_immutable_cdn_url,
+            is_shop_animated_url,
+        };
+        assert!(is_high_priority_image(
+            "avatar-full:https://cdn.discordapp.com/avatars/1/abc.webp?size=1024"
+        ));
+        assert!(is_high_priority_image("userpfp:123"));
+        assert!(is_high_priority_image(
+            "custom:https://cdn.discordapp.com/avatars/5/h.png"
+        ));
+        assert!(!is_high_priority_image("shop:img:https://cdn.discordapp.com/collectibles-shop/1/static"));
+
+        assert!(disk_cacheable_raw_image_kind(
+            "avatar-full:1",
+            "https://cdn.discordapp.com/avatars/1/abc.webp?size=1024"
+        ));
+        assert!(disk_cacheable_raw_image_kind(
+            "userpfp:1",
+            "https://cdn.discordapp.com/avatars/1/abc.webp"
+        ));
+
+        assert!(is_immutable_cdn_url(
+            "https://cdn.discordapp.com/avatars/1/abc.webp?size=1024"
+        ));
+        assert!(is_immutable_cdn_url(
+            "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3"
+        ));
+        assert!(!is_immutable_cdn_url("https://example.com/avatars/1/abc.png"));
+        assert!(!is_immutable_cdn_url("https://cdn.discordapp.com/api/v9/users/@me"));
+        assert!(is_shop_animated_url(
+            "https://cdn.discordapp.com/media/v1/collectibles-shop/12345/animated?size=256"
+        ));
+        assert!(!is_shop_animated_url(
+            "https://cdn.discordapp.com/media/v1/collectibles-shop/12345/static"
+        ));
     }
 }

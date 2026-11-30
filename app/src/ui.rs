@@ -4565,7 +4565,7 @@ impl Root {
     /// Whether `key` has failed to download (permanent 4xx such as 404, or retries exhausted): drives
     /// "Image failed to load." on attachments (module 251843) and `UnknownGameIcon` on activity cards (module 263577).
     pub(crate) fn image_has_failed(&self, key: &str) -> bool {
-        self.images.retries.is_resting(key) || self.images.retries.failures(key) > 0
+        self.images.retries.is_resting(key)
     }
 
     /// Capture only: `image state <prefix>`: each picture whose key starts with `prefix`, arrived (with its encoded
@@ -4636,10 +4636,6 @@ impl Root {
             }
             if let Some(url) = self.images.take_evicted_url(&key) {
                 self.requested.remove(&key);
-                self.request_image(key, url);
-                continue;
-            }
-            if let Some(url) = self.images.take_evicted_url(&key) {
                 self.request_image(key, url);
                 continue;
             }
@@ -18377,16 +18373,24 @@ fn request_image_in(
     key: String,
     url: String,
 ) {
+    if images.take_evicted_url(&key).is_some() {
+        requested.remove(&key);
+    }
     images.remember_url(&key, &url);
     if requested.insert(key.clone()) {
         images.retries.sent(&key, &url);
         send(Request::Image { key, url });
     } else if !images.contains_key(&key) {
-        // It failed and rests: asked for again once the rest is over (`image_retry`).
-        match images.retries.demand(&key, Some(&url), image_retry::now_ms()) {
-            image_retry::Demand::Send(url) => send(Request::Image { key, url }),
-            image_retry::Demand::Later(due) => images.wake_at(due),
-            image_retry::Demand::Busy => {}
+        if !images.retries.is_tracked(&key) {
+            images.retries.sent(&key, &url);
+            send(Request::Image { key, url });
+        } else {
+            // It failed and rests: asked for again once the rest is over (`image_retry`).
+            match images.retries.demand(&key, Some(&url), image_retry::now_ms()) {
+                image_retry::Demand::Send(url) => send(Request::Image { key, url }),
+                image_retry::Demand::Later(due) => images.wake_at(due),
+                image_retry::Demand::Busy => {}
+            }
         }
     }
 }
@@ -18597,5 +18601,32 @@ mod tests {
         assert_eq!(super::Root::sidebar_width_cap(500.), 264.);
         assert_eq!(super::Root::sidebar_width_cap(800.), 336.);
         assert_eq!(super::Root::sidebar_width_cap(1400.), 432.);
+    }
+
+    #[test]
+    fn request_image_in_recovers_after_eviction_even_when_requested_set_stale() {
+        let mut images = super::image_retry::Images::default();
+        let mut requested = std::collections::HashSet::new();
+        let img = std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![1; 100],
+        ));
+        images.remember_url("embed:1", "https://cdn.discordapp.com/attachments/1/2/a.png");
+        images.insert("embed:1".to_owned(), img);
+        requested.insert("embed:1".to_owned());
+
+        // Simulate memory eviction where caller forgot to remove from `requested` as well:
+        let dropped = images.evict_with(u64::MAX, &std::collections::HashSet::new(), 1024, 0, 45_000, 5_000);
+        assert_eq!(dropped, vec!["embed:1".to_owned()]);
+
+        let mut sent = Vec::new();
+        super::request_image_in(
+            &mut images,
+            &mut requested,
+            |req| sent.push(req),
+            "embed:1".to_owned(),
+            "https://cdn.discordapp.com/attachments/1/2/a.png".to_owned(),
+        );
+        assert_eq!(sent.len(), 1);
     }
 }

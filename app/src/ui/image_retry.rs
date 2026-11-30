@@ -242,6 +242,11 @@ impl Retries {
             .collect()
     }
 
+    /// Whether `key` has an active in-flight, waiting, or resting retry record.
+    pub(super) fn is_tracked(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
     /// Whether `key` rests after failing (so a draw that misses it is a demand).
     pub(super) fn is_resting<Q>(&self, key: &Q) -> bool
     where
@@ -395,23 +400,25 @@ impl Images {
             .flatten()
     }
 
-    /// Evicts off-screen encoded pictures that are idle or push encoded bytes past `ENCODED_BUDGET`, oldest first.
-    /// Returns the evicted keys so the caller can drop them from its requested set.
+    /// Evicts off-screen encoded pictures that push encoded bytes past `ENCODED_BUDGET` or are idle past `ENCODED_IDLE_MS`
+    /// while above half budget. Returns the evicted keys so the caller can drop them from its requested set.
     pub(super) fn evict(&mut self, at_ms: u64, protected_ids: &HashSet<u64>) -> Vec<String> {
         self.evict_with(
             at_ms,
             protected_ids,
             ENCODED_BUDGET,
+            ENCODED_BUDGET / 2,
             ENCODED_IDLE_MS,
             ENCODED_RECENT_MS,
         )
     }
 
-    fn evict_with(
+    pub(super) fn evict_with(
         &mut self,
         at_ms: u64,
         protected_ids: &HashSet<u64>,
         budget: usize,
+        soft_budget: usize,
         idle_ms: u64,
         recent_ms: u64,
     ) -> Vec<String> {
@@ -437,7 +444,7 @@ impl Images {
         candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         let mut dropped = Vec::new();
         for (key, last, bytes) in candidates {
-            let stale = at_ms.saturating_sub(last) >= idle_ms;
+            let stale = total_bytes > soft_budget && at_ms.saturating_sub(last) >= idle_ms;
             if !stale && total_bytes <= budget {
                 break;
             }
@@ -826,7 +833,7 @@ mod tests {
 
         let protected = HashSet::from([protected_id]);
         // Budget 200, total 300: `b` (t=2000) and `c` (t=3000) are oldest eligible; dropping both brings total to 180.
-        let dropped = images.evict_with(10_000, &protected, 200, 60_000, 5_000);
+        let dropped = images.evict_with(10_000, &protected, 200, 200, 60_000, 5_000);
         assert_eq!(dropped, vec!["b".to_owned(), "c".to_owned()]);
         assert!(images.contains_key("a"), "on-screen picture stays");
         assert!(images.contains_key("d"), "recently inserted picture stays");
@@ -845,7 +852,7 @@ mod tests {
         // Reading `refreshed` at t=40_000 refreshes its recency.
         assert!(images.get_at("refreshed", 40_000).is_some());
 
-        let dropped = images.evict_with(50_000, &HashSet::new(), 1024, 45_000, 5_000);
+        let dropped = images.evict_with(50_000, &HashSet::new(), 1024, 0, 45_000, 5_000);
         assert_eq!(dropped, vec!["old".to_owned()]);
         assert!(images.contains_key("refreshed"));
 
@@ -857,5 +864,16 @@ mod tests {
             Some("https://cdn/old.png".to_owned())
         );
         assert_eq!(images.take_evicted_url("old"), None);
+    }
+
+    #[test]
+    fn encoded_idle_preserves_entries_under_soft_budget() {
+        let mut images = Images::default();
+        images.remember_url("old", "https://cdn/old.png");
+        images.insert_at("old".into(), dummy_image(10, 100), 1_000);
+        // Total 100 <= soft_budget 512: idle age alone does not evict below half-budget.
+        let dropped = images.evict_with(500_000, &HashSet::new(), 1024, 512, 45_000, 5_000);
+        assert!(dropped.is_empty());
+        assert!(images.contains_key("old"));
     }
 }

@@ -2322,17 +2322,30 @@ impl Root {
                 ) {
                     return full;
                 }
-                let picture = self
-                    .images
-                    .get(&super::avatar_source(&person.user).0)
-                    .cloned();
+                let (key, url) = super::avatar_source(&person.user);
+                let picture = self.images.get(&key).cloned();
+                if picture.is_none() {
+                    self.images.want(key, url);
+                }
+                let inner = match picture {
+                    Some(picture) => img(picture).size(px(80.)).rounded_full().into_any_element(),
+                    None => div()
+                        .size(px(80.))
+                        .rounded_full()
+                        .bg(color("--background-mod-strong"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("sb_discord", 40., "--text-muted"))
+                        .into_any_element(),
+                };
                 div()
                     .absolute()
                     .inset_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .children(picture.map(|picture| img(picture).size(px(80.)).rounded_full()))
+                    .child(inner)
                     .into_any_element()
             }
             TileMedia::Video(key) => match self.video.images.image(&key) {

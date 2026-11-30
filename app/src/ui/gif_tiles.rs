@@ -86,7 +86,7 @@ pub(super) fn should_play(visible: bool, focused: bool, wanted: bool) -> bool {
 
 /// Whether `bytes` is a picture with more than one frame: an animated WebP (`VP8X` with its animation flag), a GIF,
 /// or an animated PNG (an `acTL` chunk before the first `IDAT`).
-pub(super) fn animated(bytes: &[u8]) -> bool {
+pub(crate) fn animated(bytes: &[u8]) -> bool {
     (bytes.len() > 21
         && bytes.starts_with(b"RIFF")
         && &bytes[8..12] == b"WEBP"

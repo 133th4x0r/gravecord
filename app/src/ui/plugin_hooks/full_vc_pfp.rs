@@ -22,8 +22,35 @@ pub(super) fn full_avatar_url(user: &User, guild_avatar: Option<(Id, &str)>) -> 
     }
 }
 
+/// `full_vc_avatar_in`: looks up and demands the full-tile avatar from `images`, returning `None` while still loading.
+pub(in crate::ui) fn full_vc_avatar_in(
+    images: &super::super::image_retry::Images,
+    user: &User,
+    guild_avatar: Option<(Id, &str)>,
+    tile: (f32, f32),
+) -> Option<AnyElement> {
+    let url = full_avatar_url(user, guild_avatar)?;
+    let key = format!("avatar-full:{url}");
+    let Some(picture) = images.get(&key).cloned() else {
+        // Request on demand and return None so the circular avatar stays visible while loading.
+        images.want(key, url);
+        return None;
+    };
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            // `center / contain` of a square picture: the tile's shorter side.
+            .child(img(picture).size(px(tile.0.min(tile.1))))
+            .into_any_element(),
+    )
+}
+
 impl Root {
-    /// The full-tile avatar of `user` in `guild`'s call, or `None` with the plugin off (or no picture to ask for).
+    /// The full-tile avatar of `user` in `guild`'s call, or `None` with the plugin off (or while still loading).
     pub(in crate::ui) fn full_vc_avatar(
         &self,
         user: &User,
@@ -41,28 +68,13 @@ impl Root {
                 .clone()
                 .map(|hash| (guild, hash))
         });
-        let url = full_avatar_url(
+        full_vc_avatar_in(
+            &self.images,
             user,
             member_hash
                 .as_ref()
                 .map(|(guild, hash)| (*guild, hash.as_str())),
-        )?;
-        let key = format!("avatar-full:{url}");
-        let picture = self.images.get(&key).cloned();
-        if picture.is_none() && !self.requested.contains(&key) {
-            // Asked for on the next frame (`prepare_live_avatars`); the 80px avatar stands in until it arrives.
-            self.avatar_wants.borrow_mut().push((key, url));
-        }
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                // `center / contain` of a square picture: the tile's shorter side.
-                .children(picture.map(|picture| img(picture).size(px(tile.0.min(tile.1)))))
-                .into_any_element(),
+            tile,
         )
     }
 }
@@ -87,5 +99,25 @@ mod tests {
             Some("https://cdn.discordapp.com/guilds/5/users/7/avatars/def.webp?size=1024")
         );
         assert_eq!(full_avatar_url(&User::default(), None), None);
+    }
+
+    #[test]
+    fn full_vc_avatar_returns_none_and_queues_want_while_unloaded() {
+        let images = super::super::super::image_retry::Images::default();
+        let user = User {
+            id: 77,
+            avatar: Some("avhash".to_owned()),
+            ..User::default()
+        };
+        assert!(full_vc_avatar_in(&images, &user, None, (200., 200.)).is_none());
+        let wants = images.take_wants();
+        assert_eq!(
+            wants,
+            vec![(
+                "avatar-full:https://cdn.discordapp.com/avatars/77/avhash.webp?size=1024"
+                    .to_owned(),
+                "https://cdn.discordapp.com/avatars/77/avhash.webp?size=1024".to_owned()
+            )]
+        );
     }
 }

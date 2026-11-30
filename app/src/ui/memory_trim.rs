@@ -52,7 +52,9 @@ impl Root {
                 protected.insert(image_id);
             }
         }
-        let _ = self.images.evict(super::image_retry::now_ms(), &protected);
+        for key in self.images.evict(super::image_retry::now_ms(), &protected) {
+            self.requested.remove(&key);
+        }
         self.truncate_closed_channels();
     }
 

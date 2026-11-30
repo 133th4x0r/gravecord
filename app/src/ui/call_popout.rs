@@ -52,6 +52,7 @@ impl Render for Popout {
                 root.update(cx, |root, cx| {
                     let body = root.call_popout_body(width, height, cx);
                     let modal = root.popout_voice_alert_modal(cx);
+                    root.flush_image_demands(cx);
                     (body, modal, root.tip_layer_in(Some(id)))
                 })
             })
