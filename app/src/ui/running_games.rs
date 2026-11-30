@@ -443,6 +443,27 @@ impl Root {
                 .local
                 .update(socket, pid, activity, party_privacy),
             dc_rpc::Event::Disconnected { socket } => self.detect.local.disconnected(socket),
+            dc_rpc::Event::InviteBrowser {
+                code,
+                target_channel_id,
+                target_message_id,
+                guild_scheduled_event_id,
+            } => {
+                let mut params = Vec::new();
+                if let Some(event) = guild_scheduled_event_id {
+                    params.push(format!("event={event}"));
+                }
+                if let Some(channel) = target_channel_id {
+                    params.push(format!("channel={channel}"));
+                }
+                if let Some(message) = target_message_id {
+                    params.push(format!("message={message}"));
+                }
+                let search = (!params.is_empty()).then(|| format!("?{}", params.join("&")));
+                let key = dc_state::coded_links::invite_key(&code, search.as_deref());
+                self.open_invite_link(&key, cx);
+                false
+            }
         };
         if changed {
             self.refresh_own_presence();

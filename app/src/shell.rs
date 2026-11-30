@@ -147,7 +147,10 @@ impl Shell {
             }
             (Update::TokenRenewed(token), Screen::Main(_)) => self.adopt_token(token),
             (update, Screen::Main(root)) => {
-                if matches!(&update, Update::NotificationClicked(_)) {
+                if matches!(
+                    &update,
+                    Update::NotificationClicked(_) | Update::Rpc(dc_rpc::Event::InviteBrowser { .. })
+                ) {
                     crate::notifications::restore_window(window);
                 }
                 root.update(cx, |root, cx| root.update(update, cx));

@@ -210,6 +210,15 @@ fn id(segment: &str) -> Option<u64> {
     segment.parse().ok()
 }
 
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| value.split('#').next().unwrap_or(value))
+        .filter(|value| !value.is_empty())
+}
+
 /// The web router's table (`eC`), for the places a desktop link can lead to.
 pub fn route(link: &Link) -> Route {
     let path = link.path.trim_matches('/');
@@ -283,6 +292,11 @@ pub fn route(link: &Link) -> Route {
             let search = (!link.query.is_empty()).then(|| format!("?{}", link.query));
             Route::Invite(dc_state::coded_links::invite_key(code, search.as_deref()))
         }
+        ["invite-proxy", channel] => id(channel).map_or_else(other, |channel| Route::Channel {
+            guild: None,
+            channel,
+            message: query_param(&link.query, "messageId").and_then(id),
+        }),
         ["gifts", code, ..] | ["app", "gifts", code] => Route::Gift((*code).to_owned()),
         ["template", code, ..] => Route::Template((*code).to_owned()),
         ["settings", section] => Route::Settings {
@@ -641,6 +655,23 @@ mod tests {
             }
         );
         assert!(matches!(link("discord://-/channels/x/20"), Route::Other(_)));
+        assert_eq!(
+            link("discord:///invite-proxy/20"),
+            Route::Channel {
+                guild: None,
+                channel: 20,
+                message: None
+            }
+        );
+        assert_eq!(
+            link("discord:///invite-proxy/20?messageId=99"),
+            Route::Channel {
+                guild: None,
+                channel: 20,
+                message: Some(99)
+            }
+        );
+        assert!(matches!(link("discord:///invite-proxy/bad"), Route::Other(_)));
     }
 
     #[test]

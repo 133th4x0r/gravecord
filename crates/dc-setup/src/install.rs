@@ -383,6 +383,7 @@ pub fn install(
                 size_kib: size_kib(archive),
             },
         )?;
+        winsys::register_discord_protocol(&exe)?;
     }
     progress(1000, "Done");
     Ok(())
@@ -460,6 +461,7 @@ fn uninstall_as(dir: &Path, removal: &Removal, me: Option<&Path>) -> Result<()> 
     // install made with no registration (the tests) never touches the registry.
     if !manifest.reg_keys.is_empty() {
         winsys::remove_startup_entry(dir);
+        winsys::remove_discord_protocol(dir);
     }
     if removal.purge_data {
         remove_data(&removal.data_dir)?;

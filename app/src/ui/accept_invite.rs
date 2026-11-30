@@ -273,8 +273,12 @@ impl Root {
                     .as_str()
                     .and_then(|s| s.parse::<u64>().ok());
                 self.accept_invite_modal = None;
-                if let (Some(g), Some(c)) = (joined_guild, joined_channel) {
-                    self.select(g, Some(c));
+                if let Some(g) = joined_guild {
+                    if self.stores.guilds.iter().any(|known| known.id == g) {
+                        self.select(g, joined_channel);
+                    } else {
+                        self.pending_join = Some(g);
+                    }
                 }
             }
             cx.notify();

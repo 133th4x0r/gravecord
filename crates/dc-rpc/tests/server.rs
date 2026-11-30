@@ -526,6 +526,7 @@ mod pipe {
                     kinds.push("gone");
                     break;
                 }
+                Some(Event::InviteBrowser { .. }) => {}
                 None => break,
             }
         }
@@ -649,6 +650,7 @@ mod socket {
                     kinds.push("gone");
                     break;
                 }
+                Some(Event::InviteBrowser { .. }) => {}
                 None => break,
             }
         }

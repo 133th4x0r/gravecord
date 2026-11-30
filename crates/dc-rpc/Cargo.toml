@@ -9,6 +9,8 @@ publish.workspace = true
 # 596339, 90924, 913659).
 
 [dependencies]
+futures-util.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "net"] }
+tokio-tungstenite.workspace = true
 url.workspace = true

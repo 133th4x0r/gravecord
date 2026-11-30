@@ -225,14 +225,16 @@ const STARTUP_APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 /// The Run value the app's "open on startup" switch writes (`app/src/autostart.rs`).
 const STARTUP_VALUE: &str = "gravecord";
+const DISCORD_PROTOCOL_ROOT: &str = r"Software\Classes";
+const DISCORD_PROTOCOL_KEY: &str = r"Software\Classes\discord";
+const DISCORD_COMMAND_KEY: &str = r"Software\Classes\discord\shell\open\command";
 
-/// The text of the Run value, if there is one.
-fn startup_command() -> Option<String> {
+fn read_hkcu_string(subkey: &str, value_name: Option<&str>) -> Option<String> {
     let mut key = HKEY::default();
     unsafe {
         RegOpenKeyExW(
             HKEY_CURRENT_USER,
-            PCWSTR(wide(RUN_KEY).as_ptr()),
+            PCWSTR(wide(subkey).as_ptr()),
             None,
             KEY_READ,
             &mut key,
@@ -240,22 +242,18 @@ fn startup_command() -> Option<String> {
         .ok()
         .ok()?;
         let key = Key(key);
-        let name = wide(STARTUP_VALUE);
+        let name_wide = value_name.map(wide);
+        let name_ptr = name_wide
+            .as_ref()
+            .map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
         let mut length = 0u32;
-        RegQueryValueExW(
-            key.0,
-            PCWSTR(name.as_ptr()),
-            None,
-            None,
-            None,
-            Some(&mut length),
-        )
-        .ok()
-        .ok()?;
+        RegQueryValueExW(key.0, name_ptr, None, None, None, Some(&mut length))
+            .ok()
+            .ok()?;
         let mut data = vec![0u8; length as usize];
         RegQueryValueExW(
             key.0,
-            PCWSTR(name.as_ptr()),
+            name_ptr,
             None,
             None,
             Some(data.as_mut_ptr()),
@@ -274,6 +272,92 @@ fn startup_command() -> Option<String> {
                 .trim_end_matches('\0')
                 .to_owned(),
         )
+    }
+}
+
+/// The text of the Run value, if there is one.
+fn startup_command() -> Option<String> {
+    read_hkcu_string(RUN_KEY, Some(STARTUP_VALUE))
+}
+
+pub(crate) fn discord_protocol_values(exe: &Path) -> [(&'static str, Option<&'static str>, String); 4] {
+    [
+        (DISCORD_PROTOCOL_KEY, None, "URL:discord Protocol".to_owned()),
+        (
+            DISCORD_PROTOCOL_KEY,
+            Some("URL Protocol"),
+            String::new(),
+        ),
+        (
+            r"Software\Classes\discord\DefaultIcon",
+            None,
+            format!("\"{}\",-1", exe.display()),
+        ),
+        (
+            DISCORD_COMMAND_KEY,
+            None,
+            format!("\"{}\" --url -- \"%1\"", exe.display()),
+        ),
+    ]
+}
+
+/// Registers `HKCU\Software\Classes\discord` so browser `discord://` deep links launch `exe`.
+pub fn register_discord_protocol(exe: &Path) -> Result<()> {
+    for (subkey, name, value) in discord_protocol_values(exe) {
+        let mut key = HKEY::default();
+        unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide(subkey).as_ptr()),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut key,
+                None,
+            )
+            .ok()
+            .with_context(|| format!("Could not open {subkey}"))?;
+        }
+        let key = Key(key);
+        let data = wide(&value);
+        let bytes: Vec<u8> = data.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        let name_wide = name.map(wide);
+        let name_ptr = name_wide
+            .as_ref()
+            .map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
+        unsafe {
+            RegSetValueExW(key.0, name_ptr, None, REG_SZ, Some(&bytes))
+                .ok()
+                .with_context(|| format!("Could not write {subkey}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes `HKCU\Software\Classes\discord` when it points to the install inside `dir`.
+pub fn remove_discord_protocol(dir: &Path) {
+    let Some(command) = read_hkcu_string(DISCORD_COMMAND_KEY, None) else {
+        return;
+    };
+    if !startup_command_is_in(&command, dir) {
+        return;
+    }
+    let mut root = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide(DISCORD_PROTOCOL_ROOT).as_ptr()),
+            None,
+            KEY_WRITE,
+            &mut root,
+        )
+        .is_ok()
+        {
+            let root = Key(root);
+            let _ = RegDeleteTreeW(root.0, PCWSTR(wide("discord").as_ptr()));
+        }
     }
 }
 
@@ -706,6 +790,20 @@ mod tests {
             dir
         ));
         assert!(!startup_command_is_in("", dir));
+
+        let reg = discord_protocol_values(&dir.join("gravecord.exe"));
+        assert_eq!(reg.len(), 4);
+        assert_eq!(reg[0].2, "URL:discord Protocol");
+        assert_eq!(reg[1].1, Some("URL Protocol"));
+        assert_eq!(
+            reg[2].2,
+            r#""C:\Users\x\AppData\Local\Programs\gravecord\gravecord.exe",-1"#
+        );
+        assert_eq!(
+            reg[3].2,
+            r#""C:\Users\x\AppData\Local\Programs\gravecord\gravecord.exe" --url -- "%1""#
+        );
+        assert!(startup_command_is_in(&reg[3].2, dir));
     }
     #[test]
     fn shortcut_carries_the_toast_application_identity() {

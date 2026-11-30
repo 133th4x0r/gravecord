@@ -305,27 +305,36 @@ impl Root {
                 channel,
                 message,
             } => {
-                if let Some(guild) = guild {
-                    if !self.knows_guild(guild) || self.guild_holding(channel) != Some(guild) {
+                let is_dm = guild.is_none()
+                    && self
+                        .stores
+                        .private_channels
+                        .iter()
+                        .any(|dm| dm.id == channel);
+                // `discord:///invite-proxy/<channel>` carries no guild segment, so resolve a known guild channel.
+                let resolved_guild = if let Some(g) = guild {
+                    if !self.knows_guild(g) || self.guild_holding(channel) != Some(g) {
                         return Outcome::Missing("channel");
                     }
+                    Some(g)
+                } else if is_dm {
+                    None
+                } else if let Some(g) = self.guild_holding(channel) {
+                    Some(g)
+                } else {
+                    return Outcome::Missing("direct message");
+                };
+                if let Some(g) = resolved_guild {
                     // A link never joins a voice channel: that is a click on the channel's own row.
                     if self.channel_kind(channel) == Some(ChannelKind::Voice) {
-                        self.select(guild, self.default_channel_of(guild));
+                        self.select(g, self.default_channel_of(g));
                         return Outcome::Opened("server (voice channels are joined from the list)");
                     }
-                } else if !self
-                    .stores
-                    .private_channels
-                    .iter()
-                    .any(|dm| dm.id == channel)
-                {
-                    return Outcome::Missing("direct message");
                 }
                 match message {
                     Some(message) => self.jump_to_message_id(channel, message, true, None),
-                    None => match guild {
-                        Some(guild) => self.select(guild, Some(channel)),
+                    None => match resolved_guild {
+                        Some(g) => self.select(g, Some(channel)),
                         None => self.select_home(Some(channel)),
                     },
                 }
