@@ -778,7 +778,7 @@ impl Root {
                             message
                                 .attachments
                                 .iter()
-                                .map(|attachment| self.voice_pill(message, attachment)),
+                                .map(|attachment| self.voice_pill(message, attachment, cx)),
                         )
                     })),
             )

@@ -1287,7 +1287,7 @@ impl Root {
             }
             Media::Audio => {
                 let audio = embed.audio.as_ref()?;
-                Some(self.embed_audio_player(message.id, index, &audio.proxy_url, playable))
+                Some(self.embed_audio_player(message.id, index, &audio.proxy_url, playable, cx))
             }
         }
     }

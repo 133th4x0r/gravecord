@@ -517,7 +517,7 @@ impl Root {
             .filter_map(|attachment| match kind(attachment) {
                 // A voice message draws its player in place of a card (`renderAudioComponent`, module 679636).
                 Kind::Audio if message.is_voice_message() => {
-                    Some(self.voice_pill(message, attachment))
+                    Some(self.voice_pill(message, attachment, cx))
                 }
                 Kind::Image | Kind::Video if self.pref_on("chat_inline_media_uploads", true) => {
                     None

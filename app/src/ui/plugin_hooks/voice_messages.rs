@@ -510,7 +510,7 @@ impl Root {
                     .as_ref()
                     .and_then(|message| Some((message, message.attachments.first()?)))
                 {
-                    Some((message, attachment)) => self.voice_pill(message, attachment),
+                    Some((message, attachment)) => self.voice_pill(message, attachment, cx),
                     None => div().into_any_element(),
                 }
             }

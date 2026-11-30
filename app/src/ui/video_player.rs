@@ -28,10 +28,9 @@ const MIN_ATT_HEIGHT: f32 = 110.0;
 const CLOCK_MIN_WIDTH: f32 = 250.0;
 const CONTROL_BAR_HEIGHT: f32 = 32.0;
 /// `mediaBarInteractionVolume_s1cr3c` turned upright: 14 by 88, an 8 px padding round a 6 by 72 rail, 4 px above the
-/// volume button and 8 px in from its left edge (as `voice_slider` of the voice messages and the audio card).
+/// volume button and centered over it inside a full-button-width zero-gap hover bridge.
 const VOLUME_POPOUT_WIDTH: f32 = 14.0;
 const VOLUME_POPOUT_HEIGHT: f32 = 88.0;
-const VOLUME_POPOUT_INSET: f32 = 8.0;
 const VOLUME_HIDE_GRACE_MS: u64 = 150;
 const INLINE_HIDE_SECS: f64 = 3.0;
 const FULLSCREEN_HIDE_SECS: f64 = 1.0;
@@ -1906,14 +1905,12 @@ impl Root {
                     .into_any_element()
                 });
 
-                // The volume box is the last control but the full-screen button (32 px).
-                let right_offset = if spec.allow_fullscreen {
+                // The volume box sits 4 px above the control bar inside a full-button-width zero-gap hit bridge.
+                let fs_offset = if spec.allow_fullscreen {
                     CONTROL_BAR_HEIGHT
                 } else {
                     0.0
-                } + CONTROL_BAR_HEIGHT
-                    - VOLUME_POPOUT_INSET
-                    - VOLUME_POPOUT_WIDTH;
+                };
                 let popout: Option<AnyElement> = volume_open.then(|| {
                     let position = if muted || volume <= 0.0 {
                         0.0
@@ -1924,26 +1921,14 @@ impl Root {
                     let (down_hub, down_key) = (hub.clone(), key.clone());
                     let (paint_hub, paint_key) = (hub.clone(), key.clone());
                     let entity = cx.entity().downgrade();
-                    div()
+                    let pill = div()
                         .id(("vp-vol-pop", key_hash))
                         .parity("video-volume-popout")
-                        .absolute()
-                        .bottom(px(CONTROL_BAR_HEIGHT + 4.0))
-                        .right(px(right_offset))
                         .w(px(VOLUME_POPOUT_WIDTH))
                         .h(px(VOLUME_POPOUT_HEIGHT))
                         .rounded(px(8.0))
                         .bg(color("--opacity-black-68"))
                         .cursor_pointer()
-                        .on_hover(cx.listener(move |_, inside: &bool, _, cx| {
-                            let mut hub = pop_hover_hub.borrow_mut();
-                            if let Some(entry) = hub.entries.get_mut(&pop_hover_key) {
-                                entry.volume_hover_pop = *inside;
-                                VideoHub::schedule_volume_hide(entry, Instant::now());
-                                entry.last_interaction = Instant::now();
-                            }
-                            cx.notify();
-                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |_, event: &MouseDownEvent, _, cx| {
@@ -2029,7 +2014,29 @@ impl Root {
                                 },
                             )
                             .size_full(),
-                        )
+                        );
+                    div()
+                        .id(("vp-vol-bridge", key_hash))
+                        .absolute()
+                        .bottom(px(CONTROL_BAR_HEIGHT))
+                        .right(px(fs_offset))
+                        .w(px(CONTROL_BAR_HEIGHT))
+                        .pb(px(4.0))
+                        .occlude()
+                        .flex()
+                        .justify_center()
+                        .on_hover(cx.listener(move |_, inside: &bool, _, cx| {
+                            let mut hub = pop_hover_hub.borrow_mut();
+                            if let Some(entry) = hub.entries.get_mut(&pop_hover_key) {
+                                entry.volume_hover_pop = *inside;
+                                VideoHub::schedule_volume_hide(entry, Instant::now());
+                                entry.last_interaction = Instant::now();
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(pill)
                         .into_any_element()
                 });
 
