@@ -324,6 +324,8 @@ impl Laid {
     }
 }
 
+type TokenRanges = fn(&str) -> Vec<Range<usize>>;
+
 pub struct Editor {
     focus: FocusHandle,
     buffer: TextBuffer,
@@ -346,6 +348,8 @@ pub struct Editor {
     spell: Option<Spell>,
     /// Styles the typed markdown while the preview setting is on (the composer).
     markdown: bool,
+    /// Editable token ranges a single-line field wants to highlight.
+    token_ranges: Option<TokenRanges>,
     /// A one-line field whose text ends at the right edge (`text-align: end`).
     align_end: bool,
     /// Keeps the visual column across short lines and the side of a soft-wrap boundary.
@@ -400,6 +404,7 @@ impl Editor {
             align_end: false,
             spell: None,
             markdown: false,
+            token_ranges: None,
             vertical: None,
             tab_stop: false,
             looks: Rc::default(),
@@ -510,6 +515,10 @@ impl Editor {
     /// as you type" is on (`crate::markup_preview::enabled`).
     pub fn set_markdown_preview(&mut self, on: bool) {
         self.markdown = on;
+    }
+
+    pub fn set_token_ranges(&mut self, ranges: TokenRanges) {
+        self.token_ranges = Some(ranges);
     }
 
     /// Marks misspelled words with the system spell checker, as the official composer's text area does.
@@ -1435,6 +1444,15 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
         let mut codes: Vec<Range<usize>> = Vec::new();
         let runs = if editor.masked {
             runs_for(0, shown.len(), None, style)
+        } else if let Some(token_ranges) = editor.token_ranges {
+            let mut runs = runs_for(offset, paragraph.len(), marked.as_ref(), style);
+            for range in token_ranges(paragraph) {
+                runs = edit_runs(runs, range, |run| {
+                    run.font.weight = gpui::FontWeight(600.);
+                    run.background_color = Some(crate::ui::color("--background-mod-strong").into());
+                });
+            }
+            runs
         } else if !preview {
             runs_for(offset, paragraph.len(), marked.as_ref(), style)
         } else {

@@ -739,6 +739,8 @@ impl Root {
         }
         // The zoom controls hold the idle off while hovered or pressed (`onPreventIdle("interact")`, 117029).
         (self.vv.last_move.elapsed() < IDLE && !self.vv.forced_idle)
+            || self.search.as_ref().is_some_and(|search| search.focused)
+            || self.search_filters.is_some()
             || !self.vv.hovered_controls.is_empty()
             || self.vv.menu.is_some()
             || self.audio_menu.as_ref().is_some_and(|menu| menu.call)

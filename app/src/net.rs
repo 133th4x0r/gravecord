@@ -3543,6 +3543,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         }
                     } else if cache_raw {
                         let at = url.clone();
+                        let lottie_still = is_lottie_still(&key, &at);
                         let cached = tokio::task::spawn_blocking(move || {
                             crate::ui::shop::art_cache::read_raw(&at)
                         })
@@ -3551,9 +3552,14 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         .flatten();
                         if let Some(cached) = cached {
                             let image_key = key.clone();
-                            let _slot = IMAGE_DRAWS.acquire().await;
+                            let pool = if lottie_still {
+                                &LOTTIE_STILLS
+                            } else {
+                                &IMAGE_DRAWS
+                            };
+                            let _slot = pool.acquire().await;
                             let decoded = tokio::task::spawn_blocking(move || {
-                                cached_image_bytes(&image_key, cached.bytes)
+                                cached_image_bytes(&image_key, lottie_still, cached.bytes)
                             })
                             .await
                             .ok()
@@ -3676,14 +3682,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 }
                             }
                         }
-                        Ok(bytes)
-                            if url
-                                .split('?')
-                                .next()
-                                .is_some_and(|path| path.ends_with(".json"))
-                                // The sticker player renders the frames itself from the file as it is.
-                                && !key.starts_with("stickeranim:") =>
-                        {
+                        Ok(bytes) if is_lottie_still(&key, &url) => {
                             // Lottie sticker art: one frame at twice the picker's cell, drawn off the UI thread.
                             let _slot = LOTTIE_STILLS.acquire().await;
                             match tokio::task::spawn_blocking(move || {
@@ -4072,10 +4071,21 @@ pub(crate) fn in_flight() -> usize {
     IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-fn cached_image_bytes(key: &str, bytes: Vec<u8>) -> Option<Vec<u8>> {
+pub(crate) fn is_lottie_still(key: &str, url: &str) -> bool {
+    !key.starts_with("stickeranim:")
+        && url
+            .split('?')
+            .next()
+            .is_some_and(|path| path.ends_with(".json"))
+}
+
+fn cached_image_bytes(key: &str, lottie_still: bool, bytes: Vec<u8>) -> Option<Vec<u8>> {
     // A file cut short on disk (written by a build before the completeness check) is fetched again.
     if !crate::ui::image_retry::complete(&bytes) {
         return None;
+    }
+    if lottie_still {
+        return crate::lottie::first_frame_png(&bytes, 192);
     }
     if (key.starts_with("gif:") || key.starts_with("gif-category:"))
         && bytes.get(4..8) == Some(b"ftyp")
@@ -4450,19 +4460,44 @@ Connection: close
     }
 
     #[test]
+    fn cached_sticker_draws_a_still_and_keeps_the_animation_source() {
+        let url = "https://discord.com/stickers/42.json";
+        let json = include_bytes!("../../tests/fixtures/sticker_square.json");
+        let still = super::cached_image_bytes(
+            "sticker:42",
+            super::is_lottie_still("sticker:42", url),
+            json.to_vec(),
+        )
+        .unwrap();
+        let image = image::load_from_memory(&still).unwrap().to_rgba8();
+        assert!(image.pixels().any(|p| p[3] != 0));
+        assert_eq!(
+            super::cached_image_bytes(
+                "stickeranim:42",
+                super::is_lottie_still("stickeranim:42", url),
+                json.to_vec()
+            )
+            .unwrap(),
+            json
+        );
+    }
+
+    #[test]
     fn cached_gif_video_is_decoded_before_it_becomes_an_image() {
         let video = crate::video_vod::synthetic_mp4(32, 32, 30, &[[220, 40, 20]], 1).unwrap();
-        let poster = super::cached_image_bytes("gif:favorite", video).unwrap();
+        let poster = super::cached_image_bytes("gif:favorite", false, video).unwrap();
         assert!(poster.starts_with(b"\x89PNG"));
         let image = image::load_from_memory(&poster).unwrap();
         assert_eq!((image.width(), image.height()), (32, 32));
-        assert!(super::cached_image_bytes("gif:broken", b"0000ftypbroken".to_vec()).is_none());
+        assert!(
+            super::cached_image_bytes("gif:broken", false, b"0000ftypbroken".to_vec()).is_none()
+        );
         assert_eq!(
-            super::cached_image_bytes("gif:still", b"GIF89a;".to_vec()).unwrap(),
+            super::cached_image_bytes("gif:still", false, b"GIF89a;".to_vec()).unwrap(),
             b"GIF89a;"
         );
         // A picture cut short on disk is fetched again instead of drawn.
-        assert!(super::cached_image_bytes("gif:cut", b"GIF89a".to_vec()).is_none());
+        assert!(super::cached_image_bytes("gif:cut", false, b"GIF89a".to_vec()).is_none());
     }
     #[test]
     fn a_password_change_answer_gives_up_its_token() {

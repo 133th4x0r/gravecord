@@ -340,6 +340,7 @@ impl Root {
         let has_cards = !cards.is_empty();
         Some(
             div()
+                .w_full()
                 .pt(px(16.))
                 .px(px(16.))
                 .flex()

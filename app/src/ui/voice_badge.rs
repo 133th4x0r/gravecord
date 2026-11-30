@@ -364,6 +364,7 @@ impl Root {
                     .profile
                     .as_ref()
                     .is_some_and(|open| open.user == target.user)
+                    || self.guild != Some(target.guild)
                     || !self.in_voice_with(target.guild, target.channel, target.user)
                 {
                     return None;

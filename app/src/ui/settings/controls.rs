@@ -445,6 +445,49 @@ fn step_zoom(current: f32, by: i32) -> f32 {
 mod zoom_key_tests {
     use super::*;
 
+    #[cfg(feature = "capture")]
+    #[gpui::test]
+    fn zoom_changes_fill_the_window_on_the_first_frame(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, Render, Window};
+        use std::{cell::Cell, rc::Rc};
+
+        struct ZoomView(Rc<Cell<f32>>);
+        impl Render for ZoomView {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_ui_zoom(self.0.get(), cx);
+                gpui::canvas(
+                    |bounds, window, _| {
+                        let viewport = window.viewport_size();
+                        let one_pixel = px(1.0 / window.scale_factor());
+                        assert!(
+                            (bounds.size.width - viewport.width).abs() <= one_pixel,
+                            "zoom {}: {:?} vs {:?}",
+                            window.ui_zoom(),
+                            bounds.size,
+                            viewport
+                        );
+                        assert!((bounds.size.height - viewport.height).abs() <= one_pixel);
+                    },
+                    |_, (), _, _| {},
+                )
+                .size_full()
+            }
+        }
+        let zoom = Rc::new(Cell::new(1.0));
+        let handle = cx.open_window(gpui::size(px(1200.), px(800.)), |_, _| {
+            ZoomView(zoom.clone())
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            for factor in [0.5, 0.75, 1.0, 2.0, 1.0] {
+                zoom.set(factor);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert_eq!(window.ui_zoom(), factor);
+            }
+        })
+        .unwrap();
+    }
+
     #[test]
     fn zoom_steps_follow_the_official_scales() {
         assert_eq!(step_zoom(100., 1), 110.);

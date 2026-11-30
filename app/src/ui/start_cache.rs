@@ -934,6 +934,10 @@ fn read_pictures_within(pictures: &[(String, String)], budget: usize) -> Vec<(St
     let mut total = 0;
     let mut out = Vec::new();
     for (key, url) in pictures {
+        // Raw Lottie JSON needs the sticker poster worker before it can be mounted as an image.
+        if crate::net::is_lottie_still(key, url) {
+            continue;
+        }
         let bytes = if kept_for_the_start(key) {
             read_start_picture(key)
         } else {

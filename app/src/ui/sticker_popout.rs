@@ -363,7 +363,15 @@ impl Root {
             .size(px(size))
             .flex_none()
             .cursor_pointer()
-            .children(picture.map(|picture| picture.size(px(size))))
+            .overflow_hidden()
+            .children(picture.map(|picture| {
+                picture
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .aspect_ratio(1.)
+                    .object_fit(gpui::ObjectFit::Contain)
+            }))
             .child(self.anchor_probe(probe))
             .on_click(cx.listener({
                 let name = label.to_string();

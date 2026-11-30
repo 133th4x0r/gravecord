@@ -384,6 +384,14 @@ unsafe extern "system" fn callback(
             native.exiting.set(true);
             let _ = native.sender.send(Update::Tray(Action::Quit));
             return LRESULT(0);
+        } else if message == WM_COMMAND
+            && (wparam.0 >> 16) as u16 == THBN_CLICKED as u16
+            && let Some(action) = crate::notifications::call_toolbar::action(wparam.0 as u16)
+        {
+            if native.desired.get().allows(action) {
+                let _ = native.sender.send(Update::Tray(action));
+            }
+            return LRESULT(0);
         } else if message == WM_TIMER && wparam.0 == TIMER_ID {
             native.stop_timer();
             native.apply();
@@ -429,12 +437,8 @@ mod tests {
         assert_eq!(retry_delay(u32::MAX), 30_000);
     }
 
-    #[test]
-    fn setup_quit_dispatch_bypasses_tray_even_after_state_refresh() {
-        let message = setup_quit_message();
-        assert_ne!(message, 0);
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let native = Rc::new(Native {
+    fn test_native(sender: UnboundedSender<Update>) -> Rc<Native> {
+        Rc::new(Native {
             hwnd: HWND::default(),
             desired: Cell::new(State::default()),
             applied: Cell::new(None),
@@ -447,7 +451,51 @@ mod tests {
             timer_set: Cell::new(false),
             icons: RefCell::new(Vec::new()),
             sender,
-        });
+        })
+    }
+
+    #[test]
+    fn thumbnail_clicks_follow_the_active_call_and_server_restrictions() {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let native = test_native(sender);
+        let click = |action: Action| unsafe {
+            callback(
+                HWND::default(),
+                WM_COMMAND,
+                WPARAM((THBN_CLICKED as usize) << 16 | action as usize),
+                LPARAM(0),
+                SUBCLASS,
+                Rc::as_ptr(&native) as usize,
+            )
+        };
+        let mut state = State::default();
+        click(Action::Disconnect);
+        assert!(receiver.try_recv().is_err());
+        state.voice.connected = true;
+        native.desired.set(state);
+        for action in [
+            Action::Camera,
+            Action::Mute,
+            Action::Deafen,
+            Action::Disconnect,
+        ] {
+            click(action);
+            assert!(
+                matches!(receiver.try_recv(), Ok(Update::Tray(received)) if received == action)
+            );
+        }
+        state.voice.server_mute = true;
+        native.desired.set(state);
+        click(Action::Mute);
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn setup_quit_dispatch_bypasses_tray_even_after_state_refresh() {
+        let message = setup_quit_message();
+        assert_ne!(message, 0);
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let native = test_native(sender);
         assert!(native.hides_close());
         // This message branch only queues an action; it never uses the HWND or touches the shell.
         unsafe {

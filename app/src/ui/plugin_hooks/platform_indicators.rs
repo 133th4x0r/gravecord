@@ -16,14 +16,14 @@ const ID: &str = "PlatformIndicators";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum Place {
     MemberList,
-    Message,
+    Message(Id),
     Profile,
 }
 
 fn on_at(state: &State, place: Place) -> bool {
     let key = match place {
         Place::MemberList => "list",
-        Place::Message => "messages",
+        Place::Message(_) => "messages",
         Place::Profile => "profiles",
     };
     state.is_on(ID) && state.value(ID, key) == Value::Bool(true)
@@ -167,7 +167,7 @@ impl Root {
         let row = match place {
             Place::MemberList => row.ml(px(4.)),
             Place::Profile => row.mx(px(1.)).px(px(1.)),
-            Place::Message => row.ml(px(4.)).mt(px(-1.)),
+            Place::Message(_) => row.ml(px(4.)).mt(px(-1.)),
         };
         Some(row.children(icons).into_any_element())
     }
@@ -194,15 +194,15 @@ mod tests {
     #[test]
     fn each_place_and_the_mobile_phone_have_their_setting() {
         let mut state = State::default();
-        assert!(!on_at(&state, Place::Message));
+        assert!(!on_at(&state, Place::Message(1)));
         state.set_enabled(ID, true);
         assert!(
-            on_at(&state, Place::Message)
+            on_at(&state, Place::Message(1))
                 && on_at(&state, Place::MemberList)
                 && on_at(&state, Place::Profile)
         );
         state.set_value(ID, "messages", &json!(false));
-        assert!(!on_at(&state, Place::Message));
+        assert!(!on_at(&state, Place::Message(1)));
         assert!(mobile_any_in(&json!({"mobile": "idle"})));
         assert!(!mobile_any_in(
             &json!({"mobile": "idle", "desktop": "online"})

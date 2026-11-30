@@ -146,6 +146,14 @@ impl Shell {
                 self.end_session(false, window, cx);
             }
             (Update::TokenRenewed(token), Screen::Main(_)) => self.adopt_token(token),
+            (Update::Tray(action), Screen::Main(root)) => {
+                root.update(cx, |root, cx| {
+                    root.update(Update::Tray(action), cx);
+                    if root.tray_action_opened_dialog(action) {
+                        crate::notifications::restore_window(window);
+                    }
+                });
+            }
             (update, Screen::Main(root)) => {
                 if matches!(&update, Update::NotificationClicked(_)) {
                     crate::notifications::restore_window(window);

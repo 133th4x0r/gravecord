@@ -24,7 +24,7 @@ const FRESH: Duration = Duration::from_secs(60);
 /// The `1` of `1 << 22` below the Discord epoch: a snowflake's time is its high bits plus this many milliseconds.
 const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 /// Module 191565: a profile of a server the viewer may not see answers this code.
-const MISSING_ACCESS: u64 = 50_001;
+pub(in crate::ui) const MISSING_ACCESS: u64 = 50_001;
 /// Module 3666 `Wv`: traits wrap over two lines with a 4px gap.
 const TRAIT_LINES: usize = 2;
 const TRAIT_GAP: f32 = 4.;
@@ -79,8 +79,14 @@ pub(in crate::ui) fn parse_profile(body: &Value) -> Option<Profile> {
         else {
             continue;
         };
-        if position < 5 {
-            slots[position as usize] = Some(label.to_owned());
+        if position < 5 && !label.is_empty() {
+            let emoji = entry["emoji_name"]
+                .as_str()
+                .and_then(dc_tokens::emoji_by_name);
+            slots[position as usize] = Some(match emoji {
+                Some(emoji) => format!("{} {label}", emoji.surrogates),
+                None => label.to_owned(),
+            });
         }
     }
     let activity = body["game_activity"]
@@ -640,7 +646,7 @@ impl Root {
     }
 
     /// Module 877126: the 18px flower for a verified or partnered server, the discoverable community mark otherwise.
-    fn profile_badge(profile: &Profile) -> Option<AnyElement> {
+    pub(in crate::ui) fn profile_badge(profile: &Profile) -> Option<AnyElement> {
         let partner = profile.has("PARTNERED");
         let verified = profile.has("VERIFIED");
         if !(partner || verified || profile.has("DISCOVERABLE") || profile.has("COMMUNITY")) {
@@ -761,7 +767,11 @@ impl Root {
     }
 
     /// Module 136696 `M`: the trait chips, two lines at most, the rest as a "+ N more" chip.
-    fn profile_traits(&self, profile: &Profile, window: &mut Window) -> Option<AnyElement> {
+    pub(in crate::ui) fn profile_traits(
+        &self,
+        profile: &Profile,
+        window: &mut Window,
+    ) -> Option<AnyElement> {
         if profile.traits.is_empty() {
             return None;
         }
@@ -1071,7 +1081,7 @@ mod tests {
             "id": "1193841000108531764", "name": "Marvel Rivals", "description": "The official server",
             "icon_hash": "abc", "custom_banner_hash": "def", "online_count": 1060621, "member_count": 4636516,
             "brand_color_primary": "#112233", "visibility": 2,
-            "traits": [{"label": "PS4", "position": 4}, {"label": "Steam", "position": 0}, {"label": "", "position": 2}],
+            "traits": [{"label": "PS4", "position": 4}, {"label": "Steam", "position": 0, "emoji_name": "fire"}, {"label": "", "position": 2}],
             "game_application_ids": ["1314395942253756416"],
             "game_activity": {"1314395942253756416": {"activity_level": 2, "activity_score": 9}},
             "features": ["DISCOVERABLE", "VERIFIED"], "tag": "RVLS", "badge_hash": "8e22",
@@ -1079,7 +1089,10 @@ mod tests {
         });
         let profile = parse_profile(&body).unwrap();
         assert_eq!(profile.id, 1193841000108531764);
-        assert_eq!(profile.traits, vec!["Steam".to_owned(), "PS4".to_owned()]);
+        assert_eq!(
+            profile.traits,
+            vec!["🔥 Steam".to_owned(), "PS4".to_owned()]
+        );
         assert_eq!(profile.activity["1314395942253756416"], (2, 9));
         assert_eq!(profile.tag.as_deref(), Some("RVLS"));
         assert_eq!(profile.members, 4636516);

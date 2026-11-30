@@ -1114,6 +1114,7 @@ pub struct Root {
     ui_scale: std::cell::Cell<f32>,
     /// The avatar surface the pointer is over (a row's or panel's own key), for `animate_on_hover` avatars.
     avatar_over: Option<String>,
+    chat_member_requests: HashMap<(Id, Id), std::time::Instant>,
     selection: SharedSelection,
     hovered: Option<Id>,
     /// The message being edited, with its own field. Enter saves, Escape cancels.
@@ -1841,6 +1842,7 @@ impl Root {
             avatar_wants: std::cell::RefCell::new(Vec::new()),
             ui_scale: std::cell::Cell::new(1.),
             avatar_over: None,
+            chat_member_requests: HashMap::new(),
             selection: SharedSelection::default(),
             hovered: None,
             editing: None,
@@ -2252,6 +2254,7 @@ impl Root {
                     // Pictures that gave up while the connection was down go out again at their next draw.
                     self.images.retries.online(image_retry::now_ms());
                 } else {
+                    self.chat_member_requests.clear();
                     self.guild_subscriptions_closed();
                 }
                 self.tutorial_connection(connected);
@@ -2857,6 +2860,9 @@ impl Root {
                 }
             }
             Update::Fetched { key, body } => {
+                let Some(key) = self.search_response_key(key) else {
+                    return;
+                };
                 self.profile_answered(&key, &body);
                 if let Some(orig) = key.strip_prefix("attachment-refresh:") {
                     // Module 740024 (`679164.AN`): copy refreshed signed attachment CDN URL (or fallback to original).
@@ -4366,6 +4372,34 @@ impl Root {
             .channel
             .and_then(|channel| self.stores.messages.get(&channel))
         {
+            if let Some(guild) = self.guild {
+                let now = std::time::Instant::now();
+                self.chat_member_requests
+                    .retain(|_, t| now.duration_since(*t).as_secs() < 60);
+                let mut missing = Vec::new();
+                for message in messages
+                    .iter()
+                    .flat_map(|m| std::iter::once(m).chain(m.referenced.as_deref()))
+                {
+                    let user = message.author.id;
+                    if message.webhook_id.is_none()
+                        && self.stores.members.get(guild, user).is_none()
+                        && let std::collections::hash_map::Entry::Vacant(entry) =
+                            self.chat_member_requests.entry((guild, user))
+                    {
+                        entry.insert(now);
+                        missing.push(user);
+                    }
+                }
+                if !missing.is_empty() {
+                    let _ = self.requests.send(Request::GuildMembers {
+                        guilds: vec![guild],
+                        query: String::new(),
+                        limit: 0,
+                        user_ids: missing,
+                    });
+                }
+            }
             users.extend(messages.iter().map(|message| message.author.clone()));
             users.extend(starters.iter().map(|message| message.author.clone()));
             users.extend(
@@ -4544,10 +4578,36 @@ impl Root {
     /// A message author's name with their display name style (315934): in a server the font alone; in a DM or group
     /// DM the effect too when the pointer is on the name.
     fn author_name(&self, key: String, user: &User) -> AnyElement {
+        let group = SharedString::from(format!("underline-{key}"));
+        div()
+            .id(group.clone())
+            .group(group.clone())
+            .relative()
+            .cursor_pointer()
+            .child(self.styled_author_name(key, user))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(1.))
+                    .h(px(1.))
+                    .bg(self.guild_author_color(user.id, "--text-strong"))
+                    .opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.)),
+            )
+            .into_any_element()
+    }
+
+    fn styled_author_name(&self, key: String, user: &User) -> AnyElement {
         if let Some(el) = self.smyn_author_element(
             key.clone(),
             user,
-            plugin_hooks::show_me_your_name::Place::Messages,
+            if key.starts_with("reply-") {
+                plugin_hooks::show_me_your_name::Place::Replies
+            } else {
+                plugin_hooks::show_me_your_name::Place::Messages
+            },
         ) {
             return el;
         }
@@ -5444,6 +5504,20 @@ impl Root {
             .find(|known| known.id == channel)
     }
 
+    fn selectable_timestamp(&self, id: Id, label: String, size: f32, line: f32) -> Inline {
+        let span = Span {
+            text: label,
+            kind: Default::default(),
+            style: Default::default(),
+        };
+        let piece = self.piece(&span, hsla("--channels-default"), size, 500., size);
+        inline(vec![piece], px(line)).selectable(
+            (id, crate::inline::TIMESTAMP_BLOCK),
+            self.selection.clone(),
+            hsla_from(SELECTION),
+        )
+    }
+
     fn rendered_block_text(&self, block: &Block) -> String {
         match block {
             Block::Paragraph(spans)
@@ -5460,6 +5534,9 @@ impl Root {
     /// The selected text across messages, one block per line.
     pub fn selected_text(&self) -> String {
         let selection = self.selection.borrow();
+        if let Some(stamp) = selection.selected_timestamp() {
+            return stamp;
+        }
         let empty = Vec::new();
         let messages = self
             .channel
@@ -6000,6 +6077,7 @@ impl Root {
     /// `stamp`: ReplyTimestamp's time of the replied message, first after the spine (not in the pinned client).
     fn reply_preview(
         &self,
+        row_id: Id,
         referenced: &Message,
         mention: bool,
         compact: bool,
@@ -6019,8 +6097,8 @@ impl Root {
         let poll_result = line.placeholder == Some(reply_content::Placeholder::PollResult);
         // `.repliedMessageClickableSpine:hover` and `.repliedTextPreview.clickable:hover` (738015): over either one
         // the spine turns `--interactive-text-default` (`transition: border 50ms`) and the text `--text-strong`.
-        let spine_key = motion::key(&("reply-spine", referenced.id));
-        let text_key = motion::key(&("reply-text", referenced.id));
+        let spine_key = motion::key(&("reply-spine", row_id));
+        let text_key = motion::key(&("reply-text", row_id));
         let over = motion::hovered(spine_key) || motion::hovered(text_key);
         let spine = motion::color(
             motion::key(&("reply-spine-color", referenced.id)),
@@ -6088,20 +6166,10 @@ impl Root {
                                 }),
                         )
                         .flex()
-                        .when(mention && !self.smyn_hide_reply_at(), |name| name.child("@"))
-                        .child(
-                            self.smyn_author_element(
-                                format!("reply-{}", referenced.id),
-                                &referenced.author,
-                                plugin_hooks::show_me_your_name::Place::Replies,
-                            )
-                            .unwrap_or_else(|| {
-                                self.author_name(
-                                    format!("reply-{}", referenced.id),
-                                    &referenced.author,
-                                )
-                            }),
-                        ),
+                        .when(mention && !self.smyn_hide_reply_at(), |name| {
+                            name.child("@")
+                        })
+                        .child(self.author_name(format!("reply-{row_id}"), &referenced.author)),
                 )
             })
             .child(
@@ -6966,8 +7034,8 @@ impl Root {
                 .flex_none()
                 .group(SharedString::from(format!("category-group-{category}")))
                 // `--custom-category-channel-space-before-category`: 16px, 8px at Compact (stylesheet 419070).
-                .pt(px(self.category_space_before()))
-                .h(px(self.category_space_before() + 24.))
+                .mt(px(self.category_space_before()))
+                .h(px(24.))
                 .pl(px(16.))
                 .pr(px(17.))
                 .cursor_pointer()
@@ -7801,6 +7869,15 @@ impl Root {
                     .child(
                         div()
                             .id("sidebar-rows")
+                            .on_mouse_up(
+                                MouseButton::Right,
+                                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                                    if let Some(guild) = this.guild {
+                                        this.open_channel_list_menu(guild, event.position, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                            )
                             .track_scroll(&self.sidebar_scroll)
                             // 2px of room above the list for the drop line of its first row (`top: -2px`), taken back
                             // from the margin so nothing moves.
@@ -8566,22 +8643,7 @@ impl Root {
             .is_some_and(|channel| self.stores.is_system_dm(channel));
         // Module 187360: the bell is slashed while the channel is muted or its resolved level is not All Messages.
         let muted = self.channel_bell_slashed();
-        // Module 586944: "Search in DMs" (`m7OrlR`) in the every-DM context, else "Search {name}" (`LDZtFO`) with the
-        // server's or the conversation's name (the key is the same for both; its Turkish reads "{name} sunucusunu ara").
-        let search = if self.search_all_dms() {
-            dc_intl::t!("m7OrlR").to_owned()
-        } else {
-            dc_intl::t!(
-                "LDZtFO",
-                name = match &dm_user {
-                    Some(user) => user.username.as_str(),
-                    None => self
-                        .current_guild()
-                        .map(|guild| guild.name.as_str())
-                        .unwrap_or_default(),
-                }
-            )
-        };
+        let search = self.search_placeholder();
         // Header icons brighten to `--interactive-text-default` under the pointer.
         // A button whose popout is open shows in `--interactive-text-active`.
         let open_popout = |name: &str| match name {
@@ -11536,7 +11598,12 @@ impl Root {
                                 .line_height(px(22.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-muted"))
-                                .child(settings::prefs::clock(&message.local_time())),
+                                .child(self.selectable_timestamp(
+                                    id,
+                                    settings::prefs::clock(&message.local_time()),
+                                    11.,
+                                    22.,
+                                )),
                             cx,
                         )
                         .absolute()
@@ -11594,7 +11661,7 @@ impl Root {
                             message.local_time(),
                         );
                         let preview = self
-                            .reply_preview(&target, mention, compact, stamp)
+                            .reply_preview(id, &target, mention, compact, stamp)
                             .into_any_element();
                         let reply_id = message.id;
                         Some(
@@ -11718,16 +11785,21 @@ impl Root {
                                                         .font_weight(FontWeight(500.))
                                                         .text_color(color("--text-muted"))
                                                         .child(
-                                                            plugin_hooks::custom_header_time(
-                                                                message.local_time(),
-                                                                chrono::Local::now(),
-                                                                true,
-                                                            )
-                                                            .unwrap_or_else(|| {
-                                                                settings::prefs::clock(
-                                                                    &message.local_time(),
+                                                            self.selectable_timestamp(
+                                                                id,
+                                                                plugin_hooks::custom_header_time(
+                                                                    message.local_time(),
+                                                                    chrono::Local::now(),
+                                                                    true,
                                                                 )
-                                                            }),
+                                                                .unwrap_or_else(|| {
+                                                                    settings::prefs::clock(
+                                                                        &message.local_time(),
+                                                                    )
+                                                                }),
+                                                                11.,
+                                                                22.,
+                                                            ),
                                                         ),
                                                 )
                                                 .when(show_avatar, |this| {
@@ -11920,17 +11992,22 @@ impl Root {
                                                 .font_weight(FontWeight(500.))
                                                 .text_color(color("--channels-default"))
                                                 .child(
-                                                    plugin_hooks::custom_header_time(
-                                                        message.local_time(),
-                                                        chrono::Local::now(),
-                                                        false,
-                                                    )
-                                                    .unwrap_or_else(|| {
-                                                        header_time(
+                                                    self.selectable_timestamp(
+                                                        id,
+                                                        plugin_hooks::custom_header_time(
                                                             message.local_time(),
                                                             chrono::Local::now(),
+                                                            false,
                                                         )
-                                                    }),
+                                                        .unwrap_or_else(|| {
+                                                            header_time(
+                                                                message.local_time(),
+                                                                chrono::Local::now(),
+                                                            )
+                                                        }),
+                                                        12.,
+                                                        22.,
+                                                    ),
                                                 ),
                                             cx,
                                         )
@@ -13864,6 +13941,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        window.set_ui_zoom(self.zoom_factor(), cx);
         self.video.scale.set(window.scale_factor());
         // Autoscroll takes the mouse (Blink's `AutoscrollController`): no message keeps its hover bar while it is on.
         if autoscroll::active(&self.autoscroll) {
@@ -13907,7 +13985,6 @@ impl Render for Root {
         if !regions::is_cached(regions::Kind::Messages) || self.hovered.is_none() {
             hover_bar::begin_frame();
         }
-        window.set_ui_zoom(self.zoom_factor(), cx);
         self.sync_client_theme();
         self.ui_scale.set(window.scale_factor());
         self.account_form_focus(window, cx);
@@ -14086,21 +14163,7 @@ impl Render for Root {
         let feed_changed = changed(&mut self.prepared.inventory, feed);
         self.prepare_inventory_feed(feed_changed, cx);
         self.prepare_inventory_popout();
-        // The header's search field keeps its own editor; its placeholder names the place.
-        let place = match self
-            .current_dm()
-            .and_then(|channel| self.stores.dm_recipient(channel))
-        {
-            Some(user) => user.username.clone(),
-            None => match self.current_dm().filter(|channel| channel.kind == 3) {
-                Some(channel) => self.private_channel_name(channel),
-                None => self
-                    .current_guild()
-                    .map(|guild| guild.name.clone())
-                    .unwrap_or_default(),
-            },
-        };
-        self.search_field(dc_intl::t!("LDZtFO", name = place), cx);
+        self.search_field(window, cx);
         // The chat column less the message's 72px gutter and its 24 + 16px right padding.
         self.viewport = (
             f32::from(window.viewport_size().width),
@@ -14244,6 +14307,10 @@ impl Render for Root {
                     return;
                 }
                 if !event.is_held && this.voice_key_down(keys, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.inline_search_key(keys, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -15605,7 +15672,7 @@ impl Render for Root {
             .children(self.security_actions_select(cx))
             .children(self.inventory_popout_layer(window, cx))
             .children(self.role_popout_layer(cx))
-            .children(self.header_popout_layer(cx))
+            .children(self.header_popout_layer(window, cx))
             .children(self.voice_hover_layer(cx))
             .children(self.profile_layer(window, cx))
             .children(self.role_picker_layer(window, cx))
