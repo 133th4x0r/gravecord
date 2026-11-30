@@ -658,6 +658,7 @@ impl Root {
         if !kept || message_logger_on() {
             return;
         }
+        let anchor = self.scroll_anchor();
         let logged = LOGGED.with(|logged| std::mem::take(&mut *logged.borrow_mut()));
         self.stores.keep_deleted = None;
         for (message, channel) in logged.deleted {
@@ -672,6 +673,7 @@ impl Root {
             }
         }
         self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
     }
 
     /// A kept deleted message leaves its channel's list and the window's caches (no second `MESSAGE_DELETE`: its
@@ -683,8 +685,7 @@ impl Root {
         }
     }
 
-    /// `clearMessageHistory`: a deleted message goes for good, another loses its edits and deleted attachments.
-    pub(in crate::ui) fn message_logger_clear(&mut self, channel: Id, message: Id) {
+    fn message_logger_clear_inner(&mut self, channel: Id, message: Id) {
         // MessageLoggerEnhanced's `permanentlyRemoveLogByDefault` (`message_logger_enhanced.rs`).
         self.message_logger_enhanced_clear(message, false);
         let deleted = LOGGED.with(|logged| logged.borrow_mut().deleted.remove(&message).is_some());
@@ -721,7 +722,17 @@ impl Root {
                 });
             }
         }
-        self.rebuild_rows();
+    }
+
+    /// `clearMessageHistory`: a deleted message goes for good, another loses its edits and deleted attachments.
+    pub(in crate::ui) fn message_logger_clear(&mut self, channel: Id, message: Id) {
+        let for_open = Some(channel) == self.channel;
+        let anchor = for_open.then(|| self.scroll_anchor()).flatten();
+        self.message_logger_clear_inner(channel, message);
+        if for_open {
+            self.rebuild_rows();
+            self.restore_scroll_anchor(anchor);
+        }
     }
 
     /// "Clear Message Log": every message of the channel with history.
@@ -735,8 +746,17 @@ impl Root {
             .filter(|message| message_logger_history(message))
             .map(|message| message.id)
             .collect();
+        if with_history.is_empty() {
+            return;
+        }
+        let for_open = Some(channel) == self.channel;
+        let anchor = for_open.then(|| self.scroll_anchor()).flatten();
         for message in with_history {
-            self.message_logger_clear(channel, message);
+            self.message_logger_clear_inner(channel, message);
+        }
+        if for_open {
+            self.rebuild_rows();
+            self.restore_scroll_anchor(anchor);
         }
     }
 

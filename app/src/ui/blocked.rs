@@ -303,10 +303,12 @@ impl Root {
                             .text_color(color("--text-muted"))
                             .hover(|style| style.underline())
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                let anchor = this.scroll_anchor();
                                 if !this.shown_blocked.remove(&first) {
                                     this.shown_blocked.insert(first);
                                 }
                                 this.rebuild_rows();
+                                this.restore_scroll_anchor(anchor);
                                 cx.notify();
                             }))
                             .child(if shown { "Hide" } else { "Show" }),
