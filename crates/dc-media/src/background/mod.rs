@@ -493,18 +493,62 @@ mod tests {
     const W: usize = 64;
     const H: usize = 48;
 
-    /// A segmenter that calls the left half of its 16x16 input the person, after `delay` (after `late` from the
-    /// second call on, when given).
-    fn halves(delay: Duration, late: Option<Duration>) -> Processor {
+    /// Synchronization gate for deterministic worker-stall tests.
+    struct Gate {
+        open: std::sync::Mutex<bool>,
+        cv: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn closed() -> Arc<Self> {
+            Arc::new(Self {
+                open: std::sync::Mutex::new(false),
+                cv: std::sync::Condvar::new(),
+            })
+        }
+
+        fn wait(&self) {
+            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            while !*open {
+                open = self.cv.wait(open).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        fn release(&self) {
+            *self.open.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            self.cv.notify_all();
+        }
+    }
+
+    struct OpenOnDrop(Arc<Gate>);
+
+    impl Drop for OpenOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    /// A segmenter that calls the left half of its 16x16 input the person, optionally stalling calls starting at
+    /// `block_from` on `gate` and notifying `entered` before blocking.
+    fn gated_halves(
+        block_from: Option<u32>,
+        gate: Option<Arc<Gate>>,
+        entered: Option<std::sync::mpsc::Sender<u32>>,
+    ) -> Processor {
         Processor::with_segmenter(move || {
             let mut calls = 0u32;
+            let gate = gate.clone();
+            let entered = entered.clone();
             let segment: Segment = Box::new(move |rgb: &[f32]| {
                 calls += 1;
-                std::thread::sleep(if calls > 1 {
-                    late.unwrap_or(delay)
-                } else {
-                    delay
-                });
+                if block_from.is_some_and(|from| calls >= from) {
+                    if let Some(tx) = &entered {
+                        let _ = tx.send(calls);
+                    }
+                    if let Some(gate) = &gate {
+                        gate.wait();
+                    }
+                }
                 assert_eq!(rgb.len(), 16 * 16 * 3);
                 (0..16 * 16)
                     .map(|i| if i % 16 < 8 { 1.0 } else { 0.0 })
@@ -512,6 +556,10 @@ mod tests {
             });
             (segment, (16, 16), (16, 16))
         })
+    }
+
+    fn halves() -> Processor {
+        gated_halves(None, None, None)
     }
 
     fn frame(rgb: [u8; 3]) -> Vec<u8> {
@@ -545,7 +593,7 @@ mod tests {
 
     #[test]
     fn none_leaves_the_frame_alone_and_starts_nothing() {
-        let mut processor = halves(Duration::ZERO, None);
+        let mut processor = halves();
         let mut pixels = frame([1, 2, 3]);
         assert!(!processor.apply_with(&Background::None, &mut pixels, W, H));
         assert_eq!(pixels, frame([1, 2, 3]));
@@ -555,7 +603,7 @@ mod tests {
     #[test]
     fn replacement_keeps_the_person_and_swaps_the_room() {
         let image = Background::Image(picture([0, 0, 255], 32, 18));
-        let mut processor = halves(Duration::ZERO, None);
+        let mut processor = halves();
         wait_for_mask(&mut processor, &image);
         let mut pixels = frame([200, 50, 0]);
         assert!(processor.apply_with(&image, &mut pixels, W, H));
@@ -570,40 +618,49 @@ mod tests {
     #[test]
     fn before_the_first_mask_everything_is_room() {
         let image = Background::Image(picture([9, 9, 9], 4, 4));
-        let mut processor = halves(Duration::from_millis(300), None);
+        let gate = Gate::closed();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let mut processor = gated_halves(Some(1), Some(gate.clone()), Some(entered_tx));
+        let _release = OpenOnDrop(gate);
         let mut pixels = frame([200, 50, 0]);
-        let started = Instant::now();
         assert!(processor.apply_with(&image, &mut pixels, W, H));
-        assert!(
-            started.elapsed() < Duration::from_millis(250),
-            "the first frame does not wait for the model"
+        assert_eq!(
+            entered_rx.recv_timeout(Duration::from_secs(5)),
+            Ok(1),
+            "worker started call #1 while apply_with did not wait for it"
         );
+        assert_eq!(processor.masks_done(), 0);
         assert!(pixels.chunks_exact(4).all(|p| p == [9, 9, 9, 255]));
     }
 
     #[test]
     fn a_late_model_never_stalls_capture_and_its_last_mask_is_reused() {
-        let blur = Background::Blur;
-        let mut processor = halves(Duration::ZERO, Some(Duration::from_millis(400)));
-        wait_for_mask(&mut processor, &blur);
+        let image = Background::Image(picture([0, 0, 255], 32, 18));
+        let gate = Gate::closed();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let mut processor = gated_halves(Some(2), Some(gate.clone()), Some(entered_tx));
+        let _release = OpenOnDrop(gate);
+        wait_for_mask(&mut processor, &image);
         let done = processor.masks_done();
-        let mut slowest = Duration::ZERO;
+        assert_eq!(done, 1);
+
+        // Kick off call #2 and wait until the worker is blocked inside it so every frame below runs while the model
+        // is genuinely stalled.
+        let mut scratch = frame([255, 255, 255]);
+        assert!(processor.apply_with(&image, &mut scratch, W, H));
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)), Ok(2));
+
         for _ in 0..10 {
             let mut pixels = frame([255, 255, 255]);
-            let started = Instant::now();
-            assert!(processor.apply_with(&blur, &mut pixels, W, H));
-            slowest = slowest.max(started.elapsed());
-            // The person half is still the camera: the earlier mask is in use.
-            let p = (24 * W + 2) * 4;
-            assert_eq!(&pixels[p..p + 3], &[255, 255, 255]);
+            assert!(processor.apply_with(&image, &mut pixels, W, H));
+            let at = |x: usize, y: usize| pixels[(y * W + x) * 4..(y * W + x) * 4 + 3].to_vec();
+            assert_eq!(at(2, 24), vec![255, 255, 255], "person keeps camera");
+            assert_eq!(at(W - 3, 24), vec![0, 0, 255], "room reuses last mask");
         }
-        assert!(
-            slowest < Duration::from_millis(100),
-            "a frame took {slowest:?}"
-        );
-        assert!(
-            processor.masks_done() <= done + 1,
-            "the model is still busy with one frame"
+        assert_eq!(
+            processor.masks_done(),
+            done,
+            "the model remained stalled across all 10 frames"
         );
     }
 
