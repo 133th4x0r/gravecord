@@ -757,7 +757,7 @@ impl Root {
                 ],
                 close: Box::new(|this, _, _| this.settings_extra.dialog = None),
             },
-            Dialog::Account(kind) if kind == "payment" => modal::Spec {
+            Dialog::Account("payment") => modal::Spec {
                 id: "settings-account-dialog",
                 title: dc_intl::tr("Add Payment Method").into(),
                 subtitle: Some(div().child(dc_intl::t("xfG7Jp")).into_any_element()),

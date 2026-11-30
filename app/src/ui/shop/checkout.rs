@@ -4,7 +4,7 @@
 //! currency picker, saved payment sources, legal fine print), Add Payment Method browser
 //! handoff, `100027` email verification, `100029`/3DS authentication, and confirmation modals.
 
-use super::data::{self, OtpInvoicePreview, Product, PurchaseError, SkuGiftInfoOptions};
+use super::data::{self, OtpInvoicePreview, Product, PurchaseError, SkuGiftInfoOptions, SkuPurchaseParams};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::parity::Parity;
@@ -409,16 +409,16 @@ impl Root {
             None
         };
 
-        let body = data::sku_purchase_body(
-            checkout.gift,
-            &source.id,
+        let body = data::sku_purchase_body(&SkuPurchaseParams {
+            gift: checkout.gift,
+            payment_source_id: &source.id,
             expected_amount,
-            &expected_currency,
-            &checkout.purchase_token,
-            &checkout.load_id,
-            self.nitro.country_code.as_deref(),
-            gift_info.as_ref(),
-        );
+            expected_currency: &expected_currency,
+            purchase_token: &checkout.purchase_token,
+            load_id: &checkout.load_id,
+            country_code: self.nitro.country_code.as_deref(),
+            gift_info: gift_info.as_ref(),
+        });
         if let Some(checkout) = self.shop.fiat_checkout.as_mut() {
             checkout.submitting = true;
             checkout.error = None;

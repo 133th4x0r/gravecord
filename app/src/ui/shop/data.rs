@@ -1934,32 +1934,34 @@ pub(crate) struct SkuGiftInfoOptions {
     pub emoji_name: Option<String>,
 }
 
-pub(crate) fn sku_purchase_body(
-    gift: bool,
-    payment_source_id: &str,
-    expected_amount: i64,
-    expected_currency: &str,
-    purchase_token: &str,
-    load_id: &str,
-    country_code: Option<&str>,
-    gift_info: Option<&SkuGiftInfoOptions>,
-) -> serde_json::Value {
+pub(crate) struct SkuPurchaseParams<'a> {
+    pub gift: bool,
+    pub payment_source_id: &'a str,
+    pub expected_amount: i64,
+    pub expected_currency: &'a str,
+    pub purchase_token: &'a str,
+    pub load_id: &'a str,
+    pub country_code: Option<&'a str>,
+    pub gift_info: Option<&'a SkuGiftInfoOptions>,
+}
+
+pub(crate) fn sku_purchase_body(params: &SkuPurchaseParams<'_>) -> serde_json::Value {
     let mut body = serde_json::json!({
-        "gift": gift,
-        "payment_source_id": payment_source_id,
+        "gift": params.gift,
+        "payment_source_id": params.payment_source_id,
         "payment_source_token": serde_json::Value::Null,
         "gateway_checkout_context": serde_json::Value::Null,
-        "expected_amount": expected_amount,
-        "expected_currency": expected_currency.to_ascii_lowercase(),
-        "purchase_token": purchase_token,
-        "load_id": load_id,
+        "expected_amount": params.expected_amount,
+        "expected_currency": params.expected_currency.to_ascii_lowercase(),
+        "purchase_token": params.purchase_token,
+        "load_id": params.load_id,
         "quantity": 1,
         "apply_wallet_balance": false,
     });
-    if let Some(country) = country_code.filter(|c| !c.is_empty()) {
+    if let Some(country) = params.country_code.filter(|c| !c.is_empty()) {
         body["country_code"] = serde_json::json!(country.to_ascii_uppercase());
     }
-    if let Some(info) = gift_info {
+    if let Some(info) = params.gift_info {
         let mut opt = serde_json::json!({
             "recipient_id": info.recipient_id.to_string(),
             "custom_message": info.custom_message,
@@ -2853,15 +2855,15 @@ mod tests {
         assert_eq!(format_minor_amount(549, "usd"), "USD 5.49");
         assert_eq!(format_minor_amount(500, "jpy"), "JPY 500");
 
-        let gift_body = sku_purchase_body(
-            true,
-            "ps_1",
-            549,
-            "USD",
-            "pt_1",
-            "ld_1",
-            Some("us"),
-            Some(&SkuGiftInfoOptions {
+        let gift_body = sku_purchase_body(&SkuPurchaseParams {
+            gift: true,
+            payment_source_id: "ps_1",
+            expected_amount: 549,
+            expected_currency: "USD",
+            purchase_token: "pt_1",
+            load_id: "ld_1",
+            country_code: Some("us"),
+            gift_info: Some(&SkuGiftInfoOptions {
                 recipient_id: 999,
                 custom_message: "Enjoy!".to_owned(),
                 gift_style: Some(1),
@@ -2869,7 +2871,7 @@ mod tests {
                 emoji_id: None,
                 emoji_name: Some("✨".to_owned()),
             }),
-        );
+        });
         assert_eq!(gift_body["gift"], true);
         assert_eq!(gift_body["payment_source_id"], "ps_1");
         assert_eq!(gift_body["payment_source_token"], serde_json::Value::Null);

@@ -1586,7 +1586,7 @@ impl Root {
                     .child(fade(true))
                     .child(fade(false)),
             )
-            .children((!activity_stage).then(|| focused).flatten().and_then(|index| {
+            .children((!activity_stage).then_some(focused).flatten().and_then(|index| {
                 self.focus_members_toggle(&people, index, width, height, shown, cx)
             }))
             .when(guild != 0, |this| {
