@@ -2500,7 +2500,9 @@ impl Root {
             Update::GatewayConnected(connected) => {
                 if connected {
                     // Pictures that gave up while the connection was down go out again at their next draw.
-                    self.images.retries.online(image_retry::now_ms());
+                    if !self.images.retries.online(image_retry::now_ms()).is_empty() {
+                        cx.notify();
+                    }
                 } else {
                     self.display_member_requests.clear();
                     self.guild_subscriptions_closed();
@@ -4224,6 +4226,11 @@ impl Root {
                 cx.notify();
             }
             Update::Image { key, bytes } => {
+                if let Some(existing) = self.images.existing_if_identical(&key, &bytes) {
+                    self.image_arrived(&key);
+                    self.start_picture_arrived(&key, &existing);
+                    return;
+                }
                 let format = image_format(&key, &bytes);
                 self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
@@ -14685,52 +14692,12 @@ fn relative_time(seconds_ago: i64) -> String {
 /// `<t:...:R>`: moment's `fromNow`. `down` is `relativeTimeRounding(Math.floor)` (the DontRoundMyTimestamps plugin,
 /// not part of the pinned client), else every unit is rounded.
 fn relative_time_rounded(seconds_ago: i64, down: bool) -> String {
-    let (seconds, past) = (seconds_ago.abs(), seconds_ago >= 0);
-    let span = if down {
-        // `Math.floor` of every unit, each unit's threshold read on its floored value.
-        let minutes = seconds / 60;
-        let hours = seconds / 3600;
-        let days = seconds / 86400;
-        let months = (days as f64 / 30.4).floor() as i64;
-        let years = (days as f64 / 365.).floor() as i64;
-        match () {
-            () if seconds < 45 => dc_intl::tr("a few seconds").to_owned(),
-            () if minutes <= 1 => "a minute".to_owned(),
-            () if minutes < 45 => format!("{minutes} minutes"),
-            () if hours <= 1 => "an hour".to_owned(),
-            () if hours < 22 => format!("{hours} hours"),
-            () if days <= 1 => "a day".to_owned(),
-            () if days < 26 => format!("{days} days"),
-            () if months <= 1 => "a month".to_owned(),
-            () if months < 11 => format!("{months} months"),
-            () if years <= 1 => "a year".to_owned(),
-            () => format!("{years} years"),
-        }
-    } else {
-        let minutes = (seconds + 30) / 60;
-        let hours = (seconds + 1800) / 3600;
-        let days = (seconds + 43200) / 86400;
-        let months = (days as f64 / 30.4).round() as i64;
-        let years = (days as f64 / 365.).round() as i64;
-        match () {
-            () if seconds < 45 => dc_intl::tr("a few seconds").to_owned(),
-            () if seconds < 90 => "a minute".to_owned(),
-            () if minutes < 45 => format!("{minutes} minutes"),
-            () if minutes < 90 => "an hour".to_owned(),
-            () if hours < 22 => format!("{hours} hours"),
-            () if hours < 36 => "a day".to_owned(),
-            () if days < 26 => format!("{days} days"),
-            () if days < 46 => "a month".to_owned(),
-            () if days < 320 => format!("{months} months"),
-            () if days < 548 => "a year".to_owned(),
-            () => format!("{years} years"),
-        }
-    };
-    if past {
-        format!("{span} ago")
-    } else {
-        format!("in {span}")
-    }
+    dc_intl::humanize_rounded(
+        dc_intl::locale(),
+        -seconds_ago.saturating_mul(1000),
+        true,
+        down,
+    )
 }
 
 /// `code.inline` from the captured DOM: 0.2em padding plus the border, 20px tall, 1px below the line top.
@@ -18413,7 +18380,7 @@ fn sync_guild_icon_in(
     match url {
         Some(url) => {
             if images.remembered_url(&key) != Some(url.as_str()) {
-                images.invalidate(&key);
+                images.retries.forget(&key);
                 requested.remove(&key);
                 request_image_in(images, requested, send, key, url);
             } else if !images.contains_key(&key) {
@@ -18487,8 +18454,19 @@ mod tests {
         assert_eq!(super::relative_time_rounded(years, true), "7 years ago");
         assert_eq!(super::relative_time_rounded(9360, true), "2 hours ago");
         assert_eq!(super::relative_time_rounded(9360, false), "3 hours ago");
-        // Rounding as before the plugin: 45.55 days is 46 days, two months.
-        assert_eq!(super::relative_time_rounded(3_935_520, false), "2 months ago");
+        // 45.55 days rounds down under moment's 4800 / 146097 month unit (`a month ago`), while 45.72 days rounds to 2 months.
+        assert_eq!(
+            super::relative_time_rounded(3_935_520, false),
+            "a month ago"
+        );
+        assert_eq!(
+            super::relative_time_rounded(3_950_000, false),
+            "2 months ago"
+        );
+        assert_eq!(
+            dc_intl::humanize_rounded("tr", -90_000_000, true, false),
+            "bir gün önce"
+        );
     }
 
     #[test]
@@ -18568,7 +18546,12 @@ mod tests {
             )]
         );
 
-        // GUILD_UPDATE with a new icon hash invalidates old cache and requests the new URL immediately.
+        // Keep an old cached icon in place while fetching a replacement hash, so slow connections don't blank it.
+        let v1_img = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1; 32]));
+        images.insert("guild:555".to_owned(), v1_img);
+        assert!(images.contains_key("guild:555"));
+
+        // GUILD_UPDATE with a new icon hash forgets retries and requests the new URL without dropping the old image.
         stores.dispatch(
             "GUILD_UPDATE",
             &serde_json::json!({
@@ -18584,6 +18567,7 @@ mod tests {
                 "https://cdn.discordapp.com/icons/555/hash_v2.webp?size=96".to_owned()
             )]
         );
+        assert!(images.contains_key("guild:555"));
 
         // GUILD_UPDATE removing the icon clears requested/remembered state so the acronym shows cleanly.
         stores.dispatch(
@@ -18596,6 +18580,7 @@ mod tests {
         );
         assert!(sync(&stores, &mut images, &mut requested).is_empty());
         assert!(!requested.contains("guild:555"));
+        assert!(!images.contains_key("guild:555"));
         assert_eq!(images.remembered_url("guild:555"), None);
     }
 

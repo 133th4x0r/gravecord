@@ -851,7 +851,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(text(12., 16., 700., "--header-secondary").child(dc_intl::t("xFn72s")))
+            .child(text(12., 16., 700., "--text-subtle").child(dc_intl::t("xFn72s")))
             .child(
                 div()
                     .id("shop-gift-recipient-select")
@@ -864,7 +864,7 @@ impl Root {
                     } else {
                         "--border-subtle"
                     }))
-                    .bg(color("--input-background"))
+                    .bg(color("--input-background-default"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -927,7 +927,7 @@ impl Root {
                                 .px(px(8.))
                                 .py(px(6.))
                                 .rounded(px(6.))
-                                .bg(color("--input-background"))
+                                .bg(color("--input-background-default"))
                                 .child(editor)
                         }))
                         .child(
@@ -1093,7 +1093,7 @@ impl Root {
                             .items_center()
                             .justify_between()
                             .child(
-                                text(12., 16., 700., "--header-secondary")
+                                text(12., 16., 700., "--text-subtle")
                                     .child(dc_intl::t("B3miE8")),
                             )
                             .child(
@@ -1109,7 +1109,7 @@ impl Root {
                             .rounded(px(8.))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--input-background"))
+                            .bg(color("--input-background-default"))
                             .children(msg_editor),
                     ),
             )
@@ -1328,7 +1328,7 @@ impl Root {
             (
                 data::format_minor_amount(inv.subtotal, &inv.currency),
                 if inv.tax_inclusive {
-                    "Included".to_owned()
+                    dc_intl::t("tq+6t/").to_owned()
                 } else {
                     data::format_minor_amount(inv.tax, &inv.currency)
                 },
@@ -1406,7 +1406,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(text(12., 16., 700., "--header-secondary").child(dc_intl::t("eoXh7B")))
+                    .child(text(12., 16., 700., "--text-subtle").child(dc_intl::t("eoXh7B")))
                     .child(
                         div()
                             .flex()
@@ -1480,7 +1480,7 @@ impl Root {
                         .flex_col()
                         .gap(px(6.))
                         .child(
-                            text(12., 16., 700., "--header-secondary")
+                            text(12., 16., 700., "--text-subtle")
                                 .child(dc_intl::t("/AAR02")),
                         )
                         .child(
@@ -1491,7 +1491,7 @@ impl Root {
                                 .rounded(px(8.))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
-                                .bg(color("--input-background"))
+                                .bg(color("--input-background-default"))
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -1552,7 +1552,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(text(12., 16., 700., "--header-secondary").child(dc_intl::t("u+Cw58")))
+                    .child(text(12., 16., 700., "--text-subtle").child(dc_intl::t("u+Cw58")))
                     .child(match selected_source_row {
                         Some(view) => div()
                             .id("shop-checkout-payment-select")
@@ -1564,7 +1564,7 @@ impl Root {
                             } else {
                                 "--border-subtle"
                             }))
-                            .bg(color("--input-background"))
+                            .bg(color("--input-background-default"))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -1716,7 +1716,7 @@ impl Root {
         let primary_label = if selected_source.is_none() {
             dc_intl::tr("Add Payment Method").to_owned()
         } else if submitting {
-            "Processing...".to_owned()
+            dc_intl::t("jfKTes").to_owned()
         } else {
             review_cta_label(gift, total_cents).to_owned()
         };
@@ -1849,7 +1849,7 @@ impl Root {
             )
             .when(resent, |col| {
                 col.child(
-                    text(13., 18., 600., "--text-positive")
+                    text(13., 18., 600., "--text-feedback-positive")
                         .child("Verification email resent."),
                 )
             })
@@ -1873,7 +1873,7 @@ impl Root {
         );
         let resend = small_button(
             "shop-checkout-email-resend",
-            "Resend Email".to_owned(),
+            dc_intl::t("WnX4J2").to_owned(),
             false,
             false,
             cx,
@@ -2031,7 +2031,7 @@ impl Root {
                                 .flex()
                                 .flex_col()
                                 .child(
-                                    text(11., 14., 700., "--header-secondary")
+                                    text(11., 14., 700., "--text-subtle")
                                         .child(dc_intl::t("/dG4NA")),
                                 )
                                 .child(text(13., 18., 500., "--text-link").child(url)),
@@ -2098,7 +2098,7 @@ mod tests {
             "R0vK0N", "B3miE8", "ZkOo1U", "aThJz8", "Hl2Ige", "PpoJzt", "4kgVqQ", "ExD0Ng",
             "ouo4FK", "302tKP", "eoXh7B", "/I8zmP", "Zxav97", "u+Cw58", "BLu9EI", "/AAR02",
             "C4HYfy", "xfG7Jp", "4Qvmmj", "eALkIR", "Q03WWV", "zOmK9N", "/s1xR7", "/dG4NA",
-            "OpuAlK", "XVvPjU", "wzzjk9",
+            "OpuAlK", "XVvPjU", "wzzjk9", "tq+6t/", "jfKTes", "WnX4J2",
         ] {
             assert!(dc_intl::has_key(key), "missing dc_intl key: {key}");
         }

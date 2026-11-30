@@ -901,6 +901,8 @@ impl Root {
             .then(|| party_text(activity_value["state"].as_str(), &activity_value["party"]))
             .flatten();
         let chips = div()
+            .min_w(px(0.))
+            .max_w_full()
             .flex()
             .flex_wrap()
             .items_center()
@@ -915,12 +917,16 @@ impl Root {
             }))
             .children(chip_party.map(|text| {
                 div()
+                    .min_w(px(0.))
+                    .max_w_full()
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .child(icon("activity_party", 12., "--text-subtle"))
                     .child(
                         div()
+                            .min_w(px(0.))
+                            .truncate()
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(color("--text-subtle"))

@@ -170,6 +170,7 @@ fn loading() -> &'static Mutex<Vec<&'static str>> {
 /// Shows `code` from now on, loading its catalog first if it is not here yet (the frames in between show en-US, as
 /// the official loader's fallback does). Called every frame; cheap when nothing changed.
 pub fn apply(code: &'static str, cx: &mut App) {
+    dc_http::set_locale(code);
     if dc_intl::set_locale(code) {
         tracing::info!(locale = code, "interface locale");
         cx.refresh_windows();

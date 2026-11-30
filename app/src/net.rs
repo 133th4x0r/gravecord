@@ -651,6 +651,8 @@ pub(crate) const MESSAGE_PAGE: u32 = dc_state::message_window::INITIAL_PAGE;
 static IMAGE_FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(48);
 /// Low-priority background/bulk image fetches share at most 8 slots so chat media retains priority.
 static IMAGE_FETCHES_BG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+/// Dedicated concurrency lane for chrome assets (server icons, badges, role icons) so bulk loads cannot starve them.
+static IMAGE_FETCHES_CHROME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 type InFlightImageResult = Result<Arc<Vec<u8>>, (String, u16)>;
 type InFlightImageMap =
@@ -689,10 +691,20 @@ pub(crate) fn is_high_priority_image(key: &str) -> bool {
         || key.starts_with("full:")
         || key.starts_with("notif-icon:")
 }
+
+/// Chrome assets (guild icons, badges, role icons) get their own concurrency lane so Shop/GIF floods never starve them.
+pub(crate) fn is_chrome_priority_image(key: &str) -> bool {
+    key.starts_with("guild:")
+        || key.starts_with("guild-live:")
+        || key.starts_with("badge:")
+        || key.starts_with("badge-art:")
+        || key.starts_with("role-icon:")
+}
 /// The longest one picture download may take before it counts as failed.
 /// How long the open channel's page may go unanswered before it is asked again on a new connection
 /// (`Client::get_hedged`). A page answers in a few hundred ms; a connection routed to a dead address hung about 7 s.
 const PAGE_HEDGE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+const IMAGE_HEADER_HEDGE: std::time::Duration = std::time::Duration::from_secs(8);
 const IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Download slots not in use, for the harness's `badge state` line.
 #[cfg(feature = "capture")]
@@ -927,6 +939,7 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || key.starts_with("emoji-id:")
         || key.starts_with("guide-icon:")
         || key.starts_with("badge:")
+        || key.starts_with("badge-art:")
         || key.starts_with("nitro")
         || key.starts_with("profile-game:")
         || url.contains("/collectibles-shop/")
@@ -981,6 +994,11 @@ pub(crate) fn is_immutable_cdn_url(url: &str) -> bool {
         "/banners/",
         "/avatar-decoration-presets/",
         "/assets/content/",
+        "/badge-icons/",
+        "/app-icons/",
+        "/app-assets/",
+        "/role-icons/",
+        "/clan-badges/",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix))
@@ -2541,10 +2559,12 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
     // Dropping this future (logging out) closes the gateway.
     let _gateway = Shutdown(commands.clone());
     let forward = updates.clone();
+    let gw_client = client.clone();
     let start_page = Arc::new(std::sync::Mutex::new(StartPage::None));
     let ready_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let saw_ready = ready_seen.clone();
     tokio::spawn(async move {
+        let mut disconnected = false;
         while let Some(event) = events.recv().await {
             match event {
                 Event::Dispatch { name, data } => {
@@ -2566,6 +2586,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let connected = matches!(name.as_str(), "READY" | "RESUMED");
                     if connected {
                         saw_ready.store(true, std::sync::atomic::Ordering::SeqCst);
+                        if disconnected {
+                            disconnected = false;
+                            gw_client.reset_pool();
+                        }
                     }
                     let _ = forward.send(Update::Dispatch { name, data });
                     if connected {
@@ -2579,6 +2603,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 }
                 Event::Reconnecting { delay } => {
                     warn!("gateway reconnecting in {delay:?}");
+                    disconnected = true;
                     let _ = forward.send(Update::GatewayConnected(false));
                 }
                 Event::Connected => crate::start_trace::mark("gw_hello"),
@@ -2586,6 +2611,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = forward.send(Update::GatewayReset);
                 }
                 Event::Closed { .. } => {
+                    disconnected = true;
                     let _ = forward.send(Update::GatewayConnected(false));
                 }
             }
@@ -4114,12 +4140,14 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let fetched = if injected {
                         Err(("injected failure".to_owned(), injected_image_status()))
                     } else {
-                        // Acquire background concurrency budget before entering IMAGE_INFLIGHT so high-priority
-                        // requests never stall behind queued background requests for the same URL.
-                        let _bg_slot = if !is_high_priority_image(&key) {
-                            Some(IMAGE_FETCHES_BG.acquire().await)
-                        } else {
+                        // Acquire background/chrome concurrency budget before entering IMAGE_INFLIGHT so high-priority
+                        // chat media and server/badge chrome assets never stall behind bulk Shop/GIF fetches.
+                        let _bg_slot = if is_high_priority_image(&key) {
                             None
+                        } else if is_chrome_priority_image(&key) {
+                            Some(IMAGE_FETCHES_CHROME.acquire().await)
+                        } else {
+                            Some(IMAGE_FETCHES_BG.acquire().await)
                         };
                         let dedup_key = url.clone();
                         let existing_rx = {
@@ -4160,16 +4188,24 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             // asks again.
                             let answer = tokio::time::timeout(
                                 IMAGE_TIMEOUT,
-                                client.fetch_public_timed(&url),
+                                client.fetch_public_hedged(&url, IMAGE_HEADER_HEDGE),
                             )
                             .await;
                             #[cfg(feature = "capture")]
                             note_image_timing(&key, &url, asked, started, &answer);
                             let raw_fetched = match answer {
-                                Ok(result) => result
-                                    .map(|fetched| fetched.bytes)
-                                    .map_err(|error| (error.to_string(), http_status(&error))),
+                                Ok(Ok(fetched)) => Ok(fetched.bytes),
+                                Ok(Err(error)) => {
+                                    let status = http_status(&error);
+                                    if status == 0 && dc_http::plain::is_discord_url(&url) {
+                                        client.reset_pool();
+                                    }
+                                    Err((error.to_string(), status))
+                                }
                                 Err(_) => {
+                                    if dc_http::plain::is_discord_url(&url) {
+                                        client.reset_pool();
+                                    }
                                     Err((format!("no answer in {} s", IMAGE_TIMEOUT.as_secs()), 0))
                                 }
                             };
@@ -6647,8 +6683,8 @@ mod sheet_tests {
     #[test]
     fn high_priority_and_immutable_cdn_classification_match_expected_assets() {
         use super::{
-            disk_cacheable_raw_image_kind, is_high_priority_image, is_immutable_cdn_url,
-            is_shop_animated_url,
+            disk_cacheable_raw_image_kind, is_chrome_priority_image, is_high_priority_image,
+            is_immutable_cdn_url, is_shop_animated_url,
         };
         assert!(is_high_priority_image(
             "avatar-full:https://cdn.discordapp.com/avatars/1/abc.webp?size=1024"
@@ -6658,6 +6694,11 @@ mod sheet_tests {
             "custom:https://cdn.discordapp.com/avatars/5/h.png"
         ));
         assert!(!is_high_priority_image("shop:img:https://cdn.discordapp.com/collectibles-shop/1/static"));
+        assert!(is_chrome_priority_image("guild:123"));
+        assert!(is_chrome_priority_image("badge:staff"));
+        assert!(is_chrome_priority_image("badge-art:staff"));
+        assert!(is_chrome_priority_image("role-icon:42"));
+        assert!(!is_chrome_priority_image("shop:img:123"));
 
         assert!(disk_cacheable_raw_image_kind(
             "avatar-full:1",
@@ -6673,6 +6714,21 @@ mod sheet_tests {
         ));
         assert!(is_immutable_cdn_url(
             "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3"
+        ));
+        assert!(is_immutable_cdn_url(
+            "https://cdn.discordapp.com/badge-icons/staff.png"
+        ));
+        assert!(is_immutable_cdn_url(
+            "https://cdn.discordapp.com/app-icons/1/abc.webp"
+        ));
+        assert!(is_immutable_cdn_url(
+            "https://cdn.discordapp.com/app-assets/1/xyz.png"
+        ));
+        assert!(is_immutable_cdn_url(
+            "https://cdn.discordapp.com/role-icons/1/r.webp"
+        ));
+        assert!(is_immutable_cdn_url(
+            "https://cdn.discordapp.com/clan-badges/1/c.png"
         ));
         assert!(!is_immutable_cdn_url("https://example.com/avatars/1/abc.png"));
         assert!(!is_immutable_cdn_url("https://cdn.discordapp.com/api/v9/users/@me"));

@@ -847,8 +847,11 @@ impl Root {
                         div()
                             .flex()
                             .flex_col()
+                            .min_w(px(0.))
                             .child(
                                 div()
+                                    .min_w(px(0.))
+                                    .truncate()
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(600.))
@@ -873,16 +876,20 @@ impl Root {
                         .is_some_and(|entry| entry.first_time());
                 let mut new_player_badge = new_player.then(|| {
                     div()
+                        .min_w(px(0.))
+                        .max_w_full()
                         .flex()
                         .items_center()
                         .gap(px(4.))
                         .child(icon("activity_new_player", 12., "--text-subtle"))
                         .child(
                             div()
+                                .min_w(px(0.))
+                                .truncate()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(color("--text-subtle"))
-                                .child("New Player"),
+                                .child(dc_intl::t("keY6mW")),
                         )
                 });
                 // `cy` of module 78871 (282197 `A` puts it first for a game): the party's size behind the group glyph.
@@ -891,12 +898,16 @@ impl Root {
                     .flatten()
                     .map(|text| {
                         div()
+                            .min_w(px(0.))
+                            .max_w_full()
                             .flex()
                             .items_center()
                             .gap(px(4.))
                             .child(icon("activity_party", 12., "--text-subtle"))
                             .child(
                                 div()
+                                    .min_w(px(0.))
+                                    .truncate()
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(color("--text-subtle"))
@@ -906,6 +917,8 @@ impl Root {
                 if duration.is_none() && (party_chip.is_some() || new_player_badge.is_some()) {
                     details = details.child(
                         div()
+                            .min_w(px(0.))
+                            .max_w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -917,6 +930,8 @@ impl Root {
                 if let Some(duration) = duration {
                     details = details.child(
                         div()
+                            .min_w(px(0.))
+                            .max_w_full()
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -1128,7 +1143,7 @@ impl Root {
                                 .gap(px(4.))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.follow_link(&url, "Connect Account", cx)
+                                    this.follow_link(&url, dc_intl::t("sbdnpw"), cx)
                                 }))
                                 .child(icon("game_controller_link", 16., "--text-strong"))
                                 .child(
@@ -1406,6 +1421,7 @@ impl Root {
                         "live-activity-{user}-{index}-{large}"
                     )))
                     .when(index == 0, |this| this.parity("live-activity-card"))
+                    .overflow_hidden()
                     .p(px(if large { 12. } else { 8. }))
                     .rounded(px(if large { 12. } else { 8. }))
                     .bg(card_background)

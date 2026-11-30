@@ -36,9 +36,9 @@ pub(super) const REST_MS: u64 = 10_000;
 /// How long a picture the server refused (a 404) rests before a new demand sends it again.
 pub(super) const REST_PERMANENT_MS: u64 = 300_000;
 /// Most encoded bytes kept for pictures not currently on screen.
-pub(super) const ENCODED_BUDGET: usize = 48 * 1024 * 1024;
+pub(super) const ENCODED_BUDGET: usize = 64 * 1024 * 1024;
 /// Off-screen encoded pictures untouched for this long are evicted even under `ENCODED_BUDGET`.
-pub(super) const ENCODED_IDLE_MS: u64 = 300_000;
+pub(super) const ENCODED_IDLE_MS: u64 = 900_000;
 /// Recently drawn or newly arrived pictures are kept across eviction ticks for at least this long.
 pub(super) const ENCODED_RECENT_MS: u64 = 15_000;
 /// Minimum elapsed time before `Images::get` rewrites a key's touch timestamp.
@@ -290,6 +290,19 @@ impl Retries {
     }
 }
 
+/// Pinned UI chrome icons (server rail icons, badges, rail shortcuts) are never evicted under memory pressure.
+fn is_pinned_chrome_key(key: &str) -> bool {
+    key.starts_with("guild:")
+        || key.starts_with("badge:")
+        || key.starts_with("badge-art:")
+        || key.starts_with("rail-image:")
+}
+
+/// Persistent static user avatars should outlive bulk chat/GIF/shop media and never be evicted purely for idle age.
+fn is_persistent_chrome_key(key: &str) -> bool {
+    key.starts_with("avatar:") || key.starts_with("userpfp:")
+}
+
 /// The downloaded pictures by key, with their retry state, LRU touch timestamps, and re-fetch URLs.
 /// `get` refreshes a picture's recency and notes a draw that misses a resting or evicted picture, so
 /// `Root::image_demands` asks for it again without every draw site tracking its own URL.
@@ -342,6 +355,31 @@ impl Images {
         self.map.insert(key, image)
     }
 
+    fn touch_at(&self, key: &str, at_ms: u64) {
+        let mut touched = self.touched.borrow_mut();
+        match touched.get_mut(key) {
+            Some(last) => {
+                if at_ms.saturating_sub(*last) >= TOUCH_GRANULARITY_MS {
+                    *last = at_ms;
+                }
+            }
+            None => {
+                touched.insert(key.to_owned(), at_ms);
+            }
+        }
+    }
+
+    /// Returns the currently held `Arc<Image>` if its encoded bytes are identical to `bytes`,
+    /// preserving the GPU texture / GPUI `image.id` without re-decoding or flickering on refresh.
+    pub(super) fn existing_if_identical(&self, key: &str, bytes: &[u8]) -> Option<Arc<Image>> {
+        let existing = self.map.get(key)?;
+        if existing.bytes() != bytes {
+            return None;
+        }
+        self.touch_at(key, now_ms());
+        Some(Arc::clone(existing))
+    }
+
     /// The picture of `key`, when it arrived. A miss of a resting or evicted picture is remembered for demand flush.
     pub(super) fn get<Q>(&self, key: &Q) -> Option<&Arc<Image>>
     where
@@ -358,17 +396,7 @@ impl Images {
     {
         let found = self.map.get(key);
         if found.is_some() {
-            let mut touched = self.touched.borrow_mut();
-            match touched.get_mut(key) {
-                Some(last) => {
-                    if at_ms.saturating_sub(*last) >= TOUCH_GRANULARITY_MS {
-                        *last = at_ms;
-                    }
-                }
-                None => {
-                    touched.insert(key.as_ref().to_owned(), at_ms);
-                }
-            }
+            self.touch_at(key.as_ref(), at_ms);
         } else if self.retries.is_resting(key) || self.evicted.contains(key) {
             self.misses.borrow_mut().push(key.as_ref().to_owned());
         }
@@ -401,13 +429,13 @@ impl Images {
     }
 
     /// Evicts off-screen encoded pictures that push encoded bytes past `ENCODED_BUDGET` or are idle past `ENCODED_IDLE_MS`
-    /// while above half budget. Returns the evicted keys so the caller can drop them from its requested set.
+    /// while above three-quarters of budget. Returns the evicted keys so the caller can drop them from its requested set.
     pub(super) fn evict(&mut self, at_ms: u64, protected_ids: &HashSet<u64>) -> Vec<String> {
         self.evict_with(
             at_ms,
             protected_ids,
             ENCODED_BUDGET,
-            ENCODED_BUDGET / 2,
+            ENCODED_BUDGET * 3 / 4,
             ENCODED_IDLE_MS,
             ENCODED_RECENT_MS,
         )
@@ -429,8 +457,11 @@ impl Images {
             .map
             .iter()
             .filter_map(|(key, image)| {
-                // Only evict pictures whose URL is known so a later draw reloads them seamlessly.
-                if !self.urls.contains_key(key) || protected_ids.contains(&image.id) {
+                // Only evict non-pinned pictures whose URL is known so a later draw reloads them seamlessly.
+                if !self.urls.contains_key(key)
+                    || protected_ids.contains(&image.id)
+                    || is_pinned_chrome_key(key)
+                {
                     return None;
                 }
                 let last = touched.get(key).copied().unwrap_or(0);
@@ -441,10 +472,16 @@ impl Images {
             })
             .collect();
         drop(touched);
-        candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        candidates.sort_by(|a, b| {
+            is_persistent_chrome_key(&a.0)
+                .cmp(&is_persistent_chrome_key(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.0.cmp(&b.0))
+        });
         let mut dropped = Vec::new();
         for (key, last, bytes) in candidates {
-            let stale = total_bytes > soft_budget && at_ms.saturating_sub(last) >= idle_ms;
+            let is_chrome = is_persistent_chrome_key(&key);
+            let stale = !is_chrome && total_bytes > soft_budget && at_ms.saturating_sub(last) >= idle_ms;
             if !stale && total_bytes <= budget {
                 break;
             }
@@ -875,5 +912,64 @@ mod tests {
         let dropped = images.evict_with(500_000, &HashSet::new(), 1024, 512, 45_000, 5_000);
         assert!(dropped.is_empty());
         assert!(images.contains_key("old"));
+    }
+
+    #[test]
+    fn persistent_chrome_icons_survive_idle_and_bulk_eviction() {
+        let mut images = Images::default();
+        images.remember_url("guild:1", "https://cdn/icons/1/a.png");
+        images.remember_url("avatar:2", "https://cdn/avatars/2/b.png");
+        images.remember_url("attachment:3", "https://cdn/attachments/3/4/big.png");
+        images.insert_at("guild:1".into(), dummy_image(20, 40), 1_000);
+        images.insert_at("avatar:2".into(), dummy_image(21, 40), 1_000);
+        images.insert_at("attachment:3".into(), dummy_image(22, 600), 2_000);
+
+        // Over soft_budget (100) and past idle_ms: only the attachment is evicted; chrome icons survive.
+        let dropped = images.evict_with(500_000, &HashSet::new(), 1000, 100, 45_000, 5_000);
+        assert_eq!(dropped, vec!["attachment:3".to_owned()]);
+        assert!(images.contains_key("guild:1"));
+        assert!(images.contains_key("avatar:2"));
+    }
+
+    #[test]
+    fn pinned_guild_and_badge_icons_never_evict_even_over_hard_budget() {
+        let mut images = Images::default();
+        images.remember_url("guild:1", "https://cdn/icons/1/a.png");
+        images.remember_url("badge:staff", "https://cdn/badge-icons/staff.png");
+        images.remember_url("badge-art:staff", "https://cdn/badge-icons/staff-art.png");
+        images.remember_url("rail-image:home", "https://cdn/assets/home.png");
+        images.remember_url("avatar:2", "https://cdn/avatars/2/b.png");
+        images.insert_at("guild:1".into(), dummy_image(1, 200), 1_000);
+        images.insert_at("badge:staff".into(), dummy_image(2, 200), 1_000);
+        images.insert_at("badge-art:staff".into(), dummy_image(3, 200), 1_000);
+        images.insert_at("rail-image:home".into(), dummy_image(4, 200), 1_000);
+        images.insert_at("avatar:2".into(), dummy_image(5, 200), 1_000);
+
+        // Hard budget 500 is below 1000 total bytes, yet pinned server/badge/rail icons are never dropped.
+        let dropped = images.evict_with(500_000, &HashSet::new(), 500, 250, 45_000, 5_000);
+        assert_eq!(dropped, vec!["avatar:2".to_owned()]);
+        assert!(images.contains_key("guild:1"));
+        assert!(images.contains_key("badge:staff"));
+        assert!(images.contains_key("badge-art:staff"));
+        assert!(images.contains_key("rail-image:home"));
+    }
+
+    #[test]
+    fn existing_if_identical_preserves_image_id_when_bytes_match() {
+        let mut images = Images::default();
+        let original = dummy_image(7, 32);
+        let original_id = original.id;
+        images.insert_at("guild:1".into(), original, 1_000);
+
+        let same = images
+            .existing_if_identical("guild:1", &[7u8; 32])
+            .expect("matching bytes should reuse existing Arc<Image>");
+        assert_eq!(same.id, original_id);
+        assert!(images.existing_if_identical("guild:1", &[8u8; 32]).is_none());
+        assert!(
+            images
+                .existing_if_identical("guild:missing", &[7u8; 32])
+                .is_none()
+        );
     }
 }

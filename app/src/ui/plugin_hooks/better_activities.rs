@@ -178,20 +178,39 @@ fn application_icons(
     icons
 }
 
-/// `patchActivityList` from the icons of `getApplicationIcons`: one per picture, the Twitch mark, or the default
-/// glyph.
+/// `patchActivityList` from the icons of `getApplicationIcons`: one per distinct picture/activity, the Twitch
+/// mark, or the default glyph.
 fn tail(activities: &[Value], pictures: Vec<(String, usize)>, special_first: bool) -> Option<Tail> {
     let mut icons: Vec<ActivityIcon> = Vec::new();
+    let mut seen_apps: HashSet<&str> = HashSet::new();
+    let mut seen_names: HashSet<(Option<u64>, String)> = HashSet::new();
     for (url, activity) in pictures {
-        if !icons
+        if icons
             .iter()
             .any(|icon| icon.glyph == Glyph::Picture(url.clone()))
         {
-            icons.push(ActivityIcon {
-                glyph: Glyph::Picture(url),
-                activity,
-            });
+            continue;
         }
+        let app_id = activities.get(activity).and_then(|a| text(a, "application_id"));
+        if app_id.is_some_and(|id| seen_apps.contains(id)) {
+            continue;
+        }
+        let name_key = activities.get(activity).and_then(|a| {
+            text(a, "name").map(|name| (a["type"].as_u64(), name.to_ascii_lowercase()))
+        });
+        if name_key.as_ref().is_some_and(|key| seen_names.contains(key)) {
+            continue;
+        }
+        if let Some(id) = app_id {
+            seen_apps.insert(id);
+        }
+        if let Some(key) = name_key {
+            seen_names.insert(key);
+        }
+        icons.push(ActivityIcon {
+            glyph: Glyph::Picture(url),
+            activity,
+        });
     }
     if let Some(index) = activities.iter().position(|a| a["name"] == "Twitch") {
         let twitch = ActivityIcon {
@@ -457,7 +476,7 @@ impl Root {
             )
             .into_iter()
             .next()?;
-        Some(div().w(px(178.)).child(card).into_any_element())
+        Some(div().w(px(252.)).overflow_hidden().child(card).into_any_element())
     }
 
     /// `showAllActivitiesComponent`: the popout's cards when the plugin takes them.
@@ -746,6 +765,47 @@ mod tests {
                 ),
                 ("https://cdn.example/cover.png".to_owned(), 1),
             ]
+        );
+    }
+
+    #[test]
+    fn duplicate_application_with_different_icon_urls_renders_once() {
+        let activities = vec![
+            json!({
+                "type": 0,
+                "name": "Fortnite",
+                "application_id": "432980957394370572",
+                "assets": {"large_image": "rpc_hash"}
+            }),
+            json!({
+                "type": 0,
+                "name": "Fortnite",
+                "application_id": "432980957394370572"
+            }),
+            json!({
+                "type": 0,
+                "name": "Fortnite",
+                "application_id": "999999",
+                "assets": {"large_image": "other_hash"}
+            }),
+        ];
+        let (pictures, _) = icons(
+            &activities,
+            true,
+            Some(Some(
+                "https://cdn.discordapp.com/app-icons/432980957394370572/app_hash.png".to_owned(),
+            )),
+        );
+        assert_eq!(pictures.len(), 3);
+        let Some(Tail::Icons(row)) = tail(&activities, pictures, true) else {
+            panic!("icons expected");
+        };
+        assert_eq!(row.len(), 1);
+        assert_eq!(
+            row[0].glyph,
+            Glyph::Picture(
+                "https://cdn.discordapp.com/app-assets/432980957394370572/rpc_hash.png".to_owned()
+            )
         );
     }
 }

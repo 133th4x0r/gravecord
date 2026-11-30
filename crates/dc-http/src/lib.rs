@@ -167,8 +167,10 @@ pub enum Error {
 
 pub struct Client {
     /// The connection pool. Replaced by a fresh one when a request had to be asked again on a new connection
-    /// (`get_hedged`): the old pool's connection is the one that stopped answering.
+    /// (`get_hedged` / `fetch_public_hedged`): the old pool's connection is the one that stopped answering.
     http: std::sync::RwLock<wreq::Client>,
+    /// Last time [`Client::reset_pool`] rotated the pool, to coalesce concurrent timeouts/disconnects.
+    last_pool_reset: std::sync::Mutex<Option<std::time::Instant>>,
     /// Replaced when the account's token is renewed (`UPDATE_TOKEN`, module 631670 `KD`).
     token: std::sync::RwLock<Token>,
     identity: Identity,
@@ -235,6 +237,7 @@ pub fn focused() -> bool {
 
 static INSTALLATION: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 static LOCATION: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static LOCALE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 /// `getInstallationForTracking` of `AuthenticationStore` (module 46653): the installation id Discord handed out (the
 /// `installation` of `GET /experiments`, `GET /apex/experiments` or READY's `apex_experiments`), kept in
@@ -277,14 +280,39 @@ pub fn referer() -> String {
     )
 }
 
+/// Updates the active UI locale carried on API requests as `X-Discord-Locale`.
+/// Uses a read lock fast path because the UI applies the locale each frame.
+pub fn set_locale(code: &str) {
+    if code.is_empty() {
+        return;
+    }
+    if LOCALE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_deref()
+        == Some(code)
+    {
+        return;
+    }
+    let mut slot = LOCALE.write().unwrap_or_else(|e| e.into_inner());
+    if slot.as_deref() != Some(code) {
+        *slot = Some(code.to_owned());
+    }
+}
+
+/// Active UI locale override for `X-Discord-Locale`, if set by the UI.
+pub fn locale() -> Option<String> {
+    LOCALE.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// The connection pool of a client. Every request to a host rides one HTTP/2 connection: one that stops answering (a
 /// sleep, a changed network) is found by its pings and dropped, so the next requests open a new one instead of waiting
 /// on it. The connect timeout covers the TCP connect and the TLS handshake.
 fn pool(identity: &Identity) -> Result<wreq::Client, Error> {
     let mut emulation = chromium::emulation();
     if let Some(http2) = &mut emulation.http2_options {
-        http2.keep_alive_interval = Some(Duration::from_secs(20));
-        http2.keep_alive_timeout = Duration::from_secs(10);
+        http2.keep_alive_interval = Some(Duration::from_secs(10));
+        http2.keep_alive_timeout = Duration::from_secs(5);
         http2.keep_alive_while_idle = true;
     }
     Ok(chromium::builder()
@@ -322,11 +350,55 @@ pub struct Form {
     pub headers: Vec<(String, String)>,
 }
 
+/// Completes a public fetch response (`wreq::Response` or `reqwest::Response`), recording it for replay.
+macro_rules! finish_public_response {
+    ($url:expr, $target:expr, $asked:expr, $discord:expr, $response:expr) => {{
+        let response = $response;
+        let headers_after = $asked.elapsed();
+        let version = format!("{:?}", response.version());
+        let redirected = response.answered_from() != normalized_url($target);
+        let status = response.status();
+        let content_type = content_type(response.headers());
+        let response = match response.error_for_status() {
+            Ok(response) => response,
+            Err(error) => {
+                dc_proto::replay::record_http(
+                    "GET",
+                    $url,
+                    status.as_u16(),
+                    content_type.as_deref(),
+                    $asked.elapsed(),
+                    &[],
+                );
+                return Err(error.into());
+            }
+        };
+        let bytes = response.bytes().await?.to_vec();
+        dc_proto::replay::record_http(
+            "GET",
+            $url,
+            status.as_u16(),
+            content_type.as_deref(),
+            $asked.elapsed(),
+            &bytes,
+        );
+        Ok(PublicFetch {
+            bytes,
+            discord: $discord,
+            version,
+            redirected,
+            headers_after,
+            total: $asked.elapsed(),
+        })
+    }};
+}
+
 impl Client {
     pub fn new(token: Token, identity: Identity) -> Result<Self, Error> {
         let http = pool(&identity)?;
         Ok(Self {
             http: std::sync::RwLock::new(http),
+            last_pool_reset: std::sync::Mutex::new(None),
             token: std::sync::RwLock::new(token),
             identity,
             unauthorized: None,
@@ -354,6 +426,7 @@ impl Client {
     fn fresh(&self) -> Result<Self, Error> {
         Ok(Self {
             http: std::sync::RwLock::new(pool(&self.identity)?),
+            last_pool_reset: std::sync::Mutex::new(None),
             token: std::sync::RwLock::new(Token::new(self.authorization())),
             identity: self.identity.clone(),
             unauthorized: self.unauthorized.clone(),
@@ -408,6 +481,23 @@ impl Client {
     /// The new pool answered where the old one did not: the requests after this one use it.
     fn adopt(&self, http: wreq::Client) {
         *self.http.write().unwrap_or_else(|e| e.into_inner()) = http;
+    }
+
+    /// Replaces the connection pool after disconnects or stalled sockets, debounced to at most once every 5s.
+    pub fn reset_pool(&self) -> bool {
+        let now = std::time::Instant::now();
+        {
+            let mut last = self.last_pool_reset.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|prev| now.duration_since(prev) < Duration::from_secs(5)) {
+                return false;
+            }
+            *last = Some(now);
+        }
+        if let Ok(fresh_http) = pool(&self.identity) {
+            self.adopt(fresh_http);
+            return true;
+        }
+        false
     }
 
     /// Sends every route to `base` instead of the API (for tests against a local server).
@@ -483,6 +573,9 @@ impl Client {
             .header("referer", referer());
         if let Some(installation) = installation_id() {
             request = request.header("x-installation-id", installation);
+        }
+        if let Some(locale) = locale() {
+            request = request.header("x-discord-locale", locale);
         }
         if let Some(origin) = origin(&method) {
             request = request.header("origin", origin);
@@ -738,6 +831,17 @@ impl Client {
             .map(|fetched| fetched.bytes)
     }
 
+    /// Reads a [`wreq::Response`] body into [`PublicFetch`] and records it for replay.
+    async fn finish_wreq_public_fetch(
+        url: &str,
+        target: &str,
+        asked: std::time::Instant,
+        discord: bool,
+        response: wreq::Response,
+    ) -> Result<PublicFetch, Error> {
+        finish_public_response!(url, target, asked, discord, response)
+    }
+
     /// [`Client::fetch_public`] with how the answer came: the client, the HTTP version, whether a redirect was
     /// followed and when the headers arrived.
     pub async fn fetch_public_timed(&self, url: &str) -> Result<PublicFetch, Error> {
@@ -746,43 +850,72 @@ impl Client {
         let discord = plain::is_discord_url(url);
         with_http!(self.public_http(url), |http| {
             let response = http.get(&target).send().await?;
-            let headers_after = asked.elapsed();
-            let version = format!("{:?}", response.version());
-            let redirected = response.answered_from() != normalized_url(&target);
-            let status = response.status();
-            let content_type = content_type(response.headers());
-            let response = match response.error_for_status() {
-                Ok(response) => response,
+            finish_public_response!(url, &target, asked, discord, response)
+        })
+    }
+
+    /// Like [`Client::fetch_public_timed`], but for Discord CDN URLs if headers do not arrive
+    /// within `hedge_after` (e.g. a stale HTTP/2 connection after network change), opens a fresh
+    /// connection pool and races it against the first attempt.
+    pub async fn fetch_public_hedged(
+        &self,
+        url: &str,
+        hedge_after: Duration,
+    ) -> Result<PublicFetch, Error> {
+        let first_http = match self.public_http(url) {
+            Http::Chromium(http) => http,
+            Http::Plain(_) => return self.fetch_public_timed(url).await,
+        };
+        let asked = std::time::Instant::now();
+        let target = dc_proto::replay::rewrite(url).into_owned();
+        let first = first_http.get(&target).send();
+        tokio::pin!(first);
+        let response = tokio::select! {
+            res = &mut first => match res {
+                Ok(resp) => resp,
                 Err(error) => {
-                    dc_proto::replay::record_http(
-                        "GET",
-                        url,
-                        status.as_u16(),
-                        content_type.as_deref(),
-                        asked.elapsed(),
-                        &[],
-                    );
+                    self.reset_pool();
                     return Err(error.into());
                 }
-            };
-            let bytes = response.bytes().await?.to_vec();
-            dc_proto::replay::record_http(
-                "GET",
-                url,
-                status.as_u16(),
-                content_type.as_deref(),
-                asked.elapsed(),
-                &bytes,
-            );
-            Ok(PublicFetch {
-                bytes,
-                discord,
-                version,
-                redirected,
-                headers_after,
-                total: asked.elapsed(),
-            })
-        })
+            },
+            () = tokio::time::sleep(hedge_after) => {
+                debug!(
+                    "CDN GET {}: no headers after {} ms, hedging on fresh connection",
+                    log_path(url),
+                    hedge_after.as_millis()
+                );
+                let Ok(fresh_http) = pool(&self.identity) else {
+                    let resp = first.await.inspect_err(|_| {
+                        self.reset_pool();
+                    })?;
+                    return Self::finish_wreq_public_fetch(url, &target, asked, true, resp).await;
+                };
+                let second = fresh_http.get(&target).send();
+                tokio::pin!(second);
+                tokio::select! {
+                    res = &mut first => match res {
+                        Ok(resp) => resp,
+                        Err(_) => {
+                            let resp = second.await.inspect_err(|_| {
+                                self.reset_pool();
+                            })?;
+                            self.adopt(fresh_http);
+                            resp
+                        }
+                    },
+                    res = &mut second => match res {
+                        Ok(resp) => {
+                            self.adopt(fresh_http);
+                            resp
+                        }
+                        Err(_) => first.await.inspect_err(|_| {
+                            self.reset_pool();
+                        })?,
+                    },
+                }
+            }
+        };
+        Self::finish_wreq_public_fetch(url, &target, asked, true, response).await
     }
 
     /// A public JSON POST: no authorization, so tokens never reach the other host.
@@ -1947,5 +2080,26 @@ mod tests {
         assert!(err.contains("redirect refused"), "{err}");
         assert!(!err.contains("secret_auth_code"));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn set_locale_updates_and_preserves_non_empty_locale() {
+        let prev = locale();
+        set_locale("tr");
+        assert_eq!(locale().as_deref(), Some("tr"));
+        set_locale("");
+        assert_eq!(locale().as_deref(), Some("tr"));
+        if let Some(prev) = prev {
+            set_locale(&prev);
+        } else if let Ok(mut slot) = LOCALE.write() {
+            *slot = None;
+        }
+    }
+
+    #[test]
+    fn reset_pool_is_debounced_within_five_seconds() {
+        let client = Client::new(Token::new("fixture"), Identity::new()).unwrap();
+        assert!(client.reset_pool());
+        assert!(!client.reset_pool());
     }
 }

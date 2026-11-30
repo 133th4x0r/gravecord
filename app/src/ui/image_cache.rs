@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 /// Most decoded bytes kept for pictures that are not on screen. The idle budget of the whole process is 150 MB
 ///; a screen of avatars, emoji and attachments decodes to about 30 MB, so 32 MiB of recently
 /// seen pictures beside it keeps the last views warm without letting the total drift past the budget.
-pub(super) const BUDGET: usize = 32 * 1024 * 1024;
+pub(super) const BUDGET: usize = 64 * 1024 * 1024;
 /// A picture not painted for this long is dropped even when the cache is under its budget, so a view that was closed
 /// gives its memory back.
-pub(super) const IDLE_AFTER: Duration = Duration::from_secs(45);
+pub(super) const IDLE_AFTER: Duration = Duration::from_secs(300);
 /// How often the cache looks at what was painted.
 const PERIOD: Duration = Duration::from_secs(2);
 
