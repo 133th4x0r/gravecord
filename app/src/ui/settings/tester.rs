@@ -114,10 +114,26 @@ fn checked_at(seconds: u64) -> String {
 pub(crate) fn status_text(state: &State, status: &updater::Status) -> (String, String) {
     let checked = status.last_checked.map(checked_at).unwrap_or_default();
     match state {
-        State::Ready { version } => (
-            format!("Version {version} is ready"),
-            "Restart to install it. Gravecord opens again on its own.".to_owned(),
-        ),
+        State::Ready { version } => {
+            let desc = if let Some((done, total)) = status.progress {
+                format!(
+                    "Downloading newer version ({}% of {:.1} MB). Restart to install {version}.",
+                    done.saturating_mul(100) / total.max(1),
+                    total as f64 / 1_000_000.
+                )
+            } else if status.checking {
+                "Checking for a newer update... Restart to install this version.".to_owned()
+            } else if let Some(error) = &status.error {
+                format!("Restart to install it. Last check failed: {error}. {checked}")
+                    .trim()
+                    .to_owned()
+            } else if status.last_checked.is_some() {
+                format!("Restart to install it. Gravecord opens again on its own. {checked}")
+            } else {
+                "Restart to install it. Gravecord opens again on its own.".to_owned()
+            };
+            (format!("Version {version} is ready"), desc)
+        }
         State::Downloading { version } => {
             let progress = status.progress.map_or(String::new(), |(done, total)| {
                 format!(

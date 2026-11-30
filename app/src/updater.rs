@@ -120,7 +120,8 @@ pub fn set_channel(channel: Channel) {
         *ready = None;
     }
     set_state(State::NotAvailable);
-    request_check();
+    let capture = crate::storage::is_capture_run();
+    CHECK_REQUESTS.request_or_recheck(capture, state().allows_check());
 }
 
 // ---- versions ----
@@ -824,18 +825,28 @@ static SENDER: Mutex<Option<UnboundedSender<Update>>> = Mutex::new(None);
 #[derive(Default)]
 struct CheckRequests {
     busy: AtomicBool,
+    recheck: AtomicBool,
     wake: tokio::sync::Notify,
 }
 
 impl CheckRequests {
     fn begin(&self) -> bool {
-        self.busy
+        let acquired = self
+            .busy
             .compare_exchange(false, true, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
-            .is_ok()
+            .is_ok();
+        if acquired {
+            self.recheck.store(false, AtomicOrdering::Release);
+        }
+        acquired
     }
 
     fn finish(&self) {
         self.busy.store(false, AtomicOrdering::Release);
+    }
+
+    fn take_recheck(&self) -> bool {
+        self.recheck.swap(false, AtomicOrdering::AcqRel)
     }
 
     fn request(&self, capture: bool, idle: bool) -> bool {
@@ -846,6 +857,21 @@ impl CheckRequests {
         }
         self.wake.notify_one();
         true
+    }
+
+    /// Like [`Self::request`], but queues one immediate follow-up check if a check is already running (used when the
+    /// channel changes mid-check so the worker does not sleep an hour before checking the new channel).
+    fn request_or_recheck(&self, capture: bool, idle: bool) -> bool {
+        if capture || !idle {
+            return false;
+        }
+        if self.begin() {
+            self.wake.notify_one();
+            true
+        } else {
+            self.recheck.store(true, AtomicOrdering::Release);
+            false
+        }
     }
 }
 
@@ -957,6 +983,10 @@ pub fn attach(sender: UnboundedSender<Update>) {
                                 status.progress = None;
                             });
                             CHECK_REQUESTS.finish();
+                            if CHECK_REQUESTS.take_recheck() {
+                                requested = false;
+                                continue;
+                            }
                         }
                         requested = tokio::select! {
                             _ = tokio::time::sleep(CHECK_INTERVAL) => false,
@@ -1027,12 +1057,21 @@ async fn cycle() -> Result<()> {
         let _ = std::fs::remove_file(&ready.path);
         return Ok(());
     }
-    let version = ready.manifest.version.to_string();
-    if let Ok(mut slot) = READY.lock() {
-        *slot = Some(ready);
-    }
+    let version = install_staged(&READY, &dir, ready);
     set_state(State::Ready { version });
     Ok(())
+}
+
+/// Swaps `ready` into `slot` before sweeping old staged files from `dir`, so `quit_and_install` never reads a
+/// deleted setup path while a replacement is being committed.
+fn install_staged(slot: &Mutex<Option<Ready>>, dir: &Path, ready: Ready) -> String {
+    let keep = ready.path.clone();
+    let version = ready.manifest.version.to_string();
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(ready);
+    }
+    sweep(dir, std::slice::from_ref(&keep));
+    version
 }
 
 /// Where a check looks and where its download goes.
@@ -1106,8 +1145,7 @@ async fn refresh(
         progress,
     )
     .await?;
-    // Only the new file is left: the staged one it replaces goes.
-    sweep(source.dir, std::slice::from_ref(&path));
+    // Keep the prior staged setup on disk until the caller swaps READY in `install_staged`.
     Ok(Some(Ready { manifest, path }))
 }
 

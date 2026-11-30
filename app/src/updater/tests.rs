@@ -1200,8 +1200,39 @@ async fn a_staged_older_version_is_replaced_when_the_feed_has_a_newer_one() {
     assert_eq!(ready.manifest.version, version("0.6.0"));
     assert_eq!(ready.path, dir.0.join("gravecord-setup-0.6.0.exe"));
     assert_eq!(begun.load(AtomicOrdering::SeqCst), 1);
+    // The prior staged setup stays intact on disk until the ready slot swaps.
+    assert_eq!(
+        files_in(&dir.0),
+        [
+            "gravecord-setup-0.5.0.exe",
+            "gravecord-setup-0.6.0.exe"
+        ]
+    );
+    let slot = Mutex::new(Some(staged));
+    let committed = install_staged(&slot, &dir.0, ready.clone());
+    assert_eq!(committed, "0.6.0");
+    assert_eq!(
+        slot.lock().unwrap().as_ref().unwrap().manifest.version,
+        version("0.6.0")
+    );
     assert_eq!(files_in(&dir.0), ["gravecord-setup-0.6.0.exe"]);
     verify_file(&ready.path, ready.manifest.size, &ready.manifest.sha256).unwrap();
+}
+
+#[test]
+fn channel_switch_during_an_in_flight_check_queues_an_immediate_recheck() {
+    let requests = CheckRequests::default();
+    assert!(requests.request_or_recheck(false, true));
+    assert!(!requests.take_recheck());
+    // While busy, a second request_or_recheck queues a recheck once instead of dropping the switch.
+    assert!(!requests.request_or_recheck(false, true));
+    assert!(requests.take_recheck());
+    assert!(!requests.take_recheck());
+    // Capture runs and disabled states never queue.
+    assert!(!requests.request_or_recheck(true, true));
+    assert!(!requests.request_or_recheck(false, false));
+    assert!(!requests.take_recheck());
+    requests.finish();
 }
 
 #[tokio::test]
