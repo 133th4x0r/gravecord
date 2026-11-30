@@ -64,6 +64,7 @@ enum StickerRow {
 }
 
 pub(crate) struct StickerPicker {
+    columns: usize,
     search: Entity<Editor>,
     _events: Subscription,
     sections: Vec<Section>,
@@ -202,7 +203,12 @@ fn sections_of(
         .collect()
 }
 
-fn rows_of(sections: &[Section], collapsed: &HashSet<String>, headings: bool) -> Vec<StickerRow> {
+fn rows_of(
+    sections: &[Section],
+    collapsed: &HashSet<String>,
+    headings: bool,
+    columns: usize,
+) -> Vec<StickerRow> {
     let mut rows = Vec::new();
     for (index, section) in sections.iter().enumerate() {
         if headings {
@@ -219,7 +225,7 @@ fn rows_of(sections: &[Section], collapsed: &HashSet<String>, headings: bool) ->
             rows.push(StickerRow::Upsell(index));
             continue;
         }
-        for start in (0..section.cells.len()).step_by(COLUMNS) {
+        for start in (0..section.cells.len()).step_by(columns) {
             rows.push(StickerRow::Cells {
                 section: index,
                 start,
@@ -424,6 +430,7 @@ impl Root {
             });
         }
         self.sticker_ui.picker = Some(StickerPicker {
+            columns: COLUMNS,
             search: search.clone(),
             _events: events,
             sections: Vec::new(),
@@ -528,7 +535,12 @@ impl Root {
             .as_ref()
             .map(|picker| picker.collapsed.clone())
             .unwrap_or_default();
-        let rows = rows_of(&sections, &me_collapsed, !searching);
+        let columns = self
+            .sticker_ui
+            .picker
+            .as_ref()
+            .map_or(COLUMNS, |p| p.columns);
+        let rows = rows_of(&sections, &me_collapsed, !searching, columns);
         // The rail's pictures: pack covers and guild icons load at once, the grid's as its rows appear.
         let mut covers: Vec<Sticker> = Vec::new();
         for category in &categories {
@@ -572,7 +584,7 @@ impl Root {
                     .filter_map(|row| match row {
                         StickerRow::Cells { section, start } => {
                             let all = &picker.sections[*section].cells;
-                            Some(&all[*start..(*start + COLUMNS).min(all.len())])
+                            Some(&all[*start..(*start + picker.columns).min(all.len())])
                         }
                         _ => None,
                     })
@@ -601,7 +613,7 @@ impl Root {
         if !picker.collapsed.remove(key) {
             picker.collapsed.insert(key.to_owned());
         }
-        picker.rows = rows_of(&picker.sections, &picker.collapsed, true);
+        picker.rows = rows_of(&picker.sections, &picker.collapsed, true, picker.columns);
         picker.list.reset(picker.rows.len());
         cx.notify();
     }
@@ -678,7 +690,7 @@ impl Root {
                     index,
                     *section,
                     *start,
-                    (picker.sections[*section].cells.len() - start).min(COLUMNS),
+                    (picker.sections[*section].cells.len() - start).min(picker.columns),
                 )),
                 _ => None,
             })
@@ -1156,7 +1168,7 @@ impl Root {
                     .as_ref()
                     .map(|picker| {
                         let all = &picker.sections[section].cells;
-                        all[start..(start + COLUMNS).min(all.len())].to_vec()
+                        all[start..(start + picker.columns).min(all.len())].to_vec()
                     })
                     .unwrap_or_default();
                 div()
@@ -1503,6 +1515,23 @@ impl Root {
         .into_any_element()
     }
 
+    pub(super) fn resize_sticker_columns(&mut self, width: f32) {
+        let Some(picker) = self.sticker_ui.picker.as_mut() else {
+            return;
+        };
+        let columns = (((width - 66. + 13.) / (CELL + 13.)).floor() as usize).max(1);
+        if picker.columns != columns {
+            picker.columns = columns;
+            picker.rows = rows_of(
+                &picker.sections,
+                &picker.collapsed,
+                picker.query.trim().is_empty(),
+                columns,
+            );
+            picker.list.reset(picker.rows.len());
+        }
+    }
+
     /// The tab's panel under the tab bar: the search field, the rail, the list and the inspector.
     pub(super) fn sticker_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(picker) = self.sticker_ui.picker.as_ref() else {
@@ -1513,7 +1542,7 @@ impl Root {
         let header = div().h(px(53.)).px(px(16.)).pb(px(12.)).flex().child(
             div()
                 .parity_with_border("sticker-search", 1.)
-                .w(px(464.))
+                .w_full()
                 .h(px(40.))
                 .rounded(px(8.))
                 .border_1()
@@ -1567,7 +1596,7 @@ impl Root {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(px(432.))
+                    .right(px(16.))
                     .child(self.sticker_heading(section, true, cx))
             }));
         div()
@@ -1584,7 +1613,8 @@ impl Root {
                     .child(self.sticker_rail(cx))
                     .child(
                         div()
-                            .w(px(448.))
+                            .flex_1()
+                            .min_w(px(0.))
                             .flex()
                             .flex_col()
                             .child(body)
@@ -1789,7 +1819,7 @@ mod tests {
             }),
             cells: (0..9).map(|_| Cell::Sticker(sticker(1))).collect(),
         };
-        let rows = rows_of(&[upsell, pack], &HashSet::new(), true);
+        let rows = rows_of(&[upsell, pack], &HashSet::new(), true, COLUMNS);
         assert_eq!(rows.len(), 2 + 1 + 3);
         let mut collapsed = HashSet::new();
         collapsed.insert("1".to_owned());
@@ -1801,6 +1831,7 @@ mod tests {
             }],
             &collapsed,
             true,
+            COLUMNS,
         );
         assert_eq!(folded.len(), 1);
     }

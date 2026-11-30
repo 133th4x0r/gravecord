@@ -178,6 +178,7 @@ mod role_popout;
 mod safety_flows;
 mod schedule_message;
 mod sent_attachment;
+mod sidebar_scroll;
 mod small_dialogs;
 mod spoiler_gate;
 mod spotify_activity;
@@ -865,7 +866,8 @@ pub struct Root {
     guild_guide_open: bool,
     guild_guide_scroll: gpui::ScrollHandle,
     rail_scroll: gpui::ScrollHandle,
-    sidebar_scroll: gpui::ScrollHandle,
+    sidebar_scroll: sidebar_scroll::SidebarScrollbar,
+    dm_scroll: sidebar_scroll::SidebarScrollbar,
     /// The full-window Server Boost page (`boost_page.rs`).
     boost_page: Option<boost_page::BoostPage>,
     /// The "Boost This Server" dialog (`boost_apply.rs`).
@@ -1219,7 +1221,7 @@ pub struct Root {
     ui_scale: std::cell::Cell<f32>,
     /// The avatar surface the pointer is over (a row's or panel's own key), for `animate_on_hover` avatars.
     avatar_over: Option<String>,
-    chat_member_requests: HashMap<(Id, Id), std::time::Instant>,
+    display_member_requests: HashMap<(Id, Id), std::time::Instant>,
     selection: SharedSelection,
     hovered: Option<Id>,
     /// The message being edited, with its own field. Enter saves, Escape cancels.
@@ -1494,6 +1496,7 @@ pub struct Root {
     /// The text field the picker was opened from when its target is `Target::Field`.
     picker_field: Option<Entity<Editor>>,
     picker: Option<picker::Picker>,
+    expression_width: f32,
     /// Emoji picked this session, for the frecency list until the stored settings catch up.
     emoji_used: Vec<(String, u64)>,
     /// The message waiting in the "Pin It. Pin It Good." modal.
@@ -1747,7 +1750,8 @@ impl Root {
             guild_guide_open: false,
             guild_guide_scroll: gpui::ScrollHandle::new(),
             rail_scroll: gpui::ScrollHandle::new(),
-            sidebar_scroll: gpui::ScrollHandle::new(),
+            sidebar_scroll: Default::default(),
+            dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
             boost_page: None,
             boost_apply: None,
             menu_scroll: gpui::ScrollHandle::new(),
@@ -1956,7 +1960,7 @@ impl Root {
             avatar_wants: std::cell::RefCell::new(Vec::new()),
             ui_scale: std::cell::Cell::new(1.),
             avatar_over: None,
-            chat_member_requests: HashMap::new(),
+            display_member_requests: HashMap::new(),
             selection: SharedSelection::default(),
             hovered: None,
             editing: None,
@@ -2148,6 +2152,9 @@ impl Root {
             jump: jump::JumpUi::default(),
             picker_field: None,
             picker: None,
+            expression_width: crate::storage::get("expression-picker-width")
+                .and_then(|v| v.as_f64())
+                .map_or(picker::PICKER_WIDTH, |w| w as f32),
             emoji_used: Vec::new(),
             confirm_pin: None,
             reactions_used: Vec::new(),
@@ -2495,7 +2502,7 @@ impl Root {
                     // Pictures that gave up while the connection was down go out again at their next draw.
                     self.images.retries.online(image_retry::now_ms());
                 } else {
-                    self.chat_member_requests.clear();
+                    self.display_member_requests.clear();
                     self.guild_subscriptions_closed();
                 }
                 self.tutorial_connection(connected);
@@ -2881,7 +2888,24 @@ impl Root {
                     let (others, streamers) = voice_before.unwrap_or_default();
                     self.after_voice_state(others, streamers, &data);
                     self.dm_auto_watch(cx);
-                    let vcl_guild = data["guild_id"].as_str().and_then(|id| id.parse::<Id>().ok());
+                    let vcl_guild = data["guild_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok());
+                    if let Some(guild) = self.current_guild().filter(|g| Some(g.id) == vcl_guild)
+                        && let Some(channel) = data["channel_id"]
+                            .as_str()
+                            .and_then(|s| s.parse::<Id>().ok())
+                        && guild
+                            .channels
+                            .iter()
+                            .find(|ch| ch.id == channel)
+                            .is_some_and(|ch| self.sidebar_can_view(guild, ch))
+                        && let Some(user) =
+                            data["user_id"].as_str().and_then(|s| s.parse::<Id>().ok())
+                        && self.stores.members.get(guild.id, user).is_none()
+                    {
+                        self.request_display_members(guild.id, [user]);
+                    }
                     self.voice_channel_log_on_voice_state(vcl_guild, &data, vcl_prev);
                     self.random_voice_on_voice_state(&data, cx);
                 }
@@ -4679,7 +4703,47 @@ impl Root {
         .detach();
     }
 
+    fn request_display_members(&mut self, guild: Id, users: impl IntoIterator<Item = Id>) {
+        let now = std::time::Instant::now();
+        self.display_member_requests
+            .retain(|_, time| now.duration_since(*time).as_secs() < 60);
+        let mut missing = Vec::new();
+        for user in users {
+            if self.stores.members.get(guild, user).is_none()
+                && let std::collections::hash_map::Entry::Vacant(entry) =
+                    self.display_member_requests.entry((guild, user))
+            {
+                entry.insert(now);
+                missing.push(user);
+            }
+        }
+        for batch in missing.chunks(100) {
+            let _ = self.requests.send(Request::GuildMembers {
+                guilds: vec![guild],
+                query: String::new(),
+                limit: 0,
+                user_ids: batch.to_vec(),
+            });
+        }
+    }
+
     fn request_images(&mut self) {
+        if let Some(guild) = self.current_guild() {
+            let id = guild.id;
+            let rows = self.guild_voice_rows(guild);
+            let mut users = rows.voice;
+            users.extend(rows.stream);
+            if let Some(messages) = self.channel.and_then(|ch| self.stores.messages.get(&ch)) {
+                users.extend(
+                    messages
+                        .iter()
+                        .flat_map(|m| std::iter::once(m).chain(m.referenced.as_deref()))
+                        .filter(|m| m.webhook_id.is_none())
+                        .map(|m| m.author.id),
+                );
+            }
+            self.request_display_members(id, users);
+        }
         self.request_stored_app_icon();
         self.request_role_icon_images();
         let guilds: Vec<(Id, String)> = self
@@ -4725,34 +4789,6 @@ impl Root {
             .channel
             .and_then(|channel| self.stores.messages.get(&channel))
         {
-            if let Some(guild) = self.guild {
-                let now = std::time::Instant::now();
-                self.chat_member_requests
-                    .retain(|_, t| now.duration_since(*t).as_secs() < 60);
-                let mut missing = Vec::new();
-                for message in messages
-                    .iter()
-                    .flat_map(|m| std::iter::once(m).chain(m.referenced.as_deref()))
-                {
-                    let user = message.author.id;
-                    if message.webhook_id.is_none()
-                        && self.stores.members.get(guild, user).is_none()
-                        && let std::collections::hash_map::Entry::Vacant(entry) =
-                            self.chat_member_requests.entry((guild, user))
-                    {
-                        entry.insert(now);
-                        missing.push(user);
-                    }
-                }
-                if !missing.is_empty() {
-                    let _ = self.requests.send(Request::GuildMembers {
-                        guilds: vec![guild],
-                        query: String::new(),
-                        limit: 0,
-                        user_ids: missing,
-                    });
-                }
-            }
             users.extend(messages.iter().map(|message| message.author.clone()));
             users.extend(starters.iter().map(|message| message.author.clone()));
             users.extend(
@@ -7349,8 +7385,8 @@ impl Root {
                     this.child(
                         div()
                             .absolute()
-                            .left(px(41.))
-                            .top(px(1.))
+                            .right(px(14.))
+                            .top(px(-2.))
                             .size(px(14.))
                             .rounded_full()
                             .bg(color("--status-positive"))
@@ -7367,7 +7403,7 @@ impl Root {
                             // `getCurrentUserActiveStream` (module 396655): the stream this client sends or
                             // the one it watches puts the screen on the badge.
                             .child(if self.in_a_stream() {
-                                icon("rail_stream_badge", 10., "--white").into_any_element()
+                                icon("rail_stream_badge", 12., "--white").into_any_element()
                             } else if self.call.as_ref().is_some_and(|call| call.camera) {
                                 icon("rail_camera_badge", 10., "--white").into_any_element()
                             } else if self.call.as_ref().is_some_and(|call| {
@@ -8239,10 +8275,11 @@ impl Root {
                 rows
             })
             .unwrap_or_default();
-        let view_h = f32::from(self.sidebar_scroll.bounds().size.height);
-        let max_scroll = f32::from(self.sidebar_scroll.max_offset().y);
+        let view_h = f32::from(self.sidebar_scroll.handle.bounds().size.height);
+        let max_scroll = f32::from(self.sidebar_scroll.handle.max_offset().y);
         let (top_bar, bottom_bar) = if view_h > 1. && max_scroll > 0.5 {
-            let scroll_y = (-f32::from(self.sidebar_scroll.offset().y)).clamp(0., max_scroll);
+            let scroll_y =
+                (-f32::from(self.sidebar_scroll.handle.offset().y)).clamp(0., max_scroll);
             let mut top_mentions = false;
             let mut top_unread = false;
             let mut top_target: Option<f32> = None;
@@ -8440,7 +8477,7 @@ impl Root {
                                     }
                                 }),
                             )
-                            .track_scroll(&self.sidebar_scroll)
+                            .track_scroll(&self.sidebar_scroll.handle)
                             // 2px of room above the list for the drop line of its first row (`top: -2px`), taken back
                             // from the margin so nothing moves.
                             .mt(px(-2.))
@@ -8469,7 +8506,7 @@ impl Root {
                             .children(rows)
                             .child(div().flex_none().h(px(16.))),
                     )
-                    .child(scrollbar::thin_vertical_fade(self.sidebar_scroll.clone()))
+                    .child(self.sidebar_scroll.bar())
                     .children(self.sidebar_unread_pill(
                         "sidebar-unread-top",
                         self.guild.unwrap_or(0),
@@ -8524,7 +8561,8 @@ impl Root {
             div()
                 .absolute()
                 .when(top, |d| d.top(px(8. + frame.offset_y)))
-                .when(!top, |d| d.bottom(px(8. - frame.offset_y)))
+                // The floating user panel overlaps the last 16px of the list.
+                .when(!top, |d| d.bottom(px(24. - frame.offset_y)))
                 .left_0()
                 .right_0()
                 .flex()
@@ -8532,6 +8570,7 @@ impl Root {
                 .child(
                     div()
                         .id(id)
+                        .block_mouse_except_scroll()
                         .h(px(24.))
                         .px(px(12.))
                         .rounded_full()
@@ -8552,7 +8591,9 @@ impl Root {
                         .font_weight(FontWeight(600.))
                         .text_color(color(if mentions { "--white" } else { "--text-strong" }))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
                             this.sidebar_scroll
+                                .handle
                                 .set_offset(gpui::point(px(0.), px(-target)));
                             cx.notify();
                         }))
@@ -16596,6 +16637,9 @@ impl Render for Root {
                                     return;
                                 }
                                 let _ = root_move.update(cx, |this, cx| {
+                                    if this.move_expression_edge(event, cx) {
+                                        return;
+                                    }
                                     this.menu_pointer_moved(event.position, cx);
                                     if this.active_menu_slider_drag.is_some() {
                                         this.menu_slider_mouse_move(event, window, cx);
@@ -16652,6 +16696,9 @@ impl Render for Root {
                                     return;
                                 }
                                 let _ = root_up.update(cx, |this, cx| {
+                                    if event.button == MouseButton::Left && this.release_expression_edge(cx) {
+                                        return;
+                                    }
                                     if this.active_menu_slider_drag.is_some() {
                                         this.menu_slider_mouse_up(event, window, cx);
                                     }

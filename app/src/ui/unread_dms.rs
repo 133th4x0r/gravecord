@@ -297,6 +297,21 @@ impl Root {
 
     pub(super) fn request_rail_dm_images(&mut self) {
         let mut images = Vec::new();
+        if let Some(guild) = self
+            .hovered_rail_guild()
+            .and_then(|id| self.stores.guild(id))
+        {
+            let rows = self.guild_voice_rows(guild);
+            for users in [&rows.voice, &rows.stream] {
+                let (shown, _) = summary_layout(users.len(), 6);
+                images.extend(
+                    users
+                        .iter()
+                        .take(shown)
+                        .map(|id| self.voice_summary_avatar(Some(guild.id), *id)),
+                );
+            }
+        }
         for (channel, _) in self.rail_dm_entries() {
             if channel.kind == 1 {
                 if let Some(user) = self.stores.dm_recipient(&channel) {
@@ -361,6 +376,85 @@ impl Root {
         })
     }
 
+    pub(super) fn guild_voice_rows(&self, guild: &dc_state::Guild) -> DmTooltipRows {
+        let mut visible = HashMap::new();
+        let states = self
+            .stores
+            .voice_states
+            .get(&guild.id)
+            .into_iter()
+            .flatten();
+        let voice = states
+            .filter(|state| {
+                *visible.entry(state.channel_id).or_insert_with(|| {
+                    guild
+                        .channels
+                        .iter()
+                        .find(|ch| ch.id == state.channel_id)
+                        .is_some_and(|ch| self.sidebar_can_view(guild, ch))
+                })
+            })
+            .map(|state| (state.user_id, state.self_stream))
+            .collect::<Vec<_>>();
+        dm_tooltip_rows(&voice, &[], |user| {
+            self.stores.relationships.get(&user) == Some(&2) || self.stores.is_ignored(user)
+        })
+    }
+
+    pub(super) fn voice_user_identity(&self, guild: Option<Id>, user: Id) -> User {
+        self.dm_tooltip_user(user)
+            .or_else(|| {
+                guild
+                    .and_then(|guild| self.stores.members.get(guild, user))
+                    .map(|m| m.user.clone())
+            })
+            .unwrap_or_else(|| User {
+                id: user,
+                ..Default::default()
+            })
+    }
+
+    fn voice_summary_avatar(&self, guild: Option<Id>, id: Id) -> (String, String) {
+        let user = self.voice_user_identity(guild, id);
+        if guild.is_some() {
+            self.guild_avatar_source_in(&user, guild)
+        } else {
+            avatar(&user, 24)
+        }
+    }
+
+    pub(super) fn rail_voice_lines(
+        &self,
+        guild: Option<Id>,
+        rows: &DmTooltipRows,
+    ) -> Vec<AnyElement> {
+        let row = |glyph: &str, users: &[Id]| -> Option<AnyElement> {
+            if users.is_empty() {
+                return None;
+            }
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_none().mr(px(8.)).child(super::icon(
+                        glyph,
+                        20.,
+                        "--interactive-text-default",
+                    )))
+                    .child(self.user_summary(guild, users))
+                    .into_any_element(),
+            )
+        };
+        [
+            row("overlay_voice_normal", &rows.voice),
+            row("overlay_screen_arrow", &rows.stream),
+            row("cp_apps", &rows.activity),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// Module 396655 `tS`/`tg` inside `guildTooltipWrapper__-eZlF` (`body-md/semibold`, `text-default`, up to
     /// 196px, start-aligned): the name (`row__-eZlF rowGuildName__-eZlF`, `guildNameText__-eZlF
     /// guildNameTextLimitedSize__-eZlF`: two lines at most), then one row per kind of presence (`tm`: the 20px icon in
@@ -385,31 +479,7 @@ impl Root {
             // `fpKdS1`.
             None => dc_intl::t!("fpKdS1").to_owned(),
         });
-        let row = |glyph: &str, users: &[Id]| -> Option<AnyElement> {
-            if users.is_empty() {
-                return None;
-            }
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(div().flex_none().mr(px(8.)).child(super::icon(
-                        glyph,
-                        20.,
-                        "--interactive-text-default",
-                    )))
-                    .child(self.user_summary(users))
-                    .into_any_element(),
-            )
-        };
-        let lines: Vec<AnyElement> = [
-            row("overlay_voice_normal", &rows.voice),
-            row("overlay_screen_arrow", &rows.stream),
-            row("cp_apps", &rows.activity),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let lines = self.rail_voice_lines(None, &rows);
         div()
             .max_w(px(196.))
             .flex()
@@ -441,7 +511,7 @@ impl Root {
     /// sits in `avatarContainerMasked_m-EqeQ` (6px under the next one, cut by `svg-mask-voice-user-summary-item`: the
     /// box less a circle at (58/48, 1/2) of radius 26/48, module 573435), then a "+n" pill (`moreUsers_m-EqeQ`: 24px
     /// high, at least 24px wide, 8px inside, 12px radius, `--background-base-lowest`, 12px semibold `text-default`).
-    fn user_summary(&self, users: &[Id]) -> AnyElement {
+    fn user_summary(&self, guild: Option<Id>, users: &[Id]) -> AnyElement {
         let (shown, more) = summary_layout(users.len(), 6);
         // The mask's hole, painted in the tooltip's own fill (`frame`): what shows through it.
         let hole = || {
@@ -456,14 +526,11 @@ impl Root {
         let mut items: Vec<AnyElement> = Vec::new();
         for (index, id) in users.iter().take(shown).enumerate() {
             let last = more.is_none() && index + 1 == shown;
-            let picture = self.dm_tooltip_user(*id).and_then(|user| {
-                let (key, url) = avatar(&user, 24);
-                let img = self.images.get(&key).cloned();
-                if img.is_none() {
-                    self.images.want(key, url);
-                }
-                img
-            });
+            let (key, url) = self.voice_summary_avatar(guild, *id);
+            let picture = self.images.get(&key).cloned();
+            if picture.is_none() {
+                self.images.want(key, url);
+            }
             items.push(
                 div()
                     .relative()

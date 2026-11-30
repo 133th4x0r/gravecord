@@ -686,6 +686,13 @@ impl Root {
             }))
     }
 
+    pub(super) fn hovered_rail_guild(&self) -> Option<Id> {
+        match &self.tip.as_ref()?.tip.body {
+            Body::Guild(id) => Some(*id),
+            _ => None,
+        }
+    }
+
     fn tip_body(&self, body: &Body) -> Option<AnyElement> {
         Some(match body {
             Body::Text(text) => frame()
@@ -1072,11 +1079,13 @@ impl Root {
                     ),
                     _ => None,
                 };
-                let framed = || match (&counts, &paused) {
-                    (None, None) => frame(),
-                    _ => frame().flex_col().items_start(),
-                };
-                framed()
+                let rows = self.rail_voice_lines(Some(*id), &self.guild_voice_rows(guild));
+                let muted = self.stores.guild_settings.guilds.get(id).filter(|s| {
+                    dc_state::guild_settings::mute_active(s.muted, s.mute_end, chrono::Utc::now())
+                });
+                frame()
+                    .flex_col()
+                    .items_start()
                     .child(
                         div()
                             .max_w(px(MAX_WIDTH - 24.))
@@ -1090,6 +1099,18 @@ impl Root {
                             }))
                             .child(div().min_w(px(0.)).line_clamp(2).child(guild.name.clone())),
                     )
+                    .children(rows.into_iter().map(|row| div().mt(px(8.)).child(row)))
+                    .children(muted.map(|s| {
+                        div()
+                            .mt(px(4.))
+                            .text_size(px(12.))
+                            .text_color(color("--text-muted"))
+                            .child(
+                                s.mute_end
+                                    .map(super::notify::muted_until)
+                                    .unwrap_or_else(|| dc_intl::t!("fpKdS1").to_owned()),
+                            )
+                    }))
                     .children(paused)
                     .children(counts)
                     .into_any_element()

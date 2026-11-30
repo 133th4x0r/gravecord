@@ -19,7 +19,6 @@ const TRENDING_GIFS_KEY: &str = "gifs:trending-gifs";
 const SEARCH_PREFIX: &str = "gifs:search:";
 /// The Favorites tile's picture when nothing is favourited yet (the capture's `categoryFadeBlurple` tile).
 const FAVORITES_PICTURE: &str = "https://media.giphy.com/media/1TOSaJsWtnhe0/giphy.gif";
-const TILE_WIDTH: f32 = 230.;
 const GAP: f32 = 12.;
 /// `GIF_PICKER_QUERY` asks for 50 results.
 const SEARCH_LIMIT: u32 = 50;
@@ -228,12 +227,14 @@ pub(crate) fn tile_near_view(top: f32, height: f32, scroll_top: f32, view: f32) 
     top + height >= scroll_top - LOAD_AHEAD * view && top <= scroll_top + (1. + LOAD_AHEAD) * view
 }
 
-pub(crate) fn masonry(gifs: &[Gif]) -> Vec<(usize, f32, f32)> {
-    let mut columns = [0f32; 2];
+pub(crate) fn masonry(gifs: &[Gif], count: usize, width: f32) -> Vec<(usize, f32, f32)> {
+    let mut columns = vec![0f32; count];
     gifs.iter()
         .map(|gif| {
-            let column = usize::from(columns[1] < columns[0]);
-            let height = TILE_WIDTH * gif.height / gif.width.max(1.);
+            let column = (0..count)
+                .min_by(|&a, &b| columns[a].total_cmp(&columns[b]))
+                .unwrap_or(0);
+            let height = width * gif.height / gif.width.max(1.);
             let top = columns[column];
             columns[column] += height + GAP;
             (column, top, height)
@@ -925,6 +926,18 @@ impl Root {
         cx.notify();
     }
 
+    fn gif_grid(&self) -> (usize, f32) {
+        let width = self
+            .picker
+            .as_ref()
+            .map_or(super::picker::PICKER_WIDTH, |picker| picker.width);
+        let space = (width - 26.).max(1.);
+        let columns = (((space + GAP) / 200.).floor() as usize).max(1);
+        // Round down so flex wrapping keeps the final column on the same row.
+        let tile = ((space - (columns - 1) as f32 * GAP) / columns as f32).floor().max(1.);
+        (columns, tile)
+    }
+
     fn gif_tile(
         &self,
         id: String,
@@ -934,10 +947,11 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let (_, tile_width) = self.gif_grid();
         div()
             .id(SharedString::from(id))
             .relative()
-            .w(px(TILE_WIDTH))
+            .w(px(tile_width))
             .h(px(110.))
             .rounded(px(5.))
             .overflow_hidden()
@@ -945,7 +959,7 @@ impl Root {
             .bg(color("--background-mod-subtle"))
             .children(
                 picture
-                    .map(|(key, image)| self.gif_art(&key, image, (TILE_WIDTH, 110.), window, cx)),
+                    .map(|(key, image)| self.gif_art(&key, image, (tile_width, 110.), window, cx)),
             )
             .child(
                 div()
@@ -1197,7 +1211,8 @@ impl Root {
 
     fn gif_results(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (query, list) = self.current_gifs(cx);
-        let placed = masonry(&list);
+        let (columns, tile_width) = self.gif_grid();
+        let placed = masonry(&list, columns, tile_width);
         let favorites = self.favorite_gif_list();
         let height = placed
             .iter()
@@ -1253,7 +1268,7 @@ impl Root {
                     self.gif_art(
                         &format!("gif-result:{}", gif.id),
                         image,
-                        (TILE_WIDTH, height),
+                        (tile_width, height),
                         window,
                         cx,
                     )
@@ -1263,7 +1278,7 @@ impl Root {
                     self.picker_inline_video(
                         &gif.id,
                         &shown,
-                        (TILE_WIDTH.round() as u32, height.round() as u32),
+                        (tile_width.round() as u32, height.round() as u32),
                         cx,
                     )
                 });
@@ -1284,9 +1299,9 @@ impl Root {
                     .id(SharedString::from(format!("gif-{}", gif.id)))
                     .group(group.clone())
                     .absolute()
-                    .left(px(column as f32 * (TILE_WIDTH + GAP)))
+                    .left(px(column as f32 * (tile_width + GAP)))
                     .top(px(top))
-                    .w(px(TILE_WIDTH))
+                    .w(px(tile_width))
                     .h(px(height))
                     .rounded(px(5.))
                     .overflow_hidden()
@@ -1411,7 +1426,7 @@ impl Root {
                     .child(
                         div()
                             .relative()
-                            .w(px(2. * TILE_WIDTH + GAP))
+                            .w(px(columns as f32 * tile_width + (columns - 1) as f32 * GAP))
                             .h(px(height))
                             .children(tiles),
                     ),
@@ -1656,7 +1671,11 @@ mod tests {
             height,
         };
         // 640x370 is 133px tall at 230 wide, as the first tile in the capture.
-        let placed = masonry(&[gif(640., 370.), gif(498., 324.), gif(600., 338.)]);
+        let placed = masonry(
+            &[gif(640., 370.), gif(498., 324.), gif(600., 338.)],
+            2,
+            230.,
+        );
         assert_eq!(placed[0].0, 0);
         assert_eq!(placed[1].0, 1);
         assert_eq!(placed[2].0, 0);

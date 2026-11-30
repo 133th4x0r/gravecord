@@ -859,8 +859,7 @@ impl Root {
                             .children(self.tutorial_direct_messages_tip(cx)),
                     ),
             )
-            .child({
-                let scroll = home_sidebar_scroll();
+            .child(
                 div()
                     .relative()
                     .flex_1()
@@ -872,7 +871,7 @@ impl Root {
                             .flex()
                             .flex_col()
                             .overflow_y_scroll()
-                            .track_scroll(&scroll)
+                            .track_scroll(&self.dm_scroll.handle)
                             // Not in the pinned client: MessagePeek fetches the previews of the rows that scroll into
                             // view (`plugin_hooks/message_peek.rs`).
                             .on_scroll(cx.listener(|this, _, _, cx| {
@@ -1241,8 +1240,8 @@ impl Root {
                             // `scroller_Bce46W`: padding-bottom so the last DM row clears the floating `user_panel`.
                             .child(div().flex_none().h(px(24.))),
                     )
-                    .child(super::scrollbar::thin_vertical_fade(scroll))
-            })
+                    .child(self.dm_scroll.bar()),
+            )
             .child(
                 div()
                     .flex_none()
