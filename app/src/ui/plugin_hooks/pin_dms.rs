@@ -441,6 +441,7 @@ impl Root {
                 }
             }),
         }
+        self.hovered_dm = None;
         cx.notify();
     }
 

@@ -6617,7 +6617,10 @@ impl Root {
     }
 
     pub(super) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
-        if self.context.open.take().is_some() {
+        if let Some(open) = self.context.open.take() {
+            if matches!(open.target, Target::Dm(_)) {
+                self.hovered_dm = None;
+            }
             self.context.apps_active_section = None;
             self.context.apps_active_bounds = None;
             cx.notify();
@@ -8778,6 +8781,9 @@ impl Root {
             ) => self.open_favorite_nickname(id, window, cx),
             // A direct message is pinned by its own override on the "@me" settings (`xl` of module 816662).
             (Act::PinDm, Target::Dm(id)) => {
+                if self.hovered_dm == Some(id) {
+                    self.hovered_dm = None;
+                }
                 let flags = self.stores.guild_settings.channel(0, id).flags ^ PINNED;
                 self.patch_channel_override(0, id, json!({"flags": flags}));
             }

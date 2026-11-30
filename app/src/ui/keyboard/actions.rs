@@ -16,10 +16,75 @@ const SERVER_STEP_GAP: Duration = Duration::from_millis(50);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HomeStop {
     Friends,
+    MessageRequests,
     Nitro,
     Shop,
     Quests,
     Dm(Id),
+}
+
+/// Pure sidebar order for Home `Alt+Up`/`Alt+Down` stepping (`980372` `I()` + `getPrivateChannelIds`).
+pub(super) fn build_home_stops(
+    show_requests: bool,
+    show_shop: bool,
+    show_quests: bool,
+    dm_ids: &[Id],
+) -> Vec<HomeStop> {
+    let mut stops = vec![HomeStop::Friends];
+    if show_requests {
+        stops.push(HomeStop::MessageRequests);
+    }
+    stops.push(HomeStop::Nitro);
+    if show_shop {
+        stops.push(HomeStop::Shop);
+    }
+    if show_quests {
+        stops.push(HomeStop::Quests);
+    }
+    stops.extend(dm_ids.iter().copied().map(HomeStop::Dm));
+    stops
+}
+
+/// Identifies the currently open Home stop, checking fixed pages (including Message Requests with an open preview
+/// sidebar channel) before plain DMs.
+pub(super) fn resolve_home_here(
+    message_requests: bool,
+    nitro: bool,
+    shop: bool,
+    quests: bool,
+    channel: Option<Id>,
+) -> HomeStop {
+    if message_requests {
+        HomeStop::MessageRequests
+    } else if nitro {
+        HomeStop::Nitro
+    } else if shop {
+        HomeStop::Shop
+    } else if quests {
+        HomeStop::Quests
+    } else if let Some(channel) = channel {
+        HomeStop::Dm(channel)
+    } else {
+        HomeStop::Friends
+    }
+}
+
+/// Computes the next or previous `HomeStop`, wrapping across ends like `channel_step`.
+pub(super) fn step_home_stops(stops: &[HomeStop], here: HomeStop, delta: i32) -> Option<HomeStop> {
+    let len = stops.len() as i32;
+    if len == 0 {
+        return None;
+    }
+    let at = stops.iter().position(|stop| *stop == here).map(|at| at as i32);
+    let next = at.unwrap_or(-1) + delta;
+    let next = if next < 0 {
+        len - 1
+    } else if next >= len {
+        0
+    } else {
+        next
+    };
+    Some(stops[next as usize])
 }
 
 /// `TOGGLE_CATEGORY_COLLAPSED` (module 151199): with any category open every open one collapses
@@ -334,39 +399,75 @@ impl Root {
             .collect()
     }
 
+    /// Direct messages in exact Home sidebar display order (`PinDMs` sections if enabled, then pinned-first sorted DMs).
+    fn sidebar_dm_ids(&self) -> Vec<Id> {
+        let sorted = dc_state::private_channels::sorted_channels(&self.stores);
+        let mut ids = Vec::new();
+        if let Some(layout) = self.pin_dms_layout() {
+            let dm_collapsed = layout.look.can_collapse && layout.look.dm_collapsed;
+            for (_, category, channels) in &layout.sections {
+                for id in channels {
+                    if super::super::plugin_hooks::hide_messages::is_channel_hidden(*id) {
+                        continue;
+                    }
+                    if category.collapsed && self.channel != Some(*id) {
+                        continue;
+                    }
+                    if self.stores.private_channels.iter().any(|dm| dm.id == *id) {
+                        ids.push(*id);
+                    }
+                }
+            }
+            if !dm_collapsed {
+                ids.extend(
+                    sorted
+                        .into_iter()
+                        .filter(|channel| {
+                            !layout.pinned.contains(&channel.id)
+                                && !super::super::plugin_hooks::hide_messages::is_channel_hidden(
+                                    channel.id,
+                                )
+                        })
+                        .map(|channel| channel.id),
+                );
+            }
+        } else {
+            ids.extend(
+                sorted
+                    .into_iter()
+                    .filter(|channel| {
+                        !super::super::plugin_hooks::hide_messages::is_channel_hidden(channel.id)
+                    })
+                    .map(|channel| channel.id),
+            );
+        }
+        ids
+    }
+
     fn home_stops(&self) -> Vec<HomeStop> {
-        let mut stops = vec![
-            HomeStop::Friends,
-            HomeStop::Nitro,
-            HomeStop::Shop,
-            HomeStop::Quests,
-        ];
-        stops.extend(
-            self.stores
-                .private_channels
-                .iter()
-                .map(|channel| HomeStop::Dm(channel.id)),
-        );
-        stops
+        build_home_stops(
+            self.stores.message_requests_entry_visible(),
+            !super::super::plugin_hooks::declutter::hides_home_link("shop"),
+            !super::super::plugin_hooks::declutter::hides_home_link("quests")
+                && !super::super::plugin_hooks::questify::hides_home_quests_tab(),
+            &self.sidebar_dm_ids(),
+        )
     }
 
     fn home_here(&self) -> HomeStop {
-        if let Some(channel) = self.channel {
-            HomeStop::Dm(channel)
-        } else if self.nitro_open {
-            HomeStop::Nitro
-        } else if self.shop_active() {
-            HomeStop::Shop
-        } else if self.quests_active() {
-            HomeStop::Quests
-        } else {
-            HomeStop::Friends
-        }
+        resolve_home_here(
+            self.message_requests_active(),
+            self.nitro_open,
+            self.shop_active(),
+            self.quests_active(),
+            self.channel,
+        )
     }
 
     fn open_home_stop(&mut self, stop: HomeStop, cx: &mut Context<Self>) {
         match stop {
             HomeStop::Friends => self.select_home(None),
+            HomeStop::MessageRequests => self.open_message_requests(cx),
             HomeStop::Nitro => self.open_nitro(cx),
             HomeStop::Shop => self.open_shop(cx),
             HomeStop::Quests => self.open_quests(cx),
@@ -382,23 +483,9 @@ impl Root {
             None => {
                 let stops = self.home_stops();
                 let here = self.home_here();
-                let at = stops
-                    .iter()
-                    .position(|stop| *stop == here)
-                    .map(|at| at as i32);
-                let len = stops.len() as i32;
-                if len == 0 {
-                    return;
+                if let Some(target) = step_home_stops(&stops, here, delta) {
+                    self.open_home_stop(target, cx);
                 }
-                let next = at.unwrap_or(-1) + delta;
-                let next = if next < 0 {
-                    len - 1
-                } else if next >= len {
-                    0
-                } else {
-                    next
-                };
-                self.open_home_stop(stops[next as usize], cx);
             }
             Some(guild) => {
                 let list = self.navigable_channels(guild);
@@ -414,12 +501,7 @@ impl Root {
     /// plus the voice channels (`withVoiceChannels`).
     fn walk_channels(&self, guild: Id) -> Vec<Id> {
         if guild == HOME {
-            return self
-                .stores
-                .private_channels
-                .iter()
-                .map(|channel| channel.id)
-                .collect();
+            return self.sidebar_dm_ids();
         }
         let Some(known) = self.stores.guild(guild) else {
             return Vec::new();
@@ -721,7 +803,7 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::categories_to_toggle;
+    use super::{HomeStop, build_home_stops, categories_to_toggle, resolve_home_here, step_home_stops};
 
     #[test]
     fn any_open_category_collapses_the_open_ones_else_all_open() {
@@ -729,5 +811,95 @@ mod tests {
         assert_eq!(categories_to_toggle(&[(1, false), (2, false)]), vec![1, 2]);
         assert_eq!(categories_to_toggle(&[(1, true), (2, true)]), vec![1, 2]);
         assert!(categories_to_toggle(&[]).is_empty());
+    }
+
+    #[test]
+    fn home_stops_visit_message_requests_and_pinned_dms_in_sidebar_order() {
+        let mut stores = dc_state::Stores::default();
+        stores.dispatch(
+            "READY",
+            &serde_json::json!({
+                "user": {"id": "1", "username": "self"},
+                "private_channels": [
+                    {"id": "100", "type": 1, "last_message_id": (1u64 << 22).to_string()},
+                    {"id": "200", "type": 1, "last_message_id": (5u64 << 22).to_string()},
+                    {"id": "300", "type": 1, "last_message_id": (3u64 << 22).to_string()},
+                    {"id": "400", "type": 1, "last_message_id": (9u64 << 22).to_string(), "is_message_request": true}
+                ],
+                "user_guild_settings": {"entries": [{"guild_id": null, "channel_overrides": [{"channel_id": "100", "flags": 2048}]}]}
+            }),
+        );
+        let dm_ids: Vec<u64> = dc_state::private_channels::sorted_channels(&stores)
+            .into_iter()
+            .map(|ch| ch.id)
+            .collect();
+        assert_eq!(dm_ids, vec![100, 200, 300]);
+
+        let stops = build_home_stops(stores.message_requests_entry_visible(), true, true, &dm_ids);
+        assert_eq!(
+            stops,
+            vec![
+                HomeStop::Friends,
+                HomeStop::MessageRequests,
+                HomeStop::Nitro,
+                HomeStop::Shop,
+                HomeStop::Quests,
+                HomeStop::Dm(100),
+                HomeStop::Dm(200),
+                HomeStop::Dm(300),
+            ]
+        );
+
+        let mut here = HomeStop::Friends;
+        let mut visited_down = Vec::new();
+        for _ in 0..stops.len() {
+            here = step_home_stops(&stops, here, 1).unwrap();
+            visited_down.push(here);
+        }
+        assert_eq!(
+            visited_down,
+            vec![
+                HomeStop::MessageRequests,
+                HomeStop::Nitro,
+                HomeStop::Shop,
+                HomeStop::Quests,
+                HomeStop::Dm(100),
+                HomeStop::Dm(200),
+                HomeStop::Dm(300),
+                HomeStop::Friends,
+            ]
+        );
+        assert_eq!(step_home_stops(&stops, HomeStop::Friends, -1), Some(HomeStop::Dm(300)));
+        assert_eq!(
+            step_home_stops(&stops, HomeStop::Dm(100), -1),
+            Some(HomeStop::Quests)
+        );
+    }
+
+    #[test]
+    fn home_stops_omit_hidden_entries_and_preserve_message_requests_when_previewing() {
+        let stops = build_home_stops(false, false, true, &[10, 20]);
+        assert_eq!(
+            stops,
+            vec![
+                HomeStop::Friends,
+                HomeStop::Nitro,
+                HomeStop::Quests,
+                HomeStop::Dm(10),
+                HomeStop::Dm(20),
+            ]
+        );
+        assert_eq!(
+            resolve_home_here(true, false, false, false, Some(400)),
+            HomeStop::MessageRequests
+        );
+        assert_eq!(
+            resolve_home_here(false, false, false, false, Some(10)),
+            HomeStop::Dm(10)
+        );
+        assert_eq!(
+            resolve_home_here(false, false, false, false, None),
+            HomeStop::Friends
+        );
     }
 }

@@ -38,6 +38,26 @@ pub(crate) fn muted_until(end: chrono::DateTime<chrono::Utc>) -> String {
     format!("Muted until {}", local.format("%-m/%-d, %-I:%M %p"))
 }
 
+/// Routes DM overrides (`guild == 0`) to `PATCH /users/@me/guilds/@me/settings` (`{"channel_overrides": ...}`,
+/// module 931260) and server overrides to `PATCH /users/@me/guilds/settings`.
+pub(super) fn channel_override_target(
+    guild: Id,
+    channel: Id,
+    settings: serde_json::Value,
+) -> (bool, serde_json::Value) {
+    if guild == 0 {
+        (
+            true,
+            json!({"channel_overrides": {channel.to_string(): settings}}),
+        )
+    } else {
+        (
+            false,
+            json!({"guilds": {guild.to_string(): {"channel_overrides": {channel.to_string(): settings}}}}),
+        )
+    }
+}
+
 impl Root {
     fn channel_settings_target(&self) -> Option<(Id, Id, Option<Id>)> {
         let guild = self.guild?;
@@ -88,14 +108,13 @@ impl Root {
                     .map(|time| time.with_timezone(&chrono::Utc));
             }
         }
-        // Direct messages are kept under guild 0 here and sent under "@me".
-        let key = if guild == 0 {
-            "@me".to_owned()
+        let (is_dm, body) = channel_override_target(guild, channel, settings);
+        let request = if is_dm {
+            Request::DmSettings { body }
         } else {
-            guild.to_string()
+            Request::GuildSettings { body }
         };
-        let body = json!({"guilds": {key: {"channel_overrides": {channel.to_string(): settings}}}});
-        let _ = self.requests.send(Request::GuildSettings { body });
+        let _ = self.requests.send(request);
     }
 
     /// Collapses or opens a category (`collapsed` in its channel override).
@@ -634,7 +653,22 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::muted_until;
+    use super::{channel_override_target, muted_until};
+    use serde_json::json;
+
+    #[test]
+    fn channel_override_target_uses_dm_settings_for_me_and_bulk_for_guilds() {
+        let (is_dm, dm_body) = channel_override_target(0, 42, json!({"flags": 2048}));
+        assert!(is_dm);
+        assert_eq!(dm_body, json!({"channel_overrides": {"42": {"flags": 2048}}}));
+
+        let (is_dm, guild_body) = channel_override_target(99, 42, json!({"flags": 2048}));
+        assert!(!is_dm);
+        assert_eq!(
+            guild_body,
+            json!({"guilds": {"99": {"channel_overrides": {"42": {"flags": 2048}}}}})
+        );
+    }
 
     #[test]
     fn muted_until_reads_like_the_locale_string() {

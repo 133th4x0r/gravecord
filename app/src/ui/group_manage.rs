@@ -280,9 +280,11 @@ impl Root {
             .iter()
             .any(|user| self.stores.status(*user) == "online");
         let group = SharedString::from(format!("dm-row-{id}"));
+        let pinned = self.stores.guild_settings.channel(0, id).flags & 2048 != 0;
+        let accessory = super::home::dm_right_accessory(hovered, false, false, pinned);
         // Not in the pinned client: MessagePeek's age of the last message (`plugin_hooks/message_peek.rs`).
         let (peek_time, peek_inline) =
-            match self.message_peek_time(id, hovered, row_selected, timer.is_some()) {
+            match self.message_peek_time(id, hovered, row_selected, timer.is_some() || pinned) {
                 Some((time, true)) => (None, Some(time)),
                 Some((time, false)) => (Some(time), None),
                 None => (None, None),
@@ -415,8 +417,15 @@ impl Root {
                             .pr(px(8.))
                             .child(self.elapsed_timer(start, cx).parity("dm-call-timer"))
                     }))
-                    .when(hovered || timer.is_none(), |row| {
-                        row.child(
+                    .children(match accessory {
+                        super::home::DmRightAccessory::Pinned => Some(
+                            div()
+                                .mr(px(8.))
+                                .flex_none()
+                                .child(icon("pin", 16., tint))
+                                .into_any_element(),
+                        ),
+                        super::home::DmRightAccessory::Close => Some(
                             div()
                                 .id(SharedString::from(format!("dm-close-{id}")))
                                 .mr(px(8.))
@@ -426,8 +435,7 @@ impl Root {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .opacity(0.)
-                                .group_hover(group, |style| style.opacity(0.7))
+                                .opacity(0.7)
                                 .hover(|style| style.opacity(1.))
                                 .on_click(cx.listener(
                                     move |this, event: &gpui::ClickEvent, _, cx| {
@@ -436,8 +444,10 @@ impl Root {
                                         this.close_dm_with(id, event.modifiers().shift, cx);
                                     },
                                 ))
-                                .child(icon("friend_ignore", 16., tint)),
-                        )
+                                .child(icon("friend_ignore", 16., tint))
+                                .into_any_element(),
+                        ),
+                        _ => None,
                     }),
             )
             .into_any_element()

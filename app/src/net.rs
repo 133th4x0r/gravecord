@@ -561,6 +561,10 @@ pub enum Request {
     GuildSettings {
         body: Value,
     },
+    /// `PATCH /users/@me/guilds/@me/settings`: DM channel overrides (pin, mute, notifications; module 931260).
+    DmSettings {
+        body: Value,
+    },
     /// Any other REST call. With a `key`, the outcome comes back as `Update::Fetched { key, body }` where `body`
     /// is `{"ok": bool, "status": u16, "body": <response>}`.
     Rest {
@@ -1376,6 +1380,7 @@ impl Request {
             Request::Ack { .. } => "Ack",
             Request::Save { .. } => "Save",
             Request::GuildSettings { .. } => "GuildSettings",
+            Request::DmSettings { .. } => "DmSettings",
             Request::Rest { .. } => "Rest",
             Request::SoundboardSounds { .. } => "SoundboardSounds",
             Request::GuildMembers { .. } => "GuildMembers",
@@ -1487,6 +1492,7 @@ impl Request {
             | Request::Ack { .. }
             | Request::Save { .. }
             | Request::GuildSettings { .. }
+            | Request::DmSettings { .. }
             | Request::Download { .. }
             | Request::DownloadAll { .. }
             | Request::Interaction { .. }
@@ -2973,6 +2979,28 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         .await
                     {
                         warn!("guild settings failed: {error}");
+                    }
+                });
+            }
+            Request::DmSettings { body } => {
+                if refuses_account_write(
+                    &reqwest::Method::PATCH,
+                    "/users/@me/guilds/@me/settings",
+                    Some(&body),
+                ) {
+                    warn!("dm settings write refused in this run");
+                    continue;
+                }
+                tokio::spawn(async move {
+                    if let Err(error) = client
+                        .request(
+                            reqwest::Method::PATCH,
+                            "/users/@me/guilds/@me/settings",
+                            Some(&body),
+                        )
+                        .await
+                    {
+                        warn!("dm settings failed: {error}");
                     }
                 });
             }
