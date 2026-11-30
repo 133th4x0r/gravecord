@@ -115,16 +115,26 @@ pub(crate) fn is_fresh(modified: SystemTime, now: SystemTime) -> bool {
     now.duration_since(modified).map_or(true, |age| age < FRESH)
 }
 
-fn read_in(folder: &str, url: &str, box_: Option<(f32, f32, f32)>) -> Option<Cached> {
-    let path = dir_for(folder)?.join(file_name(url, box_));
+fn read_from(dir: &std::path::Path, url: &str, box_: Option<(f32, f32, f32)>) -> Option<Cached> {
+    let path = dir.join(file_name(url, box_));
     let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
     let bytes = std::fs::read(&path)
         .ok()
         .filter(|bytes| !bytes.is_empty())?;
+    // Self-heal pre-fix `shop-art` entries where `/animated` APNG/WebP bytes were flattened into a static PNG.
+    if canonical_url(url).ends_with("/animated") && !crate::ui::gif_tiles::animated(&bytes) {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
     Some(Cached {
         bytes,
         stale: !is_fresh(modified, SystemTime::now()),
     })
+}
+
+fn read_in(folder: &str, url: &str, box_: Option<(f32, f32, f32)>) -> Option<Cached> {
+    let dir = dir_for(folder)?;
+    read_from(&dir, url, box_)
 }
 
 fn write_in(
@@ -301,6 +311,46 @@ mod tests {
         assert!(!old.exists(), "oldest file should be evicted first");
         assert!(mid.exists(), "middle file should remain under cap");
         assert!(new.exists(), "newest file should remain under cap");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn self_heals_flattened_animated_cache_entries_and_keeps_real_apng() {
+        let dir = std::env::temp_dir().join(format!(
+            "gravecord-art-cache-animated-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = "https://cdn.discordapp.com/media/v1/collectibles-shop/abc/animated";
+        let path = dir.join(file_name(url, None));
+
+        // Write a static 1x1 PNG (not animated): read_from must reject & delete it.
+        let mut static_png = Vec::new();
+        let img = image::RgbaImage::new(1, 1);
+        img.write_to(
+            &mut std::io::Cursor::new(&mut static_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        std::fs::write(&path, &static_png).unwrap();
+        assert!(path.exists());
+        assert!(read_from(&dir, url, None).is_none());
+        assert!(!path.exists(), "flattened static PNG under /animated should be removed");
+
+        // Write minimal APNG bytes (PNG signature + acTL chunk): read_from must keep & return it.
+        let mut apng = Vec::new();
+        apng.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        apng.extend_from_slice(&8u32.to_be_bytes());
+        apng.extend_from_slice(b"acTL");
+        apng.extend_from_slice(&[0u8; 12]);
+        std::fs::write(&path, &apng).unwrap();
+        let hit = read_from(&dir, url, None).expect("animated APNG should be returned");
+        assert_eq!(hit.bytes, apng);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
