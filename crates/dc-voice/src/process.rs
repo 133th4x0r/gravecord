@@ -272,6 +272,7 @@ impl Deep {
         std::thread::Builder::new()
             .name("dc-voice-denoise".into())
             .spawn(move || {
+                let _unthrottled = dc_media::throttle::Guard::acquire();
                 let params = df::tract::RuntimeParams::default_with_ch(1);
                 // The bundled DeepFilterNet 3 model (`default-model`); a bad archive panics here, which drops the
                 // channels and leaves the microphone as it is.

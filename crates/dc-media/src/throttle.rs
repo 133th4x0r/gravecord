@@ -227,13 +227,12 @@ pub enum ProcessPriority {
     High = -2,
 }
 
-/// What the official client asks for while a voice or stream connection exists: the `2026-02-process-boost-on-voice`
-/// experiment's default (module 921747), passed to `connect`; module 31595 sets it when a connection is added and
-/// puts the process back to `NORMAL` when the last one goes.
-pub const CONNECTED_PRIORITY: ProcessPriority = ProcessPriority::High;
+/// Keep the process at normal priority during voice and screen-share connections so background CPU color conversion,
+/// capture readback, and software video encoding do not elevate to priority 13 and starve DWM or input hooks. Audio
+/// threads get dedicated MMCSS priority via [`AudioPriority`].
+pub const CONNECTED_PRIORITY: ProcessPriority = ProcessPriority::Normal;
 
-/// The Windows priority class for a level; the native utilities call `SetPriorityClass` with it.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn priority_class(
     level: ProcessPriority,
 ) -> windows::Win32::System::Threading::PROCESS_CREATION_FLAGS {
@@ -247,33 +246,19 @@ fn priority_class(
     }
 }
 
-#[cfg(windows)]
-fn set_process_priority(level: ProcessPriority) {
-    use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass};
-    // SAFETY: the current-process pseudo-handle is always valid; a refused change leaves the class as it was.
-    if let Err(error) = unsafe { SetPriorityClass(GetCurrentProcess(), priority_class(level)) } {
-        tracing::debug!(?level, "process priority unchanged: {error}");
-    }
-}
-
 static CONNECTIONS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
-/// Holds the process at [`CONNECTED_PRIORITY`] while any voice or stream connection is alive: the first one raises
-/// it, dropping the last one sets it back to `NORMAL`, as the official media engine does.
+/// Tracks live voice and stream connections while keeping the process priority class untouched.
 pub struct ConnectedPriority(());
 
 impl ConnectedPriority {
     pub fn acquire() -> Self {
         let mut count = CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
-        if *count == 0 {
-            #[cfg(windows)]
-            set_process_priority(CONNECTED_PRIORITY);
-        }
         *count += 1;
         Self(())
     }
 
-    /// Connections holding the boost now.
+    /// Connections holding the guard now.
     pub fn held() -> usize {
         *CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -283,9 +268,148 @@ impl Drop for ConnectedPriority {
     fn drop(&mut self) {
         let mut count = CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
         *count = count.saturating_sub(1);
-        if *count == 0 {
-            #[cfg(windows)]
-            set_process_priority(ProcessPriority::Normal);
+    }
+}
+
+#[cfg(windows)]
+const PRO_AUDIO_TASK: [u16; 10] = [
+    b'P' as u16,
+    b'r' as u16,
+    b'o' as u16,
+    b' ' as u16,
+    b'A' as u16,
+    b'u' as u16,
+    b'd' as u16,
+    b'i' as u16,
+    b'o' as u16,
+    0,
+];
+
+/// Opts the calling audio thread out of Windows EcoQoS and registers it with MMCSS `"Pro Audio"` (falling back to
+/// `THREAD_PRIORITY_ABOVE_NORMAL` if MMCSS is unavailable) until dropped.
+pub struct AudioPriority {
+    _guard: Guard,
+    #[cfg(windows)]
+    mmcss: Option<windows::Win32::Foundation::HANDLE>,
+    #[cfg(windows)]
+    previous_priority: Option<i32>,
+}
+
+impl AudioPriority {
+    pub fn acquire() -> Self {
+        let guard = Guard::acquire();
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::{
+                AvSetMmThreadCharacteristicsW, GetCurrentThread, GetThreadPriority,
+                SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+            };
+            use windows::core::PCWSTR;
+
+            let mut task_index = 0u32;
+            // SAFETY: `PRO_AUDIO_TASK` is a static NUL-terminated UTF-16 string and `task_index` is valid writable
+            // stack storage.
+            let mmcss = unsafe {
+                AvSetMmThreadCharacteristicsW(PCWSTR(PRO_AUDIO_TASK.as_ptr()), &raw mut task_index)
+            }
+            .ok();
+            let previous_priority = if mmcss.is_none() {
+                // SAFETY: `GetCurrentThread` is a valid pseudo-handle for immediate calls on the calling thread.
+                let current = unsafe { GetCurrentThread() };
+                // SAFETY: plain thread-priority query on the current thread.
+                let prev = unsafe { GetThreadPriority(current) };
+                if prev != i32::MAX
+                    // SAFETY: raising only this audio thread when MMCSS registration failed.
+                    && unsafe { SetThreadPriority(current, THREAD_PRIORITY_ABOVE_NORMAL) }.is_ok()
+                {
+                    Some(prev)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            Self {
+                _guard: guard,
+                mmcss,
+                previous_priority,
+            }
+        }
+        #[cfg(not(windows))]
+        Self { _guard: guard }
+    }
+}
+
+impl Drop for AudioPriority {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::{
+                AvRevertMmThreadCharacteristics, GetCurrentThread, SetThreadPriority,
+                THREAD_PRIORITY,
+            };
+
+            if let Some(handle) = self.mmcss.take() {
+                // SAFETY: `handle` came from `AvSetMmThreadCharacteristicsW` on this thread and has not been reverted.
+                let _ = unsafe { AvRevertMmThreadCharacteristics(handle) };
+            }
+            if let Some(prev) = self.previous_priority.take() {
+                // SAFETY: restores the priority recorded on this thread when acquiring the guard.
+                let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(prev)) };
+            }
+        }
+    }
+}
+
+/// Opts a CPU-bound background worker thread out of Windows EcoQoS while lowering its scheduling priority so it
+/// yields cleanly to UI, DWM, and foreground input.
+pub struct BackgroundPriority {
+    _guard: Guard,
+    #[cfg(windows)]
+    previous_priority: Option<i32>,
+}
+
+impl BackgroundPriority {
+    pub fn acquire() -> Self {
+        let guard = Guard::acquire();
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::{
+                GetCurrentThread, GetThreadPriority, SetThreadPriority,
+                THREAD_PRIORITY_BELOW_NORMAL,
+            };
+
+            // SAFETY: `GetCurrentThread` is a valid pseudo-handle for immediate calls on the calling thread.
+            let current = unsafe { GetCurrentThread() };
+            // SAFETY: plain thread-priority query on the current thread.
+            let prev = unsafe { GetThreadPriority(current) };
+            let previous_priority = if prev != i32::MAX
+                // SAFETY: lowering only the current worker thread's scheduling priority.
+                && unsafe { SetThreadPriority(current, THREAD_PRIORITY_BELOW_NORMAL) }.is_ok()
+            {
+                Some(prev)
+            } else {
+                None
+            };
+            Self {
+                _guard: guard,
+                previous_priority,
+            }
+        }
+        #[cfg(not(windows))]
+        Self { _guard: guard }
+    }
+}
+
+impl Drop for BackgroundPriority {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(prev) = self.previous_priority.take() {
+            use windows::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY,
+            };
+            // SAFETY: restores the priority recorded on this thread when acquiring the guard.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(prev)) };
         }
     }
 }
@@ -314,29 +438,65 @@ mod tests {
             BELOW_NORMAL_PRIORITY_CLASS
         );
         assert_eq!(priority_class(ProcessPriority::Low), IDLE_PRIORITY_CLASS);
-        assert_eq!(CONNECTED_PRIORITY, ProcessPriority::High);
+        assert_eq!(CONNECTED_PRIORITY, ProcessPriority::Normal);
     }
 
     #[cfg(windows)]
     #[test]
-    fn the_process_is_high_while_a_connection_is_held_and_normal_after() {
+    fn process_priority_stays_normal_while_connections_are_held() {
         use windows::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass};
         // SAFETY: a plain query of the current process.
         let class = || unsafe { GetPriorityClass(GetCurrentProcess()) };
+        let initial = class();
         let first = ConnectedPriority::acquire();
         let second = ConnectedPriority::acquire();
-        assert_eq!(class(), HIGH_PRIORITY_CLASS_VALUE);
+        assert_eq!(ConnectedPriority::held(), 2);
+        assert_eq!(class(), initial);
         drop(first);
-        assert_eq!(class(), HIGH_PRIORITY_CLASS_VALUE);
+        assert_eq!(ConnectedPriority::held(), 1);
+        assert_eq!(class(), initial);
         drop(second);
         assert_eq!(ConnectedPriority::held(), 0);
-        assert_eq!(class(), NORMAL_PRIORITY_CLASS_VALUE);
+        assert_eq!(class(), initial);
     }
 
     #[cfg(windows)]
-    const HIGH_PRIORITY_CLASS_VALUE: u32 = 0x80;
-    #[cfg(windows)]
-    const NORMAL_PRIORITY_CLASS_VALUE: u32 = 0x20;
+    #[test]
+    fn audio_and_background_thread_guards_restore_priority_on_drop() {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetThreadPriority,
+            THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        // SAFETY: plain queries on current thread/process.
+        let before_class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        let before_prio = unsafe { GetThreadPriority(GetCurrentThread()) };
+
+        let audio = AudioPriority::acquire();
+        assert_eq!(
+            unsafe { GetPriorityClass(GetCurrentProcess()) },
+            before_class
+        );
+        drop(audio);
+        assert_eq!(
+            unsafe { GetThreadPriority(GetCurrentThread()) },
+            before_prio
+        );
+
+        let bg = BackgroundPriority::acquire();
+        assert_eq!(
+            unsafe { GetThreadPriority(GetCurrentThread()) },
+            THREAD_PRIORITY_BELOW_NORMAL.0
+        );
+        assert_eq!(
+            unsafe { GetPriorityClass(GetCurrentProcess()) },
+            before_class
+        );
+        drop(bg);
+        assert_eq!(
+            unsafe { GetThreadPriority(GetCurrentThread()) },
+            before_prio
+        );
+    }
 
     #[test]
     fn guards_nest_and_release() {

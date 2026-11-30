@@ -402,7 +402,7 @@ fn run(
     // The worker hands frames to the voice loop every 5 ms: on a high-resolution timer, since `park_timeout` waits
     // out the 15.6 ms Windows tick, and out of power throttling while a game is in front (as the media clock is).
     let waiter = dc_media::throttle::Waiter::new();
-    let _unthrottled = dc_media::throttle::Guard::acquire();
+    let _audio_prio = dc_media::throttle::AudioPriority::acquire();
     let mut processor = crate::process::Processor::new();
     // What goes out: voice activity or push to talk, and the level for the meters.
     let mut voice = crate::gate::Gate::new();
@@ -868,7 +868,14 @@ where
     device
         .build_input_stream(
             *config,
-            move |data: &[T], _| capture.process(data, channels, &callback_gate),
+            move |data: &[T], _| {
+                thread_local! {
+                    static INPUT_PRIO: dc_media::throttle::AudioPriority =
+                        dc_media::throttle::AudioPriority::acquire();
+                }
+                INPUT_PRIO.with(|_| {});
+                capture.process(data, channels, &callback_gate);
+            },
             move |error| {
                 if is_fatal(&error) {
                     failure.input_failed.store(true, Ordering::Release);
@@ -893,7 +900,14 @@ where
     device
         .build_output_stream(
             *config,
-            move |data: &mut [T], _| render.render(data, channels, &callback_gate),
+            move |data: &mut [T], _| {
+                thread_local! {
+                    static OUTPUT_PRIO: dc_media::throttle::AudioPriority =
+                        dc_media::throttle::AudioPriority::acquire();
+                }
+                OUTPUT_PRIO.with(|_| {});
+                render.render(data, channels, &callback_gate);
+            },
             move |error| {
                 if is_fatal(&error) {
                     failure.output_failed.store(true, Ordering::Release);

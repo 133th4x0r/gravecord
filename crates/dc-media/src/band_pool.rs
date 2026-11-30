@@ -117,7 +117,7 @@ impl Pool {
 }
 
 fn worker_loop(req_rx: &mpsc::Receiver<WorkerRequest>, resp_tx: &mpsc::SyncSender<Vec<u8>>) {
-    let _guard = crate::throttle::Guard::acquire();
+    let _guard = crate::throttle::BackgroundPriority::acquire();
     let mut scratch = Scratch::default();
     while let Ok(mut req) = req_rx.recv() {
         let needed = req.task.out_len();

@@ -19,8 +19,8 @@ pub(crate) fn ticks() -> Result<mpsc::Receiver<()>, &'static str> {
     std::thread::Builder::new()
         .name("dc-voice-clock".into())
         .spawn(move || {
-            // Windows slows a throttled thread while the app is in the background (a game in front after Alt-Tab).
-            let _unthrottled = dc_media::throttle::Guard::acquire();
+            // Protect the 20 ms audio cadence via MMCSS while leaving process priority normal.
+            let _audio_prio = dc_media::throttle::AudioPriority::acquire();
             let mut next = Instant::now() + TICK;
             loop {
                 let now = Instant::now();
@@ -167,7 +167,8 @@ where
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let _unthrottled = dc_media::throttle::Guard::acquire();
+            let _audio_prio = (name == "dc-voice").then(dc_media::throttle::AudioPriority::acquire);
+            let _unthrottled = (name != "dc-voice").then(dc_media::throttle::Guard::acquire);
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
