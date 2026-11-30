@@ -262,6 +262,41 @@ impl Root {
         )
     }
 
+    /// Exact rendered pixel height of virtualised skeleton row `flat_index`.
+    pub(super) fn skeleton_row_height(&self, flat_index: usize) -> f32 {
+        let Some(held) = self.chat_extra.skeleton.as_ref() else {
+            return 44.;
+        };
+        let Some((group, index)) = held.line_at(flat_index) else {
+            return 44.;
+        };
+        let rem = held.font;
+        let scale = rem / 16.;
+        let start = index == 0;
+        let spacing = if start {
+            self.message_group_spacing() * scale
+        } else {
+            0.
+        };
+        let body = if held.compact {
+            0.25 * rem + 1.375 * rem
+        } else if start {
+            2.75 * rem
+        } else {
+            1.375 * rem
+        };
+        let attachment = (index + 1 == group.lines.len())
+            .then_some(group.attachment)
+            .flatten()
+            .map_or(0., |(_, height)| {
+                0.25 * rem
+                    + if held.compact { 0.25 * rem } else { 0. }
+                    + 0.125 * rem
+                    + height as f32
+            });
+        spacing + body + attachment
+    }
+
     /// The placeholder block over the empty chat while the channel's first page loads, its bottom where the list's
     /// last row would end (above the 40px spacer).
     pub(super) fn chat_skeleton(&mut self, window_height: f32) -> Option<AnyElement> {

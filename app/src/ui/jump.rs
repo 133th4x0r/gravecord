@@ -553,7 +553,10 @@ impl Root {
             let offset = if at == top.item_ix {
                 f32::from(top.offset_in_item)
             } else {
-                0.
+                let above: f32 = (top.item_ix..at)
+                    .map(|ix| self.row_height_for_anchor(ix))
+                    .sum();
+                negative_anchor_offset(f32::from(top.offset_in_item), above)
             };
             return Some((row, offset));
         }
@@ -577,17 +580,25 @@ impl Root {
             return;
         };
         if let Some(row) = self.row_of(message) {
-            self.list.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: px(offset),
-            });
+            if offset < 0. {
+                self.list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(0.),
+                });
+                self.list.scroll_by(px(offset));
+            } else {
+                self.list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(offset),
+                });
+            }
             return;
         }
         // The anchored message left the window (e.g. deleted): land on the nearest surviving message instead
         // of leaving the reset bottom-aligned list snapped to the bottom.
         let fallback = self.channel.and_then(|channel| {
             let messages = self.stores.messages.get(&channel)?;
-            let ids: Vec<Id> = messages.iter().map(|known| known.id).collect();
+            let ids = visible_row_message_ids(&self.rows, messages);
             resolve_anchor_message(&ids, message)
         });
         if let Some(row) = fallback.and_then(|id| self.row_of(id)) {
@@ -1234,6 +1245,19 @@ fn track_click_scroll(viewport: f32, max: f32, local_y: f32) -> f32 {
     thumb_drag_scroll(viewport, max, local_y - thumb / 2.)
 }
 
+fn negative_anchor_offset(top_offset: f32, above_height: f32) -> f32 {
+    top_offset - above_height
+}
+
+fn visible_row_message_ids(rows: &[Row], messages: &[dc_state::Message]) -> Vec<Id> {
+    rows.iter()
+        .filter_map(|row| match row {
+            Row::Message { index, .. } => messages.get(*index).map(|m| m.id),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1456,5 +1480,90 @@ mod tests {
         let mut targeted = message_window::ChannelWindow::default();
         targeted.jump_target_id = Some(42);
         assert!(should_ignore_initial_load(&targeted, false));
+    }
+
+    #[test]
+    fn negative_anchor_offset_preserves_distance_above_first_message() {
+        assert_eq!(negative_anchor_offset(12., 64.), -52.);
+        assert_eq!(negative_anchor_offset(0., 28.), -28.);
+    }
+
+    #[test]
+    fn visible_row_message_ids_skips_collapsed_blocked_rows() {
+        let msg = |id: u64| {
+            dc_state::Message::from_value(&serde_json::json!({
+                "id": id.to_string(),
+                "channel_id": "1",
+                "author": { "id": "2", "username": "u" },
+                "content": "hi",
+                "timestamp": "2026-01-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        let messages = [msg(100), msg(200), msg(300)];
+        let rows = vec![
+            Row::Message {
+                index: 0,
+                head: true,
+            },
+            Row::Blocked {
+                first: 200,
+                count: 1,
+                kind: crate::ui::blocked::Fold::Blocked,
+            },
+            Row::Message {
+                index: 2,
+                head: true,
+            },
+        ];
+        let ids = visible_row_message_ids(&rows, &messages);
+        assert_eq!(ids, vec![100, 300]);
+        // Anchoring near collapsed message 200 resolves to visible message 300 rather than hidden 200.
+        assert_eq!(resolve_anchor_message(&ids, 200), Some(300));
+    }
+
+    #[test]
+    fn message_height_estimate_grows_with_head_wraps_and_accessories() {
+        let mut plain = dc_state::Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "1",
+            "author": { "id": "2", "username": "u" },
+            "content": "hello",
+            "timestamp": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let cont = super::super::estimate_message_height(&plain, false, false, 16., 16., 600.);
+        let head = super::super::estimate_message_height(&plain, true, false, 16., 16., 600.);
+        assert!(head > cont);
+        plain.content = "line1\nline2\nline3\nline4".into();
+        let multiline = super::super::estimate_message_height(&plain, true, false, 16., 16., 600.);
+        assert!(multiline > head);
+        plain.embeds = dc_state::Embed::list(
+            &serde_json::json!([{ "type": "rich", "title": "t" }]),
+            Some(1),
+        );
+        let with_embed =
+            super::super::estimate_message_height(&plain, true, false, 16., 16., 600.);
+        assert!(with_embed > multiline);
+    }
+
+    #[test]
+    fn negative_scroll_anchor_restores_into_row_above_via_scroll_by() {
+        let list = gpui::ListState::new(0, gpui::ListAlignment::Bottom, px(1000.));
+        list.reset_with_items((0..8).map(|_| gpui::ListItemInit::Estimated(px(20.))));
+        let row = 5;
+        let offset = -18.0_f32;
+        list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        });
+        list.scroll_by(px(offset));
+        assert_eq!(
+            list.logical_scroll_top(),
+            ListOffset {
+                item_ix: 4,
+                offset_in_item: px(2.),
+            }
+        );
     }
 }

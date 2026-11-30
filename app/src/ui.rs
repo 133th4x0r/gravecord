@@ -17,9 +17,9 @@ use dc_tokens::Theme;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font,
     FontFeatures, FontStyle, FontWeight, Hsla, Image, ImageFormat, IntoElement, KeyDownEvent,
-    ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Render, Rgba, SharedString,
-    StyledText, TextRun, WeakEntity, Window, WindowControlArea, canvas, div, font, img, list,
-    prelude::*, px, rgba, svg,
+    ListAlignment, ListItemInit, ListState, MouseButton, MouseDownEvent, Pixels, Render, Rgba,
+    SharedString, StyledText, TextRun, WeakEntity, Window, WindowControlArea, canvas, div, font,
+    img, list, prelude::*, px, rgba, svg,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -734,6 +734,94 @@ enum Row {
     },
 }
 
+/// Stable cache key for one chat list row across prepends/appends under matching layout settings.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RowKey {
+    SkeletonBefore(usize),
+    SkeletonAfter(usize),
+    Welcome,
+    Divider(String),
+    NewDivider,
+    PostIntro,
+    PostActions,
+    Spacer,
+    Message { id: Id, head: bool },
+    Blocked { first: Id, count: usize },
+}
+
+/// Layout epoch governing when cached row heights remain valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowHeightEpoch {
+    channel: Option<Id>,
+    content_width: i32,
+    font_size_bits: u32,
+    group_spacing_bits: u32,
+    compact: bool,
+    plugins_rev: u64,
+}
+
+fn estimate_message_height(
+    message: &Message,
+    head: bool,
+    compact: bool,
+    spacing: f32,
+    font_size: f32,
+    content_width: f32,
+) -> f32 {
+    let line_height = (font_size * 1.375).round().max(16.);
+    let wrap_chars = ((content_width / (font_size * 0.55)).floor() as usize).max(12);
+    let text_lines = if message.content.is_empty() {
+        0
+    } else {
+        message
+            .content
+            .split('\n')
+            .map(|line| line.chars().count().max(1).div_ceil(wrap_chars))
+            .sum::<usize>()
+    };
+    let lines = text_lines.max(1) as f32;
+    let base = if compact {
+        lines * line_height + 4. + if head { spacing } else { 0. }
+    } else if head {
+        (48. + spacing).max((lines + 1.) * line_height + 4. + spacing)
+    } else {
+        lines * line_height + 4.
+    };
+    let reply = if message.reference_id.is_some() || message.referenced.is_some() {
+        24.
+    } else {
+        0.
+    };
+    let attachments: f32 = message
+        .attachments
+        .iter()
+        .map(|att| {
+            let is_media = att.height.is_some()
+                || att
+                    .content_type
+                    .as_deref()
+                    .is_some_and(|ct| ct.starts_with("image/") || ct.starts_with("video/"));
+            if is_media {
+                att.height.unwrap_or(240).min(350) as f32 + 6.
+            } else {
+                68.
+            }
+        })
+        .sum();
+    let embeds = (message.embeds.len() as f32) * 120.;
+    let stickers = if message.sticker_items.is_empty() {
+        0.
+    } else {
+        160.
+    };
+    let reactions = if message.reactions.is_empty() {
+        0.
+    } else {
+        30.
+    };
+    base + reply + attachments + embeds + stickers + reactions
+}
+
 /// What the bar over a reply shows (module 448368 by the state of ReferencedMessageStore, module 9842).
 enum Reference {
     Loaded(Box<Message>),
@@ -835,6 +923,9 @@ pub struct Root {
     settings_views: settings::Views,
     notification_sounds: crate::notifications::SoundThrottle,
     rows: Vec<Row>,
+    row_keys: Vec<Option<RowKey>>,
+    row_heights: HashMap<RowKey, Pixels>,
+    row_heights_epoch: Option<RowHeightEpoch>,
     list: ListState,
     /// Desktop notifications waiting for their icon (`notifications::ICON_PREFIX`), with the icon's file name.
     notify_icons: std::collections::HashMap<String, (crate::notifications::Notice, String)>,
@@ -1694,6 +1785,9 @@ impl Root {
             settings_views: settings::Views::default(),
             notification_sounds: Default::default(),
             rows: Vec::new(),
+            row_keys: Vec::new(),
+            row_heights: HashMap::new(),
+            row_heights_epoch: None,
             list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
             notify_icons: Default::default(),
             composer,
@@ -5203,9 +5297,120 @@ impl Root {
             .into_any_element()
     }
 
+    fn row_height_epoch(&self) -> RowHeightEpoch {
+        RowHeightEpoch {
+            channel: self.channel,
+            content_width: self.content_width.round() as i32,
+            font_size_bits: self.chat_font_size().to_bits(),
+            group_spacing_bits: self.message_group_spacing().to_bits(),
+            compact: self.compact_messages(),
+            plugins_rev: crate::plugins::revision(),
+        }
+    }
+
+    fn row_key_for(&self, row: &Row) -> Option<RowKey> {
+        match row {
+            Row::SkeletonBefore(flat) => Some(RowKey::SkeletonBefore(*flat)),
+            Row::SkeletonAfter(flat) => Some(RowKey::SkeletonAfter(*flat)),
+            Row::Welcome => Some(RowKey::Welcome),
+            Row::Divider(date) => Some(RowKey::Divider(date.clone())),
+            Row::NewDivider => Some(RowKey::NewDivider),
+            Row::PostIntro => Some(RowKey::PostIntro),
+            Row::PostActions => Some(RowKey::PostActions),
+            Row::Spacer => Some(RowKey::Spacer),
+            Row::PluginScheduled(_) => None,
+            Row::Message { index, head } => {
+                let channel = self.channel?;
+                let message = self.stores.messages.get(&channel)?.get(*index)?;
+                Some(RowKey::Message {
+                    id: message.id,
+                    head: *head,
+                })
+            }
+            Row::Blocked { first, count, .. } => Some(RowKey::Blocked {
+                first: *first,
+                count: *count,
+            }),
+        }
+    }
+
+    fn snapshot_row_heights(&mut self) {
+        if self.row_heights.len() > 4096 {
+            self.row_heights.clear();
+        }
+        for (ix, key) in self.row_keys.iter().enumerate() {
+            let Some(key) = key else {
+                continue;
+            };
+            if let Some(size) = self.list.measured_size(ix) {
+                self.row_heights.insert(key.clone(), size.height);
+            }
+        }
+    }
+
+    fn refresh_row_keys(&mut self) {
+        self.row_keys = self.rows.iter().map(|row| self.row_key_for(row)).collect();
+    }
+
+    fn estimate_row_height(&self, row: &Row) -> Pixels {
+        let height = match row {
+            Row::SkeletonBefore(flat) | Row::SkeletonAfter(flat) => self.skeleton_row_height(*flat),
+            Row::Spacer | Row::PostActions => 40.,
+            Row::Divider(_) | Row::NewDivider | Row::Blocked { .. } => 28.,
+            Row::Welcome | Row::PostIntro => 120.,
+            Row::PluginScheduled(_) => 68.,
+            Row::Message { index, head } => self
+                .channel
+                .and_then(|channel| self.stores.messages.get(&channel))
+                .and_then(|messages| messages.get(*index))
+                .map_or(44., |message| {
+                    estimate_message_height(
+                        message,
+                        *head,
+                        self.compact_messages(),
+                        self.message_group_spacing(),
+                        self.chat_font_size(),
+                        self.content_width,
+                    )
+                }),
+        };
+        px(height.max(20.))
+    }
+
+    pub(super) fn row_height_for_anchor(&self, ix: usize) -> f32 {
+        self.list.measured_size(ix).map_or_else(
+            || {
+                self.rows
+                    .get(ix)
+                    .map_or(44., |row| f32::from(self.estimate_row_height(row)))
+            },
+            |size| f32::from(size.height),
+        )
+    }
+
     fn rebuild_rows(&mut self) {
+        let epoch = self.row_height_epoch();
+        if self.row_heights_epoch != Some(epoch) {
+            self.row_heights.clear();
+            self.row_heights_epoch = Some(epoch);
+        } else {
+            self.snapshot_row_heights();
+        }
         self.rebuild_rows_only();
-        self.list.reset(self.rows.len());
+        self.refresh_row_keys();
+        let items: Vec<ListItemInit> = self
+            .rows
+            .iter()
+            .zip(&self.row_keys)
+            .map(|(row, key)| {
+                let height = key
+                    .as_ref()
+                    .and_then(|key| self.row_heights.get(key).copied())
+                    .unwrap_or_else(|| self.estimate_row_height(row));
+                ListItemInit::Estimated(height)
+            })
+            .collect();
+        self.list.reset_with_items(items);
         self.on_rows_rebuilt();
     }
 
