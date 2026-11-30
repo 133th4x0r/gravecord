@@ -1637,9 +1637,9 @@ impl Root {
                                                         })
                                                         .underline()
                                                         .child(if camera_on {
-                                                            "Video Details"
+                                                            dc_intl::tr("Video Details")
                                                         } else {
-                                                            "Voice Details"
+                                                            dc_intl::tr("Voice Details")
                                                         }),
                                                 ),
                                         )
@@ -1735,10 +1735,14 @@ impl Root {
                     .names
                     .get(&app)
                     .cloned()
-                    .unwrap_or_else(|| "Activity".to_owned());
+                    .unwrap_or_else(|| dc_intl::tr("Activity").to_owned());
                 let picture = self.images.get(&format!("shelf-icon:{app}")).cloned();
                 let people = instance.participants.len();
-                let label = if mine { "Leave" } else { "Join" };
+                let label = if mine {
+                    dc_intl::tr("Leave")
+                } else {
+                    dc_intl::tr("Join")
+                };
                 let tone = if mine {
                     "--control-critical-primary-background-default"
                 } else {
@@ -2053,7 +2057,7 @@ impl Root {
                                 .line_height(px(16.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(gpui::rgba(0xffffffff))
-                                .child("LIVE"),
+                                .child(dc_intl::t("dI3q4h").to_uppercase()),
                         )
                     })
                     .children(timer_icon)

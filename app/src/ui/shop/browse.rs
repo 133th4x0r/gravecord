@@ -130,13 +130,13 @@ impl Root {
         }
         let filters_open = self.shop.filters_open;
         let sort = self.shop.sort;
-        let label = match sort {
+        let label = dc_intl::tr(match sort {
             Sort::Recent => "Recently Added",
             Sort::PriceLow => "Price: Low to High",
             Sort::PriceHigh => "Price: High to Low",
             Sort::Popular | Sort::Recommended => "Popular",
             Sort::Relevance => "Relevance",
-        };
+        });
         let mut options = vec![
             ("Recently Added", Sort::Recent),
             ("Price: Low to High", Sort::PriceLow),
@@ -182,11 +182,11 @@ impl Root {
                 cx.notify();
             }))
             .child(
-                text(16., 20., 500., "--text-strong").child(if filters_open {
+                text(16., 20., 500., "--text-strong").child(dc_intl::tr(if filters_open {
                     "Hide Filters"
                 } else {
                     "Show Filters"
-                }),
+                })),
             )
             .child(icon("shop_filters", 20., "--text-strong"));
         let controls = div()
@@ -208,7 +208,10 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .child(text(16., 20., 600., "--text-default").child("Sort by"))
+                            .child(
+                                text(16., 20., 600., "--text-default")
+                                    .child(dc_intl::tr("Sort by")),
+                            )
                             .child(select),
                     )
                     .child(toggle),
@@ -242,9 +245,15 @@ impl Root {
         let title = if filters.is_empty() {
             String::new()
         } else if !filters.search.is_empty() {
-            format!("{count} results for \"{}\"", filters.search)
+            dc_intl::format(
+                "KJMJOz",
+                &[
+                    ("search", filters.search.clone().into()),
+                    ("count", count.to_string().into()),
+                ],
+            )
         } else {
-            format!("{count} results")
+            dc_intl::format("Aq+8wB", &[("count", dc_intl::Arg::Num(count as f64))])
         };
         div().child(text(20., 24., 600., "--text-strong").child(title))
     }
@@ -532,7 +541,8 @@ impl Root {
     /// `filterOverlay_4Qm5zV`: 262 by 562 over the right of the page, 16px padded, 24px between the sections.
     fn shop_filter_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let filters = self.shop.filters.clone();
-        let heading = |label: &'static str| text(16., 20., 600., "--text-strong").child(label);
+        let heading =
+            |label: &'static str| text(16., 20., 600., "--text-strong").child(dc_intl::tr(label));
         let checkbox = |id: String, label: &'static str, checked: bool| {
             div()
                 .id(SharedString::from(id))
@@ -560,7 +570,7 @@ impl Root {
                             box_.child(icon("checkbox_check", 14., "--white"))
                         }),
                 )
-                .child(text(16., 20., 500., "--text-default").child(label))
+                .child(text(16., 20., 500., "--text-default").child(dc_intl::tr(label)))
         };
         let mut types = div().flex().flex_col();
         for (label, kind) in ITEM_TYPES {
@@ -648,7 +658,7 @@ impl Root {
                         this.shop_filters_changed(cx);
                     }))
                     .child(icon(art, 16., "--text-strong"))
-                    .child(text(14., 18., 500., "--text-strong").child(label)),
+                    .child(text(14., 18., 500., "--text-strong").child(dc_intl::tr(label))),
             );
         }
         let reset = div()
@@ -669,7 +679,7 @@ impl Root {
                 };
                 this.shop_filters_changed(cx);
             }))
-            .child(text(14., 18., 500., "--text-strong").child("Reset"));
+            .child(text(14., 18., 500., "--text-strong").child(dc_intl::tr("Reset")));
         div()
             .id("shop-filter-panel")
             .parity("shop-filters")

@@ -815,7 +815,7 @@ impl Root {
                     div()
                         .flex()
                         .child(div().flex_1().child(tinted_text(
-                            "Amp up your profile",
+                            dc_intl::tr("Amp up your profile"),
                             14.,
                             18.,
                             400.,
@@ -864,7 +864,7 @@ impl Root {
                                     sec_fg,
                                 ))
                                 .child(tinted_text(
-                                    if premium { "View Perks" } else { "Get Nitro" },
+                                    dc_intl::tr(if premium { "View Perks" } else { "Get Nitro" }),
                                     14.,
                                     18.,
                                     500.,
@@ -896,7 +896,13 @@ impl Root {
                                 .gap(px(4.))
                                 .cursor_pointer()
                                 .child(tinted_icon("shop", 16., sec_fg))
-                                .child(tinted_text("Shop", 14., 18., 500., sec_fg))
+                                .child(tinted_text(
+                                    dc_intl::tr("Shop"),
+                                    14.,
+                                    18.,
+                                    500.,
+                                    sec_fg,
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.profile_editor = None;
                                     this.close_settings(cx);
@@ -907,7 +913,7 @@ impl Root {
         });
         let bio_section = if !nitro {
             Some(
-                section("Bio", &palette)
+                section(dc_intl::tr("Bio"), &palette)
                     .child(div().ml(px(-7.)).px(px(7.)).child(bio))
                     .into_any_element(),
             )
@@ -928,12 +934,12 @@ impl Root {
                 },
                 cx,
             )
-            .map(|el| section("Bio", &palette).child(el).into_any_element())
+            .map(|el| section(dc_intl::tr("Bio"), &palette).child(el).into_any_element())
         };
         let connections = (!nitro).then(|| {
             let muted = palette.token("--text-muted");
             // Module 927071: the button opens the Add Connection grid (`tQ`).
-            section("Connections", &palette).child(
+            section(dc_intl::tr("Connections"), &palette).child(
                 div()
                     .id("profile-editor-add-connection")
                     .cursor_pointer()
@@ -941,7 +947,7 @@ impl Root {
                     .items_center()
                     .gap(px(2.))
                     .child(tinted_icon("plus_small", 18., muted))
-                    .child(tinted_text("Add Connection", 12., 16., 500., muted))
+                    .child(tinted_text(dc_intl::tr("Add Connection"), 12., 16., 500., muted))
                     .on_click(cx.listener(|this, _, _, cx| this.open_add_connection(cx))),
             )
         });
@@ -971,7 +977,7 @@ impl Root {
             .child(div().mt(px(if nitro { 2. } else { 4. })).child(buttons))
             .children(upsell_card)
             .children(bio_section)
-            .child(section("Member Since", &palette).child(tinted_text(
+            .child(section(dc_intl::tr("Member Since"), &palette).child(tinted_text(
                 since,
                 14.,
                 18.,
@@ -980,9 +986,9 @@ impl Root {
             )))
             .children(connections)
             .child(
-                section("Note (only visible to you)", &palette).child(
+                section(dc_intl::tr("Note (only visible to you)"), &palette).child(
                     tinted_text(
-                        "Click to add a note",
+                        dc_intl::tr("Click to add a note"),
                         14.,
                         18.,
                         400.,
@@ -1487,11 +1493,13 @@ impl Root {
         let saving = open.saving;
         let save_error = (!nitro).then(|| open.error.clone()).flatten();
         let message: SharedString = if nitro {
-            SharedString::from("You're previewing what your profile could look like with Nitro")
+            SharedString::from(dc_intl::tr(
+                "You're previewing what your profile could look like with Nitro",
+            ))
         } else if let Some(err) = save_error.as_ref() {
             SharedString::from(err.clone())
         } else {
-            SharedString::from("Careful — you have unsaved changes!")
+            SharedString::from(dc_intl::tr("Careful — you have unsaved changes!"))
         };
         let message_token = if save_error.is_some() {
             "--text-feedback-critical"
@@ -1513,7 +1521,7 @@ impl Root {
                         .items_center()
                         .cursor_pointer()
                         .child(text(
-                            "Exit Preview",
+                            dc_intl::tr("Exit Preview"),
                             14.,
                             18.,
                             500.,
@@ -1539,7 +1547,7 @@ impl Root {
                         .gap(px(4.))
                         .cursor_pointer()
                         .child(icon("settings_nitro", 16., "--black-500"))
-                        .child(text("Get Nitro", 14., 18., 500., "--black-500"))
+                        .child(text(dc_intl::tr("Get Nitro"), 14., 18., 500., "--black-500"))
                         .on_click(cx.listener(|this, _, _, cx| this.open_nitro(cx))),
                 )
         } else {
@@ -1554,7 +1562,7 @@ impl Root {
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .child(text("Reset", 14., 18., 500., "--text-strong"))
+                        .child(text(dc_intl::tr("Reset"), 14., 18., 500., "--text-strong"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.profile_editor_reset(cx);
                         })),
@@ -1571,7 +1579,7 @@ impl Root {
                         .items_center()
                         .cursor_pointer()
                         .child(text(
-                            "Save Changes",
+                            dc_intl::tr("Save Changes"),
                             14.,
                             18.,
                             500.,

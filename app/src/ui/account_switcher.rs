@@ -167,7 +167,11 @@ impl Root {
             cx.emit(super::logout::RootEvent::AccountRemoved(id));
         }
         if std::mem::take(&mut self.account_switcher.switched) {
-            self.put_app_toast(format!("Switched to {}", user.username), true, cx);
+            self.put_app_toast(
+                dc_intl::format("wx7O3L", &[("username", user.username.clone().into())]),
+                true,
+                cx,
+            );
         }
     }
 
@@ -178,7 +182,7 @@ impl Root {
 
     /// `onSwitchError`: the stored token did not open a session.
     pub fn switch_failed(&mut self, cx: &mut Context<Self>) {
-        self.put_app_toast("Switch failed, sorry :(".to_owned(), false, cx);
+        self.put_app_toast(dc_intl::tr("Switch failed, sorry :(").to_owned(), false, cx);
     }
 
     /// A tap on an account of the list: the shell reconnects with its token. The active account does nothing.
@@ -506,16 +510,16 @@ impl Root {
             self.account_switcher.accounts.users.len() >= super::plugin_hooks::max_accounts();
         let spec = modal::Spec {
             id: "manage-accounts",
-            title: "Manage Accounts".into(),
+            title: dc_intl::tr("Manage Accounts").into(),
             subtitle: Some(
                 div()
-                    .child("Switch accounts, sign in, sign out, go wild.")
+                    .child(dc_intl::tr("Switch accounts, sign in, sign out, go wild."))
                     .into_any_element(),
             ),
             body: Some(list.into_any_element()),
             buttons: vec![modal::button(
                 "manage-accounts-add",
-                "Add an account",
+                dc_intl::tr("Add an account"),
                 if full {
                     modal::Tone::PrimaryDisabled
                 } else {
@@ -594,7 +598,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--text-strong"))
-            .child("Back")
+            .child(dc_intl::tr("Back"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.account_switcher.add = None;
                 this.account_switcher.manage = true;
@@ -602,16 +606,16 @@ impl Root {
             }));
         let spec = modal::Spec {
             id: "add-account",
-            title: "Add Account".into(),
+            title: dc_intl::tr("Add Account").into(),
             subtitle: Some(
                 div()
-                    .child("Logging in to another account will let you easily switch between accounts on this device.")
+                    .child(dc_intl::tr("Logging in to another account will let you easily switch between accounts on this device."))
                     .into_any_element(),
             ),
             body: Some(body),
             buttons: vec![modal::button(
                 "add-account-continue",
-                "Continue",
+                dc_intl::tr("Continue"),
                 if busy {
                     modal::Tone::PrimaryLoading
                 } else {

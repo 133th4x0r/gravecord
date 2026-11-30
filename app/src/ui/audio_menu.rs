@@ -358,7 +358,7 @@ impl Root {
                     ),
                 };
                 let mut list = vec![(
-                    "Windows Default".to_owned(),
+                    dc_intl::tr("Windows Default").to_owned(),
                     default.map(|name| split_device(&name).0),
                     None,
                     chosen.is_none(),
@@ -373,7 +373,7 @@ impl Root {
             Sub::Profile => {
                 let current = storage::get(INPUT_PROFILE)
                     .and_then(|value| value.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "Custom".to_owned());
+                    .unwrap_or_else(|| dc_intl::tr("Custom").to_owned());
                 (
                     52.,
                     Profile::ALL
@@ -534,24 +534,24 @@ impl Root {
         let device_name = |chosen: Option<String>| {
             chosen
                 .map(|name| split_device(&name).0)
-                .unwrap_or_else(|| "Windows Default".to_owned())
+                .unwrap_or_else(|| dc_intl::tr("Windows Default").to_owned())
         };
         let mut items: Vec<AnyElement> = Vec::new();
         match side {
             Side::Input => {
                 items.push(self.audio_row(
                     "audio-input-device",
-                    "Input Device",
+                    dc_intl::tr("Input Device"),
                     device_name(prefs.input_device()),
                     Sub::Devices,
                     cx,
                 ));
                 let profile = storage::get(INPUT_PROFILE)
                     .and_then(|value| value.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "Custom".to_owned());
+                    .unwrap_or_else(|| dc_intl::tr("Custom").to_owned());
                 items.push(self.audio_row(
                     "audio-input-profile",
-                    "Input Profile",
+                    dc_intl::tr("Input Profile"),
                     profile,
                     Sub::Profile,
                     cx,
@@ -559,7 +559,7 @@ impl Root {
                 if call {
                     items.push(self.audio_row(
                         "audio-output-device",
-                        "Output Device",
+                        dc_intl::tr("Output Device"),
                         device_name(prefs.output_device()),
                         Sub::OutputDevices,
                         cx,
@@ -569,7 +569,7 @@ impl Root {
             Side::Output => {
                 items.push(self.audio_row(
                     "audio-output-device",
-                    "Output Device",
+                    dc_intl::tr("Output Device"),
                     device_name(prefs.output_device()),
                     Sub::Devices,
                     cx,
@@ -665,7 +665,7 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(tone(call, "--text-strong"))
-                                .child("Input Level"),
+                                .child(dc_intl::tr("Input Level")),
                         )
                         .child(div().mt(px(-2.)).child(meter)),
                 )
@@ -701,7 +701,7 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(tone(call, "--text-strong"))
-                                .child("Deafen"),
+                                .child(dc_intl::tr("Deafen")),
                         )
                         .child(
                             div()
@@ -773,7 +773,7 @@ impl Root {
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
                         .text_color(tone(call, "--text-strong"))
-                        .child("Voice Settings"),
+                        .child(dc_intl::tr("Voice Settings")),
                 ),
         );
         let panel =

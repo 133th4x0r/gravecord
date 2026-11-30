@@ -245,7 +245,7 @@ impl Root {
                 ..super::editor_style()
             };
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder(format!("Message @{name}"));
+            editor.set_placeholder(dc_intl::format("0ZQw/X", &[("name", name.clone().into())]));
             editor
         });
         let events = cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {

@@ -737,7 +737,7 @@ impl Root {
             style.caret = super::hsla("--input-text-default");
             style.placeholder = super::hsla("--input-placeholder-text-default");
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder("Search the Shop".into());
+            editor.set_placeholder(dc_intl::tr("Search the Shop").into());
             editor.set_reports_all_edits(true);
             editor
         });
@@ -1137,14 +1137,20 @@ impl Root {
         for option in &visible {
             nav = nav.child(self.shop_nav_item(
                 option.id,
-                option.label,
+                dc_intl::tr(option.label),
                 option.tab.is_some_and(|tab| tab == self.shop.tab),
                 option.menu,
                 cx,
             ));
         }
         if !overflow.is_empty() {
-            nav = nav.child(self.shop_nav_item("more", "More", false, Some(Menu::More), cx));
+            nav = nav.child(self.shop_nav_item(
+                "more",
+                dc_intl::tr("More"),
+                false,
+                Some(Menu::More),
+                cx,
+            ));
         }
         let search = self.shop_search_field(window, cx);
         let wishlist = self.shop_wishlist_button(cx);
@@ -1511,7 +1517,11 @@ impl Root {
             .into_iter()
             .map(|(label, icon_url, beta, tab, game)| {
                 let art = icon_url.and_then(|url| self.shop_img_box(&url, 32., 32.));
-                let shown = label.clone();
+                let shown = if game.is_some() {
+                    label.clone()
+                } else {
+                    dc_intl::tr(&label).to_owned()
+                };
                 div()
                     .id(SharedString::from(format!("shop-menu-{label}")))
                     .h(px(34.))
@@ -1652,8 +1662,10 @@ impl Root {
                                 .gap(px(8.))
                                 .child(icon("shop_orb_18", 20., "--text-strong"))
                                 .child(
-                                    text(16., 20., 600., "--text-strong")
-                                        .child(format!("{amount} Orbs")),
+                                    text(16., 20., 600., "--text-strong").child(dc_intl::format(
+                                        "UDwsvL",
+                                        &[("orbsCount", amount.to_string().into())],
+                                    )),
                                 ),
                         )
                         .child(
@@ -1675,7 +1687,10 @@ impl Root {
                                     this.shop.menu_open = None;
                                     this.open_quests(cx);
                                 }))
-                                .child(text(14., 18., 500., "--white").child("Open Quest Home")),
+                                .child(
+                                    text(14., 18., 500., "--white")
+                                        .child(dc_intl::tr("Open Quest Home")),
+                                ),
                         ),
                 ),
         )

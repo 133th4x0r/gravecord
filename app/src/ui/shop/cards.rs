@@ -1808,7 +1808,7 @@ pub(super) fn orbs_badge() -> AnyElement {
         .items_center()
         .gap(px(4.))
         .child(icon("shop_orb_12", 12., "--black"))
-        .child(text(12., 16., 600., "--black").child("ORBS EXCLUSIVE"))
+        .child(text(12., 16., 600., "--black").child(dc_intl::t("0TmQRG").to_uppercase()))
         .into_any_element()
 }
 

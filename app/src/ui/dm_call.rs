@@ -432,15 +432,25 @@ impl Root {
             .get(&user)
             .map(|known| known.username.clone())
             .unwrap_or_default();
-        let prefix = "You need to be friends with ";
-        let text = gpui::StyledText::new(format!("{prefix}{name} to start a call"))
-            .with_highlights(Some((
-                prefix.len()..prefix.len() + name.len(),
+        let runs = dc_intl::format_runs("IdKo2z", &[("username", name.into())]);
+        let mut full = String::new();
+        let mut highlight = None;
+        for (part, tag) in runs {
+            let start = full.len();
+            full.push_str(&part);
+            if tag.as_deref() == Some("$b") {
+                highlight = Some(start..full.len());
+            }
+        }
+        let text = gpui::StyledText::new(full).with_highlights(highlight.map(|range| {
+            (
+                range,
                 gpui::HighlightStyle {
                     font_weight: Some(gpui::FontWeight(600.)),
                     ..Default::default()
                 },
-            )));
+            )
+        }));
         let spec = super::modal::Spec {
             id: "not-friend-call-modal",
             title: dc_intl::tr("Start Call").into(),

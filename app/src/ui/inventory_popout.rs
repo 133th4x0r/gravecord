@@ -377,7 +377,7 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_single_line(true);
             editor.set_max_utf16(REPLY_LIMIT);
-            editor.set_placeholder(format!("Message @{name}"));
+            editor.set_placeholder(dc_intl::format("0ZQw/X", &[("name", name.clone().into())]));
             editor
         });
         let events = cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
@@ -624,13 +624,11 @@ impl Root {
             })
             .flatten();
         let badge = if music {
-            format!(
-                "Top Artist — {} tracks this week",
-                entry
-                    .trait_value(12, "count")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-            )
+            let count = entry
+                .trait_value(12, "count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            dc_intl::format("HtifnG", &[("count", dc_intl::Arg::Num(count as f64))])
         } else {
             entry.age_text(chrono::Utc::now().timestamp_millis())
         };
@@ -663,39 +661,57 @@ impl Root {
                         ),
                     )
                     .child(div().w(px(8.)).flex_none())
-                    .child(
-                        self.profile_trigger_side(
-                            format!("inventory-popout-user-{id}"),
-                            author,
-                            div()
-                                .text_size(px(14.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-default"))
-                                .child(super::name_styles::name(
-                                    format!("inventory-popout-name-{id}"),
-                                    self.guild_display_name(user),
-                                    self.name_styles(user, self.guild).as_ref(),
-                                    super::name_styles::Display::Font,
-                                )),
-                            true,
-                            cx,
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--text-muted"))
-                            .child(if music {
-                                " listened to"
-                            } else if entry.is_live() {
-                                " is playing"
+                    .children({
+                        let verb_key = if music {
+                            "CcVI1T"
+                        } else if entry.is_live() {
+                            "vPg1JT"
+                        } else {
+                            "rPqqts"
+                        };
+                        let runs = dc_intl::format_runs(
+                            verb_key,
+                            &[
+                                ("countOthers", dc_intl::Arg::Num(0.)),
+                                ("user0", self.guild_display_name(user).to_owned().into()),
+                            ],
+                        );
+                        let mut trigger = Some(
+                            self.profile_trigger_side(
+                                format!("inventory-popout-user-{id}"),
+                                author,
+                                div()
+                                    .text_size(px(14.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight(500.))
+                                    .text_color(color("--text-default"))
+                                    .child(super::name_styles::name(
+                                        format!("inventory-popout-name-{id}"),
+                                        self.guild_display_name(user),
+                                        self.name_styles(user, self.guild).as_ref(),
+                                        super::name_styles::Display::Font,
+                                    )),
+                                true,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                        runs.into_iter().filter_map(move |(text, tag)| {
+                            if tag.as_deref() == Some("name0Hook") {
+                                trigger.take()
                             } else {
-                                " played"
-                            }),
-                    ),
+                                Some(
+                                    div()
+                                        .text_size(px(14.))
+                                        .line_height(px(18.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--text-muted"))
+                                        .child(text)
+                                        .into_any_element(),
+                                )
+                            }
+                        })
+                    }),
             )
             .child(
                 div()
@@ -806,7 +822,7 @@ impl Root {
                             .when(!music && entry.trait_value(1,"first_time").and_then(Value::as_bool)==Some(true), |d| {
                                 d.child(div().flex().items_center().gap(px(4.))
                                     .child(icon("activity_new_player",12.,"--content-inventory-overlay-text-secondary"))
-                                    .child(div().text_size(px(12.)).line_height(px(16.)).text_color(color("--content-inventory-overlay-text-secondary")).child("New Player")))
+                                    .child(div().text_size(px(12.)).line_height(px(16.)).text_color(color("--content-inventory-overlay-text-secondary")).child(dc_intl::t("keY6mW"))))
                             }),
                     ),
             )
@@ -859,7 +875,7 @@ impl Root {
                             16.,
                             "--control-overlay-primary-text-default",
                         ))
-                        .child("Get on Steam")
+                        .child(dc_intl::t("L1N2gh"))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.follow_link(&url, "", cx)),
                         ),

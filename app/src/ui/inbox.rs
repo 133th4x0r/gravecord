@@ -348,7 +348,7 @@ impl Root {
             .flex_col()
             .child(row(
                 "mentions-filter-everyone",
-                "Include @everyone mentions",
+                dc_intl::tr("Include @everyone mentions"),
                 filter.everyone,
                 MentionFilter {
                     everyone: !filter.everyone,
@@ -357,7 +357,7 @@ impl Root {
             ))
             .child(row(
                 "mentions-filter-roles",
-                "Include @role mentions",
+                dc_intl::tr("Include @role mentions"),
                 filter.roles,
                 MentionFilter {
                     roles: !filter.roles,
@@ -367,7 +367,7 @@ impl Root {
             .when(in_guild, |this| {
                 this.child(row(
                     "mentions-filter-servers",
-                    "Include all servers",
+                    dc_intl::tr("Include all servers"),
                     filter.all_servers,
                     MentionFilter {
                         all_servers: !filter.all_servers,
@@ -784,7 +784,7 @@ impl Root {
                     .line_height(px(32.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("You made it through everything!"),
+                    .child(dc_intl::tr("You made it through everything!")),
             )
             .child(
                 div()
@@ -796,7 +796,7 @@ impl Root {
                             .line_height(px(18.67))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-feedback-positive"))
-                            .child("Protip:"),
+                            .child(dc_intl::tr("Protip:")),
                     )
                     .child(
                         div()
@@ -804,9 +804,9 @@ impl Root {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(color("--text-default"))
-                            .child(
+                            .child(dc_intl::tr(
                                 "Whenever someone mentions you it will be saved here for 7 days.",
-                            ),
+                            )),
                     ),
             )
             .into_any_element()
@@ -862,12 +862,26 @@ impl Root {
         &self,
         picture: &str,
         title: &'static str,
-        before: &'static str,
-        action: &'static str,
-        after: &'static str,
+        runs: Vec<(String, Option<Box<str>>)>,
         demo: AnyElement,
     ) -> AnyElement {
         let image = self.images.get(picture).cloned();
+        let mut full = String::new();
+        let mut highlights = Vec::new();
+        for (part, tag) in runs {
+            let start = full.len();
+            full.push_str(&part);
+            if tag.as_deref() == Some("$b") {
+                highlights.push((
+                    start..full.len(),
+                    gpui::HighlightStyle {
+                        font_weight: Some(FontWeight(600.)),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        let subtitle = gpui::StyledText::new(full).with_highlights(highlights);
         // The upsell pages keep no scrollbar gutter: 528 wide, 16px from both sides.
         div()
             .mr(px(-8.))
@@ -897,17 +911,12 @@ impl Root {
                 div()
                     .mb(px(16.))
                     .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
                     .text_center()
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-subtle"))
-                    .child(before)
-                    .child(div().font_weight(FontWeight(600.)).child(action))
-                    .child(after),
+                    .child(subtitle),
             )
             .child(div().w_full().child(demo))
             .into_any_element()
@@ -979,11 +988,13 @@ impl Root {
                                 div()
                                     .line_height(px(22.))
                                     .text_color(color("--text-default"))
-                                    .child("Concert tickets go on sale Friday at 10am!"),
+                                    .child(dc_intl::tr(
+                                        "Concert tickets go on sale Friday at 10am!",
+                                    )),
                             ),
                     )
-                    .child(line("wait, did you see this"))
-                    .child(line("the setlist for tonight looks unreal")),
+                    .child(line(dc_intl::tr("wait, did you see this")))
+                    .child(line(dc_intl::tr("the setlist for tonight looks unreal"))),
             )
             .child(
                 div()
@@ -991,17 +1002,18 @@ impl Root {
                     .left(px(301.))
                     .top(px(52.))
                     .child(Self::demo_menu([
-                        ("inbox_bookmark", "Bookmark Message", true),
-                        ("menu_create_reminder", "Create Reminder", false),
+                        ("inbox_bookmark", dc_intl::tr("Bookmark Message"), true),
+                        ("menu_create_reminder", dc_intl::tr("Create Reminder"), false),
                     ])),
             )
             .into_any_element();
         self.upsell(
             "inbox:bookmarks",
             dc_intl::tr("Collect your favorite memories"),
-            "Right-click any message and pick\u{a0}",
-            dc_intl::tr("Bookmark Message"),
-            ". Find it here, for your eyes only.",
+            dc_intl::format_runs(
+                "legvTg",
+                &[("itemName", dc_intl::tr("Bookmark Message").into())],
+            ),
             demo,
         )
     }
@@ -1009,8 +1021,10 @@ impl Root {
     fn scheduled_empty(&self) -> AnyElement {
         let channel = self
             .current_channel()
-            .map(|channel| format!("Message #{}", channel.name))
-            .unwrap_or_else(|| "Message".to_owned());
+            .map(|channel| {
+                dc_intl::format("4c+CAx", &[("channel", format!("#{}", channel.name).into())])
+            })
+            .unwrap_or_else(|| dc_intl::tr("Message").to_owned());
         let demo = div()
             .mt(px(16.))
             .h(px(107.))
@@ -1020,8 +1034,8 @@ impl Root {
                     .mb(px(-5.))
                     .w(px(161.44))
                     .child(Self::demo_menu([
-                        ("inbox_upload", "Upload a File", false),
-                        ("inbox_schedule", "Schedule Message", true),
+                        ("inbox_upload", dc_intl::tr("Upload a File"), false),
+                        ("inbox_schedule", dc_intl::tr("Schedule Message"), true),
                     ])),
             )
             .child(
@@ -1058,9 +1072,7 @@ impl Root {
         self.upsell(
             "inbox:scheduled",
             dc_intl::tr("Send it at the perfect moment"),
-            "Draft your message then click the plus button and pick\u{a0}",
-            dc_intl::tr("Schedule Message"),
-            "\u{a0}to choose when to send. We'll handle the rest.",
+            dc_intl::format_runs("FAn5lu", &[]),
             demo,
         )
     }
@@ -1097,14 +1109,16 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child("Stay up to date with latest messages!"),
+                            .child(dc_intl::tr("Stay up to date with latest messages!")),
                     )
                     .child(
                         div()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .text_color(color("--text-default"))
-                            .child("Unread messages from all your unmuted channels will show up here. Time to get to that zero inbox!"),
+                            .child(dc_intl::tr(
+                                "Unread messages from all your unmuted channels will show up here. Time to get to that zero inbox!",
+                            )),
                     )
                     .child(
                         div().mt(px(8.)).flex().child(
@@ -1693,7 +1707,10 @@ impl Root {
             (
                 InboxTab::Reminders,
                 if reminders > 0 {
-                    format!("Reminders ({reminders})")
+                    dc_intl::format(
+                        "5en8ya",
+                        &[("count", dc_intl::Arg::Num(reminders as f64))],
+                    )
                 } else {
                     dc_intl::tr("Reminders").to_owned()
                 },

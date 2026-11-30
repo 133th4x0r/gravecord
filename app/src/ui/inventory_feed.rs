@@ -337,27 +337,50 @@ impl Root {
                 .child(text)
                 .into_any_element()
         };
-        let privacy = div()
-            .id("inventory-privacy")
-            .cursor_pointer()
-            .text_color(color("--text-link"))
-            .child("Activity Privacy")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.inventory.about = false;
-                this.open_settings_page("activity-privacy", cx);
-            }));
-        let help = div()
-            .id("inventory-help")
-            .cursor_pointer()
-            .text_color(color("--text-link"))
-            .child("learn more")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.follow_link(
-                    "https://support.discord.com/hc/en-us/articles/22045487931799",
-                    "",
-                    cx,
-                );
-            }));
+        let about_links = dc_intl::format_runs("wBlJCr", &[]);
+        let mut link_index = 0usize;
+        let about_footer = div()
+            .flex()
+            .flex_wrap()
+            .text_size(px(14.))
+            .line_height(px(18.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--text-muted"))
+            .children(about_links.into_iter().map(|(label, tag)| {
+                if tag.as_deref() == Some("$link") {
+                    let current = link_index;
+                    link_index += 1;
+                    if current == 0 {
+                        div()
+                            .id("inventory-privacy")
+                            .cursor_pointer()
+                            .text_color(color("--text-link"))
+                            .child(label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.inventory.about = false;
+                                this.open_settings_page("activity-privacy", cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("inventory-help")
+                            .cursor_pointer()
+                            .text_color(color("--text-link"))
+                            .child(label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.follow_link(
+                                    "https://support.discord.com/hc/en-us/articles/22045487931799",
+                                    "",
+                                    cx,
+                                );
+                            }))
+                            .into_any_element()
+                    }
+                } else {
+                    div().child(label).into_any_element()
+                }
+            }))
+            .into_any_element();
         let body = div()
             .parity("inventory-about-notes")
             .flex()
@@ -369,37 +392,15 @@ impl Root {
                     .line_height(px(18.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-default"))
-                    .child("What you can do"),
+                    .child(dc_intl::t("YjqBbg")),
             )
-            .child(row(
-                "home_friends",
-                text("See the activity of people you talk to most"),
-            ))
-            .child(row(
-                "chat_bubble",
-                text("Spark a conversation with a reply or emoji"),
-            ))
-            .child(row(
-                "pm_account",
-                text("View and delete your past activity from your profile"),
-            ))
-            .child(row(
-                "settings_small",
-                div()
-                    .flex()
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .font_weight(FontWeight(500.))
-                    .text_color(color("--text-muted"))
-                    .child("Manage your ")
-                    .child(privacy)
-                    .child(" or ")
-                    .child(help)
-                    .into_any_element(),
-            ));
+            .child(row("home_friends", text(dc_intl::t("vXBrdg"))))
+            .child(row("chat_bubble", text(dc_intl::t("i7/QHN"))))
+            .child(row("pm_account", text(dc_intl::t("ZmBfKJ"))))
+            .child(row("settings_small", about_footer));
         Some(modal::render(modal::Spec {
-            id: "inventory-about", title: "About Recent Activity".into(),
-            subtitle: Some(div().child("Keep up with what your friends are doing and easily start a conversation or join them!").into_any_element()),
+            id: "inventory-about", title: dc_intl::t("pWLGnF").into(),
+            subtitle: Some(div().child(dc_intl::t("WKxo8n")).into_any_element()),
             body: Some(div().pb(px(8.)).child(body).into_any_element()), buttons: Vec::new(),
             close: Box::new(|this, _, _| this.inventory.about = false),
         }, cx))
@@ -736,7 +737,12 @@ impl Root {
                     (
                         "inventory_trophy",
                         count
-                            .map(|count| format!("{count} tracks this week"))
+                            .map(|count| {
+                                dc_intl::format(
+                                    "jq/Bmu",
+                                    &[("count", dc_intl::Arg::Num(count as f64))],
+                                )
+                            })
                             .unwrap_or_default(),
                     ),
                 )
@@ -871,7 +877,7 @@ impl Root {
                         |d| {
                             d.child(badge(
                                 "activity_new_player",
-                                "New Player".to_owned(),
+                                dc_intl::t("keY6mW").to_owned(),
                                 "--status-positive",
                             ))
                         },
@@ -1005,7 +1011,7 @@ impl Root {
                             cx.notify();
                         }))
                     })
-                    .child(format!("Activity — {count}"))
+                    .child(format!("{} — {count}", dc_intl::t("IC5Ann")))
                     .child(
                         div()
                             .id("inventory-settings")

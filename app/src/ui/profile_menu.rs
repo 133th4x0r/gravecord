@@ -275,19 +275,25 @@ impl Root {
                 // `x` in module 508882: Remove Friend for a friend, Accept Friend Request for an incoming one.
                 let row = match relationship {
                     Some(RELATIONSHIP_FRIEND) => Some(
-                        self.profile_row("remove-friend", "Remove Friend".into(), false, false, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.profile_menu = None;
-                                this.confirm_remove_friend =
-                                    Some(super::friends::RemoveFriend::Menu(user));
-                                cx.notify();
-                            }))
-                            .into_any_element(),
+                        self.profile_row(
+                            "remove-friend",
+                            dc_intl::tr("Remove Friend").into(),
+                            false,
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.profile_menu = None;
+                            this.confirm_remove_friend =
+                                Some(super::friends::RemoveFriend::Menu(user));
+                            cx.notify();
+                        }))
+                        .into_any_element(),
                     ),
                     Some(RELATIONSHIP_INCOMING) => Some(
                         self.profile_row(
                             "add-friend",
-                            "Accept Friend Request".into(),
+                            dc_intl::tr("Accept Friend Request").into(),
                             false,
                             false,
                             cx,
@@ -413,22 +419,28 @@ impl Root {
                     );
                 }
                 first.push(
-                    self.profile_row("share-profile", "Share Profile".into(), false, false, cx)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.profile_menu = None;
-                            if let Some(known) = this.stores.users.get(&user).cloned() {
-                                this.open_share_profile(known, window, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element(),
+                    self.profile_row(
+                        "share-profile",
+                        dc_intl::tr("Share Profile").into(),
+                        false,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.profile_menu = None;
+                        if let Some(known) = this.stores.users.get(&user).cloned() {
+                            this.open_share_profile(known, window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
                 );
                 let guilds = self.invite_guilds();
                 if Some(user) != me && !bot && !guilds.is_empty() && !blocked && !ignored {
                     first.push(
                         self.profile_row(
                             "invite-to-server",
-                            "Invite to Server".into(),
+                            dc_intl::tr("Invite to Server").into(),
                             false,
                             true,
                             cx,
@@ -462,7 +474,7 @@ impl Root {
                     second.push(
                         self.profile_row(
                             "block",
-                            if blocked { "Unblock" } else { "Block" }.into(),
+                            dc_intl::tr(if blocked { "Unblock" } else { "Block" }).into(),
                             !blocked,
                             false,
                             cx,
@@ -482,7 +494,7 @@ impl Root {
                         second.push(
                             self.profile_row(
                                 "report-user",
-                                "Report User Profile".into(),
+                                dc_intl::tr("Report User Profile").into(),
                                 true,
                                 false,
                                 cx,
@@ -638,7 +650,7 @@ impl Root {
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-strong"))
-                        .child("Invite Sent")
+                        .child(dc_intl::t("PuLLzP"))
                         .into_any_element()
                 } else {
                     self.submenu_item(
@@ -663,10 +675,10 @@ impl Root {
     pub(super) fn profile_friend_button(&self, user: Id, cx: &mut Context<Self>) -> AnyElement {
         let relationship = self.stores.relationships.get(&user).copied();
         let (glyph, tip) = match relationship {
-            Some(RELATIONSHIP_FRIEND) => ("user_check", "Friend"),
-            Some(RELATIONSHIP_OUTGOING) => ("user_clock", "Outgoing Friend Request"),
-            Some(RELATIONSHIP_INCOMING) => ("user_clock", "Incoming Friend Request"),
-            _ => ("user_plus", "Add Friend"),
+            Some(RELATIONSHIP_FRIEND) => ("user_check", dc_intl::tr("Friend")),
+            Some(RELATIONSHIP_OUTGOING) => ("user_clock", dc_intl::tr("Outgoing Friend Request")),
+            Some(RELATIONSHIP_INCOMING) => ("user_clock", dc_intl::tr("Incoming Friend Request")),
+            _ => ("user_plus", dc_intl::tr("Add Friend")),
         };
         // An outgoing request has no actions: the button is disabled.
         // Not in the pinned client: with CancelFriendRequest it cancels the request (`plugin_hooks.rs`).
@@ -723,7 +735,7 @@ impl Root {
                 }));
         self.with_tip(
             "dm-profile-more-tip",
-            super::tooltip::Tip::text("More", super::tooltip::Side::Top),
+            super::tooltip::Tip::text(dc_intl::tr("More"), super::tooltip::Side::Top),
             button,
             cx,
         )

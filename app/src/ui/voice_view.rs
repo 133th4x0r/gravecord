@@ -138,7 +138,7 @@ fn own_preview_paused() -> AnyElement {
                 .line_height(px(20.))
                 .font_weight(FontWeight(600.))
                 .text_color(mid("--white"))
-                .child("Your stream is still running!"),
+                .child(dc_intl::tr("Your stream is still running!")),
         )
         .child(
             div()
@@ -146,7 +146,9 @@ fn own_preview_paused() -> AnyElement {
                 .line_height(px(18.))
                 .font_weight(FontWeight(500.))
                 .text_color(mid("--primary-200"))
-                .child("We\u{2019}ve paused this preview to save your resources."),
+                .child(dc_intl::tr(
+                    "We\u{2019}ve paused this preview to save your resources.",
+                )),
         )
         .into_any_element()
 }
@@ -394,7 +396,11 @@ pub(super) fn live_indicator(quality: Option<String>) -> AnyElement {
             .text_color(rgba(0xffffffff))
             .child(text)
     };
-    let live = pill("LIVE".to_owned(), "--badge-critical-background").rounded_r(px(16.));
+    let live = pill(
+        dc_intl::t("dI3q4h").to_uppercase(),
+        "--badge-critical-background",
+    )
+    .rounded_r(px(16.));
     div()
         .flex()
         .flex_none()
@@ -599,18 +605,22 @@ fn fade(top: bool) -> AnyElement {
 
 fn names(users: &[User]) -> String {
     match users {
-        [] => "No one is currently in voice".to_owned(),
-        [a] => format!("{} is currently in voice", a.display_name()),
-        [a, b] => format!(
-            "{} and {} are currently in voice",
-            a.display_name(),
-            b.display_name()
+        [] => dc_intl::tr("No one is currently in voice").to_owned(),
+        [a] => dc_intl::format("BUyJIG", &[("a", a.display_name().to_owned().into())]),
+        [a, b] => dc_intl::format(
+            "dcyZf/",
+            &[
+                ("a", a.display_name().to_owned().into()),
+                ("b", b.display_name().to_owned().into()),
+            ],
         ),
-        [a, b, rest @ ..] => format!(
-            "{}, {}, and {} others are currently in voice",
-            a.display_name(),
-            b.display_name(),
-            rest.len()
+        [a, b, rest @ ..] => dc_intl::format(
+            "44/Obu",
+            &[
+                ("a", a.display_name().to_owned().into()),
+                ("b", b.display_name().to_owned().into()),
+                ("n", dc_intl::Arg::Num(rest.len() as f64)),
+            ],
         ),
     }
 }
@@ -973,7 +983,7 @@ impl Root {
                     self.with_tip(
                         "call-clips-enabled",
                         Tip::text(
-                            "Participants in this call have clips enabled.",
+                            dc_intl::tr("Participants in this call have clips enabled."),
                             Side::Bottom,
                         ),
                         div()
@@ -989,7 +999,7 @@ impl Root {
                             .font_weight(FontWeight(600.))
                             .text_color(mid("--badge-secondary-text"))
                             .child(icon("clips_clips", 12., "--badge-secondary-text"))
-                            .child("ENABLED"),
+                            .child(dc_intl::tr("Enabled").to_uppercase()),
                         cx,
                     ),
                 )
@@ -1024,7 +1034,7 @@ impl Root {
         let stream = person.tile.kind == TileKind::Stream;
         FocusCrumb {
             title: if stream {
-                format!("{name}\u{2019}s Screen")
+                dc_intl::format("+h0Z59", &[("username", name.into())])
             } else {
                 name
             },
@@ -1205,11 +1215,11 @@ impl Root {
                             self.with_tip(
                                 "call-members-toggle-tip",
                                 Tip::text(
-                                    if members_open {
+                                    dc_intl::tr(if members_open {
                                         "Hide Members"
                                     } else {
                                         "Show Members"
-                                    },
+                                    }),
                                     Side::Top,
                                 ),
                                 div()
@@ -1807,7 +1817,7 @@ impl Root {
             .font_weight(FontWeight(500.))
             .text_color(mid("--white"))
             .on_click(cx.listener(|this, _, _, cx| this.leave_activity_by_hand(cx)))
-            .child("Leave")
+            .child(dc_intl::tr("Leave"))
             .into_any_element()
     }
 
@@ -1835,7 +1845,9 @@ impl Root {
                             .line_height(px(24.))
                             .font_weight(FontWeight(500.))
                             .text_color(mid("--text-strong"))
-                            .child("Participants without video are currently hidden"),
+                            .child(dc_intl::tr(
+                                "Participants without video are currently hidden",
+                            )),
                     )
                     .child(
                         div()
@@ -1859,7 +1871,7 @@ impl Root {
                                 super::voice_view::set_call_setting(SHOW_NON_VIDEO, true);
                                 cx.notify();
                             }))
-                            .child("Show All Participants"),
+                            .child(dc_intl::tr("Show All Participants")),
                     ),
             )
             .into_any_element()
@@ -2047,7 +2059,11 @@ impl Root {
                     .child(text)
             };
             let quality = stream.label.clone();
-            let live = pill("LIVE".to_owned(), "--badge-critical-background").rounded_r(px(16.));
+            let live = pill(
+        dc_intl::t("dI3q4h").to_uppercase(),
+        "--badge-critical-background",
+    )
+    .rounded_r(px(16.));
             div()
                 .absolute()
                 .top(px(8.))
@@ -2698,18 +2714,18 @@ impl Root {
                         cx.stop_propagation();
                         this.watch_stream_joining(guild, channel, owner, cx);
                     }))
-                    .child(if width < 175. {
+                    .child(dc_intl::tr(if width < 175. {
                         "Watch"
                     } else {
                         "Watch Stream"
-                    }),
+                    })),
             )
             // While another stream is watched: the eye that adds this one beside it (`forceMultiple`).
             .when(self.in_a_stream(), |this| {
                 this.gap(px(8.)).child(
                     self.with_tip(
                         "vstream-watch-multiple-tip",
-                        Tip::text("Start watching multiple streams", Side::Top),
+                        Tip::text(dc_intl::tr("Start watching multiple streams"), Side::Top),
                         div()
                             .id(SharedString::from(format!(
                                 "vstream-watch-multiple-{owner}"
@@ -2806,12 +2822,16 @@ impl Root {
                                 button(
                                     "vcard-invite",
                                     "voice_view_invite_button",
-                                    "Invite to Voice",
+                                    dc_intl::tr("Invite to Voice"),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
                             )
                             .child(
-                                button("vcard-activity", "voice_view_activity", "Choose Activity")
+                                button(
+                                    "vcard-activity",
+                                    "voice_view_activity",
+                                    dc_intl::tr("Choose Activity"),
+                                )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.voice_activity_clicked(window, cx);
                                     })),
@@ -3056,7 +3076,7 @@ impl Root {
             .when(!chat_open, |this| {
                 this.child(self.with_tip(
                     "voice-show-chat-tip",
-                    Tip::text("Show Chat", Side::Bottom),
+                    Tip::text(dc_intl::tr("Show Chat"), Side::Bottom),
                     chat,
                     cx,
                 ))
@@ -3500,7 +3520,7 @@ impl Root {
                             let open = self.vv.menu == Some(Menu::Share);
                             self.bar_tip(
                                 "call-screen-chevron-tip",
-                                Tip::text("More Stream Options", Side::Top),
+                                Tip::text(dc_intl::t("PdRCRg"), Side::Top),
                                 self.bar_opener(
                                     nub("call-screen-chevron", "--icon-voice-connected", open),
                                     "call-screen-chevron",
@@ -4213,7 +4233,7 @@ impl Root {
                     rows.push(self.vmenu_row(
                         "vmenu-invite",
                         Some("voice_view_invite_menu"),
-                        "Invite to Voice",
+                        dc_intl::tr("Invite to Voice"),
                         None,
                         true,
                         cx,
@@ -4229,7 +4249,7 @@ impl Root {
                     rows.push(self.vmenu_row(
                         "vmenu-grid",
                         None,
-                        "Grid View",
+                        dc_intl::tr("Grid View"),
                         Some(self.vv.focus.tile.is_none()),
                         true,
                         cx,
@@ -4254,7 +4274,7 @@ impl Root {
                 rows.push(self.vmenu_row(
                     "vmenu-own-camera",
                     None,
-                    "Show My Own Camera",
+                    dc_intl::tr("Show My Own Camera"),
                     Some(call_setting(SHOW_OWN_CAMERA)),
                     true,
                     cx,
@@ -4265,7 +4285,7 @@ impl Root {
                     rows.push(self.vmenu_row(
                         "vmenu-non-video",
                         None,
-                        "Show Non-Video Participants",
+                        dc_intl::tr("Show Non-Video Participants"),
                         Some(call_setting(SHOW_NON_VIDEO)),
                         true,
                         cx,
@@ -4277,7 +4297,7 @@ impl Root {
                     rows.push(self.vmenu_row(
                         "vmenu-previews",
                         None,
-                        "Show New Message Previews",
+                        dc_intl::tr("Show New Message Previews"),
                         Some(call_setting(MESSAGE_PREVIEWS)),
                         true,
                         cx,
@@ -4289,7 +4309,7 @@ impl Root {
                 rows.push(self.vmenu_row(
                     "vmenu-settings",
                     Some("voice_view_gear"),
-                    "Voice & Video Settings",
+                    dc_intl::tr("Voice & Video Settings"),
                     None,
                     true,
                     cx,
@@ -4541,7 +4561,7 @@ impl Root {
                         .group_hover("voice-invite-row", |style| {
                             style.text_color(color("--interactive-text-hover"))
                         })
-                        .child("Invite to Voice"),
+                        .child(dc_intl::tr("Invite to Voice")),
                 )
                 .child(
                     div()
@@ -4915,7 +4935,7 @@ impl Root {
                                     },
                                 ))
                             })
-                            .child("Join Voice"),
+                            .child(dc_intl::tr("Join Voice")),
                     ),
             )
             .into_any_element()
@@ -5080,7 +5100,10 @@ impl Root {
                                 .line_height(px(40.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(color("--text-strong"))
-                                .child(format!("Welcome to {name}!")),
+                                .child(dc_intl::format(
+                                    "I3R7Vn",
+                                    &[("channelName", name.clone().into())],
+                                )),
                         )
                         .child(
                             div()
@@ -5088,7 +5111,7 @@ impl Root {
                                 .text_size(px(16.))
                                 .line_height(px(22.))
                                 .text_color(color("--text-default"))
-                                .child(format!("This is the start of the {name} channel.")),
+                                .child(dc_intl::format("JHKUGB", &[("channelName", name.into())])),
                         )
                         .child(
                             div().mt(px(12.)).flex().child(

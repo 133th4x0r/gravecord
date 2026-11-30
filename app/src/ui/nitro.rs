@@ -981,7 +981,7 @@ impl Root {
             .font_weight(FontWeight(500.))
             .text_color(color("--text-strong"))
             .child(icon("gift", 20., "--text-strong"))
-            .child("Gift Nitro")
+            .child(dc_intl::tr("Gift Nitro"))
             .on_click(cx.listener(|this, _, _, cx| this.open_purchase(true, cx)))
             .into_any_element()
     }
@@ -989,7 +989,7 @@ impl Root {
     fn nitro_hero(&self, cx: &mut Context<Self>) -> AnyElement {
         let note = self
             .nitro_starting_price()
-            .map(|price| format!("Plans start at only {price}/month. Cancel anytime"))
+            .map(|price| dc_intl::format("kt9wxs", &[("cheapestMonthlyPrice", price.into())]))
             .unwrap_or_default();
         let trinket = |name: &str, x: f32, y: f32, w: f32, h: f32| {
             div()
@@ -1128,7 +1128,7 @@ impl Root {
             )
             .child(
                 Self::nitro_text(
-                    item.title,
+                    dc_intl::tr(item.title),
                     if item.large { 32. } else { 24. },
                     if item.large { 40. } else { 32. },
                     600.,
@@ -1143,11 +1143,15 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child(item.body)
-                    .children(
-                        item.link
-                            .map(|link| div().text_color(color("--text-link")).child(link)),
-                    ),
+                    .child(dc_intl::tr(item.body))
+                    .children(item.link.map(|link| {
+                        let link_label = if link == "Terms apply" {
+                            dc_intl::t("WQdkbb")
+                        } else {
+                            dc_intl::tr(link)
+                        };
+                        div().text_color(color("--text-link")).child(link_label)
+                    })),
             )
             .children(item.button.map(|label| {
                 div()
@@ -1164,7 +1168,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child(label)
+                    .child(dc_intl::tr(label))
             }));
         let art = div()
             .rounded(px(if item.large { 8. } else { 12. }))
@@ -1366,7 +1370,7 @@ impl Root {
             .gap(px(12.))
             .children(nitro.then(|| {
                 Self::nitro_text(
-                    "Everything in Basic, plus",
+                    dc_intl::tr("Everything in Basic, plus"),
                     14.,
                     18.,
                     600.,
@@ -1375,13 +1379,18 @@ impl Root {
                 .mb(px(4.))
             }))
             .children(features.iter().map(|(glyph, line)| {
+                let label = if *line == "1GB uploads" {
+                    dc_intl::tr("1GB Uploads")
+                } else {
+                    dc_intl::tr(line)
+                };
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
                     .h(px(20.))
                     .child(icon(glyph, 18., "--text-default"))
-                    .child(Self::nitro_text(*line, 16., 20., 500., "--text-default"))
+                    .child(Self::nitro_text(label, 16., 20., 500., "--text-default"))
             }));
         let options = div()
             .flex()
@@ -1394,11 +1403,14 @@ impl Root {
                     } else {
                         "nitro-basic-yearly"
                     },
-                    "Yearly",
+                    dc_intl::tr("Yearly"),
                     (yearly_selected == Some(true)).then(|| {
-                        format!(
-                            "{}/month billed annually",
-                            price.per_month_of_year().display()
+                        dc_intl::format(
+                            "uVgNlo",
+                            &[(
+                                "price",
+                                dc_intl::Arg::Str(price.per_month_of_year().display().into()),
+                            )],
                         )
                     }),
                     price.display(),
@@ -1416,7 +1428,7 @@ impl Root {
                     } else {
                         "nitro-basic-monthly"
                     },
-                    "Monthly",
+                    dc_intl::tr("Monthly"),
                     None,
                     price.display(),
                     yearly_selected == Some(false),
@@ -1805,9 +1817,19 @@ impl Root {
                         .flex()
                         .items_start()
                         .pt(px(42.))
-                        .child(Self::nitro_text(group, 20., 24., 600., "--text-strong")),
+                        .child(Self::nitro_text(
+                            dc_intl::tr(group),
+                            20.,
+                            24.,
+                            600.,
+                            "--text-strong",
+                        )),
                 );
             for (index, (name, basic_value, nitro_value)) in items.iter().enumerate() {
+                let shown_name = match *name {
+                    "Longer messages up to 4000 characters" => dc_intl::t("Mb0cJJ"),
+                    other => dc_intl::tr(other),
+                };
                 body = body.child(
                     div()
                         .h(px(69.))
@@ -1817,7 +1839,7 @@ impl Root {
                             this.border_t_1().border_color(color("--border-strong"))
                         })
                         .child(div().flex_1().child(Self::nitro_text(
-                            *name,
+                            shown_name,
                             16.,
                             20.,
                             500.,
@@ -2135,7 +2157,7 @@ impl Root {
                     .line_height(px(18.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child(*label)
+                    .child(dc_intl::tr(label))
                     .when(index == active, |this| {
                         this.child(
                             div()
@@ -2206,9 +2228,21 @@ impl Root {
             .flex_col()
             .items_center()
             .child(self.nitro_hero(cx))
-            .child(self.bento_section("What's New", "nitro-whats-new", &WHATS_NEW, bento_w, cx))
+            .child(self.bento_section(
+                dc_intl::tr("What's New"),
+                "nitro-whats-new",
+                &WHATS_NEW,
+                bento_w,
+                cx,
+            ))
             .child(div().h(px(164.)))
-            .child(self.bento_section("Best of Nitro", "nitro-best-of", &BEST_OF, bento_w, cx))
+            .child(self.bento_section(
+                dc_intl::tr("Best of Nitro"),
+                "nitro-best-of",
+                &BEST_OF,
+                bento_w,
+                cx,
+            ))
             .child(div().h(px(164.)))
             .child(self.nitro_plans(cx))
             .child(div().h(px(164.)))

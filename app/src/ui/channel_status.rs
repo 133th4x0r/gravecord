@@ -356,7 +356,7 @@ impl Root {
                     .whitespace_nowrap()
                     .child(match &line.status {
                         Some(status) => status.clone(),
-                        None => "Set a channel status".to_owned(),
+                        None => dc_intl::tr("Set a channel status").to_owned(),
                     })
                     .into_any_element(),
             });
@@ -440,7 +440,7 @@ impl Root {
             // `allowNewLines: false`; the counter and the button follow every edit.
             editor.set_single_line(true);
             editor.set_reports_all_edits(true);
-            editor.set_placeholder(format!("Status for {name}"));
+            editor.set_placeholder(dc_intl::format("DUXxBh", &[("channelName", name.into())]));
             editor.set_text(&initial);
             editor
         });
@@ -573,7 +573,7 @@ impl Root {
                     .line_height(px(32.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("What are we chatting about?"),
+                    .child(dc_intl::tr("What are we chatting about?")),
             )
             .child(
                 div()
@@ -587,7 +587,9 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-subtle"))
-                    .child("Let others know what you're up to in the voice channel!"),
+                    .child(dc_intl::tr(
+                        "Let others know what you're up to in the voice channel!",
+                    )),
             );
         // `channelTextArea_2x8-Qn`: the field is up to 80 tall, scrolled to its last line; the emoji button stays in
         // the first 44px.
@@ -678,7 +680,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child("Status"),
+                    .child(dc_intl::tr("Status")),
             )
             .child(input)
             .children(open.error.clone().map(|message| {
@@ -697,7 +699,7 @@ impl Root {
             .child(modal::footer_button(
                 modal::button(
                     "channel-status-cancel",
-                    "Cancel",
+                    dc_intl::tr("Cancel"),
                     modal::Tone::Secondary,
                     |this, _, _| this.close_channel_status(),
                 ),
@@ -706,7 +708,7 @@ impl Root {
             .child(modal::footer_button(
                 modal::button(
                     "channel-status-submit",
-                    "Set Status",
+                    dc_intl::tr("Set Status"),
                     if over || open.busy {
                         modal::Tone::PrimaryDisabled
                     } else {

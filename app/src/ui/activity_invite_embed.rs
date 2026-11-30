@@ -275,7 +275,7 @@ impl Root {
             .as_ref()
             .map(|(_, name)| name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Activity".to_owned());
+            .unwrap_or_else(|| dc_intl::t("IC5Ann").to_owned());
         let me = self.stores.me().map(|u| u.id);
         let is_author = me == Some(message.author.id);
         let requester = message
@@ -1230,7 +1230,10 @@ impl Root {
         let mut seen_dm_users: HashSet<Id> = HashSet::new();
         for dm in &self.stores.private_channels {
             let (kind, name, sub, same_app) = if dm.recipients.len() > 1 {
-                let n = dm.name.clone().unwrap_or_else(|| "Group DM".to_owned());
+                let n = dm
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| dc_intl::t("e5y+gm").to_owned());
                 let members: Vec<String> = dm
                     .recipients
                     .iter()
@@ -1242,7 +1245,7 @@ impl Root {
                     })
                     .collect();
                 let sub = if members.is_empty() {
-                    "Group DM".to_owned()
+                    dc_intl::t("e5y+gm").to_owned()
                 } else {
                     members.join(", ")
                 };
@@ -1257,7 +1260,7 @@ impl Root {
                     .unwrap_or_else(|| {
                         dm.name
                             .clone()
-                            .unwrap_or_else(|| "Direct Message".to_owned())
+                            .unwrap_or_else(|| dc_intl::t("EJRzg7").to_owned())
                     });
                 let uname = user.map(|u| u.username.clone()).unwrap_or_default();
                 let playing_same = self.stores.presence.get(uid, None).is_some_and(|p| {
@@ -1269,11 +1272,14 @@ impl Root {
                 });
                 (ActivityInviteRowKind::User, disp, uname, playing_same)
             } else {
-                let n = dm.name.clone().unwrap_or_else(|| "Group DM".to_owned());
+                let n = dm
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| dc_intl::t("e5y+gm").to_owned());
                 (
                     ActivityInviteRowKind::GroupDm,
                     n,
-                    "Group DM".to_owned(),
+                    dc_intl::t("e5y+gm").to_owned(),
                     false,
                 )
             };
@@ -1612,7 +1618,7 @@ impl Root {
                                     div()
                                         .text_size(px(14.))
                                         .text_color(color("--text-muted"))
-                                        .child("No results found"),
+                                        .child(dc_intl::t("FVJt+8")),
                                 )
                                 .into_any_element(),
                         ]

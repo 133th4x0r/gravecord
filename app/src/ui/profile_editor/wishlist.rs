@@ -319,7 +319,7 @@ impl Root {
                         .items_center()
                         .gap(px(8.))
                         .child(text(
-                            "No hearts yet \u{1F494}",
+                            dc_intl::tr("No hearts yet \u{1F494}"),
                             16.,
                             20.,
                             500.,
@@ -331,9 +331,9 @@ impl Root {
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .text_color(color("--text-default"))
-                                .child(
+                                .child(dc_intl::tr(
                                     "Browse the Shop and heart the items you love to add them here.",
-                                ),
+                                )),
                         ),
                 )
                 .child(
@@ -350,7 +350,13 @@ impl Root {
                         .gap(px(4.))
                         .cursor_pointer()
                         .child(icon("shop", 16., "--white"))
-                        .child(text("Explore the Shop", 14., 18., 500., "--white"))
+                        .child(text(
+                            dc_intl::tr("Explore the Shop"),
+                            14.,
+                            18.,
+                            500.,
+                            "--white",
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.profile_editor = None;
                             this.close_settings(cx);
@@ -377,7 +383,7 @@ impl Root {
                         .items_center()
                         .justify_between()
                         .child(text(
-                            "Suggested items for you",
+                            dc_intl::tr("Suggested items for you"),
                             12.,
                             16.,
                             400.,

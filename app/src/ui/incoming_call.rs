@@ -189,16 +189,16 @@ impl Root {
                     .and_then(|id| self.stores.users.get(&id))
                     .map(|user| user.display_name().to_owned())
                     .or_else(|| channel.map(|dm| self.private_channel_name(dm)))
-                    .unwrap_or_else(|| "Incoming Call".to_owned());
+                    .unwrap_or_else(|| dc_intl::tr("Incoming Call").to_owned());
                 let video_mode = self
                     .stores
                     .voice_members(0, call.channel)
                     .iter()
                     .any(|state| state.self_video || state.self_stream);
                 let subtitle = if video_mode {
-                    "Incoming Video Call..."
+                    dc_intl::tr("Incoming Video Call...")
                 } else {
-                    "Incoming Call..."
+                    dc_intl::tr("Incoming Call...")
                 };
                 self.xs_overlay_on_call(&caller, subtitle);
             }

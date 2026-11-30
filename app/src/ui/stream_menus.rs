@@ -324,7 +324,7 @@ impl Root {
                 self.vmenu_row_ex(
                     ("vmenu-stop-watching-of", owner as usize),
                     Some("voice_bar_screen_active"),
-                    format!("Stop Watching \u{2014} {name}"),
+                    dc_intl::format("7rkg+/", &[("username", name.into())]),
                     None,
                     true,
                     false,
@@ -566,7 +566,7 @@ impl Root {
         rows.push(self.vmenu_row(
             "vmenu-video-settings",
             Some("voice_view_gear"),
-            "Video Settings",
+            dc_intl::tr("Video Settings"),
             None,
             true,
             cx,

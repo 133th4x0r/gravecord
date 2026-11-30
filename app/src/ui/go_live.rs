@@ -247,17 +247,23 @@ pub(super) fn preset_subtext(preset: Preset, account: Account) -> Option<String>
         Preset::Video => {
             let (resolution, fps) =
                 preset_settings(preset, account).unwrap_or((Resolution::P720, 30));
-            Some(format!(
-                "Smoother video ({}, {fps}fps)",
-                resolution_text(resolution)
+            Some(dc_intl::format(
+                "G5O1Mz",
+                &[
+                    ("resolution", resolution_text(resolution).into()),
+                    ("frameRate", dc_intl::Arg::Num(f64::from(fps))),
+                ],
             ))
         }
         Preset::Documents => {
             let (resolution, fps) =
                 preset_settings(preset, account).unwrap_or((Resolution::Source, 15));
-            Some(format!(
-                "Clearer text ({}, {fps}fps)",
-                resolution_text(resolution)
+            Some(dc_intl::format(
+                "8tcFL5",
+                &[
+                    ("resolution", resolution_text(resolution).into()),
+                    ("frameRate", dc_intl::Arg::Num(f64::from(fps))),
+                ],
             ))
         }
         Preset::Custom => None,

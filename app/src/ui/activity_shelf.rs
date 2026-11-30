@@ -87,7 +87,7 @@ fn flag_bits(application: &Value) -> u64 {
 /// shelf `label_type` (`1` = `"NEW"`, `2` = `/qdhkk` `"UPDATED"`, else `None`).
 pub(crate) fn activity_notification_label_text(label_type: u64) -> Option<String> {
     match label_type {
-        1 => Some("NEW".to_owned()),
+        1 => Some(dc_intl::t("PHioKd").to_owned()),
         2 => Some(dc_intl::t("/qdhkk").to_uppercase()),
         _ => None,
     }
@@ -292,7 +292,7 @@ impl Root {
         let _ = self.requests.send(Request::Fetch { key, route });
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_placeholder("Search".to_owned());
+            editor.set_placeholder(dc_intl::tr("Search").to_owned());
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -544,7 +544,7 @@ impl Root {
         match &state {
             Shelf::Loading => {
                 // 4 placeholder cards per section.
-                sections.push(Self::shelf_header("Activities"));
+                sections.push(Self::shelf_header(dc_intl::tr("Activities")));
                 sections.push(
                     div()
                         .mt(px(8.))
@@ -561,14 +561,18 @@ impl Root {
                         .into_any_element(),
                 );
             }
-            Shelf::Failed => sections.push(Self::shelf_empty("Failed to fetch activities")),
+            Shelf::Failed => sections.push(Self::shelf_empty(dc_intl::tr(
+                "Failed to fetch activities",
+            ))),
             Shelf::Cards(cards) => {
                 if searching {
                     let found = search_cards(cards, &recents, &shelf.query);
                     if found.is_empty() {
-                        sections.push(Self::shelf_empty("No activities match your search"));
+                        sections.push(Self::shelf_empty(dc_intl::tr(
+                            "No activities match your search",
+                        )));
                     } else {
-                        sections.push(Self::shelf_header("Activities"));
+                        sections.push(Self::shelf_header(dc_intl::tr("Activities")));
                         sections.push(self.shelf_grid(&found, "shelf-found", cx));
                     }
                 } else {
@@ -578,7 +582,7 @@ impl Root {
                         .take(RECENTS_SHOWN)
                         .collect();
                     if !recent.is_empty() {
-                        sections.push(Self::shelf_header("Recents"));
+                        sections.push(Self::shelf_header(dc_intl::tr("Recents")));
                         sections.push(
                             div()
                                 .mt(px(8.))
@@ -607,9 +611,11 @@ impl Root {
                         );
                     }
                     if cards.is_empty() {
-                        sections.push(Self::shelf_empty("Failed to fetch activities"));
+                        sections.push(Self::shelf_empty(dc_intl::tr(
+                            "Failed to fetch activities",
+                        )));
                     } else {
-                        sections.push(Self::shelf_header("Activities"));
+                        sections.push(Self::shelf_header(dc_intl::tr("Activities")));
                         sections.push(self.shelf_grid(cards, "shelf-card", cx));
                     }
                 }

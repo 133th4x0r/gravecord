@@ -1105,7 +1105,10 @@ impl Root {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(default)
-                                    .child(format!("{member_count} Members")),
+                                    .child(dc_intl::format(
+                                        "pAQJsJ",
+                                        &[("count", dc_intl::Arg::Num(member_count as f64))],
+                                    )),
                             ),
                     )
                     .into_any_element()

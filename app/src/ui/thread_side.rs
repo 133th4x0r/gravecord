@@ -93,7 +93,10 @@ impl Root {
             editor.set_markdown_preview(true);
             editor.set_ellipsis_placeholder(true);
             // `textAreaPlaceholder`: `Message "{name}"` for a thread (`RpfTts` of module 990474's placeholder).
-            editor.set_placeholder(format!("Message \u{201c}{name}\u{201d}"));
+            editor.set_placeholder(dc_intl::format(
+                "4c+CAx",
+                &[("channel", format!("\u{201c}{name}\u{201d}").into())],
+            ));
             editor
         });
         cx.subscribe(&composer, move |this, composer, event, cx| {

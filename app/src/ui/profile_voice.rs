@@ -88,7 +88,7 @@ impl Root {
                                         .line_height(px(16.))
                                         .font_weight(FontWeight(500.))
                                         .text_color(color("--text-strong"))
-                                        .child("In voice")
+                                        .child(dc_intl::t("msxteM"))
                                         .child(icon("circle_info", 12., "--text-subtle")),
                                 )
                                 .child(icon("more_horizontal", 16., "--text-subtle")),
@@ -151,14 +151,23 @@ impl Root {
                                                         ))
                                                         .child(channel_name),
                                                 )
-                                                .child(line(format!("in {guild_name}"), strong)),
+                                                .child(line(
+                                                    dc_intl::format(
+                                                        "hq/Qze",
+                                                        &[("guildName", guild_name.into())],
+                                                    ),
+                                                    strong,
+                                                )),
                                         )
                                         .when_some(status.clone(), |this, text| {
                                             this.child(line(text, subtle))
                                         })
                                         .when(status.is_none() && can_set, |this| {
                                             this.child(
-                                                line("Set a channel status".to_owned(), subtle)
+                                                line(
+                                                    dc_intl::t("Mgpxiw").to_owned(),
+                                                    subtle,
+                                                )
                                                     .child(icon(
                                                         "channel_status_pencil",
                                                         12.,

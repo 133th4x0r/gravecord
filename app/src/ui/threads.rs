@@ -115,7 +115,7 @@ pub(super) fn short_ago(milliseconds: i64) -> String {
     } else if seconds < 2_592_000 {
         format!("{}d ago", seconds / 86_400)
     } else if seconds < 31_104_000 {
-        ">30d ago".to_owned()
+        dc_intl::t("kHo4Or").to_owned()
     } else {
         let then = chrono::Utc::now() - chrono::Duration::milliseconds(milliseconds);
         then.format("%B %-d, %Y").to_string()
@@ -548,7 +548,7 @@ impl Root {
             style.caret = super::hsla("--input-text-default");
             style.placeholder = super::hsla("--input-placeholder-text-default");
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder("Search for Thread Name".to_owned());
+            editor.set_placeholder(dc_intl::tr("Search for Thread Name").to_owned());
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -758,12 +758,14 @@ impl Root {
         self.thread_browser = None;
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_placeholder("New Thread".to_owned());
+            editor.set_placeholder(dc_intl::tr("New Thread").to_owned());
             editor
         });
         let message = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_placeholder("Enter a message to start the conversation!".to_owned());
+            editor.set_placeholder(
+                dc_intl::tr("Enter a message to start the conversation!").to_owned(),
+            );
             editor
         });
         let name_events = cx.subscribe(&name, |this, editor, event: &EditorEvent, cx| {
@@ -986,8 +988,12 @@ impl Root {
                             .child("\u{2022}"),
                     );
             }
-            row.child(div().flex_none().child(format!("Last active {since}")))
-                .into_any_element()
+            row.child(
+                div()
+                    .flex_none()
+                    .child(dc_intl::format("5Wk9+o", &[("time", since.into())])),
+            )
+            .into_any_element()
         } else if let Some(message) = last {
             // `D`: avatar, name, ": ", the content (16 px markup, clipped with an ellipsis), " • ", time.
             let author = self
@@ -1037,7 +1043,7 @@ impl Root {
             // `B`: "No recent messages  •  <time>".
             let since = ago(thread.last_message_id.unwrap_or(thread.id));
             line()
-                .child(format!("No recent messages\u{a0} \u{2022} \u{a0}{since}"))
+                .child(format!("{}\u{a0} \u{2022} \u{a0}{since}", dc_intl::t("Jmh6n9")))
                 .into_any_element()
         };
         // `U`: the thread's members, from `getMemberIdsPreview` and `getMemberCount` (at most 50 shown).
@@ -1236,7 +1242,10 @@ impl Root {
                 .into_any_element()
         };
         if !joined.is_empty() {
-            list.push(heading(format!("{} joined threads", joined.len())));
+            list.push(heading(dc_intl::format(
+                "4E27fz",
+                &[("count", joined.len().to_string().into())],
+            )));
             list.extend(
                 joined
                     .iter()
@@ -1244,7 +1253,10 @@ impl Root {
             );
         }
         if !others.is_empty() {
-            list.push(heading(format!("{} other active threads", others.len())));
+            list.push(heading(dc_intl::format(
+                "csPc4D",
+                &[("count", others.len().to_string().into())],
+            )));
             list.extend(
                 others
                     .iter()
@@ -1253,7 +1265,7 @@ impl Root {
         }
         if !archived.is_empty() {
             // Module 628707 `wUNQ+w`.
-            list.push(heading("older threads".to_owned()));
+            list.push(heading(dc_intl::t("wUNQ+w").to_owned()));
             list.extend(
                 archived
                     .iter()
@@ -1295,7 +1307,7 @@ impl Root {
                         .line_height(px(32.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-strong"))
-                        .child("There are no threads."),
+                        .child(dc_intl::tr("There are no threads.")),
                 )
                 .child(
                     div()
@@ -1303,7 +1315,9 @@ impl Root {
                         .text_center()
                         .line_height(px(20.))
                         .text_color(color("--text-default"))
-                        .child("Stay focused on a conversation with a thread - a temporary text channel."),
+                        .child(dc_intl::tr(
+                            "Stay focused on a conversation with a thread - a temporary text channel.",
+                        )),
                 )
                 .child(
                     div()
@@ -1322,7 +1336,7 @@ impl Root {
                         .font_weight(FontWeight(500.))
                         .text_color(color("--white"))
                         .on_click(cx.listener(|this, _, window, cx| this.open_new_thread(window, cx)))
-                        .child("Create Thread"),
+                        .child(dc_intl::tr("Create Thread")),
                 )
                 .into_any_element()
         } else {
@@ -1398,7 +1412,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child("Threads"),
+                            .child(dc_intl::tr("Threads")),
                     )
                     .child(
                         div()
@@ -1463,7 +1477,7 @@ impl Root {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_new_thread(window, cx)),
                             )
-                            .child("Create"),
+                            .child(dc_intl::tr("Create")),
                     ),
             )
             .child(body);
@@ -1537,7 +1551,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("All Active Threads")
+                    .child(dc_intl::tr("All Active Threads"))
                     // The X is a 14 px glyph centred at (850.5, 84.5) of the golden: a 40 px button 8 px from the
                     // right edge and 7.5 px from the top of the modal.
                     .child(
@@ -1595,7 +1609,7 @@ impl Root {
                                 this.thread_modal = false;
                                 cx.notify();
                             }))
-                            .child("Close"),
+                            .child(dc_intl::tr("Close")),
                     ),
             );
         let pose = crate::ui::motion::modal_pose("active-threads");
@@ -1706,7 +1720,7 @@ impl Root {
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-strong"))
-                                .child("New Thread"),
+                                .child(dc_intl::tr("New Thread")),
                         )
                         .child(
                             div()
@@ -1746,9 +1760,9 @@ impl Root {
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-strong"))
                                 .child(if from_message {
-                                    "Thread Name (Optional)"
+                                    dc_intl::tr("Thread Name (Optional)")
                                 } else {
-                                    "Thread Name"
+                                    dc_intl::tr("Thread Name")
                                 }),
                         )
                         .child(
@@ -1771,7 +1785,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-strong"))
-                                    .child("Private Thread"),
+                                    .child(dc_intl::tr("Private Thread")),
                             )
                         })
                         .when(!from_message, |this| {
@@ -1815,7 +1829,9 @@ impl Root {
                                         div()
                                             .line_height(px(20.))
                                             .text_color(color("--text-default"))
-                                            .child("Only people you invite and moderators can see"),
+                                            .child(dc_intl::tr(
+                                                "Only people you invite and moderators can see",
+                                            )),
                                     ),
                             )
                         }),

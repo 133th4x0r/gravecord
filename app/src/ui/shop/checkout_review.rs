@@ -451,7 +451,7 @@ pub(crate) fn render_awaiting_authentication_body(
                                     .cursor_pointer()
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-link"))
-                                    .child("Reopen")
+                                    .child(dc_intl::tr("Reopen"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.open_url(&url);
                                     })),
@@ -609,7 +609,7 @@ pub(crate) fn render_express_checkout_block(
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--white"))
-                        .child("Apple Pay"),
+                        .child(dc_intl::tr("Apple Pay")),
                 )
                 .child(
                     div()
@@ -626,7 +626,7 @@ pub(crate) fn render_express_checkout_block(
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--white"))
-                        .child("Google Pay"),
+                        .child(dc_intl::tr("Google Pay")),
                 ),
         )
         .child(
@@ -1329,7 +1329,16 @@ impl Root {
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-strong"))
-                                            .child(format!("✦ {} Orbs", modal.orb_balance)),
+                                            .child(format!(
+                                                "\u{2726} {}",
+                                                dc_intl::format(
+                                                    "8xDISf",
+                                                    &[(
+                                                        "balance",
+                                                        modal.orb_balance.to_string().into(),
+                                                    )],
+                                                )
+                                            )),
                                     )
                                     .child(
                                         div()

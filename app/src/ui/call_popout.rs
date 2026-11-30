@@ -302,7 +302,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(gpui::FontWeight(600.))
             .text_color(rgb(0xffffff))
-            .child("You've popped out the player to another window")
+            .child(dc_intl::tr("You've popped out the player to another window"))
             .into_any_element()
     }
 }

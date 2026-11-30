@@ -560,10 +560,10 @@ impl Root {
         let orb_state = self.shop_orb_state(&resolved_variant);
         let orb_amount = price.as_ref().map(|price| price.amount).unwrap_or_default();
         let buy_label = match (&price, orbs_only) {
-            (Some(_), false) if claimable => "Add to your collection".to_owned(),
-            (Some(price), false) => format!("Buy for {}", price.text()),
-            (Some(_), true) => "Redeem".to_owned(),
-            _ => "Unavailable".to_owned(),
+            (Some(_), false) if claimable => dc_intl::tr("Add to your collection").to_owned(),
+            (Some(price), false) => dc_intl::format("cEgfX9", &[("price", price.text().into())]),
+            (Some(_), true) => dc_intl::tr("Redeem").to_owned(),
+            _ => dc_intl::tr("Unavailable").to_owned(),
         };
         let buy = {
             let sku = action_sku.clone();
@@ -652,11 +652,11 @@ impl Root {
                             .child(
                                 text(12., 16., 500., "--text-default")
                                     .when(dim, |label| label.opacity(0.5))
-                                    .child(if orb_state == data::OrbButton::NotRedeemable {
+                                    .child(dc_intl::tr(if orb_state == data::OrbButton::NotRedeemable {
                                         "Not available"
                                     } else {
                                         "Using Orbs"
-                                    }),
+                                    })),
                             )
                             .child(
                                 div()
@@ -690,24 +690,30 @@ impl Root {
                     }),
             )
             .children(nitro_price.map(|nitro_price| {
+                let runs = dc_intl::format_runs("Sv8iic", &[("price", nitro_price.text().into())]);
                 div()
                     .mt(px(-8.))
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .child(icon("shop_nitro_16", 16., "--interactive-text-default"))
-                    .child(
-                        text(12., 16., 500., "--interactive-text-default")
-                            .child(format!("{} with Nitro.", nitro_price.text())),
-                    )
-                    .child(
-                        text(12., 16., 600., "--interactive-text-default")
-                            .id("shop-modal-subscribe")
-                            .underline()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.open_purchase(false, cx)))
-                            .child("Subscribe now"),
-                    )
+                    .children(runs.into_iter().map(|(part, tag)| {
+                        if tag.as_deref() == Some("subscribeNowHook") {
+                            text(12., 16., 600., "--interactive-text-default")
+                                .id("shop-modal-subscribe")
+                                .underline()
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.open_purchase(false, cx)),
+                                )
+                                .child(part)
+                                .into_any_element()
+                        } else {
+                            text(12., 16., 500., "--interactive-text-default")
+                                .child(part)
+                                .into_any_element()
+                        }
+                    }))
             }))
             .child(
                 div()
@@ -855,7 +861,7 @@ impl Root {
                 cx.stop_propagation();
                 let link = data::share_link(&share_sku, this.shop.tab == super::Tab::Orbs);
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-                this.show_success_toast("Link Copied!".to_owned(), cx);
+                this.show_success_toast(dc_intl::tr("Link Copied!").to_owned(), cx);
             },
         ));
         // Module 60831 `p`: the button carries the "Share" tooltip above it.
@@ -1115,7 +1121,7 @@ impl Root {
                                 )
                                 .child(
                                     text(16., 22., 400., "--text-default")
-                                        .child("Look at my beautiful decoration"),
+                                        .child(dc_intl::tr("Look at my beautiful decoration")),
                                 ),
                         ),
                 )
@@ -1192,7 +1198,7 @@ impl Root {
                     .child(icon("shop_collection_16", 16., "--text-strong"))
                     .child(
                         text(14., 18., 600., "--text-strong")
-                            .child(collection.unwrap_or_else(|| "Shop".to_owned())),
+                            .child(collection.unwrap_or_else(|| dc_intl::tr("Shop").to_owned())),
                     ),
             )
             .child(
@@ -1556,7 +1562,7 @@ impl Root {
                         this.shop_claim_orbs(cx);
                     }))
             })
-            .child(text(16., 20., 500., "--white").child("Claim with Orbs"));
+            .child(text(16., 20., 500., "--white").child(dc_intl::tr("Claim with Orbs")));
         let claim = match state.checkout_tip().filter(|_| !working) {
             Some(tip) => self
                 .with_tip(
@@ -1617,7 +1623,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(text(14., 18., 600., "--text-strong").child("Payment method"))
+            .child(text(14., 18., 600., "--text-strong").child(dc_intl::tr("Payment method")))
             .child(
                 div()
                     .px(px(12.))
@@ -1629,7 +1635,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(text(16., 20., 400., "--text-default").child("Orbs Balance"))
+                    .child(text(16., 20., 400., "--text-default").child(dc_intl::tr("Orbs Balance")))
                     .child(
                         div()
                             .flex()
@@ -1661,7 +1667,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(text(20., 24., 600., "--text-strong").child("Checkout"))
+                    .child(text(20., 24., 600., "--text-strong").child(dc_intl::tr("Checkout")))
                     .child(close),
             )
             .child(

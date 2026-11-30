@@ -265,7 +265,11 @@ impl Root {
                     "--status-positive",
                 ))
                 .when(!hide_activity_text, |this| {
-                    this.child(truncated(if stage { "In a stage" } else { "In voice" }))
+                    this.child(truncated(dc_intl::t(if stage {
+                        "QygGCN"
+                    } else {
+                        "msxteM"
+                    })))
                 });
         }
         // `$`: "+N" for the entries after the first one, in the positive status colour beside a custom status text.

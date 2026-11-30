@@ -1187,7 +1187,7 @@ impl Root {
                                 .absolute()
                                 .left_0()
                                 .bottom(px(20. + 4.))
-                                .child(pill("In-game item")),
+                                .child(pill(dc_intl::tr("In-game item"))),
                         )
                         .children(label_icon.map(|image| {
                             img(image)
@@ -1820,7 +1820,7 @@ impl Root {
                             .text_size(px(10.))
                             .font_weight(gpui::FontWeight(700.))
                             .text_color(color("--white"))
-                            .child("NEW"),
+                            .child(dc_intl::t("PHioKd")),
                     )
                 })
                 .on_mouse_down(
@@ -2014,7 +2014,7 @@ impl Root {
                             .text_size(px(11.))
                             .font_weight(gpui::FontWeight(700.))
                             .text_color(color("--white"))
-                            .child("NEW"),
+                            .child(dc_intl::t("PHioKd")),
                     )
                     .child(
                         div()

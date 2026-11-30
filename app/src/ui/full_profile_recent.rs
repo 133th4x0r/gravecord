@@ -700,17 +700,12 @@ impl Root {
             .as_str()
             .or_else(|| modal.entry["extra"]["media_title"].as_str())
             .or_else(|| modal.entry["extra"]["entries"][0]["media"]["title"].as_str())
-            .unwrap_or("Activity")
+            .unwrap_or_else(|| dc_intl::tr("Activity"))
             .to_owned();
         let preview_sub = modal.entry["extra"]["media_subtitle"]
             .as_str()
             .or_else(|| modal.entry["extra"]["entries"][0]["media"]["artists"][0]["name"].as_str())
-            .unwrap_or(match content_type {
-                Some(PLAYED_GAME | TOP_GAME) => "Played recently",
-                Some(WATCHED_MEDIA) => "Watched recently",
-                Some(LISTENED_SESSION | 4) => "Listened recently",
-                _ => "Recent activity",
-            })
+            .unwrap_or_else(|| dc_intl::tr("Recent activity"))
             .to_owned();
         let preview_icon = match content_type {
             Some(WATCHED_MEDIA) => "activity_tv",

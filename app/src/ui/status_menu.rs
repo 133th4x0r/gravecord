@@ -227,13 +227,13 @@ fn clear_time(after: u64) -> (String, bool) {
 /// `V` in module 431273: the label of the dropdown's trigger.
 fn clear_label(choice: ClearAfter) -> String {
     match choice.millis() {
-        None => "Don't clear".to_owned(),
+        None => dc_intl::tr("Don't clear").to_owned(),
         Some(after) => {
             let (time, same_day) = clear_time(after);
             if same_day {
-                format!("Clear at {time}")
+                dc_intl::format("+3jw2j", &[("time", time.into())])
             } else {
-                format!("Clear tomorrow at {time}")
+                dc_intl::format("/Avy4C", &[("time", time.into())])
             }
         }
     }
@@ -241,20 +241,20 @@ fn clear_label(choice: ClearAfter) -> String {
 
 /// The dropdown's rows: `24 hours (tomorrow at 8:48 AM)`.
 fn clear_option(choice: ClearAfter) -> String {
-    let (count, unit) = match choice {
-        ClearAfter::Today => (24, "hours"),
-        ClearAfter::Hours4 => (4, "hours"),
-        ClearAfter::Hour1 => (1, "hour"),
-        ClearAfter::Minutes30 => (30, "minutes"),
-        ClearAfter::Never => return "Don't clear".to_owned(),
+    let span = match choice {
+        ClearAfter::Today => dc_intl::t("W0+LsV").to_owned(),
+        ClearAfter::Hours4 => dc_intl::t("5CNt/M").to_owned(),
+        ClearAfter::Hour1 => dc_intl::t("GA/d4I").to_owned(),
+        ClearAfter::Minutes30 => dc_intl::humanize(30 * 60 * 1000, false),
+        ClearAfter::Never => return dc_intl::tr("Don't clear").to_owned(),
     };
     let (time, same_day) = clear_time(choice.millis().unwrap_or(0));
     let when = if same_day {
         time
     } else {
-        format!("tomorrow at {time}")
+        dc_intl::format("DN91Jz", &[("time", time.into())])
     };
-    format!("{count} {unit} ({when})")
+    format!("{span} ({when})")
 }
 
 fn menu_surface(cx_name: &str) -> gpui::Rgba {
@@ -661,7 +661,7 @@ impl Root {
             .line_height(px(16.))
             .font_weight(FontWeight(600.))
             .text_color(gpui::white())
-            .child("NEW")
+            .child(dc_intl::t("PHioKd"))
             .into_any_element();
         let status_icon =
             || icon(status_menu_icon(&status), 12., status_tint(&status)).into_any_element();
@@ -1689,7 +1689,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Status"),
+                    .child(dc_intl::t("aG+Y45")),
             )
             // `inputContainer_5sqtjZ`: the emoji button (42 by 46, 4px of padding before it) and the clear button (40
             // by 46, 16px icon at 60%) sit over the field's 48px and 36px of padding.
@@ -1938,7 +1938,7 @@ impl Root {
             .into_any_element();
         let mut buttons = vec![modal::button(
             "custom-status-save",
-            "Save",
+            dc_intl::tr("Save"),
             Tone::Primary,
             |this, _, cx| {
                 this.save_custom_status(cx);
@@ -1959,7 +1959,7 @@ impl Root {
         }
         let spec = modal::Spec {
             id: "custom-status",
-            title: "Set your status".into(),
+            title: dc_intl::tr("Set your status").into(),
             subtitle: None,
             body: Some(div().child(preview).child(field).into_any_element()),
             buttons,

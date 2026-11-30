@@ -309,7 +309,7 @@ impl Root {
             }
             if kind == Kind::Timeout {
                 input.set_placeholder(
-                    "Enter a reason. This will only be visible in the Audit Log and will not be shown to the member.".to_owned(),
+                    dc_intl::tr("Enter a reason. This will only be visible in the Audit Log and will not be shown to the member.").to_owned(),
                 );
             }
             input
@@ -537,7 +537,7 @@ impl Root {
                 self.send_link_to_dm(user, format!("https://discord.gg/{code}"));
             } else {
                 self.show_app_toast(
-                    "Something went wrong. Please try again later or contact support.",
+                    dc_intl::tr("Something went wrong. Please try again later or contact support."),
                     cx,
                 );
             }
@@ -575,18 +575,24 @@ impl Root {
             let name = dialog.name.clone();
             self.member_action = None;
             match kind {
-                Kind::Timeout => self.show_success_toast(format!("{name} Timed Out"), cx),
-                Kind::Kick => {
-                    self.show_success_toast("User was kicked from the server.".into(), cx)
+                Kind::Timeout => {
+                    self.show_success_toast(dc_intl::format("O9C3Nt", &[("user", name.into())]), cx)
                 }
-                Kind::Ban => self.show_success_toast("User was banned from the server.".into(), cx),
-                Kind::RemoveTimeout => self.show_success_toast("Timeout Removed".into(), cx),
+                Kind::Kick => {
+                    self.show_success_toast(dc_intl::format("9wzHDV", &[("user", name.into())]), cx)
+                }
+                Kind::Ban => {
+                    self.show_success_toast(dc_intl::format("YflWdM", &[("user", name.into())]), cx)
+                }
+                Kind::RemoveTimeout => {
+                    self.show_success_toast(dc_intl::tr("Timeout Removed").into(), cx)
+                }
                 Kind::Nickname => {}
             }
         } else {
             dialog.pending = false;
             self.show_app_toast(
-                "Something went wrong. Please try again later or contact support.",
+                dc_intl::tr("Something went wrong. Please try again later or contact support."),
                 cx,
             );
         }
@@ -610,41 +616,49 @@ impl Root {
         let (title, subtitle, confirm, tone) = match dialog.kind {
             Kind::Kick => (
                 // Module 547166: the title carries the username, the question the display name.
-                format!(
-                    "Kick {} from Server",
-                    self.stores
-                        .users
-                        .get(&dialog.user)
-                        .map_or(name.as_str(), |known| known.username.as_str())
+                dc_intl::format(
+                    "1Ie87p",
+                    &[(
+                        "user",
+                        self.stores
+                            .users
+                            .get(&dialog.user)
+                            .map_or(name.as_str(), |known| known.username.as_str())
+                            .into(),
+                    )],
                 ),
-                format!(
-                    "Are you sure you want to kick @{name} from the server? They will be able to rejoin again with a new invite."
-                ),
-                "Kick",
+                dc_intl::format("/yH0UT", &[("user", format!("@{name}").into())]),
+                dc_intl::tr("Kick"),
                 modal::Tone::Critical,
             ),
             Kind::Ban => (
-                format!("Ban @{name}?"),
+                dc_intl::format("i62APf", &[("user", name.as_str().into())]),
                 String::new(),
-                "Ban",
+                dc_intl::tr("Ban"),
                 modal::Tone::Critical,
             ),
             Kind::RemoveTimeout => (
-                "Remove Timeout".to_owned(),
-                format!("{name} has {} remaining in timeout.", dialog.remaining),
-                "Remove Timeout",
+                dc_intl::tr("Remove Timeout").to_owned(),
+                dc_intl::format(
+                    "yVayGn",
+                    &[
+                        ("user", name.as_str().into()),
+                        ("timeRemaining", dialog.remaining.as_str().into()),
+                    ],
+                ),
+                dc_intl::tr("Remove Timeout"),
                 modal::Tone::Critical,
             ),
             Kind::Nickname => (
-                "Change Nickname".to_owned(),
+                dc_intl::tr("Change Nickname").to_owned(),
                 String::new(),
-                "Save",
+                dc_intl::tr("Save"),
                 modal::Tone::Primary,
             ),
             Kind::Timeout => (
-                format!("Timeout {name}"),
-                "Members who are in timeout are temporarily not allowed to chat or react in text channels. They are also not allowed to connect to voice or Stage channels. ".to_owned(),
-                "Timeout",
+                dc_intl::format("OhsOy0", &[("user", name.as_str().into())]),
+                dc_intl::format("Ns83GT", &[]),
+                dc_intl::tr("Timeout"),
                 modal::Tone::Primary,
             ),
         };
@@ -705,7 +719,7 @@ impl Root {
             }))
             .child(dialog.input.clone());
         // The segmented duration control: contiguous 32px buttons, the picked one filled brand.
-        let segments = |labels: Vec<&'static str>, selected: Option<usize>| {
+        let segments = |labels: Vec<String>, selected: Option<usize>| {
             let last = labels.len() - 1;
             div()
                 .flex()
@@ -785,7 +799,13 @@ impl Root {
                             }
                             cx.notify();
                         }))
-                        .child(text)
+                        .child(
+                            BAN_REASONS
+                                .iter()
+                                .find(|built_in| **built_in == text)
+                                .map(|built_in| dc_intl::tr(built_in).to_owned())
+                                .unwrap_or(text),
+                        )
                 }),
             )
         };
@@ -815,7 +835,7 @@ impl Root {
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .text_color(color("--text-strong"))
-                .child(div().flex_1().child(DELETE_HISTORY[dialog.delete].1))
+                .child(div().flex_1().child(dc_intl::tr(DELETE_HISTORY[dialog.delete].1)))
                 .child(
                     // `.chevronButton_vWC4bk`: 36px wide with `padding-inline: 0 var(--space-4)`.
                     div().w(px(36.)).pr(px(4.)).flex().justify_center().child(
@@ -842,7 +862,7 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--interactive-text-default"))
-                    .child("Remove it now to let them post and react to messages, and join voice and stage channels. Learn More")
+                    .child(dc_intl::format("KtENkK", &[]))
                     .into_any_element(),
             ),
             Kind::Nickname => {
@@ -862,9 +882,9 @@ impl Root {
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .text_color(color("--text-default"))
-                                .child("Nicknames are visible to everyone on this server. Do not change them unless you are enforcing a naming system or clearing a bad nickname."),
+                                .child(dc_intl::t("dq3At2")),
                         )
-                        .child(label("Nickname"))
+                        .child(label(dc_intl::tr("Nickname")))
                         .child(field)
                         .when(has_nick, |d| {
                             let input = dialog.input.clone();
@@ -876,7 +896,7 @@ impl Root {
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-brand"))
                                     .cursor_pointer()
-                                    .child("Reset Nickname")
+                                    .child(dc_intl::tr("Reset Nickname"))
                                     .on_click(cx.listener(move |_, _, window, cx| {
                                         input.update(cx, |input, _| input.set_text(""));
                                         window.focus(&input.read(cx).focus_handle(cx), cx);
@@ -894,7 +914,7 @@ impl Root {
                     .gap(px(8.))
                     // The wrapper `T.Y` of module 547166 adds 16px under the field (body 112 high in the frame).
                     .pb(px(16.))
-                    .child(label("Reason for Kick"))
+                    .child(label(dc_intl::tr("Reason for Kick")))
                     .child(field)
                     .into_any_element(),
             ),
@@ -912,7 +932,7 @@ impl Root {
                                 div()
                                     .flex()
                                     .gap(px(4.))
-                                    .child(label("Reason for Ban"))
+                                    .child(label(dc_intl::tr("Reason for Ban")))
                                     .child(
                                         div()
                                             .text_size(px(16.))
@@ -926,7 +946,7 @@ impl Root {
                                     div()
                                         .text_size(px(14.))
                                         .text_color(color("--text-feedback-critical"))
-                                        .child("Ban reason must be provided"),
+                                        .child(dc_intl::tr("Ban reason must be provided")),
                                 )
                             })
                             .child(radios(effective_ban_reasons.clone(), dialog.option))
@@ -943,7 +963,7 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(label("Delete Message History"))
+                            .child(label(dc_intl::tr("Delete Message History")))
                             .child(history),
                     )
                     .into_any_element(),
@@ -958,9 +978,29 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(heading("Duration"))
+                            .child(heading(dc_intl::tr("Duration")))
                             .child(segments(
-                                TIMEOUTS.iter().map(|entry| entry.1).collect(),
+                                TIMEOUTS
+                                    .iter()
+                                    .map(|entry| match entry.0 {
+                                        60 => dc_intl::format(
+                                            "4zv/jq",
+                                            &[("secs", dc_intl::Arg::Num(60.))],
+                                        ),
+                                        300 => dc_intl::format(
+                                            "opVZ9q",
+                                            &[("mins", dc_intl::Arg::Num(5.))],
+                                        ),
+                                        600 => dc_intl::format(
+                                            "opVZ9q",
+                                            &[("mins", dc_intl::Arg::Num(10.))],
+                                        ),
+                                        3600 => dc_intl::t("GA/d4I").to_owned(),
+                                        86400 => dc_intl::t("W0+LsV").to_owned(),
+                                        604800 => dc_intl::t("Lmq+rj").to_owned(),
+                                        _ => dc_intl::tr(entry.1).to_owned(),
+                                    })
+                                    .collect(),
                                 dialog.option,
                             )),
                     )
@@ -969,7 +1009,7 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(heading("Reason"))
+                            .child(heading(dc_intl::tr("Reason")))
                             .child(field),
                     )
                     .into_any_element(),
@@ -992,20 +1032,30 @@ impl Root {
                 title: title.into(),
                 subtitle: (!subtitle.is_empty()).then(|| {
                     if dialog.kind == Kind::Timeout {
-                        let start = subtitle.len();
-                        let text = format!("{subtitle}Learn more.");
-                        let range = start..text.len();
+                        let runs = dc_intl::format_runs("Ns83GT", &[]);
+                        let mut full = String::new();
+                        let mut ranges = Vec::new();
+                        let mut highlights = Vec::new();
+                        for (part, tag) in runs {
+                            let start = full.len();
+                            full.push_str(&part);
+                            if tag.as_deref() == Some("$link") {
+                                let range = start..full.len();
+                                ranges.push(range.clone());
+                                highlights.push((
+                                    range,
+                                    gpui::HighlightStyle {
+                                        color: Some(color("--text-link").into()),
+                                        ..Default::default()
+                                    },
+                                ));
+                            }
+                        }
                         gpui::InteractiveText::new(
                             "member-action-learn-more",
-                            gpui::StyledText::new(text).with_highlights(vec![(
-                                range.clone(),
-                                gpui::HighlightStyle {
-                                    color: Some(color("--text-link").into()),
-                                    ..Default::default()
-                                },
-                            )]),
+                            gpui::StyledText::new(full).with_highlights(highlights),
                         )
-                        .on_click(vec![range], |_, _, cx| {
+                        .on_click(ranges, |_, _, cx| {
                             cx.open_url(
                                 "https://support.discord.com/hc/en-us/articles/4413305239191",
                             )
@@ -1019,7 +1069,7 @@ impl Root {
                 buttons: vec![
                     modal::button(
                         "member-action-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         modal::Tone::Secondary,
                         |this, _, _| this.member_action = None,
                     ),
@@ -1088,7 +1138,7 @@ impl Root {
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .text_color(color("--text-strong"))
-                .child(div().flex_1().child(entry.1))
+                .child(div().flex_1().child(dc_intl::tr(entry.1)))
                 .when(active, |row| {
                     row.child(
                         div()

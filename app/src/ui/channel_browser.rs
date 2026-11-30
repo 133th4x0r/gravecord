@@ -25,8 +25,6 @@ const ONBOARDING: &str = "channel-browser:onboarding:";
 const INTRO_TITLE: &str = "Choose Your Channels";
 const INTRO_DESCRIPTION: &str =
     "Customize what's on your channel list, so you see just the stuff you care about.";
-const INTRO_TIP: &str =
-    "Tip: Channels with mentions will always appear on your channel list, even if you hide them.";
 
 pub(super) struct Browser {
     guild: Id,
@@ -48,9 +46,9 @@ fn has_prompts(guild: &Guild) -> bool {
 
 fn label(guild: &Guild) -> &'static str {
     if has_prompts(guild) {
-        "Channels & Roles"
+        dc_intl::tr("Channels & Roles")
     } else {
-        "Browse Channels"
+        dc_intl::tr("Browse Channels")
     }
 }
 
@@ -349,7 +347,7 @@ impl Root {
                 style.caret = super::hsla("--input-text-default");
                 style.placeholder = super::hsla("--input-placeholder-text-default");
                 let mut editor = Editor::new(style, cx);
-                editor.set_placeholder("Search Channels".into());
+                editor.set_placeholder(dc_intl::tr("Search Channels").into());
                 editor.set_reports_all_edits(true);
                 editor
             });
@@ -508,7 +506,7 @@ impl Root {
                                         .line_height(px(16.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--white"))
-                                        .child("NEW"),
+                                        .child(dc_intl::tr("NEW")),
                                 )
                             },
                         ),
@@ -615,10 +613,25 @@ impl Root {
             )
         };
         let tip = crate::inline::inline(
-            vec![piece(&INTRO_TIP[..4], 600.), piece(&INTRO_TIP[4..], 400.)],
+            dc_intl::format_runs("Z0axjk", &[])
+                .into_iter()
+                .map(|(segment, tag)| {
+                    piece(
+                        &segment,
+                        if tag.as_deref() == Some("$b") {
+                            600.
+                        } else {
+                            400.
+                        },
+                    )
+                })
+                .collect(),
             px(20.),
         );
-        let description = crate::inline::inline(vec![piece(INTRO_DESCRIPTION, 400.)], px(20.));
+        let description = crate::inline::inline(
+            vec![piece(dc_intl::tr(INTRO_DESCRIPTION), 400.)],
+            px(20.),
+        );
         let text = div()
             .flex_shrink_1()
             .min_w(minimum)
@@ -629,7 +642,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child(INTRO_TITLE),
+                    .child(dc_intl::tr(INTRO_TITLE)),
             )
             .child(
                 div()
@@ -722,11 +735,11 @@ impl Root {
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
         let vocal = matches!(channel.kind, ChannelKind::Voice | ChannelKind::Other(13));
         let action = if vocal {
-            "Join"
+            dc_intl::tr("Join")
         } else if channel.is_forum() {
-            "Open"
+            dc_intl::tr("Open")
         } else {
-            "View"
+            dc_intl::tr("View")
         };
         let tint = if parent_followed {
             "--text-muted"
@@ -741,9 +754,9 @@ impl Root {
                 .filter(|thread| thread.parent_id == channel.id && !thread.archived)
                 .count();
             if count > 0 {
-                subtitles.push(format!(
-                    "{count} Active {}",
-                    if count == 1 { "Post" } else { "Posts" }
+                subtitles.push(dc_intl::format(
+                    "z0qML2",
+                    &[("count", dc_intl::Arg::Num(count as f64))],
                 ));
             }
         }
@@ -758,7 +771,10 @@ impl Root {
                 .unwrap_or(channel.id);
             let age =
                 chrono::Utc::now().timestamp() - (((last >> 22) as i64 + 1_420_070_400_000) / 1000);
-            subtitles.push(format!("Active {}", super::relative_time(age)));
+            subtitles.push(dc_intl::format(
+                "8N0BHR",
+                &[("timeAgo", super::relative_time(age).into())],
+            ));
         }
         if let Some(topic) = &channel.topic
             && !topic.is_empty()
@@ -935,7 +951,9 @@ impl Root {
             self.with_tip(
                 format!("browser-follow-category-{channel_id}"),
                 super::tooltip::Tip::text(
-                    "You must unfollow this category to add or remove specific channels.",
+                    dc_intl::tr(
+                        "You must unfollow this category to add or remove specific channels.",
+                    ),
                     super::tooltip::Side::Top,
                 ),
                 row,
@@ -1010,7 +1028,9 @@ impl Root {
                         .text_color(color("--text-strong"))
                         .child(
                             category
-                                .map_or("Uncategorized", |category| category.name.as_str())
+                                .map_or(dc_intl::tr("Uncategorized"), |category| {
+                                    category.name.as_str()
+                                })
                                 .to_owned(),
                         ),
                 );
@@ -1035,7 +1055,7 @@ impl Root {
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
-                                    .child("Follow Category"),
+                                    .child(dc_intl::tr("Follow Category")),
                             )
                             .child(super::create_channel::switch(checked)),
                     );

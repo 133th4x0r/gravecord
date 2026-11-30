@@ -715,7 +715,7 @@ impl Root {
         let cancel = || {
             modal::button(
                 "activity-cancel",
-                "Cancel",
+                dc_intl::t("4gTnU0"),
                 Tone::Secondary,
                 |this, _, _| {
                     this.activities.dialog = None;
@@ -724,18 +724,33 @@ impl Root {
         };
         let text =
             |text: String| -> Option<AnyElement> { Some(div().child(text).into_any_element()) };
+        let current_channel = self
+            .activities
+            .running
+            .as_ref()
+            .and_then(|running| {
+                self.stores
+                    .guild(running.guild)
+                    .and_then(|guild| guild.channels.iter().find(|ch| ch.id == running.channel))
+                    .map(|ch| ch.name.as_str())
+            })
+            .unwrap_or_else(|| dc_intl::t("EJRzg7"));
         Some(match dialog {
             Dialog::Leave { current, next } => modal::render(
                 modal::Spec {
                     id: "activity-leave",
-                    title: "You sure?".into(),
-                    subtitle: text(format!(
-                        "Are you sure you want to disconnect from {current} in its current channel?"
+                    title: dc_intl::t("XkIWkk").into(),
+                    subtitle: text(dc_intl::format(
+                        "5/Xort",
+                        &[
+                            ("currentApplicationName", current.into()),
+                            ("currentApplicationChannelName", current_channel.into()),
+                        ],
                     )),
                     body: None,
                     buttons: vec![
                         cancel(),
-                        modal::button("activity-leave-confirm", "Confirm", Tone::Primary, move |this, _, cx| {
+                        modal::button("activity-leave-confirm", dc_intl::t("cY+Oob"), Tone::Primary, move |this, _, cx| {
                             this.activities.dialog = None;
                             this.leave_activity(cx);
                             this.launch_activity(&next, cx);
@@ -748,16 +763,17 @@ impl Root {
             Dialog::AgeGate { app, name } => modal::render(
                 modal::Spec {
                     id: "activity-age-gate",
-                    title: "You\u{2019}re about to use an age-restricted activity".into(),
-                    subtitle: text(format!(
-                        "Heads up, {name} is only for adult players. Please play responsibly."
+                    title: dc_intl::t("SSDPOF").into(),
+                    subtitle: text(dc_intl::format(
+                        "OgmIqy",
+                        &[("applicationName", name.into())],
                     )),
                     body: None,
                     buttons: vec![
-                        modal::button("activity-age-nope", "Nope", Tone::Secondary, |this, _, _| {
+                        modal::button("activity-age-nope", dc_intl::t("hieTsG"), Tone::Secondary, |this, _, _| {
                             this.activities.dialog = None;
                         }),
-                        modal::button("activity-age-continue", "Continue", Tone::Critical, move |this, _, cx| {
+                        modal::button("activity-age-continue", dc_intl::t("gZhF+3"), Tone::Critical, move |this, _, cx| {
                             this.activities.dialog = None;
                             if let Some((card, flags, verified)) = this.shelf_application(&app) {
                                 this.launch_after_age_gate(&app, cx, flags, verified, &card.name);
@@ -771,9 +787,10 @@ impl Root {
             Dialog::HeadsUp { app, name } => modal::render(
                 modal::Spec {
                     id: "activity-heads-up",
-                    title: "Heads Up!".into(),
-                    subtitle: text(format!(
-                        "You\u{2019}re about to test {name} for the first time. This app is not made by Discord. Only test apps from developers you trust."
+                    title: dc_intl::t("06YebE").into(),
+                    subtitle: text(dc_intl::format(
+                        "s+WDGz",
+                        &[("activityName", name.into())],
                     )),
                     body: Some(
                         div()
@@ -785,12 +802,12 @@ impl Root {
                             .on_click(|_, _, cx| {
                                 cx.open_url("https://support-dev.discord.com/hc/en-us/articles/21692628851351-Private-Activity-Safety")
                             })
-                            .child("Learn more about private apps.")
+                            .child(dc_intl::t("E0gf5l"))
                             .into_any_element(),
                     ),
                     buttons: vec![
                         cancel(),
-                        modal::button("activity-heads-continue", "Continue", Tone::Primary, move |this, _, cx| {
+                        modal::button("activity-heads-continue", dc_intl::t("gZhF+3"), Tone::Primary, move |this, _, cx| {
                             this.activities.dialog = None;
                             this.launch_go(&app, cx);
                         }),

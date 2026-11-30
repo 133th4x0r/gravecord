@@ -150,10 +150,22 @@ const PRESET_BACKGROUND: &str = "https://cdn.discordapp.com/assets/content/a8596
 impl Root {
     fn picker_title(kind: Kind) -> (&'static str, &'static str) {
         match kind {
-            Kind::Nameplate => ("Change Nameplate", "Your Nameplates"),
-            Kind::Decoration => ("Change Avatar Decoration", "Your Decorations"),
-            Kind::Effect => ("Change Profile Effect", "Your Effects"),
-            Kind::Frame => ("Change Profile Frame", "Your Frames"),
+            Kind::Nameplate => (
+                dc_intl::tr("Change Nameplate"),
+                dc_intl::tr("Your Nameplates"),
+            ),
+            Kind::Decoration => (
+                dc_intl::tr("Change Avatar Decoration"),
+                dc_intl::tr("Your Decorations"),
+            ),
+            Kind::Effect => (
+                dc_intl::tr("Change Profile Effect"),
+                dc_intl::tr("Your Effects"),
+            ),
+            Kind::Frame => (
+                dc_intl::tr("Change Profile Frame"),
+                dc_intl::tr("Your Frames"),
+            ),
         }
     }
 
@@ -360,7 +372,7 @@ impl Root {
                 Self::picker_control(
                     "picker-none",
                     "deny_circle",
-                    "None",
+                    dc_intl::tr("None"),
                     choice.is_none(),
                     control_width,
                 )
@@ -376,7 +388,7 @@ impl Root {
                 })),
             )
             .child(
-                Self::picker_control("picker-shop", "shop", "Shop", false, control_width).on_click(
+                Self::picker_control("picker-shop", "shop", dc_intl::tr("Shop"), false, control_width).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.profile_editor = None;
                         this.close_settings(cx);
@@ -397,8 +409,8 @@ impl Root {
                 .child(first_row),
         );
         for (heading, group) in [
-            ("Exclusive to Nitro", &nitro),
-            ("See What's in Shop", &shop),
+            (dc_intl::tr("Exclusive to Nitro"), &nitro),
+            (dc_intl::tr("See What's in Shop"), &shop),
         ] {
             if group.is_empty() {
                 continue;
@@ -455,11 +467,11 @@ impl Root {
         let locked_choice = locked_entry.is_some();
         let locked_nitro = locked_entry.is_some_and(|entry| entry.nitro);
         let apply_label = if locked_nitro {
-            "Get Nitro"
+            dc_intl::tr("Get Nitro")
         } else if locked_choice {
-            "Go to Shop"
+            dc_intl::tr("Go to Shop")
         } else {
-            "Apply"
+            dc_intl::tr("Apply")
         };
         let apply = modal::button(
             "picker-apply",
@@ -482,7 +494,11 @@ impl Root {
                 }
             },
         );
-        let cancel = modal::button("picker-cancel", "Cancel", Tone::Secondary, |this, _, cx| {
+        let cancel = modal::button(
+            "picker-cancel",
+            dc_intl::tr("Cancel"),
+            Tone::Secondary,
+            |this, _, cx| {
             if let Some(open) = this.profile_editor.as_mut() {
                 open.picker = None;
             }
@@ -960,7 +976,7 @@ impl Root {
                             .items_center()
                             .justify_center()
                             .child(text(
-                                "Example Button",
+                                dc_intl::tr("Example Button"),
                                 14.,
                                 18.,
                                 500.,

@@ -1531,12 +1531,16 @@ impl Root {
                 _ => 3,
             };
             let steps: Vec<(usize, &str)> = if is_group {
-                vec![(1, "Checkout"), (2, "Payment"), (3, review_label)]
+                vec![
+                    (1, dc_intl::tr("Checkout")),
+                    (2, dc_intl::tr("Payment")),
+                    (3, review_label),
+                ]
             } else {
                 vec![
-                    (0, "Plan"),
-                    (1, "Checkout"),
-                    (2, "Payment"),
+                    (0, dc_intl::tr("Plan")),
+                    (1, dc_intl::tr("Checkout")),
+                    (2, dc_intl::tr("Payment")),
                     (3, review_label),
                 ]
             };
@@ -2088,7 +2092,7 @@ impl Root {
         self.purchase_shell(
             "nitro-purchase-plan",
             480.,
-            "Select Plan",
+            dc_intl::tr("Select Plan"),
             false,
             body.into_any_element(),
             None,
@@ -2336,7 +2340,6 @@ impl Root {
                 characters_left(editor.read(cx).text())
             });
         // `g.D8` with a recipient: "1 year of Nitro" / "1 month of Nitro" (`poEovT`, `NPKsLz` for Nitro Basic).
-        let plan_name = if nitro { "Nitro" } else { "Nitro Basic" };
         let year_price = self.plan_price_for(plan_sku, true, true);
         let month_price = self.plan_price_for(plan_sku, false, true);
         let badge = year_price
@@ -2344,7 +2347,10 @@ impl Root {
             .zip(month_price.as_ref())
             .and_then(|(year, month)| savings_percent(month.amount, year.amount))
             // `IAybsG` "save {discount}", drawn upper case by the badge's `text-transform`.
-            .map(|percent| format!("SAVE {percent}%"));
+            .map(|percent| {
+                dc_intl::format("IAybsG", &[("discount", format!("{percent}%").into())])
+                    .to_uppercase()
+            });
 
         // The left column: the gift box 102px down, the two effect buttons 12px under its 312px box.
         let (sound, confetti) = self
@@ -2440,14 +2446,14 @@ impl Root {
                         .child(effect_button(
                             "gift-sound-effect",
                             "gift_sound_effect",
-                            "Add sound effect",
+                            dc_intl::tr("Add sound effect"),
                             sound_texts,
                             cx,
                         ))
                         .child(effect_button(
                             "gift-emoji-confetti",
                             "msg_react",
-                            "Add emoji confetti",
+                            dc_intl::tr("Add emoji confetti"),
                             confetti_texts,
                             cx,
                         )),
@@ -2540,12 +2546,16 @@ impl Root {
                     ),
             );
 
+        let gift_plan_key = if nitro { "poEovT" } else { "NPKsLz" };
         let options = div()
             .flex()
             .flex_col()
             .child(self.gift_option(
                 "gift-option-year",
-                format!("1 year of {plan_name}"),
+                dc_intl::format(
+                    gift_plan_key,
+                    &[("timeInterval", dc_intl::t("tfqrhj").into())],
+                ),
                 badge,
                 year_price.as_ref().map(Price::display),
                 yearly,
@@ -2554,7 +2564,10 @@ impl Root {
             ))
             .child(self.gift_option(
                 "gift-option-month",
-                format!("1 month of {plan_name}"),
+                dc_intl::format(
+                    gift_plan_key,
+                    &[("timeInterval", dc_intl::t("FPybU7").into())],
+                ),
                 None,
                 month_price.as_ref().map(Price::display),
                 !yearly,
@@ -2573,7 +2586,7 @@ impl Root {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(label("Send to"))
+                        .child(label(dc_intl::tr("Send to")))
                         .children(person),
                 )
                 .child(
@@ -2582,7 +2595,7 @@ impl Root {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(label("Add message (optional)"))
+                        .child(label(dc_intl::tr("Add message (optional)")))
                         .child(message_box),
                 )
             })
@@ -2593,7 +2606,7 @@ impl Root {
                     .flex_col()
                     .gap(px(8.))
                     .child(Self::nitro_text(
-                        "Select gift",
+                        dc_intl::tr("Select gift"),
                         16.,
                         20.,
                         600.,
@@ -2666,7 +2679,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--white"))
-            .child("Select")
+            .child(dc_intl::tr("Select"))
             .on_click(cx.listener(|this, _, _, cx| {
                 // On to the payment step (module 778705's flow); nothing is bought here.
                 if let Some(purchase) = this.nitro.purchase.as_mut() {
@@ -2721,7 +2734,7 @@ impl Root {
     ) -> AnyElement {
         let sub = price
             .as_ref()
-            .map(|price| format!("Pay a one time charge of {price}"));
+            .map(|price| dc_intl::format("ori2Jm", &[("currencyAmount", price.clone().into())]));
         let ring = div()
             .absolute()
             .top(px(if selected { -2. } else { -1. }))
@@ -2839,7 +2852,7 @@ impl Root {
             .line_height(px(18.))
             .font_weight(FontWeight(600.))
             .text_color(color("--text-strong"))
-            .child("Back")
+            .child(dc_intl::tr("Back"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(purchase) = this.nitro.purchase.as_mut() {
                     purchase.step = to;
@@ -2990,7 +3003,7 @@ impl Root {
                 );
                 self.radio_row(
                     "purchase-yearly",
-                    "Yearly",
+                    dc_intl::tr("Yearly"),
                     spec.badge_text
                         .map(|b| b.trim_end_matches(" OFF").to_owned()),
                     spec.sub_text,
@@ -3014,7 +3027,7 @@ impl Root {
                 );
                 self.radio_row(
                     "purchase-monthly",
-                    "Monthly",
+                    dc_intl::tr("Monthly"),
                     spec.badge_text,
                     spec.sub_text,
                     spec.secondary_sub_text,
@@ -3035,7 +3048,13 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(Self::nitro_text("Total", 16., 20., 500., "--text-default"))
+                    .child(Self::nitro_text(
+                        dc_intl::tr("Total"),
+                        16.,
+                        20.,
+                        500.,
+                        "--text-default",
+                    ))
                     .child(
                         div()
                             .flex()
@@ -3045,7 +3064,11 @@ impl Root {
                                 Self::nitro_text(price.display(), 24., 30., 700., "--text-strong")
                             }))
                             .child(Self::nitro_text(
-                                if yearly { "/ Year" } else { "/ Month" },
+                                if yearly {
+                                    dc_intl::t("mqaMxh")
+                                } else {
+                                    dc_intl::t("JUUvJw")
+                                },
                                 16.,
                                 20.,
                                 400.,
@@ -3157,7 +3180,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--white"))
-            .child("Select")
+            .child(dc_intl::tr("Select"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(purchase) = this.nitro.purchase.as_mut() {
                     purchase.step = Step::Payment;
@@ -3179,7 +3202,7 @@ impl Root {
         self.purchase_shell(
             "nitro-purchase-step2",
             480.,
-            "Checkout",
+            dc_intl::tr("Checkout"),
             true,
             body.into_any_element(),
             Some(footer),
@@ -3204,7 +3227,7 @@ impl Root {
                     .line_height(px(32.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Complete checkout on your browser"),
+                    .child(dc_intl::tr("Complete checkout on your browser")),
             )
             .child(
                 div()
@@ -3213,9 +3236,9 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-strong"))
-                    .child(
+                    .child(dc_intl::tr(
                         "We're opening a secure browser window so you can easily autofill your payment details.",
-                    ),
+                    )),
             );
         let pay = div()
             .id("purchase-pay-here")
@@ -3224,7 +3247,7 @@ impl Root {
             .line_height(px(18.))
             .font_weight(FontWeight(600.))
             .text_color(color("--text-strong"))
-            .child("Pay Here")
+            .child(dc_intl::t("4Qvmmj"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.start_checkout_handoff();
                 cx.notify();
@@ -3257,7 +3280,7 @@ impl Root {
         self.purchase_shell(
             "nitro-purchase-step3",
             480.,
-            "Add Payment Method",
+            dc_intl::tr("Add Payment Method"),
             true,
             body.into_any_element(),
             Some(footer),
@@ -3292,11 +3315,11 @@ impl Root {
         );
 
         let provider_tabs: Vec<AnyElement> = [
-            (PaymentProviderStep::CreditCard, "Card"),
-            (PaymentProviderStep::PayPal, "PayPal"),
-            (PaymentProviderStep::Venmo, "Venmo"),
+            (PaymentProviderStep::CreditCard, dc_intl::tr("Card")),
+            (PaymentProviderStep::PayPal, dc_intl::tr("PayPal")),
+            (PaymentProviderStep::Venmo, dc_intl::tr("Venmo")),
             (PaymentProviderStep::CashApp, "Cash App"),
-            (PaymentProviderStep::BrowserHandoff, "Browser"),
+            (PaymentProviderStep::BrowserHandoff, dc_intl::tr("Browser")),
         ]
         .into_iter()
         .enumerate()

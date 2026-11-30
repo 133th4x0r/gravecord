@@ -30,7 +30,7 @@ use tracing::{debug, info, warn};
 /// went wrong, so a camera which is listed but would not open is not reported as missing.
 fn camera_failure_text(reason: &str) -> String {
     if reason == dc_media::camera::NOT_FOUND {
-        "Uh oh, we can't detect any camera.".to_owned()
+        dc_intl::tr("Uh oh, we can't detect any camera.").to_owned()
     } else {
         reason.to_owned()
     }
@@ -1322,12 +1322,12 @@ impl Root {
         Some(super::modal::render_small(
             super::modal::Spec {
                 id: "camera-error-modal",
-                title: "Camera Unavailable".into(),
+                title: dc_intl::tr("Camera Unavailable").into(),
                 subtitle: Some(div().child(reason).into_any_element()),
                 body: None,
                 buttons: vec![super::modal::button(
                     "camera-error-okay",
-                    "Okay",
+                    dc_intl::tr("Okay"),
                     super::modal::Tone::Primary,
                     |this, _, _| this.camera_error = None,
                 )],

@@ -953,9 +953,9 @@ impl Root {
 /// The first button's icon and label: Get Nitro, or View Perks for a subscriber (module 560296 `$`).
 fn upsell_first_button(premium: bool) -> (&'static str, &'static str) {
     if premium {
-        ("nitro_wheel", "View Perks")
+        ("nitro_wheel", dc_intl::tr("View Perks"))
     } else {
-        ("nitro_mark", "Get Nitro")
+        ("nitro_mark", dc_intl::tr("Get Nitro"))
     }
 }
 
@@ -1038,7 +1038,7 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .text_color(color("--text-strong"))
-                        .child("Amp up your profile"),
+                        .child(dc_intl::t("EIYbj6")),
                 )
                 // The close (`Dr(..., {dismissAction: USER_DISMISS})`): the content's bit in the account's
                 // `dismissed_contents`, saved to the server, so the card stays closed everywhere.
@@ -1069,7 +1069,7 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
                 .child(button(
                     "upsell-shop",
                     "shop",
-                    "Shop",
+                    dc_intl::tr("Shop"),
                     upsell_action(premium, true),
                 )),
         )

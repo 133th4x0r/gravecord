@@ -1123,9 +1123,11 @@ impl Root {
                                     count.flex().flex_col().py(px(2.))
                                 })
                                 .child(match total {
-                                    Some(1) => "1 Result".to_owned(),
-                                    Some(count) => format!("{count} Results"),
-                                    None => "Searching\u{2026}".to_owned(),
+                                    Some(count) => dc_intl::format(
+                                        "ZGVL3g",
+                                        &[("count", dc_intl::Arg::Num(count as f64))],
+                                    ),
+                                    None => dc_intl::tr("Searching\u{2026}").to_owned(),
                                 })
                                 .children(subtitle.map(|subtitle| {
                                     // `body-xs/medium` in `--text-subtle`.
@@ -1142,15 +1144,21 @@ impl Root {
                                 .flex()
                                 .gap(px(8.))
                                 .child(
-                                    button("search-filters", "search_filters", "Filters").on_click(
+                                    button(
+                                        "search-filters",
+                                        "search_filters",
+                                        dc_intl::tr("Filters"),
+                                    )
+                                    .on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.open_search_filters(window, cx);
                                         }),
                                     ),
                                 )
                                 // Sort flips between newest and oldest first and searches again.
-                                .child(button("search-sort", "search_sort", "Sort").on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                .child(
+                                    button("search-sort", "search_sort", dc_intl::tr("Sort"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(search) = this.search.as_mut() {
                                             search.oldest_first = !oldest_first;
                                             // Another sort is another pagination key: no count is carried.

@@ -112,40 +112,10 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-/// moment's `fromNow()` in English, which `played` uses (module 397369 `ez`, moment is module 536637): its default
-/// thresholds, 44 seconds, 45 minutes, 22 hours, 26 days, 11 months.
+/// moment's `fromNow()`, which `played` uses (module 397369 `ez`, moment is module 536637).
 pub(super) fn from_now(last_focused: u64, now: u64) -> String {
-    let seconds = now.saturating_sub(last_focused) as f64;
-    let minutes = (seconds / 60.).round();
-    let hours = (minutes / 60.).round();
-    let days = (hours / 24.).round();
-    // moment's month length is 146097 / 4800 days.
-    let months = (days / (146_097. / 4_800.)).round();
-    let years = (months / 12.).round();
-    let phrase = if seconds <= 44. {
-        "a few seconds".to_owned()
-    } else if minutes <= 1. {
-        "a minute".to_owned()
-    } else if minutes < 45. {
-        format!("{minutes} minutes")
-    } else if hours <= 1. {
-        "an hour".to_owned()
-    } else if hours < 22. {
-        format!("{hours} hours")
-    } else if days <= 1. {
-        "a day".to_owned()
-    } else if days < 26. {
-        format!("{days} days")
-    } else if months <= 1. {
-        "a month".to_owned()
-    } else if months < 11. {
-        format!("{months} months")
-    } else if years <= 1. {
-        "a year".to_owned()
-    } else {
-        format!("{years} years")
-    };
-    format!("{phrase} ago")
+    let elapsed_ms = (now.saturating_sub(last_focused) as i64).saturating_mul(1000);
+    dc_intl::humanize(-elapsed_ms, true)
 }
 
 /// The Added Games subtitle: the IGDB credit once a game is listed, else "No games added".
@@ -752,7 +722,7 @@ impl Root {
                         .flex_col()
                         .gap(px(4.))
                         .child(
-                            name_line("No game detected", "--interactive-text-active")
+                            name_line(dc_intl::tr("No game detected"), "--interactive-text-active")
                                 .parity("registered-games-name"),
                         )
                         .child(self.add_it(window, cx)),
@@ -816,7 +786,7 @@ impl Root {
                 "games_add_select/open",
                 &options,
                 usize::MAX,
-                "Select",
+                dc_intl::tr("Select"),
                 None,
                 cx,
             ))
@@ -831,7 +801,7 @@ impl Root {
                             .id("registered-games-add-cancel")
                             .child(super::settings::popout_button(
                                 "registered-games-add-cancel-button",
-                                "Cancel",
+                                dc_intl::tr("Cancel"),
                                 false,
                             ))
                             .on_click(cx.listener(|this, _, _, cx| this.close_add_popout(cx))),
@@ -842,7 +812,7 @@ impl Root {
                             .when(chosen_pid.is_none(), |this| this.opacity(0.5))
                             .child(super::settings::popout_button(
                                 "registered-games-add-confirm-button",
-                                "Add Game",
+                                dc_intl::tr("Add Game"),
                                 true,
                             ))
                             .when_some(chosen_pid, |this, pid| {
@@ -863,7 +833,7 @@ impl Root {
             .text_size(px(14.))
             .line_height(px(14.))
             .text_color(color("--text-muted"))
-            .child(div().child("Not seeing your game?"))
+            .child(div().child(dc_intl::tr("Not seeing your game?")))
             .child(
                 div()
                     .id("registered-games-add-it")
@@ -871,7 +841,7 @@ impl Root {
                     .text_color(color("--text-brand"))
                     .font_weight(FontWeight(500.))
                     .line_height(px(18.))
-                    .child("Add it!")
+                    .child(dc_intl::tr("Add it!"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let open = this.choice_open(ADD_OPEN);
                         this.setting_choices.insert(ADD_OPEN, Choice::On(!open));
@@ -952,11 +922,14 @@ impl Root {
         let verified = game.id.is_some();
         let detect = self.detect.store.is_detection_enabled(game);
         let subtitle = if now_playing || on_show {
-            "Now playing!".to_owned()
+            dc_intl::tr("Now playing!").to_owned()
         } else if game.last_focused != 0 {
-            format!(
-                "Last played {}",
-                from_now(game.last_focused, now_ms() / 1000)
+            dc_intl::format(
+                "gGeOE+",
+                &[(
+                    "when",
+                    from_now(game.last_focused, now_ms() / 1000).into(),
+                )],
             )
         } else {
             " ".to_owned()
@@ -1099,7 +1072,7 @@ impl Root {
                                             .hover(|style| {
                                                 style.bg(color("--background-mod-normal"))
                                             })
-                                            .child("Remove")
+                                            .child(dc_intl::tr("Remove"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 *this.detect.menu.borrow_mut() = None;
                                                 this.detect
