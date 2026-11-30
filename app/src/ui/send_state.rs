@@ -994,10 +994,23 @@ impl Root {
         cx.notify();
     }
 
-    /// The hover bar of a failed message: Retry and Delete (module 891522 `nf`), in the box of the ordinary bar.
-    pub(super) fn failed_toolbar(&self, id: Id, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The hover bar of a failed message: Retry and Delete (module 891522 `nf`), in the box of the ordinary bar
+    /// (`container_V_VY9Q` at `top`, `popover_DpHsW6` with `--border-muted` / `--border-subtle` and `--shadow-low` /
+    /// `--shadow-medium`).
+    pub(super) fn failed_toolbar(
+        &self,
+        id: Id,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let button =
             |cx: &mut Context<Self>, name: &'static str, tip: &'static str, key: &'static str| {
+                let over = motion::hovered(motion::messages::hover_key(name));
+                let tint = if over {
+                    "--interactive-text-hover"
+                } else {
+                    "--interactive-text-default"
+                };
                 self.with_tip(
                     key,
                     Tip::text(tip, Side::Top),
@@ -1012,37 +1025,48 @@ impl Root {
                         .cursor_pointer()
                         .hover(|style| style.bg(color("--interactive-background-hover")))
                         .active(|style| style.bg(color("--interactive-background-active")))
-                        .child(motion::messages::icon_box(
-                            name,
-                            icon(name, 20., "--interactive-text-default"),
-                        ))
+                        .child(motion::messages::icon_box(name, icon(name, 20., tint)))
                         .child(motion::hover_probe(motion::messages::hover_key(name)))
                         .child(motion::messages::press_probe(name)),
                     cx,
                 )
                 .cursor_pointer()
             };
+        let popover = motion::key(&("hover-bar-popover", id));
+        let lift = motion::hover_value(popover, motion::css(100., motion::Ease::EaseOut));
         div()
             .id(SharedString::from(format!("toolbar-{id}")))
-            .occlude()
-            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                // The bar reaches above its row, so it has to keep the row's hover alive.
+            .block_mouse_except_scroll()
+            .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
+                // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere
+                // outside its message ends it.
                 if *inside {
                     this.hovered = Some(id);
-                    cx.notify();
+                } else if this.hovered == Some(id)
+                    && !super::hover_bar::row_contains(id, window.mouse_position())
+                {
+                    this.hovered = None;
                 }
+                cx.notify();
             }))
             .absolute()
-            .top(px(-25.))
-            .right(px(14.))
+            .top(px(top))
+            .right(px(super::hover_bar::PAD_RIGHT))
             .h(px(34.))
             .p(px(2.))
             .rounded(px(8.))
             .bg(color("--background-surface-high"))
             .border_1()
-            .border_color(color("--background-mod-subtle"))
+            .border_color(color(if motion::hovered(popover) {
+                "--border-subtle"
+            } else {
+                "--border-muted"
+            }))
+            .shadow(vec![super::hover_bar::popover_shadow(lift)])
             .flex()
             .items_center()
+            .child(super::hover_bar::probe(id, true))
+            .child(motion::hover_probe(popover))
             // `nf`: no Retry while AutoMod's notice is on the message.
             .when(!self.automod_blocked(id), |this| {
                 this.child({

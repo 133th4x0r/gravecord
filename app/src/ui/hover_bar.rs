@@ -30,12 +30,38 @@ pub(super) const PIN_MESSAGES: u64 = 1 << 51;
 /// Module 95701 `wE`: the channel types a thread can start in (text, announcement, forum, media).
 pub(super) const THREAD_PARENTS: [u64; 4] = [0, 5, 15, 16];
 
+/// `.container_V_VY9Q` (stylesheet 870423): `padding-inline: 32px 14px`.
+pub(super) const PAD_LEFT: f32 = 32.;
+pub(super) const PAD_RIGHT: f32 = 14.;
+/// `.popover_DpHsW6` (stylesheet 28636): 1px border and 2px padding on each horizontal side.
+pub(super) const BAR_CHROME: f32 = 6.;
+/// `.hoverBarButton_DpHsW6.button_Z0MHyc` (stylesheets 28636 and 319714): 24px content + 2px padding per side.
+pub(super) const BUTTON_WIDTH: f32 = 28.;
+/// `.separator_DpHsW6` (stylesheet 28636): 1px width + 4px margin per side.
+pub(super) const SEPARATOR_WIDTH: f32 = 9.;
+/// `.vc-popover-overflow-arrow` (Equicord `MessagePopover.css`): 24px sticky scroll arrow.
+pub(super) const ARROW_WIDTH: f32 = 24.;
+/// Official stock hover bar width (`3 * 28 + 9 + 4 * 28 + 6`).
+pub(super) const STOCK_BAR_WIDTH: f32 = 211.;
+/// Minimum gap kept between a cozy group-start header's right edge and the hover bar's left edge.
+pub(super) const HEADER_GAP: f32 = 8.;
+/// Vertical offset placing the 34px bar cleanly above a cozy group-start header when horizontal clearance is tight.
+pub(super) const LIFTED_HEADER_TOP: f32 = -32.;
+
 thread_local! {
     /// Shift is held (module 311283: the window's `keydown`, `keyup` and `mousemove` read `shiftKey`).
     static SHIFT: Cell<bool> = const { Cell::new(false) };
     /// The message whose bar was drawn last, and where.
     static BAR: Cell<Option<(Id, Bounds<Pixels>)>> = const { Cell::new(None) };
     static ROW: Cell<Option<(Id, Bounds<Pixels>)>> = const { Cell::new(None) };
+    /// Measured row width kept across frames while the same message stays hovered, plus the width used during layout.
+    static ROW_WIDTH: Cell<Option<(Id, f32)>> = const { Cell::new(None) };
+    static USED_ROW_WIDTH: Cell<Option<(Id, f32)>> = const { Cell::new(None) };
+    /// Measured right edge of a cozy group-start header inside its row, plus the value used during layout.
+    static HEADER_RIGHT: Cell<Option<(Id, f32)>> = const { Cell::new(None) };
+    static USED_HEADER_RIGHT: Cell<Option<(Id, Option<f32>)>> = const { Cell::new(None) };
+    /// Horizontal scroll offset of an overflowing bar (MessagePopover overflow track).
+    static SCROLL: Cell<Option<(Id, f32)>> = const { Cell::new(None) };
 }
 
 /// A new frame: the boxes recorded by the last one are forgotten, so a bar whose message scrolled out of view (and
@@ -50,20 +76,75 @@ pub(super) fn record_bar(message: Id, bounds: Bounds<Pixels>) {
     BAR.with(|cell| cell.set(Some((message, bounds))));
 }
 
-/// Records where the message whose bar is drawn was laid out this frame.
-pub(super) fn record_row(message: Id, bounds: Bounds<Pixels>) {
+/// Records where the message whose bar is drawn was laid out this frame. Returns true when the measured row width
+/// differs from the width used to build its bar, so the caller can refresh once with the exact measurement.
+pub(super) fn record_row(message: Id, bounds: Bounds<Pixels>) -> bool {
     ROW.with(|cell| cell.set(Some((message, bounds))));
+    let width = f32::from(bounds.size.width);
+    if width <= 0. {
+        return false;
+    }
+    ROW_WIDTH.with(|cell| cell.set(Some((message, width))));
+    USED_ROW_WIDTH.with(|cell| {
+        cell.get()
+            .is_some_and(|(owner, used)| owner == message && (used - width).abs() > 0.5)
+    })
+}
+
+/// The row width to lay out `message`'s hover bar against: its measured width once laid out, else `fallback`.
+pub(super) fn row_width(message: Id, fallback: f32) -> f32 {
+    let width = ROW_WIDTH
+        .with(Cell::get)
+        .filter(|(owner, _)| *owner == message)
+        .map_or(fallback, |(_, w)| w);
+    USED_ROW_WIDTH.with(|cell| cell.set(Some((message, width))));
+    width
+}
+
+/// Records the right edge of `message`'s cozy group-start header relative to its row box, returning `true` when
+/// layout needs one refresh to reflect the updated measurement.
+pub(super) fn record_header_right(message: Id, sentinel_bounds: Bounds<Pixels>) -> bool {
+    let Some((owner, row_bounds)) = ROW.with(Cell::get) else {
+        return false;
+    };
+    if owner != message || row_bounds.size.width <= px(0.) {
+        return false;
+    }
+    // Wrapped multi-line headers consume the row width on line 1, so treat their right edge as the content end.
+    let header_right = if sentinel_bounds.origin.y >= row_bounds.origin.y + px(24.) {
+        (f32::from(row_bounds.size.width) - 24.).max(0.)
+    } else {
+        f32::from(sentinel_bounds.origin.x - row_bounds.origin.x).max(0.)
+    };
+    HEADER_RIGHT.with(|cell| cell.set(Some((message, header_right))));
+    USED_HEADER_RIGHT.with(|cell| match cell.get() {
+        Some((used_owner, None)) if used_owner == message => true,
+        Some((used_owner, Some(used))) if used_owner == message => {
+            (used - header_right).abs() > 0.5
+        }
+        _ => false,
+    })
+}
+
+/// Last measured right edge of `message`'s cozy group-start header inside its row, if already laid out.
+pub(super) fn header_right(message: Id) -> Option<f32> {
+    let found = HEADER_RIGHT
+        .with(Cell::get)
+        .filter(|(owner, _)| *owner == message)
+        .map(|(_, right)| right);
+    USED_HEADER_RIGHT.with(|cell| cell.set(Some((message, found))));
+    found
 }
 
 /// An empty overlay that records the box of `message` (`record_row`), or of its bar (`record_bar`).
 pub(super) fn probe(message: Id, bar: bool) -> gpui::AnyElement {
     use gpui::{IntoElement, Styled};
     gpui::canvas(
-        move |bounds, _, _| {
+        move |bounds, window, _| {
             if bar {
                 record_bar(message, bounds);
-            } else {
-                record_row(message, bounds);
+            } else if record_row(message, bounds) {
+                window.refresh();
             }
         },
         |_, _, _, _| {},
@@ -73,6 +154,171 @@ pub(super) fn probe(message: Id, bar: bool) -> gpui::AnyElement {
     .left_0()
     .size_full()
     .into_any_element()
+}
+
+/// Zero-width inline sentinel placed at the end of a hovered cozy group-start header to measure its right edge.
+pub(super) fn header_probe(message: Id) -> gpui::AnyElement {
+    use gpui::{IntoElement, Styled};
+    gpui::canvas(
+        move |bounds, window, _| {
+            if record_header_right(message, bounds) {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .w(px(0.))
+    .h(px(1.))
+    .into_any_element()
+}
+
+/// Exact horizontal geometry of the hover bar inside a message row of width `row_width`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct OverflowLayout {
+    /// Total natural width of the button track (inside the popover's padding and border).
+    pub track_width: f32,
+    /// Visible width of the inner track viewport.
+    pub viewport_width: f32,
+    /// Outer width of `.popover_DpHsW6` (including its 1px border and 2px padding per side).
+    pub bar_width: f32,
+    /// Maximum horizontal scroll offset (`0.` when all buttons fit without overflowing).
+    pub max_scroll: f32,
+}
+
+/// Natural width of the button track for `list` and `quick_count` quick-reaction emoji.
+pub(super) fn track_width(list: &[Button], quick_count: usize) -> f32 {
+    list.iter()
+        .map(|button| match button {
+            Button::Quick => {
+                quick_count as f32 * BUTTON_WIDTH
+                    + if quick_count > 0 { SEPARATOR_WIDTH } else { 0. }
+            }
+            _ => BUTTON_WIDTH,
+        })
+        .sum()
+}
+
+/// Clamps an oversized hover bar to `available_limit`, leaving bars that already fit untouched.
+fn overflow_layout_with_limit(track_width: f32, available_limit: f32) -> OverflowLayout {
+    let natural_bar = track_width + BAR_CHROME;
+    let available_bar = available_limit.max(BAR_CHROME + BUTTON_WIDTH);
+    if natural_bar <= available_bar {
+        OverflowLayout {
+            track_width,
+            viewport_width: track_width,
+            bar_width: natural_bar,
+            max_scroll: 0.,
+        }
+    } else {
+        let viewport_width = (available_bar - BAR_CHROME).max(BUTTON_WIDTH);
+        OverflowLayout {
+            track_width,
+            viewport_width,
+            bar_width: available_bar,
+            max_scroll: (track_width - viewport_width).max(0.),
+        }
+    }
+}
+
+/// Clamps an oversized hover bar to `row_width - PAD_LEFT - PAD_RIGHT` (`.container_V_VY9Q` `padding-inline: 32px 14px`
+/// with `.vc-message-popover { max-width: 100% }`), leaving bars that already fit untouched.
+pub(super) fn overflow_layout(track_width: f32, row_width: f32) -> OverflowLayout {
+    if row_width <= 0. {
+        return OverflowLayout {
+            track_width,
+            viewport_width: track_width,
+            bar_width: track_width + BAR_CHROME,
+            max_scroll: 0.,
+        };
+    }
+    overflow_layout_with_limit(track_width, row_width - PAD_LEFT - PAD_RIGHT)
+}
+
+/// Resolves vertical offset and horizontal overflow bounds for `message`:
+/// keeps the official `-16px` position when the bar fits beside the header, clamps plugin-expanded bars to stay
+/// clear of timestamp/pronouns when >= 211px of stock space remains, and lifts to `-32px` otherwise.
+pub(super) fn resolve_header_layout(
+    track_width: f32,
+    row_width: f32,
+    default_top: f32,
+    cozy_group_header: bool,
+    header_right: Option<f32>,
+) -> (f32, OverflowLayout) {
+    if !cozy_group_header || row_width <= 0. {
+        return (default_top, overflow_layout(track_width, row_width));
+    }
+    let Some(header_right) = header_right else {
+        return (default_top, overflow_layout(track_width, row_width));
+    };
+    let row_limit = (row_width - PAD_LEFT - PAD_RIGHT).max(BAR_CHROME + BUTTON_WIDTH);
+    let clearance = row_width - PAD_RIGHT - (header_right + HEADER_GAP);
+    let natural_bar = track_width + BAR_CHROME;
+    if natural_bar <= clearance {
+        (default_top, overflow_layout_with_limit(track_width, row_limit))
+    } else if clearance >= STOCK_BAR_WIDTH {
+        (
+            default_top,
+            overflow_layout_with_limit(track_width, clearance.min(row_limit)),
+        )
+    } else {
+        (
+            LIFTED_HEADER_TOP,
+            overflow_layout_with_limit(track_width, row_limit),
+        )
+    }
+}
+
+/// Clamps a scroll offset after adding `delta`.
+pub(super) fn scroll_step(offset: f32, delta: f32, max_scroll: f32) -> f32 {
+    (offset + delta).clamp(0., max_scroll.max(0.))
+}
+
+/// One overflow-arrow click moves 75% of the visible track (`direction` is `-1.` left or `1.` right).
+pub(super) fn arrow_step(offset: f32, direction: f32, viewport_width: f32, max_scroll: f32) -> f32 {
+    scroll_step(offset, direction * viewport_width * 0.75, max_scroll)
+}
+
+/// `(show_left_arrow, show_right_arrow)` for an overflow track at `offset`.
+pub(super) fn show_arrows(offset: f32, max_scroll: f32) -> (bool, bool) {
+    if max_scroll <= 0.5 {
+        return (false, false);
+    }
+    (offset > 0.5, offset < max_scroll - 0.5)
+}
+
+/// Current horizontal scroll offset for `message`: starts scrolled to the right end (`max_scroll`) so the primary
+/// action buttons on the right remain visible, matching `.vc-popover-overflow`.
+pub(super) fn scroll_offset(message: Id, max_scroll: f32) -> f32 {
+    if max_scroll <= 0.5 {
+        SCROLL.with(|cell| {
+            if cell.get().is_some_and(|(owner, _)| owner == message) {
+                cell.set(None);
+            }
+        });
+        return 0.;
+    }
+    SCROLL.with(|cell| {
+        let next = match cell.get() {
+            Some((owner, offset)) if owner == message => offset.clamp(0., max_scroll),
+            _ => max_scroll,
+        };
+        cell.set(Some((message, next)));
+        next
+    })
+}
+
+/// Moves `message`'s overflow track by one arrow click (`direction`: `-1.` left, `1.` right).
+pub(super) fn step_scroll(message: Id, direction: f32, viewport_width: f32, max_scroll: f32) {
+    let current = scroll_offset(message, max_scroll);
+    let next = arrow_step(current, direction, viewport_width, max_scroll);
+    SCROLL.with(|cell| cell.set(Some((message, next))));
+}
+
+/// Moves `message`'s overflow track by a mouse-wheel delta.
+pub(super) fn wheel_scroll(message: Id, delta: f32, max_scroll: f32) {
+    let current = scroll_offset(message, max_scroll);
+    let next = scroll_step(current, delta, max_scroll);
+    SCROLL.with(|cell| cell.set(Some((message, next))));
 }
 
 /// Capture only: the message whose bar was drawn last and the bar's box (`x y w h`), for the harness.
@@ -765,5 +1011,136 @@ mod tests {
         assert!(shift_held());
         assert!(!set_shift(true));
         assert!(set_shift(false));
+    }
+
+    #[test]
+    fn stock_bar_matches_211px_and_fits_minimum_chat_column() {
+        let list = buttons(plain());
+        // 3 quick reactions (84) + separator (9) + 4 buttons (112) = 205; + 6px border/padding = 211.
+        let track = track_width(&list, 3);
+        assert_eq!(track, 205.);
+        let layout = overflow_layout(track, 284.);
+        assert_eq!(layout.bar_width, 211.);
+        assert_eq!(layout.viewport_width, 205.);
+        assert_eq!(layout.max_scroll, 0.);
+        assert_eq!(show_arrows(0., layout.max_scroll), (false, false));
+    }
+
+    #[test]
+    fn oversized_plugin_bar_clamps_to_row_insets_and_scrolls_from_right() {
+        let with_plugins = Caps {
+            quick_mention: true,
+            translate: true,
+            ..plain()
+        };
+        let list = buttons(with_plugins);
+        // 5 quick reactions (140) + separator (9) + 6 buttons (168) = 317; + 6px chrome = 323.
+        let track = track_width(&list, 5);
+        assert_eq!(track, 317.);
+        // At 940px with member list open, the message row is 284px -> available bar is 284 - 46 = 238px.
+        let layout = overflow_layout(track, 284.);
+        assert_eq!(layout.bar_width, 238.);
+        assert_eq!(layout.viewport_width, 232.);
+        assert_eq!(layout.max_scroll, 85.);
+        // Initial scroll offset starts flush right so the right-side action buttons stay visible.
+        let initial = scroll_offset(55, layout.max_scroll);
+        assert_eq!(initial, 85.);
+        assert_eq!(show_arrows(initial, layout.max_scroll), (true, false));
+        // Clicking the left arrow moves left by 75% of the visible viewport, clamped at 0.
+        step_scroll(55, -1., layout.viewport_width, layout.max_scroll);
+        assert_eq!(scroll_offset(55, layout.max_scroll), 0.);
+        assert_eq!(show_arrows(0., layout.max_scroll), (false, true));
+        // Wheel right into the middle shows both arrows.
+        wheel_scroll(55, 40., layout.max_scroll);
+        assert_eq!(scroll_offset(55, layout.max_scroll), 40.);
+        assert_eq!(show_arrows(40., layout.max_scroll), (true, true));
+        // Switching to another message resets to its right end.
+        assert_eq!(scroll_offset(56, layout.max_scroll), 85.);
+        // When the window widens enough that everything fits, scroll resets to 0.
+        assert_eq!(scroll_offset(56, 0.), 0.);
+    }
+
+    #[test]
+    fn empty_quick_reactions_omit_separator_width() {
+        let list = buttons(plain());
+        assert_eq!(track_width(&list, 0), 4. * BUTTON_WIDTH);
+    }
+
+    #[test]
+    fn measured_row_width_triggers_refresh_only_on_mismatch() {
+        let used = row_width(99, 300.);
+        assert_eq!(used, 300.);
+        // Same width measured: no refresh needed.
+        assert!(!record_row(
+            99,
+            Bounds::new(point(px(0.), px(0.)), gpui::size(px(300.), px(48.))),
+        ));
+        // Different width measured: signals one refresh, then subsequent reads return the exact width.
+        assert!(record_row(
+            99,
+            Bounds::new(point(px(0.), px(0.)), gpui::size(px(284.), px(48.))),
+        ));
+        assert_eq!(row_width(99, 300.), 284.);
+        assert!(!record_row(
+            99,
+            Bounds::new(point(px(0.), px(0.)), gpui::size(px(284.), px(48.))),
+        ));
+    }
+
+    #[test]
+    fn resolve_header_layout_handles_all_three_clearance_regimes() {
+        // Regime 1: natural 211px stock bar fits beside header -> official -16px and unclamped width.
+        let (top1, lay1) = resolve_header_layout(205., 624., -16., true, Some(300.));
+        assert_eq!(top1, -16.);
+        assert_eq!(lay1.bar_width, 211.);
+        assert_eq!(lay1.max_scroll, 0.);
+
+        // Regime 2: clearance = 624 - 14 - (340 + 8) = 262 (>= 211), but plugin bar is 323px -> stay at -16px and scroll!
+        let (top2, lay2) = resolve_header_layout(317., 624., -16., true, Some(340.));
+        assert_eq!(top2, -16.);
+        assert_eq!(lay2.bar_width, 262.);
+        assert_eq!(lay2.viewport_width, 256.);
+        assert_eq!(lay2.max_scroll, 61.);
+
+        // Regime 3: clearance = 624 - 14 - (420 + 8) = 182 (< 211) -> lift bar above header to -32px!
+        let (top3, lay3) = resolve_header_layout(205., 624., -16., true, Some(420.));
+        assert_eq!(top3, LIFTED_HEADER_TOP);
+        assert_eq!(lay3.bar_width, 211.);
+        assert_eq!(lay3.max_scroll, 0.);
+
+        // Non-cozy or reply rows keep their caller top even when header_right is small.
+        let (top_reply, _) = resolve_header_layout(205., 624., -25., false, Some(420.));
+        assert_eq!(top_reply, -25.);
+    }
+
+    #[test]
+    fn header_probe_records_single_line_and_wrapped_headers_and_refreshes_once() {
+        begin_frame();
+        assert_eq!(header_right(77), None);
+        record_row(
+            77,
+            Bounds::new(point(px(100.), px(200.)), gpui::size(px(624.), px(48.))),
+        );
+        // Single-line header ending at x=410 -> 310px from row origin; first measurement triggers refresh.
+        assert!(record_header_right(
+            77,
+            Bounds::new(point(px(410.), px(202.)), gpui::size(px(0.), px(1.))),
+        ));
+        assert_eq!(header_right(77), Some(310.));
+        // Matching repeat measurement needs no refresh.
+        assert!(!record_header_right(
+            77,
+            Bounds::new(point(px(410.), px(202.)), gpui::size(px(0.), px(1.))),
+        ));
+        // Wrapped header (y >= row.y + 24) maps right edge to row width - 24 = 600 and triggers refresh once.
+        assert!(record_header_right(
+            77,
+            Bounds::new(point(px(210.), px(224.)), gpui::size(px(0.), px(1.))),
+        ));
+        assert_eq!(header_right(77), Some(600.));
+        assert!(!record_header_right(
+            77,
+            Bounds::new(point(px(210.), px(224.)), gpui::size(px(0.), px(1.))),
+        ));
     }
 }

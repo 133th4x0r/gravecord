@@ -11936,29 +11936,34 @@ impl Root {
                             ))
                         },
                     )
-                    .when(hovered, |this| this.child(hover_bar::probe(id, false)))
-                    .when(hovered && editing.is_none() && !is_starter, |this| {
+                    .when(hovered, |this| this.child(hover_bar::probe(id, false)));
+                // `.buttonContainer_2i8Bfm` is the last child of `.wrapper_2i8Bfm` (module 491182), after the avatar,
+                // header and content, so `.container_V_VY9Q` (`z-index: 1`) paints and hit-tests above them.
+                let cozy_group_header =
+                    *head && !compact && message.reference_id.is_none() && !matches!(message.kind, 20 | 23);
+                let toolbar = (hovered && editing.is_none() && !is_starter)
+                    .then(|| {
+                        let top = hover_bar::bar_top(
+                            *head,
+                            compact,
+                            message.kind,
+                            message.reference_id.is_some(),
+                        );
                         // No bar while a message is sending, Retry and Delete once it failed, and none on a private
                         // message (module 891522).
                         match self.send_state_of(id) {
-                            Some(send_state::SendState::Sending) => this,
+                            Some(send_state::SendState::Sending) => None,
                             Some(send_state::SendState::Failed) => {
-                                this.child(self.failed_toolbar(id, cx))
+                                Some(self.failed_toolbar(id, top, cx).into_any_element())
                             }
-                            None if message.flags & 64 != 0 => this,
-                            None => this.child(self.message_toolbar_at(
-                                message,
-                                own,
-                                hover_bar::bar_top(
-                                    *head,
-                                    compact,
-                                    message.kind,
-                                    message.reference_id.is_some(),
-                                ),
-                                cx,
-                            )),
+                            None if message.flags & 64 != 0 => None,
+                            None => Some(
+                                self.message_toolbar_at(message, own, top, cozy_group_header, cx)
+                                    .into_any_element(),
+                            ),
                         }
-                    });
+                    })
+                    .flatten();
                 let upload = self.upload_message_content(message, cx);
                 // A compact header ends the first line of the text (`compact_header`).
                 let lead = compact.then(|| self.compact_lead_of(message));
@@ -12074,7 +12079,7 @@ impl Root {
                         .top(px(2.))
                     });
                     return row
-                        .child(body.children(time).child(content))
+                        .child(body.children(time).child(content).children(toolbar))
                         .into_any_element();
                 }
                 let avatar = self
@@ -12336,7 +12341,8 @@ impl Root {
                                                 .children(decorations)
                                                 .children(badges),
                                         ),
-                                ),
+                                )
+                                .children(toolbar),
                         )
                         .into_any_element();
                 }
@@ -12486,9 +12492,13 @@ impl Root {
                                         message.channel_id,
                                         message.timestamp,
                                         cx,
-                                    )),
+                                    ))
+                                    .when(hovered && cozy_group_header, |header| {
+                                        header.child(hover_bar::header_probe(id))
+                                    }),
                             )
-                            .child(content),
+                            .child(content)
+                            .children(toolbar),
                     )
                     .into_any_element()
             }
@@ -12518,7 +12528,11 @@ impl Root {
         let hovered = pointer || selected;
         let over = color("--message-background-hover");
         div()
-            .pt(px(if head { 17. } else { 0. }))
+            .pt(px(if head {
+                self.message_group_spacing() + 1.
+            } else {
+                0.
+            }))
             .pr(px(16.))
             .child(
                 div()
@@ -12560,6 +12574,7 @@ impl Root {
                                 message.kind,
                                 message.reference_id.is_some(),
                             ),
+                            false,
                             cx,
                         ))
                     }),
@@ -12567,14 +12582,90 @@ impl Root {
             .into_any_element()
     }
 
+    /// Fallback width of a message row (`body`, inside the 16px scrollbar gutter) before `hover_bar::probe` measures
+    /// it. Mirrors the layout widths in `render` without the 200px floor used for `content_width`.
+    fn message_row_width(&self) -> f32 {
+        if self.voice_chat_docked() {
+            return 450. - 2. - 16.;
+        }
+        if self.channel_browser_open && self.channel.is_some() {
+            return (self.browser_preview_width() - 2. - 16.).max(0.);
+        }
+        if self.message_requests_active() && self.channel.is_some() {
+            return (self.mr_panel_width(self.viewport.0) - 2. - 16.).max(0.);
+        }
+        let left_w = (if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
+            0.
+        } else {
+            72. + Self::better_folders_width()
+        }) + (if plugin_hooks::collapsible_ui::channel_list_collapsed() {
+            0.
+        } else {
+            self.sidebar_width()
+        });
+        let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
+        let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
+        let search_w = if search_open { 419. } else { 0. };
+        let sidebar_chat_w = if plugin_hooks::sidebar_chat::active_sidebar_channel().is_some() {
+            crate::plugins::sidebar_chat::current_width()
+        } else {
+            0.
+        };
+        let members = if !members_collapsed
+            && self.guild.is_some()
+            && self.show_members
+            && self.new_thread.is_none()
+            && self.thread_side.is_none()
+            && !search_open
+        {
+            self.member_list_width() + 1.
+        } else if !members_collapsed && self.current_dm().is_some() {
+            let dm_profile = self
+                .dm_profile_region_width(self.viewport.0, self.viewport.1)
+                .unwrap_or(0.);
+            let group_members = if self.group_members_shown() {
+                self.member_list_width() + 1.
+            } else {
+                0.
+            };
+            dm_profile + group_members
+        } else {
+            0.
+        };
+        let right_thread = if self.new_thread.is_some() {
+            480.
+        } else {
+            self.thread_side
+                .as_ref()
+                .map(|s| s.width)
+                .filter(|&w| {
+                    !thread_side::floating(self.viewport.0 - self.combined_sidebar_width(), w)
+                })
+                .unwrap_or(0.)
+        };
+        let mod_view = if self.mod_view.is_some() { 480. } else { 0. };
+        (self.viewport.0
+            - left_w
+            - search_w
+            - members
+            - right_thread
+            - mod_view
+            - sidebar_chat_w
+            - 16.)
+            .max(0.)
+    }
+
     /// The hover bar of a message (`nA` in module 891522), `top` px from its message's box (`hover_bar::bar_top`).
-    /// `.container_V_VY9Q` is 14px in from the row's right edge; `.popover_DpHsW6` is a 1px `--border-muted` box with
-    /// `--shadow-low`, turning `--border-subtle` with `--shadow-medium` while the pointer is over it.
+    /// `.container_V_VY9Q` is padded 32px left and 14px right inside its row; `.popover_DpHsW6` is a 1px
+    /// `--border-muted` box with `--shadow-low`, turning `--border-subtle` with `--shadow-medium` while the pointer
+    /// is over it. When extra buttons widen the bar past the row's insets or risk overlapping a group-start header,
+    /// it clamps and scrolls horizontally or lifts above the header.
     fn message_toolbar_at(
         &self,
         message: &Message,
         own: bool,
         top: f32,
+        cozy_group_header: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use hover_bar::Button;
@@ -12632,44 +12723,25 @@ impl Root {
                 .child(motion::hover_probe(motion::messages::hover_key(name)))
                 .child(motion::messages::press_probe(name))
         };
-        let popover = motion::key(&("hover-bar-popover", id));
-        let lift = motion::hover_value(popover, motion::css(100., motion::Ease::EaseOut));
         let mut bar = div()
-            .id(SharedString::from(format!("toolbar-{id}")))
-            // The bar keeps clicks and hovers from the message under it, but a wheel over it scrolls the chat, as
-            // `pointer-events` lets it in the page (the wheel goes to the scroller under the bar).
-            .block_mouse_except_scroll()
-            .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
-                // The bar reaches above its row, so it keeps the row's hover alive; leaving it for somewhere outside
-                // its message ends it.
-                if *inside {
-                    this.hovered = Some(id);
-                } else if this.hovered == Some(id)
-                    && !hover_bar::row_contains(id, window.mouse_position())
-                {
-                    this.hovered = None;
-                }
-                cx.notify();
-            }))
-            .absolute()
-            .top(px(top))
-            .right(px(14.))
-            .h(px(34.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .bg(color("--background-surface-high"))
-            .border_1()
-            .border_color(color(if motion::hovered(popover) {
-                "--border-subtle"
-            } else {
-                "--border-muted"
-            }))
-            .shadow(vec![hover_bar::popover_shadow(lift)])
-            .flex()
             .items_center()
-            .child(hover_bar::probe(id, true))
-            .child(motion::hover_probe(popover));
-        for which in hover_bar::buttons(caps) {
+            .flex();
+        let list = hover_bar::buttons(caps);
+        let track_width = hover_bar::track_width(&list, quick.len());
+        let row_width = hover_bar::row_width(id, self.message_row_width());
+        let header_right = if cozy_group_header {
+            hover_bar::header_right(id)
+        } else {
+            None
+        };
+        let (top, overflow) = hover_bar::resolve_header_layout(
+            track_width,
+            row_width,
+            top,
+            cozy_group_header,
+            header_right,
+        );
+        for which in list {
             let (label, name) = hover_bar::label_icon(which, caps);
             let tip_key = format!("toolbar-{name}");
             let tipped = |cx: &mut Context<Self>| {
@@ -13019,7 +13091,143 @@ impl Root {
                 }
             };
         }
-        bar
+        let popover = motion::key(&("hover-bar-popover", id));
+        let lift = motion::hover_value(popover, motion::css(100., motion::Ease::EaseOut));
+        let frame = div()
+            .id(SharedString::from(format!("toolbar-{id}")))
+            // The bar keeps clicks and hovers from the message under it, but a wheel over it scrolls the chat, as
+            // `pointer-events` lets it in the page (the wheel goes to the scroller under the bar).
+            .block_mouse_except_scroll()
+            .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
+                // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere outside
+                // its message ends it.
+                if *inside {
+                    this.hovered = Some(id);
+                } else if this.hovered == Some(id)
+                    && !hover_bar::row_contains(id, window.mouse_position())
+                {
+                    this.hovered = None;
+                }
+                cx.notify();
+            }))
+            .absolute()
+            .top(px(top))
+            .right(px(hover_bar::PAD_RIGHT))
+            .h(px(34.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(color("--background-surface-high"))
+            .border_1()
+            .border_color(color(if motion::hovered(popover) {
+                "--border-subtle"
+            } else {
+                "--border-muted"
+            }))
+            .shadow(vec![hover_bar::popover_shadow(lift)])
+            .flex()
+            .items_center()
+            .child(hover_bar::probe(id, true))
+            .child(motion::hover_probe(popover));
+        if overflow.max_scroll <= 0.5 {
+            frame.child(bar)
+        } else {
+            let scroll_x = hover_bar::scroll_offset(id, overflow.max_scroll);
+            let (show_left, show_right) = hover_bar::show_arrows(scroll_x, overflow.max_scroll);
+            let max_s = overflow.max_scroll;
+            let vw = overflow.viewport_width;
+            frame
+                .w(px(overflow.bar_width))
+                .on_scroll(cx.listener(move |_, event: &gpui::ScrollEvent, _, cx| {
+                    let (dx, dy) = match event.delta {
+                        gpui::ScrollDelta::Lines(lines) => (-lines.x * 16., -lines.y * 16.),
+                        gpui::ScrollDelta::Pixels(pixels) => {
+                            (-f32::from(pixels.x), -f32::from(pixels.y))
+                        }
+                    };
+                    let delta = if dx.abs() > dy.abs() { dx } else { dy };
+                    if delta != 0. {
+                        hover_bar::wheel_scroll(id, delta, max_s);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .relative()
+                        .w(px(vw))
+                        .h(px(28.))
+                        .overflow_hidden()
+                        .child(bar.absolute().top_0().left(px(-scroll_x)).h(px(28.)))
+                        .when(show_left, |this| {
+                            this.child(
+                                div()
+                                    .id(SharedString::from(format!("toolbar-scroll-left-{id}")))
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w(px(hover_bar::ARROW_WIDTH))
+                                    .h(px(28.))
+                                    .rounded(px(6.))
+                                    .bg(color("--background-surface-high"))
+                                    .hover(|style| {
+                                        style.bg(color("--interactive-background-hover"))
+                                    })
+                                    .active(|style| {
+                                        style.bg(color("--interactive-background-active"))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icon(
+                                        "chevron_small_left",
+                                        20.,
+                                        "--interactive-text-default",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.tip = None;
+                                        hover_bar::step_scroll(id, -1., vw, max_s);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_right, |this| {
+                            this.child(
+                                div()
+                                    .id(SharedString::from(format!("toolbar-scroll-right-{id}")))
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .w(px(hover_bar::ARROW_WIDTH))
+                                    .h(px(28.))
+                                    .rounded(px(6.))
+                                    .bg(color("--background-surface-high"))
+                                    .hover(|style| {
+                                        style.bg(color("--interactive-background-hover"))
+                                    })
+                                    .active(|style| {
+                                        style.bg(color("--interactive-background-active"))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icon(
+                                        "overlay_chevron_small_right",
+                                        20.,
+                                        "--interactive-text-default",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.tip = None;
+                                        hover_bar::step_scroll(id, 1., vw, max_s);
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+        }
     }
 
     fn edit_box(&self, message: &Message, editor: Entity<Editor>, cx: &mut Context<Self>) -> impl IntoElement {
