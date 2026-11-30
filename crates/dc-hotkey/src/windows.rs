@@ -955,14 +955,14 @@ mod tests {
             modifiers: modifier_bit(162).unwrap(),
         });
         assert_eq!(*log.lock().unwrap(), [true]);
-        // Control was let go while a game swallowed the key up: the next key event shows it is not down any more. The
-        // combo stays down with its main key, but a new press of F9 no longer finds Control held.
+        // Control was let go while a game swallowed the key up: the next key event shows it is not down any more,
+        // releasing the held combo immediately, and a new press of F9 no longer finds Control held.
         entry.dispatch(Input::Key {
             code: 65,
             down: true,
             modifiers: 0,
         });
-        assert_eq!(*log.lock().unwrap(), [true]);
+        assert_eq!(*log.lock().unwrap(), [true, false]);
         for down in [false, true] {
             entry.dispatch(Input::Key {
                 code: 120,

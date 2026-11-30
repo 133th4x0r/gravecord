@@ -50,6 +50,9 @@ pub struct Matcher {
     keys: Vec<u32>,
     buttons: Vec<u32>,
     held: bool,
+    /// Set when a modifier+main combo fires; cleared only when a main part releases or the state resets,
+    /// so a bouncing modifier cannot refire the combo.
+    latched: bool,
 }
 
 impl Matcher {
@@ -67,6 +70,7 @@ impl Matcher {
     /// A new keybind. Returns the new held state when it changed.
     pub fn set_shortcut(&mut self, shortcut: Vec<Part>) -> Option<bool> {
         self.shortcut = shortcut;
+        self.latched = false;
         self.refresh(false)
     }
 
@@ -96,6 +100,7 @@ impl Matcher {
     pub fn release_all(&mut self) -> Option<bool> {
         self.keys.clear();
         self.buttons.clear();
+        self.latched = false;
         self.update()
     }
 
@@ -116,22 +121,36 @@ impl Matcher {
         self.refresh(true)
     }
 
-    /// A combo of modifiers and a main key goes down when the main key goes down under the modifiers, and stays down
-    /// until a main key is let go: a modifier that bounces meanwhile (games send synthetic modifier up and down events,
-    /// and a stale async key state can read as one) neither ends it nor starts it again. A keybind of modifiers only
-    /// or of a main key alone is held while all of its parts are. `latch` is false when the keybind itself changed.
+    /// A combo is held while every part is down and releases as soon as any part goes up (matching push-to-talk
+    /// behaviour), while a modifier+main combo latches on down until a main part goes up so a modifier bounce while
+    /// the main key stays held cannot refire the combo.
     fn refresh(&mut self, latch: bool) -> Option<bool> {
         let all =
             !self.shortcut.is_empty() && self.shortcut.iter().all(|part| self.part_down(part));
         let combo =
             self.shortcut.iter().any(is_main) && self.shortcut.iter().any(|part| !is_main(part));
-        let held = if latch && self.held && combo {
-            self.shortcut
+        let mains_down = combo
+            && self
+                .shortcut
                 .iter()
                 .filter(|part| is_main(part))
-                .all(|part| self.part_down(part))
+                .all(|part| self.part_down(part));
+        if !latch || !mains_down {
+            self.latched = false;
+        }
+        let held = if all {
+            if self.held {
+                true
+            } else if combo && self.latched {
+                false
+            } else {
+                if combo {
+                    self.latched = true;
+                }
+                true
+            }
         } else {
-            all
+            false
         };
         (std::mem::replace(&mut self.held, held) != held).then_some(held)
     }
@@ -167,9 +186,10 @@ mod tests {
         // Key repeat sends more downs: no new change.
         assert_eq!(matcher.key(F9, true), None);
         assert_eq!(matcher.key(65, true), None, "other keys do not matter");
-        assert_eq!(matcher.key(CTRL, false), None, "the main key is still down");
+        // Releasing the modifier ends push-to-talk immediately, and bouncing the modifier does not refire while F9 stays down.
+        assert_eq!(matcher.key(CTRL, false), Some(false));
         assert_eq!(matcher.key(CTRL, true), None);
-        assert_eq!(matcher.key(F9, false), Some(false));
+        assert_eq!(matcher.key(F9, false), None);
         assert_eq!(matcher.key(F9, true), Some(true), "back again");
     }
 
@@ -179,9 +199,17 @@ mod tests {
             Matcher::new(vec![[KEYBOARD_MODIFIER_KEY, 164, 1], [KEYBOARD_KEY, 67, 1]]);
         assert_eq!(matcher.key(164, true), None);
         assert_eq!(matcher.key(67, true), Some(true));
-        assert_eq!(matcher.key(164, false), None, "still down while C is");
-        assert_eq!(matcher.key(164, true), None, "no second down");
-        assert_eq!(matcher.key(67, false), Some(false));
+        assert_eq!(
+            matcher.key(164, false),
+            Some(false),
+            "modifier release ends held state"
+        );
+        assert_eq!(
+            matcher.key(164, true),
+            None,
+            "modifier bounce does not refire while C stays held"
+        );
+        assert_eq!(matcher.key(67, false), None);
         assert_eq!(
             matcher.key(67, true),
             Some(true),
@@ -194,7 +222,8 @@ mod tests {
         let mut matcher = ctrl_f9();
         matcher.key(163, true);
         assert_eq!(matcher.key(F9, true), Some(true));
-        assert_eq!(matcher.key(F9, false), Some(false));
+        assert_eq!(matcher.key(163, false), Some(false));
+        assert_eq!(matcher.key(F9, false), None);
         // Left satisfies a keybind recorded on the right, too.
         let mut right = Matcher::new(vec![[KEYBOARD_MODIFIER_KEY, 163, 1]]);
         assert_eq!(right.key(162, true), Some(true));
@@ -243,9 +272,8 @@ mod tests {
         assert_eq!(matcher.key(CTRL, true), None);
         assert_eq!(matcher.key(F9, true), Some(true));
         assert_eq!(matcher.held_keys(), &[CTRL, F9]);
-        // A stale modifier is dropped without ending the combo while its main key is down.
-        assert_eq!(matcher.force_up(CTRL), None);
+        assert_eq!(matcher.force_up(CTRL), Some(false));
         assert_eq!(matcher.held_keys(), &[F9]);
-        assert_eq!(matcher.force_up(F9), Some(false));
+        assert_eq!(matcher.force_up(F9), None);
     }
 }
