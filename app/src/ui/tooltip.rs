@@ -435,15 +435,13 @@ impl Element for Placed {
     }
 }
 
-/// Not in the pinned client: a tooltip over `anchor` whose content its caller draws (BetterActivities' activity card,
-/// `plugin_hooks/better_activities.rs`), in the tooltip's box and caret, opening at once without the spring. It
-/// opens below the anchor when there is no room above (`autoFlip` of module 508382).
-pub(super) fn placed_content(anchor: Bounds<Pixels>, content: AnyElement) -> AnyElement {
+/// Shared floating wrapper for `placed_content` and `placed_card`.
+fn placed_box(anchor: Bounds<Pixels>, body: AnyElement) -> AnyElement {
     deferred(Placed {
         anchor,
         side: Side::Top,
         spacing: px(SPACING),
-        body: frame().child(content).into_any_element(),
+        body,
         caret: caret(Side::Top).into_any_element(),
         scale: 1.,
         shake: (0., 0.),
@@ -452,6 +450,22 @@ pub(super) fn placed_content(anchor: Bounds<Pixels>, content: AnyElement) -> Any
     })
     .with_priority(200)
     .into_any_element()
+}
+
+/// Not in the pinned client: a tooltip over `anchor` whose content its caller draws,
+/// in the tooltip's box and caret, opening at once without the spring. It opens below
+/// the anchor when there is no room above (`autoFlip` of module 508382).
+pub(super) fn placed_content(anchor: Bounds<Pixels>, content: AnyElement) -> AnyElement {
+    placed_box(anchor, frame_unbounded().child(content).into_any_element())
+}
+
+/// Like [`placed_content`], sized for richer embedded card tooltips with uniform 8px outer inset
+/// (`7px` padding + `1px` border) around the card and no `MAX_WIDTH` clamp.
+pub(super) fn placed_card(anchor: Bounds<Pixels>, content: AnyElement) -> AnyElement {
+    placed_box(
+        anchor,
+        frame_unbounded().p(px(7.)).child(content).into_any_element(),
+    )
 }
 
 fn caret(side: Side) -> impl IntoElement {
@@ -484,12 +498,11 @@ fn caret_colored(side: Side, fill: &'static str, stroke: Option<&'static str>) -
         .children(stroke.map(|s| layer("icons/tooltip_caret_stroke.svg", s)))
 }
 
-fn frame() -> gpui::Div {
+fn frame_unbounded() -> gpui::Div {
     div()
         .flex()
         .flex_none()
         .items_center()
-        .max_w(px(MAX_WIDTH))
         // A 1px inset shadow in the original, so the border comes out of the padding.
         .px(px(11.))
         .py(px(7.))
@@ -507,6 +520,10 @@ fn frame() -> gpui::Div {
         .font_family(SANS)
         .font_features(kerning())
         .text_color(color("--text-default"))
+}
+
+fn frame() -> gpui::Div {
+    frame_unbounded().max_w(px(MAX_WIDTH))
 }
 
 fn hex(token: &str) -> String {
@@ -1277,5 +1294,80 @@ mod tests {
             viewport,
         );
         assert_eq!(origin.x, px(192.));
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod layout_tests {
+    use super::frame_unbounded;
+    use gpui::{
+        Bounds, Context, IntoElement, Pixels, Render, Window, canvas, div, prelude::*, px, size,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    type Probe = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+    fn probe(slot: Probe) -> impl IntoElement {
+        canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| {})
+            .absolute()
+            .inset_0()
+    }
+
+    struct UnboundedFrameProbe {
+        card_outer: Probe,
+        card_inner: Probe,
+        wide_outer: Probe,
+    }
+
+    impl Render for UnboundedFrameProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            frame_unbounded()
+                                .p(px(7.))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .w(px(252.))
+                                        .h(px(120.))
+                                        .child(probe(self.card_inner.clone())),
+                                ),
+                        )
+                        .child(probe(self.card_outer.clone())),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .child(frame_unbounded().child(div().w(px(280.)).h(px(24.))))
+                        .child(probe(self.wide_outer.clone())),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn unbounded_tooltip_frame_fits_cards_and_wide_content_without_clipping(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (card_outer, card_inner, wide_outer) =
+            (Probe::default(), Probe::default(), Probe::default());
+        let view = UnboundedFrameProbe {
+            card_outer: card_outer.clone(),
+            card_inner: card_inner.clone(),
+            wide_outer: wide_outer.clone(),
+        };
+        cx.open_window(size(px(600.), px(400.)), |_, _| view);
+        cx.run_until_parked();
+        let card_outer = card_outer.get().expect("card frame laid out");
+        let card_inner = card_inner.get().expect("card inner laid out");
+        let wide_outer = wide_outer.get().expect("wide frame laid out");
+        assert_eq!(card_outer.size.width, px(268.));
+        assert!(card_inner.right() <= card_outer.right());
+        assert_eq!(wide_outer.size.width, px(304.));
     }
 }

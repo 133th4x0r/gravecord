@@ -1,7 +1,7 @@
 //! BetterActivities (Equicord `src/equicordplugins/betterActivities`, GPL-3.0-or-later). Not part of the pinned client.
 //!
 //! - `memberList`: where the pinned client draws module 342312's `ActivityStatus` (the member list, module 110574, and
-//!   the DM list, module 181254), `patchActivityList` closes the line with a row of icons (5px in, 3px apart,
+//!   the DM list, module 181254), `patchActivityList` closes the line with a row of icons (3px apart,
 //!   `iconSize` px, round): each activity's large image, else its small one (`mp:` on the media proxy, left out when
 //!   it is a GIF and `renderGifs` is off; `spotify:` on Spotify's CDN; else the application's asset), or with no
 //!   assets the application's icon (fetched when unknown) or the Xbox mark, one per picture; an activity named
@@ -319,7 +319,6 @@ impl Root {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .ml(px(5.))
                     .gap(px(3.))
                     .children(icons.into_iter().enumerate().map(|(index, entry)| {
                         self.better_activities_icon(
@@ -379,10 +378,7 @@ impl Root {
             .and_then(|anchor| {
                 let card =
                     self.better_activities_card(user, guild, &activities[entry.activity], cx)?;
-                Some(tooltip::placed_content(
-                    anchor,
-                    div().p(px(1.)).child(card).into_any_element(),
-                ))
+                Some(tooltip::placed_card(anchor, card))
             });
         let (stored, hover_key) = (key.clone(), key.clone());
         div()

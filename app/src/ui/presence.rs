@@ -51,7 +51,7 @@ fn activity_row(compact: bool, line: f32) -> gpui::Div {
         .flex()
         .items_center()
         .gap(px(4.))
-        .h(px(line))
+        .min_h(px(line))
         .text_size(px(if compact { 12. } else { 14. }))
         .line_height(px(line))
         .font_weight(FontWeight(500.))
@@ -210,6 +210,7 @@ impl Root {
         }
         let custom_text = custom.and_then(|a| a["state"].as_str());
         let hide_activity_text = compact && custom_text.is_some();
+        let mut has_content = false;
         let mut row = activity_row(compact, line).text_color(color(tint));
         if remove_game {
             // Not in the pinned client: BetterActivities' `removeGameActivityStatus`.
@@ -221,12 +222,14 @@ impl Root {
                     if compact { 12. } else { 14. },
                     "--status-positive",
                 ));
+                has_content = true;
             }
             if !hide_activity_text {
                 row = row.child(truncated(game_name.map_or_else(
                     || dc_intl::tr("Sharing their screen").to_string(),
                     str::to_owned,
                 )));
+                has_content = true;
             }
         } else if let Some(activity) = first {
             let glyph = match activity["type"].as_u64() {
@@ -243,6 +246,7 @@ impl Root {
                     if compact { 12. } else { 14. },
                     "--status-positive",
                 ));
+                has_content = true;
             }
             if !hide_activity_text
                 && let Some(text) =
@@ -250,6 +254,7 @@ impl Root {
                         .or_else(|| activity_text(activity))
             {
                 row = row.child(truncated(text));
+                has_content = true;
             }
         }
         // Only when nothing else leads: the voice entry is the last of the list and the first shown otherwise.
@@ -271,6 +276,7 @@ impl Root {
                         "msxteM"
                     })))
                 });
+            has_content = true;
         }
         // `$`: "+N" for the entries after the first one, in the positive status colour beside a custom status text.
         if !remove_game && !user.bot && total > 1 {
@@ -282,10 +288,12 @@ impl Root {
                     })
                     .child(format!("+{}", total - 1)),
             );
+            has_content = true;
         }
         if let Some(custom) = custom {
             if total > 0 && !remove_game {
                 row = row.child(div().flex_none().child("•"));
+                has_content = true;
             }
             if let Some(url) = emoji_source(&custom["emoji"]) {
                 match self.images.get(&url) {
@@ -295,15 +303,21 @@ impl Root {
                                 .size(px(if compact { 14. } else { 18. }))
                                 .flex_none(),
                         );
+                        has_content = true;
                     }
                     None => self.images.want(url.clone(), url),
                 }
             } else if let Some(emoji) = custom["emoji"]["name"].as_str() {
                 row = row.child(div().flex_none().child(emoji.to_owned()));
+                has_content = true;
             }
             if let Some(text) = custom_text {
                 row = row.child(truncated(text.to_owned()));
+                has_content = true;
             }
+        }
+        if !has_content && icons.is_none() {
+            return None;
         }
         // Not in the pinned client: BetterActivities' icons close the line.
         Some(row.children(icons).into_any_element())
@@ -516,5 +530,83 @@ mod layout_tests {
             text.bottom() <= item.bottom(),
             "the status stays in its row"
         );
+    }
+
+    struct ActivityIconsRow {
+        column: Probe,
+        lone_icon: Probe,
+        paired_text: Probe,
+        paired_icon: Probe,
+    }
+
+    impl Render for ActivityIconsRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let icon_strip = |slot: Probe| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(15.))
+                            .child(probe(slot)),
+                    )
+            };
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(
+                    div()
+                        .relative()
+                        .w(px(188.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .child(probe(self.column.clone()))
+                        .child(
+                            sub_text().child(
+                                activity_row(true, 16.).child(icon_strip(self.lone_icon.clone())),
+                            ),
+                        )
+                        .child(
+                            sub_text().child(
+                                activity_row(true, 16.)
+                                    .child(
+                                        truncated("Fortnite")
+                                            .relative()
+                                            .child(probe(self.paired_text.clone())),
+                                    )
+                                    .child(icon_strip(self.paired_icon.clone())),
+                            ),
+                        ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn activity_icons_align_flush_alone_and_gap_after_text(cx: &mut gpui::TestAppContext) {
+        let (column, lone_icon, paired_text, paired_icon) = (
+            Probe::default(),
+            Probe::default(),
+            Probe::default(),
+            Probe::default(),
+        );
+        let view = ActivityIconsRow {
+            column: column.clone(),
+            lone_icon: lone_icon.clone(),
+            paired_text: paired_text.clone(),
+            paired_icon: paired_icon.clone(),
+        };
+        cx.open_window(size(px(600.), px(200.)), |_, _| view);
+        cx.run_until_parked();
+        let column = column.get().expect("column laid out");
+        let lone_icon = lone_icon.get().expect("lone icon laid out");
+        let paired_text = paired_text.get().expect("paired text laid out");
+        let paired_icon = paired_icon.get().expect("paired icon laid out");
+        assert_eq!(lone_icon.left(), column.left());
+        assert_eq!(paired_icon.left() - paired_text.right(), px(4.));
     }
 }
