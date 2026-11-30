@@ -421,9 +421,39 @@ impl Root {
         }
     }
 
+    pub(in crate::ui) fn sidebar_chat_resizing(&self) -> bool {
+        RESIZE_DRAG.with(|d| d.borrow().is_some())
+    }
+
+    pub(in crate::ui) fn sidebar_chat_resize_move(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if !event.dragging() {
+            self.sidebar_chat_resize_end(cx);
+            return;
+        }
+        let Some((start_x, start_w)) = RESIZE_DRAG.with(|d| *d.borrow()) else {
+            return;
+        };
+        let next = clamp_width(start_w + (start_x - f32::from(event.position.x)));
+        if (next - current_width()).abs() > 0.25 {
+            set_width(next, persist_sidebar(), persist_popout_windows());
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn sidebar_chat_resize_end(&mut self, cx: &mut Context<Self>) {
+        if RESIZE_DRAG.with(|d| d.borrow_mut().take().is_some()) {
+            cx.notify();
+        }
+    }
+
     pub(in crate::ui) fn sidebar_chat_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, channel_id) = active_sidebar_channel()?;
         let width = current_width();
+        let dragging = self.sidebar_chat_resizing();
         let body = self.sidebar_chat_view_body(channel_id, false, cx);
 
         Some(
@@ -442,23 +472,18 @@ impl Root {
                         .w(px(4.))
                         .h_full()
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
-                        .hover(|s| s.bg(color("--brand-500")))
-                        .on_mouse_down(gpui::MouseButton::Left, move |event, _, _| {
-                            RESIZE_DRAG.with(|d| {
-                                *d.borrow_mut() = Some((f32::from(event.position.x), width));
-                            });
-                        })
-                        .on_mouse_move(cx.listener(|_, event: &gpui::MouseMoveEvent, _, cx| {
-                            if let Some((start_x, start_w)) = RESIZE_DRAG.with(|d| *d.borrow()) {
-                                let next =
-                                    clamp_width(start_w + (start_x - f32::from(event.position.x)));
-                                set_width(next, persist_sidebar(), persist_popout_windows());
+                        .when(dragging, |s| s.bg(color("--background-mod-strong")))
+                        .when(!dragging, |s| s.hover(|s| s.bg(color("--background-mod-strong"))))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                RESIZE_DRAG.with(|d| {
+                                    *d.borrow_mut() = Some((f32::from(event.position.x), width));
+                                });
                                 cx.notify();
-                            }
-                        }))
-                        .on_mouse_up(gpui::MouseButton::Left, |_, _, _| {
-                            RESIZE_DRAG.with(|d| *d.borrow_mut() = None);
-                        }),
+                            }),
+                        ),
                 )
                 .child(div().flex_1().min_w(px(0.)).h_full().child(body))
                 .into_any_element(),

@@ -436,32 +436,42 @@ struct Shade {
 /// window's bottom edge. The captures (`appearance-theme-preview-dark`, `custom-theme-editor-nonnitro`) show the rail's
 /// and the sidebar's colours unchanged in the 8px around the user panel and under it; the panel paints its own opaque
 /// cover over them (`panels_cover`), so nothing is cut out for it here.
-fn backdrop_shades(width: f32, height: f32, light: bool, amount: f32) -> [Shade; 3] {
+/// Three panels sit darker than the wall behind them: the title bar and guild rail share one opacity, and the
+/// channel list has its own. Widths track collapsible bars and optional folder columns so dragged splits stay shaded.
+fn backdrop_shades(
+    width: f32,
+    height: f32,
+    title_h: f32,
+    rail_w: f32,
+    side_w: f32,
+    light: bool,
+    amount: f32,
+) -> [Shade; 3] {
     let (frame, side) = if light {
         (0.325 + amount * 0.5 * 0.65, 0.42 + amount * 0.4 * 0.7)
     } else {
         (0.42 + amount * 0.4 * 0.7, 0.45 + amount * 0.4 * 0.75)
     };
-    let below_title = (height - 32.).max(0.);
+    let below_title = (height - title_h).max(0.);
     [
         Shade {
             x: 0.,
             y: 0.,
             w: width,
-            h: 32.,
+            h: title_h,
             opacity: frame,
         },
         Shade {
             x: 0.,
-            y: 32.,
-            w: 72.,
+            y: title_h,
+            w: rail_w,
             h: below_title,
             opacity: frame,
         },
         Shade {
-            x: 72.,
-            y: 32.,
-            w: 303.,
+            x: rail_w,
+            y: title_h,
+            w: side_w,
             h: below_title,
             opacity: side,
         },
@@ -902,7 +912,22 @@ impl Root {
         let picture = backdrop_for(swatch, width, height);
         let light = is_light(swatch);
         let amount = custom_mix_amount().unwrap_or(1.);
-        let shades = backdrop_shades(width, height, light, amount);
+        let title_h = if crate::ui::plugin_hooks::collapsible_ui::title_bar_collapsed() {
+            0.
+        } else {
+            32.
+        };
+        let rail_w = if crate::ui::plugin_hooks::collapsible_ui::guild_bar_collapsed() {
+            0.
+        } else {
+            72. + Self::better_folders_width()
+        };
+        let side_w = if crate::ui::plugin_hooks::collapsible_ui::channel_list_collapsed() {
+            0.
+        } else {
+            self.sidebar_width()
+        };
+        let shades = backdrop_shades(width, height, title_h, rail_w, side_w, light, amount);
         let mut backdrop = div()
             .absolute()
             .top_0()
@@ -1300,13 +1325,33 @@ mod tests {
         // The captures keep the rail's and the sidebar's colours down to the bottom edge, around and under the user
         // panel; the old hole for a 48px panel put a near-black band over the top of the 58px one.
         for light in [false, true] {
-            let shades = backdrop_shades(1280., 720., light, 0.482);
+            let shades = backdrop_shades(1280., 720., 32., 72., 303., light, 0.482);
             for shade in &shades[1..] {
                 assert_eq!(shade.y + shade.h, 720.);
             }
             assert_eq!(shades[1].x + shades[1].w, shades[2].x);
             assert_eq!(shades[2].x + shades[2].w, 375.);
         }
+    }
+
+    #[test]
+    fn the_backdrop_shades_track_sidebar_width_and_collapsed_bars() {
+        // Widened sidebar (432 combined = 72 rail + 360 sidebar) with BetterFolders (+72 -> 144 rail) leaves no unshaded strip.
+        let wide = backdrop_shades(1400., 900., 32., 144., 360., false, 1.0);
+        assert_eq!(wide[0], Shade { x: 0., y: 0., w: 1400., h: 32., opacity: wide[0].opacity });
+        assert_eq!(wide[1].w, 144.);
+        assert_eq!(wide[2].x, 144.);
+        assert_eq!(wide[2].w, 360.);
+        assert_eq!(wide[2].y + wide[2].h, 900.);
+
+        // Collapsed title bar and rail pull shades flush to the edges.
+        let collapsed = backdrop_shades(1280., 720., 0., 0., 220., true, 0.5);
+        assert_eq!(collapsed[0].h, 0.);
+        assert_eq!(collapsed[1].y, 0.);
+        assert_eq!(collapsed[1].w, 0.);
+        assert_eq!(collapsed[2].x, 0.);
+        assert_eq!(collapsed[2].w, 220.);
+        assert_eq!(collapsed[2].h, 720.);
     }
 
     #[test]

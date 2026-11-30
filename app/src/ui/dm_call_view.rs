@@ -134,8 +134,10 @@ pub struct State {
     /// The call takes the whole column and the chat is hidden (`NO_CHAT`, "Hide chat" of the header).
     pub no_chat: bool,
     /// The height the call area was dragged to (`callHeaderHeight`), read from storage once.
-    resized: Option<f32>,
+    pub(super) resized: Option<f32>,
     resized_read: bool,
+    /// Last viewport column height seen by `dm_call_area`, so OS window resizes snap instead of transitioning.
+    last_column: f32,
     /// A drag of the bottom edge: where the pointer was and how high the area was when it began.
     resize_drag: Option<(f32, f32)>,
     /// A task redraws about thirty times a second while a ring pulses.
@@ -269,8 +271,7 @@ impl Root {
             .is_some_and(|call| call.guild == 0 && call.channel == channel);
         let video = people.iter().any(|person| person.video)
             || (in_call && self.call.as_ref().is_some_and(|call| call.camera));
-        let size = window.viewport_size();
-        let width = f32::from(size.width) - self.combined_sidebar_width();
+        let width = self.call_column_width(0.);
         // The minimum layout keeps its controls (golden `in-call-alone` without hover shows them); the video
         // layouts hide them after the idle time.
         let shown = !video || self.controls_shown();
@@ -282,7 +283,9 @@ impl Root {
         // `.minimum` is 240px high, `.normal` half the column and `.noChat` all of it (stylesheet of module 880162).
         // A height the bottom edge was dragged to replaces the first two, between 230px and the column less 200px
         // (module 540462: `minHeight: 230`, `maxHeight: height - 200`).
-        let column = f32::from(size.height) - 32.;
+        let column = self.call_column_height(window, cx);
+        let column_changed = self.dmc.last_column > 0. && (column - self.dmc.last_column).abs() > 0.5;
+        self.dmc.last_column = column;
         if !self.dmc.resized_read {
             self.dmc.resized_read = true;
             self.dmc.resized = crate::storage::get(CALL_HEIGHT_KEY)
@@ -302,12 +305,12 @@ impl Root {
                 None => 240.,
             }
         };
-        // `.wrapper.animated`: `transition: height .35s ease`. A drag follows the pointer at once.
+        // `.wrapper.animated`: `transition: height .35s ease`. A drag and OS window resizes follow the pointer at once.
         let height = super::motion::value(
             super::motion::key(&"dm-call-height"),
             target,
             super::motion::css(
-                if self.dmc.resize_drag.is_some() {
+                if self.dmc.resize_drag.is_some() || column_changed {
                     0.
                 } else {
                     350.
@@ -441,8 +444,20 @@ impl Root {
                                     if phase != gpui::DispatchPhase::Capture {
                                         return;
                                     }
-                                    let column = f32::from(window.viewport_size().height) - 32.;
                                     let _ = moved.update(cx, |this, cx| {
+                                        if !event.dragging() {
+                                            if this.dmc.resize_drag.take().is_some() {
+                                                if let Some(height) = this.dmc.resized {
+                                                    crate::storage::set(
+                                                        CALL_HEIGHT_KEY,
+                                                        serde_json::json!(height),
+                                                    );
+                                                }
+                                                cx.notify();
+                                            }
+                                            return;
+                                        }
+                                        let column = this.call_column_height(window, cx);
                                         if let Some((from, start)) = this.dmc.resize_drag {
                                             let wanted = start + f32::from(event.position.y) - from;
                                             this.dmc.resized =

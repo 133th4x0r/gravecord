@@ -202,9 +202,7 @@ impl Root {
             .absolute()
             .left(px(8.))
             .bottom(px(8.))
-            .w(px(
-                self.combined_sidebar_width() - 16. + Self::better_folders_width()
-            ))
+            .w(px(self.user_panel_width()))
             .h(px(28.))
             .px(px(10.))
             .rounded(px(8.))

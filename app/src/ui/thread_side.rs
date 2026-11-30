@@ -648,11 +648,11 @@ impl Root {
                 gpui::div()
                     .w(px(2.))
                     .h_full()
-                    .when(dragging, |bar| {
-                        bar.bg(color("--control-primary-background-default"))
-                    })
+                    .when(dragging, |bar| bar.bg(color("--background-mod-strong")))
                     .when(!dragging, |bar| {
-                        bar.group_hover("thread-side-resize", |s| s.bg(color("--border-strong")))
+                        bar.group_hover("thread-side-resize", |s| {
+                            s.bg(color("--background-mod-strong"))
+                        })
                     }),
             );
         // The handle sits outside the panel's clip, over the gap before it.

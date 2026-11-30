@@ -1401,6 +1401,8 @@ pub struct Root {
     command_mentions: Vec<(u64, String)>,
     /// Images this client draws itself (invite banners), by key.
     generated_images: std::cell::RefCell<HashMap<String, std::sync::Arc<gpui::Image>>>,
+    /// Fixed-size synchronous voice backdrop textures cached by surface key.
+    voice_backdrops: std::cell::RefCell<HashMap<&'static str, std::sync::Arc<gpui::RenderImage>>>,
     /// The server icon stack's mask pictures being drawn (module 692617).
     guild_stack_pending: std::cell::RefCell<HashSet<String>>,
     /// The voice message players: loaded clips, each pill's position and bars, the shared speed and volume.
@@ -2081,6 +2083,7 @@ impl Root {
             requested_invites: HashSet::new(),
             command_mentions: Vec::new(),
             generated_images: std::cell::RefCell::new(HashMap::new()),
+            voice_backdrops: std::cell::RefCell::new(HashMap::new()),
             guild_stack_pending: std::cell::RefCell::new(HashSet::new()),
             voice_hub: std::rc::Rc::new(std::cell::RefCell::new(voice_message::Hub::new())),
             voice_rec: std::rc::Rc::new(std::cell::RefCell::new(voice_message::RecState::new())),
@@ -2235,13 +2238,17 @@ impl Root {
         }
     }
 
-    pub(crate) fn combined_sidebar_width(&self) -> f32 {
-        let cap = if self.viewport.0 > 0. {
-            (self.viewport.0 * 0.42).clamp(264., 432.)
+    fn sidebar_width_cap(viewport_width: f32) -> f32 {
+        if viewport_width > 0. {
+            (viewport_width * 0.42).clamp(264., 432.)
         } else {
             432.
-        };
-        self.sidebar_width_combined.clamp(264., cap)
+        }
+    }
+
+    pub(crate) fn combined_sidebar_width(&self) -> f32 {
+        self.sidebar_width_combined
+            .clamp(264., Self::sidebar_width_cap(self.viewport.0))
     }
 
     pub(crate) fn sidebar_width(&self) -> f32 {
@@ -2252,11 +2259,116 @@ impl Root {
         self.sidebar_width() - 17.
     }
 
+    pub(in crate::ui) fn user_panel_width(&self) -> f32 {
+        let rail_w = if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
+            0.
+        } else {
+            72. + Self::better_folders_width()
+        };
+        let side_w = if plugin_hooks::collapsible_ui::channel_list_collapsed() {
+            0.
+        } else {
+            self.sidebar_width()
+        };
+        (rail_w + side_w - 16.).max(180.)
+    }
+
+    fn chat_column_width(&self, include_dm_profile: bool, extra_right: f32) -> f32 {
+        let left_w = (if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
+            0.
+        } else {
+            72. + Self::better_folders_width()
+        }) + (if plugin_hooks::collapsible_ui::channel_list_collapsed() {
+            0.
+        } else {
+            self.sidebar_width()
+        });
+        let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
+        let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
+        let search_w = if search_open { 419. } else { 0. };
+        let sidebar_chat_w = if plugin_hooks::sidebar_chat::active_sidebar_channel().is_some() {
+            crate::plugins::sidebar_chat::current_width()
+        } else {
+            0.
+        };
+        let members_w = if !members_collapsed
+            && self.guild.is_some()
+            && self.show_members
+            && self.new_thread.is_none()
+            && self.thread_side.is_none()
+            && !search_open
+        {
+            self.member_list_width() + 1.
+        } else if !members_collapsed && self.current_dm().is_some() {
+            let dm_profile = if include_dm_profile {
+                self.dm_profile_region_width(self.viewport.0, self.viewport.1)
+                    .unwrap_or(0.)
+            } else {
+                0.
+            };
+            let group_members = if self.group_members_shown() {
+                self.member_list_width() + 1.
+            } else {
+                0.
+            };
+            dm_profile + group_members
+        } else {
+            0.
+        };
+        let right_thread = if self.new_thread.is_some() {
+            480.
+        } else {
+            self.thread_side
+                .as_ref()
+                .map(|s| s.width)
+                .filter(|&w| {
+                    !thread_side::floating(self.viewport.0 - self.combined_sidebar_width(), w)
+                })
+                .unwrap_or(0.)
+        };
+        let mod_view = if self.mod_view.is_some() { 480. } else { 0. };
+        self.viewport.0
+            - left_w
+            - search_w
+            - members_w
+            - right_thread
+            - mod_view
+            - sidebar_chat_w
+            - extra_right
+    }
+
+    pub(super) fn call_column_width(&self, extra_right: f32) -> f32 {
+        self.chat_column_width(false, extra_right).max(1.)
+    }
+
+    pub(super) fn call_column_height(&self, window: &Window, cx: &mut Context<Self>) -> f32 {
+        let title_h = if plugin_hooks::collapsible_ui::title_bar_collapsed() {
+            0.
+        } else {
+            32.
+        };
+        let dev_h = plugin_hooks::discord_dev_banner::banner_lines()
+            .map_or(0., |lines| {
+                8. + lines.len() as f32 * 16. + lines.len().saturating_sub(1) as f32 * 2.
+            });
+        let notice_h = if self.notice_bar(cx).is_some() {
+            36.
+        } else {
+            0.
+        };
+        (f32::from(window.viewport_size().height) - title_h - dev_h - notice_h).max(1.)
+    }
+
     fn sidebar_resize_move(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        if !event.dragging() {
+            self.sidebar_resize_end(cx);
+            return;
+        }
         let Some((start_x, start_width)) = self.sidebar_resizing else {
             return;
         };
-        let next = (start_width + (f32::from(event.position.x) - start_x)).clamp(264., 432.);
+        let cap = Self::sidebar_width_cap(self.viewport.0);
+        let next = (start_width + (f32::from(event.position.x) - start_x)).clamp(264., cap);
         if (next - self.sidebar_width_combined).abs() > 0.25 {
             self.sidebar_width_combined = next;
             cx.notify();
@@ -2277,14 +2389,24 @@ impl Root {
 
     fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dragging = self.sidebar_resizing.is_some();
+        let rail_w = if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
+            0.
+        } else {
+            72. + Self::better_folders_width()
+        };
+        let top_h = if plugin_hooks::collapsible_ui::title_bar_collapsed() {
+            0.
+        } else {
+            32.
+        };
         div()
             .id("sidebar-resize-handle")
             .occlude()
             .group("sidebar-resize")
             .absolute()
             // Not in the pinned client: BetterFolders' column moves it (`plugin_hooks/better_folders.rs`).
-            .left(px(self.combined_sidebar_width() - 4. + Self::better_folders_width()))
-            .top(px(32.))
+            .left(px(rail_w + self.sidebar_width() - 4.))
+            .top(px(top_h))
             .bottom(px(0.))
             .w(px(8.))
             .cursor(gpui::CursorStyle::ResizeLeftRight)
@@ -2312,13 +2434,13 @@ impl Root {
             )
             .child(
                 div()
-                    .w(px(2.))
+                    .w(px(4.))
                     .h_full()
-                    .when(dragging, |bar| {
-                        bar.bg(color("--control-primary-background-default"))
-                    })
+                    .when(dragging, |bar| bar.bg(color("--background-mod-strong")))
                     .when(!dragging, |bar| {
-                        bar.group_hover("sidebar-resize", |s| s.bg(color("--border-strong")))
+                        bar.group_hover("sidebar-resize", |s| {
+                            s.bg(color("--background-mod-strong"))
+                        })
                     }),
             )
     }
@@ -7982,8 +8104,7 @@ impl Root {
         div()
             .parity("sidebar")
             .relative()
-            .flex_none()
-            .w(px(self.sidebar_width()))
+            .w_full()
             .h_full()
             .flex()
             .flex_col()
@@ -8114,8 +8235,7 @@ impl Root {
                 div()
                     .flex_none()
                     .mt(px(11.))
-                    .ml(px(16.))
-                    .w(px(271.))
+                    .mx(px(16.))
                     .h(px(1.))
                     .bg(color("--background-mod-subtle")),
             )
@@ -8763,7 +8883,7 @@ impl Root {
             .left(px(8.))
             .bottom(px(8.))
             // Not in the pinned client: BetterFolders' column widens it (`plugin_hooks/better_folders.rs`).
-            .w(px(self.combined_sidebar_width() - 16. + Self::better_folders_width()))
+            .w(px(self.user_panel_width()))
             .rounded(px(8.))
             .bg(color("--background-base-low"))
             .border_1()
@@ -12594,65 +12714,7 @@ impl Root {
         if self.message_requests_active() && self.channel.is_some() {
             return (self.mr_panel_width(self.viewport.0) - 2. - 16.).max(0.);
         }
-        let left_w = (if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
-            0.
-        } else {
-            72. + Self::better_folders_width()
-        }) + (if plugin_hooks::collapsible_ui::channel_list_collapsed() {
-            0.
-        } else {
-            self.sidebar_width()
-        });
-        let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
-        let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
-        let search_w = if search_open { 419. } else { 0. };
-        let sidebar_chat_w = if plugin_hooks::sidebar_chat::active_sidebar_channel().is_some() {
-            crate::plugins::sidebar_chat::current_width()
-        } else {
-            0.
-        };
-        let members = if !members_collapsed
-            && self.guild.is_some()
-            && self.show_members
-            && self.new_thread.is_none()
-            && self.thread_side.is_none()
-            && !search_open
-        {
-            self.member_list_width() + 1.
-        } else if !members_collapsed && self.current_dm().is_some() {
-            let dm_profile = self
-                .dm_profile_region_width(self.viewport.0, self.viewport.1)
-                .unwrap_or(0.);
-            let group_members = if self.group_members_shown() {
-                self.member_list_width() + 1.
-            } else {
-                0.
-            };
-            dm_profile + group_members
-        } else {
-            0.
-        };
-        let right_thread = if self.new_thread.is_some() {
-            480.
-        } else {
-            self.thread_side
-                .as_ref()
-                .map(|s| s.width)
-                .filter(|&w| {
-                    !thread_side::floating(self.viewport.0 - self.combined_sidebar_width(), w)
-                })
-                .unwrap_or(0.)
-        };
-        let mod_view = if self.mod_view.is_some() { 480. } else { 0. };
-        (self.viewport.0
-            - left_w
-            - search_w
-            - members
-            - right_thread
-            - mod_view
-            - sidebar_chat_w
-            - 16.)
-            .max(0.)
+        self.chat_column_width(true, 16.).max(0.)
     }
 
     /// The hover bar of a message (`nA` in module 891522), `top` px from its message's box (`hover_bar::bar_top`).
@@ -14883,7 +14945,7 @@ impl Render for Root {
         }
         // The regions reuse their frame until notified: a global they read that changed without a notify of this
         // view redraws them on the next frame.
-        let look_viewport = (
+        self.viewport = (
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height),
         );
@@ -14911,8 +14973,9 @@ impl Render for Root {
                     self.pref_index("appearance_ui_density", 1),
                     self.member_list_width().to_bits(),
                     self.user_panel_height.map(|h| f32::from(h).to_bits()),
-                    self.dm_profile_region_width(look_viewport.0, look_viewport.1)
+                    self.dm_profile_region_width(self.viewport.0, self.viewport.1)
                         .map(f32::to_bits),
+                    self.dmc.resized.map(f32::to_bits),
                 ),
             )),
             window,
@@ -14944,10 +15007,6 @@ impl Render for Root {
         };
         self.search_field(dc_intl::t!("LDZtFO", name = place), cx);
         // The chat column less the message's 72px gutter and its 24 + 16px right padding.
-        self.viewport = (
-            f32::from(window.viewport_size().width),
-            f32::from(window.viewport_size().height),
-        );
         // The member list in a guild, the profile beside a DM.
         let members = if self.mod_view.is_some() {
             // The Mod View panel (480) opens beside the member list on wide windows; hide members below 1200px so
@@ -14958,9 +15017,14 @@ impl Render for Root {
                 0.
             }
         } else if self.new_thread.is_some() || self.thread_side_docked() {
-            // The New Thread panel and an open thread replace the member list: 480 wide after the 8px resize handle
-            // and the chat column's own 1px right border.
-            480. + 8. + 1.
+            // The New Thread panel and an open thread replace the member list: 480 / `thread_side_width` after the
+            // 8px resize handle and the chat column's own 1px right border.
+            (if self.new_thread.is_some() {
+                480.
+            } else {
+                self.thread_side_width()
+            }) + 8.
+                + 1.
         } else if self.current_dm().is_some() {
             self.dm_profile_width(self.viewport.0)
         } else if self.show_members && self.guild.is_some() {
@@ -16325,7 +16389,17 @@ impl Render for Root {
                                         this.sidebar_resize_move(event, cx);
                                     }
                                     if this.thread_side_resizing() {
-                                        this.thread_side_resize_move(f32::from(event.position.x), cx);
+                                        if !event.dragging() {
+                                            this.thread_side_resize_end(cx);
+                                        } else {
+                                            this.thread_side_resize_move(
+                                                f32::from(event.position.x),
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                    if this.sidebar_chat_resizing() {
+                                        this.sidebar_chat_resize_move(event, cx);
                                     }
                                     if this.selection.borrow().is_dragging() {
                                         let mut changed = this
@@ -16371,6 +16445,9 @@ impl Render for Root {
                                     }
                                     if this.thread_side_resizing() {
                                         this.thread_side_resize_end(cx);
+                                    }
+                                    if this.sidebar_chat_resizing() {
+                                        this.sidebar_chat_resize_end(cx);
                                     }
                                     if this.selection.borrow().is_dragging() {
                                         this.selection.borrow_mut().end();
@@ -18250,5 +18327,13 @@ mod tests {
         assert!(sync(&stores, &mut images, &mut requested).is_empty());
         assert!(!requested.contains("guild:555"));
         assert_eq!(images.remembered_url("guild:555"), None);
+    }
+
+    #[test]
+    fn sidebar_width_cap_scales_with_viewport_and_clamps() {
+        assert_eq!(super::Root::sidebar_width_cap(0.), 432.);
+        assert_eq!(super::Root::sidebar_width_cap(500.), 264.);
+        assert_eq!(super::Root::sidebar_width_cap(800.), 336.);
+        assert_eq!(super::Root::sidebar_width_cap(1400.), 432.);
     }
 }

@@ -1321,7 +1321,6 @@ impl Root {
         let (Some(guild), Some(channel)) = (self.guild, self.channel) else {
             return div().into_any_element();
         };
-        let size = window.viewport_size();
         let in_call = self
             .call
             .as_ref()
@@ -1330,8 +1329,8 @@ impl Root {
         // The docked chat sits beside the call, not over it: the call (its grid, the focused tile of module 699707
         // and the bar) has the width that is left (`width` of `ChannelCall`).
         let chat_room = if chat { CHAT_WIDTH } else { 0. };
-        let width = f32::from(size.width) - self.combined_sidebar_width() - chat_room;
-        let height = f32::from(size.height) - 32.;
+        let width = self.call_column_width(chat_room);
+        let height = self.call_column_height(window, cx);
         let body = if in_call && self.call_popped_out() {
             self.call_popped_out_message()
         } else if in_call && self.vv.fullscreen {
@@ -2726,11 +2725,12 @@ impl Root {
             .overflow_hidden()
             .bg(mid("--background-base-lower"))
             .child(
-                img(self.empty_card_background(layout.tile_width, layout.tile_height))
+                img(self.empty_card_background())
                     .rounded(px(8.))
                     .absolute()
                     .inset_0()
-                    .size_full(),
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill),
             )
             .child(
                 div()
@@ -2774,12 +2774,20 @@ impl Root {
             .into_any_element()
     }
 
+    fn to_bgra_render_image(mut pixels: image::RgbaImage) -> std::sync::Arc<gpui::RenderImage> {
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
+    }
+
     /// The card's `radial-gradient(110.79% 100% at 50% 100%, base-lower 60%, transparent 100%)` over the pink
-    /// `linear-gradient(270deg, pink-end 0, pink-start 80%)`, drawn once per size (gpui has no radial gradient).
-    fn empty_card_background(&self, width: f32, height: f32) -> std::sync::Arc<gpui::Image> {
-        let (w, h) = (width.round().max(1.) as u32, height.round().max(1.) as u32);
-        let key = format!("voice-card:{w}x{h}");
-        if let Some(found) = self.generated_images.borrow().get(&key) {
+    /// `linear-gradient(270deg, pink-end 0, pink-start 80%)`, cached as a fixed-size synchronous `RenderImage` so
+    /// sidebar drags never re-encode PNGs or flash blank on frame 1.
+    fn empty_card_background(&self) -> std::sync::Arc<gpui::RenderImage> {
+        const SIDE: u32 = 128;
+        let key = "voice-card";
+        if let Some(found) = self.voice_backdrops.borrow().get(key) {
             return found.clone();
         }
         // The pink stops carry 30% alpha (`0x4d`): they tint the base colour rather than replace it.
@@ -2797,12 +2805,14 @@ impl Root {
             channels("--background-tile-gradient-pink-end"),
             channels("--background-base-lower"),
         );
-        let mut pixels = image::RgbaImage::new(w, h);
+        let mut pixels = image::RgbaImage::new(SIDE, SIDE);
         for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+            let u = (x as f32 + 0.5) / SIDE as f32;
+            let v = (y as f32 + 0.5) / SIDE as f32;
             // 270deg runs right to left: the end colour sits at the right edge, the start colour at 80%.
-            let along = ((w as f32 - (x as f32 + 0.5)) / (w as f32 * 0.8)).clamp(0., 1.);
-            let dx = (x as f32 + 0.5 - w as f32 / 2.) / (1.1079 * w as f32);
-            let dy = (y as f32 + 0.5 - h as f32) / h as f32;
+            let along = ((1. - u) / 0.8).clamp(0., 1.);
+            let dx = (u - 0.5) / 1.1079;
+            let dy = v - 1.;
             let t = (dx * dx + dy * dy).sqrt();
             let cover = if t <= 0.6 {
                 1.
@@ -2818,16 +2828,8 @@ impl Root {
             }
             *pixel = image::Rgba([out[0], out[1], out[2], 255]);
         }
-        let mut bytes = Vec::new();
-        let _ = image::ImageEncoder::write_image(
-            image::codecs::png::PngEncoder::new(&mut bytes),
-            pixels.as_raw(),
-            w,
-            h,
-            image::ExtendedColorType::Rgba8,
-        );
-        let made = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
-        self.generated_images.borrow_mut().insert(key, made.clone());
+        let made = Self::to_bgra_render_image(pixels);
+        self.voice_backdrops.borrow_mut().insert(key, made.clone());
         made
     }
 
@@ -4776,8 +4778,8 @@ impl Root {
         &self,
         guild: Id,
         channel: Id,
-        width: f32,
-        height: f32,
+        _width: f32,
+        _height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = self
@@ -4805,10 +4807,11 @@ impl Root {
             .absolute()
             .inset_0()
             .child(
-                img(self.disconnected_background(width, height))
+                img(self.disconnected_background())
                     .absolute()
                     .inset_0()
-                    .size_full(),
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill),
             )
             .child(self.call_header(channel, true, None, None, cx))
             .child(
@@ -4873,8 +4876,9 @@ impl Root {
 
     /// The call container's blue glow while no call is joined. The official one is a canvas of blurred spheres
     /// (`pulseGradient_BUFBam`), so there is no CSS to port: this is its still frame, the centre and edge colour of
-    /// each row measured in `voice-view-disconnected-darker-cozy`, spread sideways as a gaussian.
-    fn disconnected_background(&self, width: f32, height: f32) -> std::sync::Arc<gpui::Image> {
+    /// each row measured in `voice-view-disconnected-darker-cozy`, spread sideways as a gaussian and cached as a fixed
+    /// synchronous `RenderImage` so window/sidebar resizes never stall on PNG decode.
+    fn disconnected_background(&self) -> std::sync::Arc<gpui::RenderImage> {
         // Row (from the view's top), centre colour, colour at the left and right edge.
         const ROWS: [(f32, [f32; 3], [f32; 3]); 17] = [
             (0., [16., 16., 36.], [13., 13., 21.]),
@@ -4895,16 +4899,16 @@ impl Root {
             (645., [62., 69., 192.], [37., 40., 110.]),
             (687., [66., 75., 199.], [39., 42., 115.]),
         ];
-        let (w, h) = (width.round().max(1.) as u32, height.round().max(1.) as u32);
-        let key = format!("voice-disconnected:{w}x{h}");
-        if let Some(found) = self.generated_images.borrow().get(&key) {
+        const SIDE: u32 = 128;
+        let key = "voice-disconnected";
+        if let Some(found) = self.voice_backdrops.borrow().get(key) {
             return found.clone();
         }
-        let sigma = 300. * width / 905.;
-        let edge = (-0.5 * (width / 2. / sigma).powi(2)).exp();
-        let mut pixels = image::RgbaImage::new(w, h);
+        let sigma: f32 = 300. / 905.;
+        let edge = (-0.5 * (0.5 / sigma).powi(2)).exp();
+        let mut pixels = image::RgbaImage::new(SIDE, SIDE);
         for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-            let row = (y as f32 + 0.5) / h as f32 * 687.;
+            let row = (y as f32 + 0.5) / SIDE as f32 * 687.;
             let at = ROWS.partition_point(|(top, _, _)| *top <= row).max(1) - 1;
             let (a, b) = (ROWS[at], ROWS[(at + 1).min(ROWS.len() - 1)]);
             let t = if b.0 > a.0 {
@@ -4912,7 +4916,7 @@ impl Root {
             } else {
                 0.
             };
-            let dx = (x as f32 + 0.5 - width / 2.).abs();
+            let dx = ((x as f32 + 0.5) / SIDE as f32 - 0.5).abs();
             let across = (((-0.5 * (dx / sigma).powi(2)).exp() - edge) / (1. - edge)).clamp(0., 1.);
             let mut out = [0u8; 3];
             for (i, slot) in out.iter_mut().enumerate() {
@@ -4922,16 +4926,8 @@ impl Root {
             }
             *pixel = image::Rgba([out[0], out[1], out[2], 255]);
         }
-        let mut bytes = Vec::new();
-        let _ = image::ImageEncoder::write_image(
-            image::codecs::png::PngEncoder::new(&mut bytes),
-            pixels.as_raw(),
-            w,
-            h,
-            image::ExtendedColorType::Rgba8,
-        );
-        let made = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
-        self.generated_images.borrow_mut().insert(key, made.clone());
+        let made = Self::to_bgra_render_image(pixels);
+        self.voice_backdrops.borrow_mut().insert(key, made.clone());
         made
     }
 
@@ -5548,5 +5544,15 @@ mod tests {
         assert!(!soundboard_nux_should_show(true, false, true));
         assert!(!soundboard_nux_should_show(false, true, true));
         assert!(!soundboard_nux_should_show(false, false, false));
+    }
+
+    #[test]
+    fn voice_render_image_helper_produces_bgra_frame_at_fixed_raster_size() {
+        let mut img = image::RgbaImage::new(128, 128);
+        img.put_pixel(0, 0, image::Rgba([10, 20, 30, 255]));
+        let rendered = Root::to_bgra_render_image(img);
+        assert_eq!(rendered.size(0), gpui::size(gpui::DevicePixels(128), gpui::DevicePixels(128)));
+        let raw = rendered.as_bytes(0).expect("bgra bytes present");
+        assert_eq!(&raw[0..4], &[30, 20, 10, 255]);
     }
 }
