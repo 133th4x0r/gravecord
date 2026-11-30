@@ -178,3 +178,31 @@ fn a_long_list_fills_as_it_scrolls_and_survives_other_lists_and_reconnects() {
     assert_view_filled(&stores, "everyone", 0.);
     assert_view_filled(&stores, "everyone", 4000.);
 }
+
+#[test]
+fn voice_members_keep_their_guild_identity_across_partial_and_dm_updates() {
+    let mut stores = Stores::default();
+    let user = json!({"id": "7", "username": "account", "global_name": "Global"});
+    let mut state = json!({
+        "guild_id": "100", "channel_id": "2", "user_id": "7", "session_id": "s",
+        "member": {"user": user, "roles": [], "nick": "Local", "avatar": "custom",
+                   "display_name_styles": {"font_id": 8, "effect_id": 1, "colors": []}}
+    });
+    stores.dispatch("VOICE_STATE_UPDATE", &state);
+    let member = stores.members.get(100, 7).unwrap().clone();
+    assert_eq!(member.nick.as_deref(), Some("Local"));
+    assert_eq!(member.avatar.as_deref(), Some("custom"));
+    assert_eq!(member.display_name_styles.as_ref().unwrap().font_id, 8);
+    assert_eq!(member.user.display_name(), "Global");
+
+    state["member"] = json!({"user": user});
+    state["self_deaf"] = json!(true);
+    stores.dispatch("VOICE_STATE_UPDATE", &state);
+    assert_eq!(stores.members.get(100, 7), Some(&member));
+
+    state["guild_id"] = Value::Null;
+    state["member"] = json!({"user": user, "roles": [], "nick": "Another"});
+    stores.dispatch("VOICE_STATE_UPDATE", &state);
+    assert!(stores.members.get(0, 7).is_none());
+    assert_eq!(stores.members.get(100, 7), Some(&member));
+}
