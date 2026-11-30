@@ -5617,6 +5617,7 @@ impl Root {
     fn composer_key(
         &mut self,
         keys: &gpui::Keystroke,
+        is_held: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -5638,6 +5639,7 @@ impl Root {
             && keys.modifiers.control
             && !keys.modifiers.alt
             && !keys.modifiers.shift
+            && !is_held
             && let Some(item) = cx.read_from_clipboard()
             && self.paste_clipboard_item(&item, cx)
         {
@@ -15570,7 +15572,7 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if this.composer_key(keys, window, cx) {
+                if this.composer_key(keys, event.is_held, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

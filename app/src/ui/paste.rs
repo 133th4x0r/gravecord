@@ -57,8 +57,8 @@ enum PastedSource {
     Nothing,
 }
 
-/// Exactly one source per paste: copied files win, except a picture-only copy that also lists nothing but image files
-/// (the screenshot case), which pastes as the picture, named `image.png` as in the official client.
+/// Exactly one source per paste: copied files win, except a picture alongside a single image file (the Snipping
+/// Tool screenshot case), which pastes as the picture, named `image.png` as in the official client.
 fn pasted_source(has_picture: bool, files: &[PathBuf]) -> PastedSource {
     let image_file = |path: &PathBuf| {
         path.extension()
@@ -71,8 +71,9 @@ fn pasted_source(has_picture: bool, files: &[PathBuf]) -> PastedSource {
             })
     };
     match (has_picture, files.is_empty()) {
-        (true, false) if !files.iter().all(image_file) => PastedSource::Files,
-        (true, _) => PastedSource::Picture,
+        (true, false) if files.len() == 1 && image_file(&files[0]) => PastedSource::Picture,
+        (true, false) => PastedSource::Files,
+        (true, true) => PastedSource::Picture,
         (false, false) => PastedSource::Files,
         (false, true) => PastedSource::Nothing,
     }
@@ -108,6 +109,33 @@ impl Root {
         self.premium().max_message_length()
     }
 
+    fn take_listed_for_image_editor(
+        &mut self,
+        purpose: super::image_crop::Purpose,
+        listed: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        for path in listed {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+                && let Ok(bytes) = std::fs::read(path)
+            {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("pasted.png")
+                    .to_owned();
+                self.better_image_editor_take_bytes(purpose, name, bytes, cx);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Pastes a clipboard item. Pictures and files become pending uploads and the call returns true; text is left to
     /// the field (false), which inserts it as typed.
     pub(crate) fn paste_clipboard_item(
@@ -129,6 +157,7 @@ impl Root {
             .flatten()
             .collect();
         let source = pasted_source(picture.is_some(), &listed);
+        let decoded = picture.and_then(|pic| picture_file(pic.format, &pic.bytes));
         if super::plugin_hooks::better_image_editor::on()
             && let Some(purpose) = self
                 .image_crop
@@ -139,10 +168,7 @@ impl Root {
         {
             match source {
                 PastedSource::Picture => {
-                    if let Some(picture) = picture
-                        && let Some((bytes, extension)) =
-                            picture_file(picture.format, &picture.bytes)
-                    {
+                    if let Some((bytes, extension)) = decoded {
                         self.better_image_editor_take_bytes(
                             purpose,
                             format!("{PASTED_IMAGE}.{extension}"),
@@ -151,25 +177,14 @@ impl Root {
                         );
                         return true;
                     }
+                    if !listed.is_empty() && self.take_listed_for_image_editor(purpose, &listed, cx)
+                    {
+                        return true;
+                    }
                 }
                 PastedSource::Files => {
-                    for path in &listed {
-                        let ext = path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(str::to_ascii_lowercase)
-                            .unwrap_or_default();
-                        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
-                            && let Ok(bytes) = std::fs::read(path)
-                        {
-                            let name = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("pasted.png")
-                                .to_owned();
-                            self.better_image_editor_take_bytes(purpose, name, bytes, cx);
-                            return true;
-                        }
+                    if self.take_listed_for_image_editor(purpose, &listed, cx) {
+                        return true;
                     }
                 }
                 PastedSource::Nothing => {}
@@ -179,14 +194,16 @@ impl Root {
         match source {
             PastedSource::Files => files = listed,
             PastedSource::Picture => {
-                if let Some(picture) = picture
-                    && let Some((bytes, extension)) = picture_file(picture.format, &picture.bytes)
+                if let Some((bytes, extension)) = decoded
                     && let Some(dir) = scratch_dir()
                 {
                     let path = dir.join(format!("{PASTED_IMAGE}.{extension}"));
                     if std::fs::write(&path, bytes).is_ok() {
                         files.push(path);
                     }
+                }
+                if files.is_empty() && !listed.is_empty() {
+                    files = listed;
                 }
             }
             PastedSource::Nothing => {}
@@ -388,10 +405,13 @@ mod tests {
     #[test]
     fn one_paste_picks_one_source() {
         let png = vec![PathBuf::from("C:/t/3f2a.png")];
+        let two_pngs = vec![PathBuf::from("a.png"), PathBuf::from("b.png")];
         let doc = vec![PathBuf::from("C:/t/report.pdf")];
         let mixed = vec![PathBuf::from("a.png"), PathBuf::from("b.pdf")];
         // Snipping Tool: bitmap plus its temporary file is one picture.
         assert_eq!(pasted_source(true, &png), PastedSource::Picture);
+        // Copying multiple image files with a preview bitmap keeps all copied files.
+        assert_eq!(pasted_source(true, &two_pngs), PastedSource::Files);
         // Picture alone.
         assert_eq!(pasted_source(true, &[]), PastedSource::Picture);
         // Explorer copy: files only, an image file keeps its own name.

@@ -862,7 +862,7 @@ impl Root {
             return true;
         }
         // An open autocomplete gets Tab before the browser-style tab order.
-        if keystroke.key == "tab" && typing && self.composer_key(keystroke, window, cx) {
+        if keystroke.key == "tab" && typing && self.composer_key(keystroke, false, window, cx) {
             return true;
         }
         if self.tab_key(keystroke, window, cx) {

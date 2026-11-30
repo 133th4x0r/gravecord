@@ -165,7 +165,7 @@ impl Render for OverlayView {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let _ = this.root.update(cx, |root, cx| {
                     // The Chat widget's composer is the app's own: its keys first (Enter sends).
-                    if root.composer_key(&event.keystroke, window, cx) {
+                    if root.composer_key(&event.keystroke, event.is_held, window, cx) {
                         cx.notify();
                         return;
                     }
