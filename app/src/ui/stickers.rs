@@ -111,8 +111,11 @@ impl Stickers {
 
 /// Module 378058 `zg`: the picture's address for a sticker.
 pub(super) fn art_url(sticker: &Sticker) -> String {
-    let id = sticker.id;
-    match sticker.format() {
+    format_art_url(sticker.id, sticker.format())
+}
+
+pub(super) fn format_art_url(id: Id, format: Option<Format>) -> String {
+    match format {
         Some(Format::Lottie) => format!("https://discord.com/stickers/{id}.json"),
         Some(Format::Apng) => format!(
             "https://media.discordapp.net/stickers/{id}.png?size={ART_SIZE}&passthrough=false"
@@ -832,10 +835,14 @@ impl Root {
     }
 
     pub(super) fn sticker_picture(&self, id: Id, size: f32) -> Option<AnyElement> {
-        self.images
-            .get(&art_key(id))
-            .cloned()
-            .map(|picture| img(picture).size(px(size)).into_any_element())
+        let key = art_key(id);
+        let picture = self.images.get(&key).cloned();
+        if picture.is_none()
+            && let Some(sticker) = self.stores.stickers.sticker(id)
+        {
+            self.images.want(key, art_url(sticker));
+        }
+        picture.map(|picture| img(picture).size(px(size)).into_any_element())
     }
 
     fn sticker_heading(&self, section: usize, sticky: bool, cx: &mut Context<Self>) -> AnyElement {

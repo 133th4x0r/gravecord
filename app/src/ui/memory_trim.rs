@@ -44,10 +44,15 @@ impl Root {
         self.sticker_ui.player.borrow_mut().trim_idle(now);
         self.profile_effects.borrow_mut().trim_idle(now);
         super::lottie_icon::trim_idle(now);
-        let protected = super::image_cache::protected_ids();
-        for key in self.images.evict(super::image_retry::now_ms(), &protected) {
-            self.requested.remove(&key);
+        let mut protected = super::image_cache::protected_ids();
+        protected.extend(self.gif_tiles.borrow().active_image_ids());
+        protected.extend(self.member_avatars.borrow().active_image_ids());
+        for sticker_id in self.sticker_ui.player.borrow().active_sticker_ids() {
+            if let Some(image_id) = self.images.peek_id(&super::stickers::art_key(sticker_id)) {
+                protected.insert(image_id);
+            }
         }
+        let _ = self.images.evict(super::image_retry::now_ms(), &protected);
         self.truncate_closed_channels();
     }
 

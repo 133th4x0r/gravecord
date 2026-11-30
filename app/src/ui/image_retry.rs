@@ -36,11 +36,11 @@ pub(super) const REST_MS: u64 = 10_000;
 /// How long a picture the server refused (a 404) rests before a new demand sends it again.
 pub(super) const REST_PERMANENT_MS: u64 = 300_000;
 /// Most encoded bytes kept for pictures not currently on screen.
-pub(super) const ENCODED_BUDGET: usize = 8 * 1024 * 1024;
+pub(super) const ENCODED_BUDGET: usize = 48 * 1024 * 1024;
 /// Off-screen encoded pictures untouched for this long are evicted even under `ENCODED_BUDGET`.
-pub(super) const ENCODED_IDLE_MS: u64 = 45_000;
+pub(super) const ENCODED_IDLE_MS: u64 = 300_000;
 /// Recently drawn or newly arrived pictures are kept across eviction ticks for at least this long.
-pub(super) const ENCODED_RECENT_MS: u64 = 5_000;
+pub(super) const ENCODED_RECENT_MS: u64 = 15_000;
 /// Minimum elapsed time before `Images::get` rewrites a key's touch timestamp.
 const TOUCH_GRANULARITY_MS: u64 = 1_000;
 
@@ -462,6 +462,10 @@ impl Images {
     /// A shown picture rests until `due`: the view is drawn again then.
     pub(super) fn wake_at(&mut self, due: u64) {
         self.wake.wanted = Some(self.wake.wanted.map_or(due, |at| at.min(due)));
+    }
+
+    pub(super) fn peek_id(&self, key: &str) -> Option<u64> {
+        self.map.get(key).map(|image| image.id)
     }
 
     /// The time to set a timer for, when the earliest wanted wake is before the one already set (or none is set).

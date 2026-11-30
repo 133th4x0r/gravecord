@@ -503,6 +503,7 @@ static THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 struct Prepared {
     avatars: Option<(u64, Option<Id>, Option<Id>)>,
     inventory: Option<(u64, Option<Id>, bool)>,
+    rail_dm: Option<u64>,
     badge: Option<u64>,
     /// When the unread badge was last refreshed, and whether a refresh is waiting for its turn.
     badge_at: Option<Instant>,
@@ -2839,16 +2840,6 @@ impl Root {
                     self.request_presence_image_of(&data);
                     self.listen_along_presence(&data, cx);
                 }
-                if matches!(
-                    name.as_str(),
-                    "READY"
-                        | "READY_SUPPLEMENTAL"
-                        | "GUILD_MEMBER_LIST_UPDATE"
-                        | "GUILD_MEMBERS_CHUNK"
-                        | "GUILD_CREATE"
-                ) {
-                    self.request_presence_images();
-                }
                 if name == "MESSAGE_CREATE" {
                     self.notify_message(&data, cx);
                 }
@@ -2892,24 +2883,24 @@ impl Root {
                     let anchor = self.scroll_anchor();
                     self.rebuild_rows();
                     self.restore_scroll_anchor(anchor);
-                    self.request_images();
                 }
-                if matches!(
-                    name.as_str(),
-                    "CHANNEL_CREATE"
-                        | "CHANNEL_UPDATE"
-                        | "CHANNEL_UPDATES"
-                        | "CHANNEL_RECIPIENT_ADD"
-                ) {
+                if matches!(name.as_str(), "CHANNEL_CREATE" | "CHANNEL_RECIPIENT_ADD") {
                     self.request_images();
                     if self.guild.is_none() {
                         self.request_group_images();
                     }
                 }
-                if matches!(name.as_str(), "USER_UPDATE" | "READY_SUPPLEMENTAL")
-                    || (name == "PRESENCE_UPDATE" && data["user"].get("avatar").is_some())
-                {
+                if matches!(name.as_str(), "USER_UPDATE" | "READY_SUPPLEMENTAL") {
                     self.request_images();
+                } else if name == "PRESENCE_UPDATE"
+                    && data["user"].get("avatar").is_some()
+                    && let Some(uid) = data["user"]["id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                    && let Some(user) = self.stores.users.get(&uid).cloned()
+                {
+                    let (key, url) = self.guild_avatar_source(&user);
+                    self.request_image(key, url);
                 }
                 if name == "RESUMED" {
                     self.guild_subscriptions_resumed();
@@ -2992,6 +2983,21 @@ impl Root {
                 if rebuild_messages {
                     self.rebuild_rows();
                     self.restore_scroll_anchor(message_anchor);
+                    if matches!(name.as_str(), "MESSAGE_CREATE" | "MESSAGE_UPDATE")
+                        && let Some(id) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                        && let Some(cid) = data["channel_id"]
+                            .as_str()
+                            .and_then(|id| id.parse::<Id>().ok())
+                            .or(self.channel)
+                        && let Some(message) = self
+                            .stores
+                            .messages
+                            .get(&cid)
+                            .and_then(|msgs| msgs.iter().rfind(|m| m.id == id))
+                            .cloned()
+                    {
+                        self.request_message_images(&message);
+                    }
                 }
                 if matches!(name.as_str(), "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE") {
                     self.voice_after_dispatch(&name, cx);
@@ -4579,11 +4585,19 @@ impl Root {
     /// and a wake is set for the earliest resting one that is not due yet, so a still view still recovers.
     fn image_demands(&mut self, cx: &mut Context<Self>) {
         for (key, url) in self.images.take_wants() {
+            if self.images.take_evicted_url(&key).is_some() {
+                self.requested.remove(&key);
+            }
             self.request_image(key, url);
         }
         let now = image_retry::now_ms();
         for key in self.images.take_misses() {
             if self.images.contains_key(&key) {
+                continue;
+            }
+            if let Some(url) = self.images.take_evicted_url(&key) {
+                self.requested.remove(&key);
+                self.request_image(key, url);
                 continue;
             }
             if let Some(url) = self.images.take_evicted_url(&key) {
@@ -4783,6 +4797,52 @@ impl Root {
         }
         for sku in premium_skus {
             self.request_premium_button(sku);
+        }
+        for user in users {
+            let (key, url) = self.guild_avatar_source(&user);
+            self.request_image(key, url);
+            if let Some(url) = user.tag.as_ref().and_then(dc_state::ServerTag::badge_url) {
+                self.request_image(url.clone(), url);
+            }
+        }
+    }
+
+    fn request_message_images(&mut self, message: &dc_state::Message) {
+        let mut media = media_image::wanted(
+            message,
+            self.pref_on("animate_gifs", true) && !motion::reduced(),
+            self.pref_on("animate_emojis", true),
+        );
+        media.extend(message_kinds::wanted(std::slice::from_ref(message)));
+        if message.kind == dm::USER_JOIN {
+            media.push(("inbox:join".to_owned(), dm::JOIN_ARROW.to_owned()));
+            let me = self.stores.current_user.as_ref().map(|me| me.id);
+            let (id, format_type) = dm::welcome_sticker(me, message.id);
+            media.push((
+                stickers::art_key(id),
+                stickers::format_art_url(id, dc_state::stickers::Format::from_wire(format_type)),
+            ));
+        }
+        if message.kind == dm::THREAD_CREATED
+            && let Some(thread) = message.reference_channel_id
+            && self.requested.insert(format!("thread-load:{thread}"))
+        {
+            let _ = self
+                .requests
+                .send(Request::LoadMessages { channel: thread });
+        }
+        for (key, url) in media {
+            self.request_image(key, url);
+        }
+        for sku in components::premium_skus(message) {
+            self.request_premium_button(sku);
+        }
+        let mut users = vec![message.author.clone()];
+        if let Some(ref_msg) = &message.referenced {
+            users.push(ref_msg.author.clone());
+        }
+        if let Some((_, user)) = &message.extra.interaction {
+            users.push(user.clone());
         }
         for user in users {
             let (key, url) = self.guild_avatar_source(&user);
@@ -10912,11 +10972,30 @@ impl Root {
                     })
                     .flatten();
                 let image = match reaction.emoji_id {
-                    Some(id) => self.images.get(&format!("emoji-id:{id}")).cloned(),
-                    None => self
-                        .images
-                        .get(&format!("emoji:{}", reaction.name))
-                        .cloned(),
+                    Some(id) => {
+                        let key = format!("emoji-id:{id}");
+                        let img = self.images.get(&key).cloned();
+                        if img.is_none() {
+                            self.images.want(
+                                key,
+                                format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+                            );
+                        }
+                        img
+                    }
+                    None => {
+                        let key = format!("emoji:{}", reaction.name);
+                        let img = self.images.get(&key).cloned();
+                        if img.is_none()
+                            && let Some(file) = dc_tokens::emoji_file(&reaction.name)
+                        {
+                            self.images.want(
+                                key,
+                                format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                            );
+                        }
+                        img
+                    }
                 };
                 let (channel, id, emoji, add) = (
                     message.channel_id,
@@ -14935,7 +15014,9 @@ impl Render for Root {
         self.sync_mouse_record_tap();
         self.pump_window(window);
         self.trace_start_frame(window, cx);
-        self.request_rail_dm_images();
+        if changed(&mut self.prepared.rail_dm, self.data_revision) {
+            self.request_rail_dm_images();
+        }
         self.rail_folders_frame(cx);
         // Not in the pinned client: BetterFolders' folder rules (`plugin_hooks/better_folders.rs`).
         self.better_folders_frame(cx);

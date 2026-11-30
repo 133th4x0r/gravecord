@@ -303,6 +303,10 @@ struct Draw {
 }
 
 impl Cache {
+    pub(super) fn active_sticker_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.clips.keys().map(|(id, _)| *id)
+    }
+
     fn total_bytes(&self) -> usize {
         self.clips.values().map(Clip::bytes).sum()
     }
@@ -608,12 +612,14 @@ impl Cache {
 
     /// Drops the downloads no clip asked for within [`ART_IDLE`] of `now`.
     fn drop_idle_arts(&mut self, now: Instant) {
-        let current = self.pass;
+        let recent_pass = self.pass.saturating_sub(1);
         let gone: Vec<Id> = self
             .arts
             .iter()
-            .filter(|(_, art)| {
-                art.pass != current && now.saturating_duration_since(art.seen) >= ART_IDLE
+            .filter(|(id, art)| {
+                art.pass < recent_pass
+                    && !self.clips.keys().any(|(clip_id, _)| clip_id == *id)
+                    && now.saturating_duration_since(art.seen) >= ART_IDLE
             })
             .map(|(id, _)| *id)
             .collect();
@@ -794,7 +800,14 @@ impl Root {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> Option<Img> {
-        let still = self.images.get(&stickers::art_key(id)).cloned();
+        let still_key = stickers::art_key(id);
+        let still = self.images.get(&still_key).cloned();
+        if still.is_none()
+            && let Some(format) = format
+        {
+            self.images
+                .want(still_key, stickers::format_art_url(id, Some(format)));
+        }
         let animated = matches!(format, Some(Format::Lottie | Format::Apng | Format::Gif));
         let (Some(format), true, false) = (format, animated, disabled) else {
             return still.map(img);
@@ -1596,5 +1609,32 @@ mod tests {
         let (cells, cell, padding, breakpoint) = (4., 98., 8., 446.);
         let width: f64 = std::hint::black_box(cells * cell + padding);
         assert!(width <= breakpoint);
+    }
+
+    #[test]
+    fn active_clip_keeps_downloaded_art_across_trim_idle() {
+        let mut cache = Cache::default();
+        let art = Art {
+            kind: ArtKind::Raster(Arc::new(Vec::new())),
+            bytes: 2,
+            pass: 0,
+            seen: Instant::now() - ART_IDLE - Duration::from_secs(1),
+        };
+        cache.arts.insert(42, art);
+        cache.asked.insert(42);
+        cache.pass = 1;
+        // Insert an active clip so sticker 42 is currently painted on screen.
+        let clip_id = (42, 160);
+        cache.clips.insert(clip_id, Clip::default());
+        cache.trim_idle(Instant::now());
+        assert!(cache.arts.contains_key(&42));
+        assert!(cache.asked.contains(&42));
+        assert_eq!(cache.active_sticker_ids().collect::<Vec<_>>(), vec![42]);
+
+        // Removing the clip allows trim_idle once ART_IDLE has elapsed.
+        cache.clips.remove(&clip_id);
+        cache.pass = 2;
+        cache.trim_idle(Instant::now());
+        assert!(!cache.arts.contains_key(&42));
     }
 }

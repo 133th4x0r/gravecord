@@ -87,19 +87,6 @@ impl Root {
         }
     }
 
-    pub(super) fn request_presence_images(&mut self) {
-        let urls: Vec<String> = self
-            .stores
-            .presence
-            .all()
-            .filter_map(|p| p.custom())
-            .filter_map(|a| emoji_source(&a["emoji"]))
-            .collect();
-        for url in urls {
-            self.request_image(url.clone(), url);
-        }
-    }
-
     pub(super) fn presence_line(
         &self,
         user: &User,
@@ -297,12 +284,15 @@ impl Root {
                 row = row.child(div().flex_none().child("•"));
             }
             if let Some(url) = emoji_source(&custom["emoji"]) {
-                if let Some(image) = self.images.get(&url) {
-                    row = row.child(
-                        img(image.clone())
-                            .size(px(if compact { 14. } else { 18. }))
-                            .flex_none(),
-                    );
+                match self.images.get(&url) {
+                    Some(image) => {
+                        row = row.child(
+                            img(image.clone())
+                                .size(px(if compact { 14. } else { 18. }))
+                                .flex_none(),
+                        );
+                    }
+                    None => self.images.want(url.clone(), url),
                 }
             } else if let Some(emoji) = custom["emoji"]["name"].as_str() {
                 row = row.child(div().flex_none().child(emoji.to_owned()));

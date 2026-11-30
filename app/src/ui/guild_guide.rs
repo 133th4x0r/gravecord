@@ -189,6 +189,9 @@ impl Root {
     }
 
     pub(super) fn prepare_guild_guide(&mut self) {
+        if !self.guild_guide_open {
+            return;
+        }
         let Some(guild) = self.current_guild().filter(|guild| enabled(guild)) else {
             return;
         };

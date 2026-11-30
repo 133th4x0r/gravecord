@@ -12,6 +12,26 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Assets used by the same message renderer in the timeline, pins and forwarded copies.
+pub(super) fn attachment_preview_url(attachment: &Attachment) -> Option<String> {
+    let (width, height) = super::fit_media(
+        attachment.width.unwrap_or(1),
+        attachment.height.unwrap_or(1),
+    );
+    if attachment.is_image() {
+        Some(attachment_url(attachment, width, height))
+    } else if attachment.is_video() {
+        Some(if reqwest::Url::parse(&attachment.proxy_url).is_ok() {
+            scaled_image_url(&attachment.proxy_url, false, width, height)
+        } else {
+            attachment
+                .video_poster_url()
+                .unwrap_or_else(|| attachment.proxy_url.clone())
+        })
+    } else {
+        None
+    }
+}
+
 pub(super) fn wanted(
     message: &Message,
     animate_gifs: bool,
@@ -25,21 +45,7 @@ pub(super) fn wanted(
     media.extend(super::poll::wanted(message));
     media.extend(super::components::wanted(message));
     for attachment in &message.attachments {
-        let (width, height) = super::fit_media(
-            attachment.width.unwrap_or(1),
-            attachment.height.unwrap_or(1),
-        );
-        let url = if attachment.is_image() {
-            attachment_url(attachment, width, height)
-        } else if attachment.is_video() {
-            if reqwest::Url::parse(&attachment.proxy_url).is_ok() {
-                scaled_image_url(&attachment.proxy_url, false, width, height)
-            } else {
-                attachment
-                    .video_poster_url()
-                    .unwrap_or_else(|| attachment.proxy_url.clone())
-            }
-        } else {
+        let Some(url) = attachment_preview_url(attachment) else {
             continue;
         };
         media.push((format!("attachment:{}", attachment.id), url));
@@ -121,7 +127,12 @@ pub(super) fn wanted(
         }
     }
     for reaction in &message.reactions {
-        if let Some(file) = dc_tokens::emoji_file(&reaction.name) {
+        if let Some(id) = reaction.emoji_id {
+            media.push((
+                format!("emoji-id:{id}"),
+                format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+            ));
+        } else if let Some(file) = dc_tokens::emoji_file(&reaction.name) {
             media.push((
                 format!("emoji:{}", reaction.name),
                 format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
@@ -681,6 +692,11 @@ impl Root {
             Some(wrapper) => {
                 let key = format!("attachment:{}", attachment.id);
                 let poster = self.images.get(&key).cloned();
+                if poster.is_none()
+                    && let Some(url) = attachment_preview_url(attachment)
+                {
+                    self.images.want(key.clone(), url);
+                }
                 div()
                     .id(SharedString::from(format!("attachment-{}", attachment.id)))
                     .relative()
@@ -712,6 +728,11 @@ impl Root {
         let key = format!("attachment:{}", attachment.id);
         let hovered = key.clone();
         let image = self.images.get(&key).cloned();
+        if image.is_none()
+            && let Some(url) = attachment_preview_url(attachment)
+        {
+            self.images.want(key.clone(), url);
+        }
         let clicked = message.clone();
         let (url, media_key) = (attachment.url.clone(), key.clone());
         let (w, h) = size;

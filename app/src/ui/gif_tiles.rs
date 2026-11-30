@@ -414,6 +414,10 @@ fn push_unique_retired(retired: &mut Vec<Arc<RenderImage>>, image: Arc<RenderIma
 }
 
 impl Cache {
+    pub(super) fn active_image_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.entries.values().map(|tile| tile.image.id)
+    }
+
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         self.deadline
     }

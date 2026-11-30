@@ -384,6 +384,12 @@ pub(super) fn wanted(message: &Message, animate: bool) -> Vec<(String, String)> 
     out
 }
 
+fn wanted_url_for(message: &Message, key: &str, animate: bool) -> Option<String> {
+    wanted(message, animate)
+        .into_iter()
+        .find_map(|(candidate, url)| (candidate == key).then_some(url))
+}
+
 /// The pictures of an embed the media viewer pages through, with their keys: the gallery, else the image, else a
 /// GIFV's poster.
 pub(super) fn viewer_pictures(
@@ -803,6 +809,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let picture = self.images.get(&key).cloned();
+        if picture.is_none()
+            && let Some(url) = wanted_url_for(
+                message,
+                &key,
+                self.pref_on("animate_gifs", true) && !super::motion::reduced(),
+            )
+        {
+            self.images.want(key.clone(), url);
+        }
         let (clicked, open, hovered) = (message.clone(), key.clone(), key.clone());
         let item = super::lightbox::items_of(message)
             .into_iter()
@@ -942,6 +957,15 @@ impl Root {
             );
         }
         let poster = self.images.get(&key).cloned();
+        if poster.is_none()
+            && let Some(url) = wanted_url_for(
+                message,
+                &key,
+                self.pref_on("animate_gifs", true) && !super::motion::reduced(),
+            )
+        {
+            self.images.want(key.clone(), url);
+        }
         let (width, height) = (px(size.0), px(size.1));
         let proxied = video.proxy_url.is_some();
         let target = if proxied {
@@ -1490,10 +1514,19 @@ impl Root {
         if let Some(author) = &embed.author {
             has_content = true;
             let icon_key = image_key(message_id, index, "author");
-            let picture = embed
-                .author_icon
-                .as_ref()
-                .map(|_| self.images.get(&icon_key).cloned());
+            let picture = embed.author_icon.as_ref().map(|author| {
+                let pic = self.images.get(&icon_key).cloned();
+                if pic.is_none() {
+                    self.images.want(
+                        icon_key.clone(),
+                        icon_url(
+                            author,
+                            self.pref_on("animate_gifs", true) && !super::motion::reduced(),
+                        ),
+                    );
+                }
+                pic
+            });
             column = column.child(
                 div()
                     .mt(px(8.))
@@ -1840,7 +1873,14 @@ impl Root {
             .footer_icon
             .as_deref()
             .filter(|icon| !icon.is_empty())
-            .map(|_| self.images.get(&icon_key).cloned());
+            .map(|footer| {
+                let pic = self.images.get(&icon_key).cloned();
+                if pic.is_none() {
+                    self.images
+                        .want(icon_key.clone(), icon_url(footer, animate_icons));
+                }
+                pic
+            });
         let text = div()
             .flex()
             .flex_wrap()

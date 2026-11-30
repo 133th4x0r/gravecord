@@ -314,16 +314,6 @@ impl Root {
             } else {
                 images.push(group_icon(&channel));
             }
-            // The 24px avatars of its tooltip.
-            let rows = self.dm_rows(channel.id);
-            images.extend(
-                rows.activity
-                    .iter()
-                    .chain(&rows.stream)
-                    .chain(&rows.voice)
-                    .filter_map(|id| self.dm_tooltip_user(*id))
-                    .map(|user| avatar(&user, 24)),
-            );
         }
         for (key, url) in images {
             if url.starts_with("data:") {
@@ -466,9 +456,14 @@ impl Root {
         let mut items: Vec<AnyElement> = Vec::new();
         for (index, id) in users.iter().take(shown).enumerate() {
             let last = more.is_none() && index + 1 == shown;
-            let picture = self
-                .dm_tooltip_user(*id)
-                .and_then(|user| self.images.get(&avatar(&user, 24).0).cloned());
+            let picture = self.dm_tooltip_user(*id).and_then(|user| {
+                let (key, url) = avatar(&user, 24);
+                let img = self.images.get(&key).cloned();
+                if img.is_none() {
+                    self.images.want(key, url);
+                }
+                img
+            });
             items.push(
                 div()
                     .relative()

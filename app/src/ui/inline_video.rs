@@ -50,6 +50,8 @@ struct Entry {
 
 pub(super) struct Cache {
     entries: HashMap<String, Entry>,
+    /// Encoded bytes preserved across scroll-off while within [`TOTAL_ENCODED`], keyed by clip key.
+    encoded_cache: HashMap<String, (Arc<Vec<u8>>, Instant)>,
     seen: HashMap<String, bool>,
     visible: HashMap<String, bool>,
     epoch: u64,
@@ -66,6 +68,7 @@ impl Default for Cache {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            encoded_cache: HashMap::new(),
             seen: HashMap::new(),
             visible: HashMap::new(),
             epoch: 0,
@@ -128,6 +131,7 @@ impl Cache {
         self.entries
             .values()
             .filter_map(|entry| entry.encoded.as_ref())
+            .chain(self.encoded_cache.values().map(|(bytes, _)| bytes))
             .map(|bytes| bytes.len())
             .sum()
     }
@@ -143,6 +147,24 @@ impl Cache {
     /// Drops the downloads of clips that are not on screen until `needed` more bytes fit.
     fn evict_encoded(&mut self, keep: &str, needed: usize) {
         let mut used = self.encoded_used();
+        if used.saturating_add(needed) > TOTAL_ENCODED && !self.encoded_cache.is_empty() {
+            let mut cached: Vec<(Instant, String)> = self
+                .encoded_cache
+                .iter()
+                .filter(|(key, _)| key.as_str() != keep)
+                .map(|(key, (_, at))| (*at, key.clone()))
+                .collect();
+            cached.sort_by_key(|(at, _)| *at);
+            for (_, key) in cached {
+                if used.saturating_add(needed) <= TOTAL_ENCODED {
+                    break;
+                }
+                if let Some((bytes, _)) = self.encoded_cache.remove(&key) {
+                    used -= bytes.len();
+                    self.room = true;
+                }
+            }
+        }
         let keys: Vec<String> = self
             .entries
             .iter()
@@ -243,10 +265,15 @@ impl Cache {
     fn register_with_play(&mut self, key: &str, url: &str, size: (u32, u32), always_play: bool) {
         let reused = (!self.entries.contains_key(key))
             .then(|| {
-                self.entries
-                    .values()
-                    .find(|entry| entry.url == url)
-                    .and_then(|entry| entry.encoded.clone())
+                self.encoded_cache
+                    .remove(key)
+                    .map(|(bytes, _)| bytes)
+                    .or_else(|| {
+                        self.entries
+                            .values()
+                            .find(|entry| entry.url == url)
+                            .and_then(|entry| entry.encoded.clone())
+                    })
             })
             .flatten();
         let view = super::motion::current_view();
@@ -302,16 +329,30 @@ impl Cache {
         self.epoch += 1;
         let mut out = Preparation::default();
         self.visible = std::mem::take(&mut self.seen);
-        self.entries.retain(|_, entry| {
+        let mut stashed = Vec::new();
+        let mut kept = HashMap::with_capacity(self.entries.len());
+        for (key, mut entry) in self.entries.drain() {
             if entry.epoch + 1 >= self.epoch {
-                true
+                kept.insert(key, entry);
             } else {
                 if let Some((_, image)) = entry.frame.take() {
                     out.retired.push(image);
                 }
-                false
+                if let Some(bytes) = entry.encoded.take() {
+                    stashed.push((key, bytes));
+                }
             }
-        });
+        }
+        self.entries = kept;
+        let now = Instant::now();
+        for (key, bytes) in stashed {
+            if bytes.len() <= TOTAL_ENCODED {
+                self.evict_encoded(&key, bytes.len());
+                if self.encoded_used().saturating_add(bytes.len()) <= TOTAL_ENCODED {
+                    self.encoded_cache.insert(key, (bytes, now));
+                }
+            }
+        }
         if std::mem::take(&mut self.room) {
             for entry in self.entries.values_mut() {
                 entry.waiting = false;
@@ -977,5 +1018,25 @@ mod tests {
             key(1, 0, "https://example.com/a.mp4"),
             key(1, 0, "https://example.com/b.mp4")
         );
+    }
+
+    #[test]
+    fn scrolled_off_gifv_reuses_cached_encoded_bytes_without_refetching() {
+        let mut cache = Cache::default();
+        cache.register("off", "https://example.com/off.mp4", (2, 2));
+        cache.seen.insert("off".into(), true);
+        let work = cache.prepare(true, true);
+        assert_eq!(work.fetch.len(), 1);
+        cache.fetched("off", vec![1, 2, 3, 4]);
+        // Scroll off: entry is dropped, but encoded bytes remain stashed in encoded_cache.
+        cache.prepare(true, true);
+        assert!(!cache.entries.contains_key("off"));
+        assert!(cache.encoded_cache.contains_key("off"));
+        // Scrolling back in reuses the stashed bytes without issuing another fetch.
+        cache.register("off", "https://example.com/off.mp4", (2, 2));
+        cache.seen.insert("off".into(), true);
+        let work = cache.prepare(true, true);
+        assert!(work.fetch.is_empty());
+        assert_eq!(work.decode.len(), 1);
     }
 }
