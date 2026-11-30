@@ -764,7 +764,11 @@ pub(crate) async fn run(
     let mut ssrc = 0u32;
     let mut media_session_id: Option<String> = None;
     let mut ping_ms: Option<u64> = None;
-    let mut outbound_loss_percent = 0.0f32;
+    let mut loss_tracker = crate::outbound_loss::OutboundLossTracker::default();
+    let mut last_audio_timestamp = 0u32;
+    let mut last_sr_audio_packets = 0u64;
+    let mut last_sr_video_packets = 0u64;
+    let mut next_sr_at = Instant::now() + Duration::from_secs(2);
     let mut inbound_packets = 0u64;
     let mut inbound_bytes = 0u64;
     let mut inbound_audio_packets: HashMap<u32, u64> = HashMap::new();
@@ -1256,6 +1260,7 @@ pub(crate) async fn run(
                         }
                         outbound_audio_packets += 1;
                         outbound_audio_bytes += wire.len() as u64;
+                        last_audio_timestamp = timestamp;
                         tally[4] += 1;
                     }
                     sequence = sequence.wrapping_add(1);
@@ -1423,6 +1428,58 @@ pub(crate) async fn run(
                     started.force_keyframe();
                 }
                 was_secure = secure;
+                if enabled && now >= next_sr_at {
+                    next_sr_at = now + Duration::from_secs(2);
+                    if let (Some(crypto), Some(socket)) = (transport.as_mut(), udp.as_ref()) {
+                        let (ntp_sec, ntp_frac) = rtp::ntp_now();
+                        let ntp_mid = rtp::ntp_middle(ntp_sec, ntp_frac);
+                        if outbound_audio_packets > last_sr_audio_packets && ssrc != 0 {
+                            let (header, body) = rtp::sender_report(
+                                ssrc,
+                                ntp_sec,
+                                ntp_frac,
+                                last_audio_timestamp,
+                                outbound_audio_packets as u32,
+                                outbound_audio_bytes as u32,
+                            );
+                            if let Ok(wire) = crypto.seal_rtcp(&header, &body)
+                                && socket.try_send(&wire).is_ok()
+                            {
+                                udp_failures.sent_packets += 1;
+                                udp_failures.sent_bytes += wire.len() as u64;
+                                loss_tracker.record_sender_report(ssrc, ntp_mid, now);
+                                last_sr_audio_packets = outbound_audio_packets;
+                            }
+                        }
+                        if video_announced
+                            && video_ssrc != 0
+                            && let Some(sender) = video_sender.as_ref()
+                        {
+                            let vs = sender.stats_snapshot();
+                            if vs.packets_sent > last_sr_video_packets {
+                                let (header, body) = rtp::sender_report(
+                                    video_ssrc,
+                                    ntp_sec,
+                                    ntp_frac,
+                                    vs.last_timestamp,
+                                    vs.packets_sent as u32,
+                                    vs.bytes_sent as u32,
+                                );
+                                if let Ok(wire) = crypto.seal_rtcp(&header, &body)
+                                    && socket.try_send(&wire).is_ok()
+                                {
+                                    udp_failures.sent_packets += 1;
+                                    udp_failures.sent_bytes += wire.len() as u64;
+                                    loss_tracker.record_sender_report(video_ssrc, ntp_mid, now);
+                                    last_sr_video_packets = vs.packets_sent;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(percent) = loss_tracker.poll_emit(now, false) {
+                    emit(&events, Event::OutboundLoss { percent });
+                }
                 if now >= tally_at {
                     let (numbered, unnumbered) = receivers.transport_counts();
                     let counts = receivers.tally();
@@ -1634,6 +1691,21 @@ pub(crate) async fn run(
                         });
                     }
 
+                    let audio_packets_lost = if ssrc != 0 {
+                        loss_tracker.packets_lost(ssrc, now)
+                    } else {
+                        0
+                    };
+                    let audio_fraction_lost = if ssrc != 0 {
+                        loss_tracker.fraction_lost(ssrc, now)
+                    } else {
+                        0.0
+                    };
+                    let video_packets_lost = video_snap
+                        .as_ref()
+                        .map_or(0, |vs| loss_tracker.packets_lost(vs.video_ssrc, now));
+                    let rr_stats = loss_tracker.receiver_reports(now, avail_bitrate);
+
                     let out_audio = (ssrc != 0).then_some(OutboundAudioStats {
                         ssrc,
                         codec: "opus",
@@ -1641,8 +1713,8 @@ pub(crate) async fn run(
                         bitrate: 64_000,
                         bytes_sent: outbound_audio_bytes,
                         packets_sent: outbound_audio_packets,
-                        packets_lost: 0,
-                        fraction_lost: (outbound_loss_percent / 100.0).clamp(0.0, 1.0),
+                        packets_lost: audio_packets_lost,
+                        fraction_lost: audio_fraction_lost,
                         frames_captured: outbound_audio_frames,
                         audio_level: local_audio_level,
                         audio_detected: input_reported,
@@ -1659,7 +1731,7 @@ pub(crate) async fn run(
                         bitrate_actual: est.as_ref().map_or(0, |e| e.encoder_rate),
                         bytes_sent: vs.bytes_sent,
                         packets_sent: vs.packets_sent,
-                        packets_lost: 0,
+                        packets_lost: video_packets_lost,
                         width: cam_w,
                         height: cam_h,
                         fps_encoded: encoded_fps,
@@ -1717,7 +1789,7 @@ pub(crate) async fn run(
                             mode: mode_str,
                             secure_frames_protocol_version: sf_version,
                             output_device_underruns: playout_snap.underruns,
-                            receiver_reports: Vec::new(),
+                            receiver_reports: rr_stats,
                         };
                         snap.outbound = OutboundStats {
                             audio: out_audio,
@@ -1760,26 +1832,61 @@ pub(crate) async fn run(
                 }
                 let Some(crypto) = &transport else { continue };
                 if rtp::is_rtcp(&packet[..length]) {
+                    let now = Instant::now();
                     if let Some(compound) = crypto.open_rtcp(&packet[..length]) {
-                        receivers.sender_reports(&compound, Instant::now());
-                        if let Some(percent) = rtp::outbound_loss(&compound, ssrc) {
-                            outbound_loss_percent = percent;
+                        receivers.sender_reports(&compound, now);
+                        let mut our_ssrcs = [0u32; 3];
+                        let mut n_ssrcs = 0;
+                        if ssrc != 0 {
+                            our_ssrcs[n_ssrcs] = ssrc;
+                            n_ssrcs += 1;
+                        }
+                        if video_announced && video_ssrc != 0 {
+                            our_ssrcs[n_ssrcs] = video_ssrc;
+                            n_ssrcs += 1;
+                        }
+                        if video_announced && rtx_ssrc != 0 {
+                            our_ssrcs[n_ssrcs] = rtx_ssrc;
+                            n_ssrcs += 1;
+                        }
+                        let mut resolved_twcc = Vec::new();
+                        let mut saw_rr = false;
+                        if let Some(outbound) =
+                            rtp::outbound_rtcp(&compound, &our_ssrcs[..n_ssrcs])
+                        {
+                            for block in outbound.reports {
+                                saw_rr = true;
+                                loss_tracker.observe_report_block(block, now);
+                            }
+                            if !outbound.transport.is_empty()
+                                && let Some(crypto) = transport.as_mut()
+                            {
+                                let first_twcc = crypto.sent.reports == 0;
+                                for report in &outbound.transport {
+                                    let packets = crypto.sent.feedback(report);
+                                    loss_tracker.observe_transport(&packets, now);
+                                    resolved_twcc.push(packets);
+                                }
+                                if first_twcc {
+                                    debug!(
+                                        "transport-wide feedback received; send-side estimation runs"
+                                    );
+                                }
+                            }
+                        }
+                        if saw_rr && let Some(percent) = loss_tracker.poll_emit(now, true) {
                             emit(&events, Event::OutboundLoss { percent });
                         }
                         // A viewer of our camera: keyframe requests, repairs and rate hints; and the transport-wide
                         // feedback of everything this connection sent.
                         if let Some(sender) = video_sender.as_mut()
-                            && let Some(crypto) = transport.as_mut()
                             && let Some(feedback) = rtp::feedback(&compound, sender.video_ssrc())
                             && video_announced
                             && dave.media_secure()
+                            && sender.feedback_resolved(&feedback, &resolved_twcc, now)
+                            && let Some(started) = &camera
                         {
-                            if !feedback.transport.is_empty() && crypto.sent.reports == 0 {
-                                debug!("transport-wide feedback received; send-side estimation runs");
-                            }
-                            if sender.feedback(&feedback, crypto, Instant::now()) && let Some(started) = &camera {
-                                started.force_keyframe();
-                            }
+                            started.force_keyframe();
                         }
                     } else if length >= 12 {
                         decryption_failures += 1;

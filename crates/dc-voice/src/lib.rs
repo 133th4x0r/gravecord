@@ -72,6 +72,7 @@ mod jitter;
 mod mixer;
 mod neteq;
 pub mod ogg_opus;
+mod outbound_loss;
 mod playout;
 mod process;
 pub mod reconnect;

@@ -114,6 +114,7 @@ pub(crate) struct VideoSender {
     keyframes_encoded: u64,
     nacks: u64,
     plis: u64,
+    last_timestamp: u32,
 }
 
 /// libwebrtc's `kLossUpdateInterval` (GoogCC, 1 s): how often the loss transport-wide feedback reports is handed to the
@@ -138,6 +139,7 @@ pub(crate) struct VideoSenderSnapshot {
     pub keyframes_encoded: u64,
     pub nacks: u64,
     pub plis: u64,
+    pub last_timestamp: u32,
 }
 
 /// What the send-side estimation knows, for the debug log.
@@ -217,6 +219,7 @@ impl VideoSender {
             keyframes_encoded: 0,
             nacks: 0,
             plis: 0,
+            last_timestamp: 0,
         };
         sender.rate.set_start(start);
         sender
@@ -383,6 +386,7 @@ impl VideoSender {
             keyframes_encoded: self.keyframes_encoded,
             nacks: self.nacks,
             plis: self.plis,
+            last_timestamp: self.last_timestamp,
         }
     }
 
@@ -497,6 +501,12 @@ impl VideoSender {
     /// A media packet left: it goes to the history, and the keyframe it may end has left.
     fn media_sent(&mut self, packet: super::send::Packet, now: Instant) {
         let sequence = u16::from_be_bytes([packet.header[2], packet.header[3]]);
+        self.last_timestamp = u32::from_be_bytes([
+            packet.header[4],
+            packet.header[5],
+            packet.header[6],
+            packet.header[7],
+        ]);
         if self.keyframe_queued == Some(sequence) {
             self.keyframe_queued = None;
             self.keyframe_left = Some(now);
@@ -620,10 +630,27 @@ impl VideoSender {
 
     /// Takes a viewer's feedback, and the transport-wide feedback of the connection, matched against what `transport`
     /// sent. True when the source should produce a keyframe now.
+    #[allow(dead_code)]
     pub fn feedback(
         &mut self,
         feedback: &Feedback,
         transport: &mut Transport,
+        now: Instant,
+    ) -> bool {
+        let transport_packets: Vec<_> = feedback
+            .transport
+            .iter()
+            .map(|report| transport.sent.feedback(report))
+            .collect();
+        self.feedback_resolved(feedback, &transport_packets, now)
+    }
+
+    /// Takes a viewer's feedback together with pre-resolved transport-wide packet results (so callers that also track
+    /// connection-wide outbound loss consume `transport.sent.feedback` only once). True when a keyframe is needed.
+    pub fn feedback_resolved(
+        &mut self,
+        feedback: &Feedback,
+        transport_packets: &[Vec<crate::bwe::PacketResult>],
         now: Instant,
     ) -> bool {
         self.receiver_reports += u64::from(feedback.loss.is_some());
@@ -631,8 +658,7 @@ impl VideoSender {
         self.plis += u64::from(feedback.keyframe);
         self.nacks += feedback.nacks.len() as u64;
         self.rate.observe(feedback.loss, feedback.bitrate);
-        for report in &feedback.transport {
-            let packets = transport.sent.feedback(report);
+        for packets in transport_packets {
             self.expected += packets.len() as u64;
             self.lost += packets
                 .iter()
@@ -652,7 +678,7 @@ impl VideoSender {
                 self.probes.set_alr_ended_time(now);
             }
             self.previously_in_alr = alr_start.is_some();
-            let update = self.delay.feedback(&packets, now, alr_start.is_some());
+            let update = self.delay.feedback(packets, now, alr_start.is_some());
             if !self.delay_enabled {
                 continue;
             }

@@ -103,12 +103,32 @@ pub(crate) fn is_rtcp(packet: &[u8]) -> bool {
     packet.len() >= 2 && packet[0] >> 6 == 2 && (192..=223).contains(&packet[1])
 }
 
-/// The share of our packets the server reports lost, in percent, from a compound RTCP packet's sender and receiver
-/// reports (RFC 3550: fraction lost is the byte after the block's SSRC, over 256). The worst report wins. A malformed
-/// compound packet counts for nothing.
-// Serein (MIT OR Apache-2.0): `parse_feedback` in discord-voice/src/crypto.rs.
-pub(crate) fn outbound_loss(mut remaining: &[u8], ssrc: u32) -> Option<f32> {
-    let mut lost: Option<u8> = None;
+/// Parsed RTCP feedback about any of our outbound sources (`ours`): reception report blocks (with RFC 3550
+/// padding stripped) and transport-wide congestion control feedback messages (`PT=205, FMT=15`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct OutboundRtcp {
+    pub reports: Vec<OutboundReportBlock>,
+    pub transport: Vec<TransportCc>,
+}
+
+/// One reception report block describing one of our outbound SSRCs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OutboundReportBlock {
+    pub sender_ssrc: u32,
+    pub ssrc: u32,
+    pub fraction_lost: u8,
+    pub cumulative_lost: i32,
+    pub highest_seq: u32,
+    pub jitter: u32,
+    pub last_sender_report: u32,
+    pub delay: u32,
+}
+
+/// Parses a decrypted compound RTCP packet for any of our outbound SSRCs (`ours`), stripping RFC 3550 padding and
+/// collecting both RTCP SR/RR reception report blocks and Transport-CC feedback messages (`PT=205, FMT=15`).
+/// A malformed sub-packet discards the compound packet.
+pub(crate) fn outbound_rtcp(mut remaining: &[u8], ours: &[u32]) -> Option<OutboundRtcp> {
+    let mut out = OutboundRtcp::default();
     while !remaining.is_empty() {
         if remaining.len() < 4 || !is_rtcp(remaining) {
             return None;
@@ -117,26 +137,121 @@ pub(crate) fn outbound_loss(mut remaining: &[u8], ssrc: u32) -> Option<f32> {
         if size > remaining.len() {
             return None;
         }
-        let packet = &remaining[..size];
-        let start = match packet[1] {
-            200 => Some(28),
-            201 => Some(8),
-            _ => None,
-        };
-        if let Some(start) = start {
-            let end = start + usize::from(packet[0] & 0x1f) * 24;
-            if packet.len() < end {
+        let mut content = &remaining[..size];
+        if content[0] & 0x20 != 0 {
+            let padding = usize::from(content[size - 1]);
+            if padding == 0 || padding > size - 4 {
                 return None;
             }
-            for report in packet[start..end].as_chunks::<24>().0 {
-                if report[..4] == ssrc.to_be_bytes() {
-                    lost = Some(lost.map_or(report[4], |known| known.max(report[4])));
+            content = &content[..size - padding];
+        }
+        let count = usize::from(content[0] & 0x1f);
+        match content[1] {
+            kind @ (200 | 201) => {
+                let start = if kind == 200 { 28 } else { 8 };
+                let end = start + count * 24;
+                if content.len() < end || !content.len().is_multiple_of(4) {
+                    return None;
+                }
+                let sender_ssrc =
+                    u32::from_be_bytes([content[4], content[5], content[6], content[7]]);
+                for report in content[start..end].as_chunks::<24>().0 {
+                    let ssrc = u32::from_be_bytes([report[0], report[1], report[2], report[3]]);
+                    if ssrc != 0 && ours.contains(&ssrc) {
+                        let cumulative_lost = ((i32::from(report[5]) << 16)
+                            | (i32::from(report[6]) << 8)
+                            | i32::from(report[7]))
+                            << 8
+                            >> 8;
+                        out.reports.push(OutboundReportBlock {
+                            sender_ssrc,
+                            ssrc,
+                            fraction_lost: report[4],
+                            cumulative_lost,
+                            highest_seq: u32::from_be_bytes([
+                                report[8], report[9], report[10], report[11],
+                            ]),
+                            jitter: u32::from_be_bytes([
+                                report[12], report[13], report[14], report[15],
+                            ]),
+                            last_sender_report: u32::from_be_bytes([
+                                report[16], report[17], report[18], report[19],
+                            ]),
+                            delay: u32::from_be_bytes([
+                                report[20], report[21], report[22], report[23],
+                            ]),
+                        });
+                    }
                 }
             }
+            205 if count == 15 => {
+                if content.len() < 12 {
+                    return None;
+                }
+                if out.transport.len() < 16
+                    && let Some(report) = crate::bwe::parse_transport_cc(content)
+                {
+                    out.transport.push(report);
+                }
+            }
+            _ => {}
         }
         remaining = &remaining[size..];
     }
-    lost.map(|fraction| f32::from(fraction) * 100. / 256.)
+    Some(out)
+}
+
+/// Current wall-clock time as an RFC 3550 64-bit NTP timestamp `(seconds, fraction)`.
+pub(crate) fn ntp_now() -> (u32, u32) {
+    const UNIX_TO_NTP_SECS: u64 = 2_208_988_800;
+    let since_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let ntp_sec = since_unix.as_secs().wrapping_add(UNIX_TO_NTP_SECS) as u32;
+    let ntp_frac = ((u64::from(since_unix.subsec_nanos()) << 32) / 1_000_000_000) as u32;
+    (ntp_sec, ntp_frac)
+}
+
+/// Middle 32 bits of an NTP timestamp, matching RFC 3550 `LSR` echoing.
+pub(crate) fn ntp_middle(ntp_sec: u32, ntp_frac: u32) -> u32 {
+    ((ntp_sec & 0xffff) << 16) | (ntp_frac >> 16)
+}
+
+/// RFC 3550 RTCP Sender Report (`PT=200`, zero report blocks): eight-byte clear header + 20-byte sealed sender info.
+pub(crate) fn sender_report(
+    ssrc: u32,
+    ntp_sec: u32,
+    ntp_frac: u32,
+    rtp_timestamp: u32,
+    packets: u32,
+    octets: u32,
+) -> ([u8; 8], [u8; 20]) {
+    let mut header = [0x80, 200, 0, 6, 0, 0, 0, 0];
+    header[4..8].copy_from_slice(&ssrc.to_be_bytes());
+    let mut body = [0u8; 20];
+    for (dst, word) in body
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip([ntp_sec, ntp_frac, rtp_timestamp, packets, octets])
+    {
+        dst.copy_from_slice(&word.to_be_bytes());
+    }
+    (header, body)
+}
+
+/// The share of our packets the server reports lost, in percent, from a compound RTCP packet's sender and receiver
+/// reports (RFC 3550: fraction lost is the byte after the block's SSRC, over 256). The worst report wins. A malformed
+/// compound packet counts for nothing.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn outbound_loss(remaining: &[u8], ssrc: u32) -> Option<f32> {
+    let parsed = outbound_rtcp(remaining, &[ssrc])?;
+    parsed
+        .reports
+        .iter()
+        .map(|block| block.fraction_lost)
+        .max()
+        .map(|fraction| f32::from(fraction) * 100. / 256.)
 }
 
 /// A reception report block for one source (RFC 3550 section 6.4.1).
@@ -521,7 +636,8 @@ impl Transport {
         payload.extend_from_slice(elements);
         payload.extend_from_slice(frame);
         let wire = self.seal_packet(&extended, &payload)?;
-        self.sent.sent(wire.len(), now);
+        let ssrc = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+        self.sent.sent_with_ssrc(ssrc, wire.len(), now);
         Ok(wire)
     }
     /// One RTCP packet: the eight-byte header stays clear as associated data, the rest is sealed, and the four-byte
@@ -1184,6 +1300,59 @@ mod tests {
             assert_eq!(parsed.transport.len(), 1);
             assert_eq!(parsed.transport[0].arrivals.len(), deltas.len());
         }
+    }
+
+    #[test]
+    fn outbound_rtcp_parses_padded_twcc_and_rr_for_multiple_ssrcs() {
+        // Padded TWCC (3 padding bytes -> 28 bytes total) + RR naming both audio SSRC 77 and video SSRC 88.
+        let mut compound = vec![0xaf, 205, 0, 6];
+        compound.extend(1u32.to_be_bytes());
+        compound.extend(77u32.to_be_bytes());
+        compound.extend(10u16.to_be_bytes());
+        compound.extend(3u16.to_be_bytes());
+        compound.extend([0, 0, 2, 1]);
+        compound.extend((0x2000u16 | 3).to_be_bytes());
+        compound.extend([4u8, 8, 12, 0, 0, 3]);
+
+        // Receiver Report with 2 blocks (audio=77, video=88) and negative cumulative lost (-1).
+        compound.extend([0x82, 201, 0, 13]);
+        compound.extend(1u32.to_be_bytes());
+        // Block 1: ssrc 77, fraction 32 (~12.5%), cum -1 (0xff_ffff), highest 500.
+        compound.extend(77u32.to_be_bytes());
+        compound.extend([32, 0xff, 0xff, 0xff]);
+        compound.extend(500u32.to_be_bytes());
+        compound.extend(10u32.to_be_bytes());
+        compound.extend(0x1122_3344u32.to_be_bytes());
+        compound.extend(655u32.to_be_bytes());
+        // Block 2: ssrc 88, fraction 64 (25.0%), cum 12, highest 900.
+        compound.extend(88u32.to_be_bytes());
+        compound.extend([64, 0, 0, 12]);
+        compound.extend(900u32.to_be_bytes());
+        compound.extend(20u32.to_be_bytes());
+        compound.extend(0x5566_7788u32.to_be_bytes());
+        compound.extend(1310u32.to_be_bytes());
+
+        let parsed = outbound_rtcp(&compound, &[77, 88]).unwrap();
+        assert_eq!(parsed.transport.len(), 1);
+        assert_eq!(parsed.transport[0].arrivals.len(), 3);
+        assert_eq!(parsed.reports.len(), 2);
+        assert_eq!(parsed.reports[0].ssrc, 77);
+        assert_eq!(parsed.reports[0].fraction_lost, 32);
+        assert_eq!(parsed.reports[0].cumulative_lost, -1);
+        assert_eq!(parsed.reports[0].highest_seq, 500);
+        assert_eq!(parsed.reports[0].last_sender_report, 0x1122_3344);
+        assert_eq!(parsed.reports[1].ssrc, 88);
+        assert_eq!(parsed.reports[1].cumulative_lost, 12);
+    }
+
+    #[test]
+    fn sender_report_round_trips_through_sender_reports_parser() {
+        let (sec, frac) = (0x1234_5678, 0x9abc_def0);
+        let (header, body) = sender_report(42, sec, frac, 9600, 12, 1440);
+        let mut compound = header.to_vec();
+        compound.extend_from_slice(&body);
+        let parsed = sender_reports(&compound);
+        assert_eq!(parsed, [(42, ntp_middle(sec, frac))]);
     }
 
     #[test]

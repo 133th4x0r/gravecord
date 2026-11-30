@@ -299,3 +299,89 @@ fn a_dropped_session_connects_again_on_the_same_server_without_a_voice_server_up
         a.disconnect();
     });
 }
+
+#[test]
+fn audio_only_call_measures_outbound_packet_loss_from_twcc_and_rr() {
+    let (runtime, server) = start();
+    dc_voice::sim::set_plan(
+        "session-loss-a",
+        dc_voice::sim::Plan {
+            tone_hz: Some(440.0),
+            level: 0.5,
+            ..Default::default()
+        },
+    );
+    dc_voice::sim::set_plan(
+        "session-loss-b",
+        dc_voice::sim::Plan {
+            listen_hz: vec![440.0],
+            ..Default::default()
+        },
+    );
+    runtime.block_on(async {
+        server.set_feedback(dc_callsim::Feedback {
+            transport_cc: true,
+            receiver_reports: false,
+            remb: false,
+        });
+        let (a, a_log) = join(&server, "loss-a", 3501, false);
+        let (b, b_log) = join(&server, "loss-b", 3502, false);
+        wait("both peers connect", Duration::from_secs(20), || {
+            a_log.count(&Event::Connected) == 1 && b_log.count(&Event::Connected) == 1
+        })
+        .await;
+
+        // 1. Audio-only TWCC feedback (RR disabled) measures 25% uplink loss.
+        server.set_shape(
+            "loss-a",
+            dc_callsim::Shape {
+                loss_percent: 25.0,
+                ..Default::default()
+            },
+            dc_callsim::Shape::default(),
+        );
+        wait("TWCC reports outbound loss >= 5%", Duration::from_secs(10), || {
+            a_log.any(|event| matches!(event, Event::OutboundLoss { percent } if *percent >= 5.0))
+        })
+        .await;
+
+        // 2. Clearing uplink loss recovers outbound loss back below 5%.
+        let mark = a_log.events.lock().unwrap().len();
+        server.set_shape(
+            "loss-a",
+            dc_callsim::Shape::default(),
+            dc_callsim::Shape::default(),
+        );
+        wait("outbound loss recovers below 5%", Duration::from_secs(10), || {
+            a_log.events.lock().unwrap()[mark..]
+                .iter()
+                .any(|event| matches!(event, Event::OutboundLoss { percent } if *percent < 5.0))
+        })
+        .await;
+
+        // 3. RTCP Receiver Reports alone (TWCC disabled) also report uplink loss.
+        server.set_feedback(dc_callsim::Feedback {
+            transport_cc: false,
+            receiver_reports: true,
+            remb: false,
+        });
+        let mark_rr = a_log.events.lock().unwrap().len();
+        server.set_shape(
+            "loss-a",
+            dc_callsim::Shape {
+                loss_percent: 25.0,
+                ..Default::default()
+            },
+            dc_callsim::Shape::default(),
+        );
+        wait("RR reports outbound loss >= 5%", Duration::from_secs(10), || {
+            a_log.events.lock().unwrap()[mark_rr..]
+                .iter()
+                .any(|event| matches!(event, Event::OutboundLoss { percent } if *percent >= 5.0))
+        })
+        .await;
+
+        a.disconnect();
+        b.disconnect();
+    });
+}

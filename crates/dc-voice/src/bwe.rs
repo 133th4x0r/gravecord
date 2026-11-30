@@ -132,6 +132,8 @@ pub(crate) struct ProbeTag {
 /// One packet a feedback message described, with what the send history knew of it (`PacketResult`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PacketResult {
+    pub seq_id: u64,
+    pub ssrc: u32,
     pub sent: Instant,
     /// Bytes on the wire (the whole datagram).
     pub size: usize,
@@ -143,6 +145,8 @@ pub(crate) struct PacketResult {
 
 #[derive(Clone, Copy)]
 struct Sent {
+    seq_id: u64,
+    ssrc: u32,
     at: Instant,
     size: u16,
     acked: bool,
@@ -165,6 +169,8 @@ pub(crate) struct SentHistory {
     entries: VecDeque<Sent>,
     /// The sequence number the next packet gets.
     next: u16,
+    /// Monotonic packet counter across u16 transport sequence wraps.
+    total_sent: u64,
     last_reference: Option<u32>,
     /// The far end's clock at the reference time of the newest message, in microseconds from the first one.
     offset_us: i64,
@@ -184,11 +190,21 @@ impl SentHistory {
     }
 
     /// The packet numbered [`Self::next`] left now, `size` bytes on the wire.
+    #[cfg(test)]
     pub fn sent(&mut self, size: usize, now: Instant) {
+        self.sent_with_ssrc(0, size, now);
+    }
+
+    /// The packet numbered [`Self::next`] from `ssrc` left now, `size` bytes on the wire.
+    pub fn sent_with_ssrc(&mut self, ssrc: u32, size: usize, now: Instant) {
         if self.entries.is_empty() {
             self.base = self.next;
         }
+        let seq_id = self.total_sent;
+        self.total_sent += 1;
         self.entries.push_back(Sent {
+            seq_id,
+            ssrc,
             at: now,
             size: size.min(usize::from(u16::MAX)) as u16,
             acked: false,
@@ -230,6 +246,8 @@ impl SentHistory {
                     sent.acked = true;
                     self.acked += 1;
                     out.push(PacketResult {
+                        seq_id: sent.seq_id,
+                        ssrc: sent.ssrc,
                         sent: sent.at,
                         size: usize::from(sent.size),
                         received: Some(self.offset_us + at),
@@ -243,6 +261,8 @@ impl SentHistory {
                     }
                     self.lost += 1;
                     out.push(PacketResult {
+                        seq_id: sent.seq_id,
+                        ssrc: sent.ssrc,
                         sent: sent.at,
                         size: usize::from(sent.size),
                         received: None,
@@ -1783,6 +1803,8 @@ mod tests {
                         let index = batch * 100 + n;
                         arrival += 1000 + stretch;
                         PacketResult {
+                            seq_id: index,
+                            ssrc: 0,
                             sent: start + Duration::from_millis(index),
                             size: 1200,
                             received: Some(arrival),
@@ -1849,6 +1871,8 @@ mod tests {
         };
         (0..count)
             .map(|n| PacketResult {
+                seq_id: n,
+                ssrc: 0,
                 sent: start + Duration::from_micros(n * send_us),
                 size: 1200,
                 received: Some(1_000_000 + n as i64 * receive_us),
