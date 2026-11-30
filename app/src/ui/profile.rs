@@ -906,13 +906,16 @@ fn status_text(prompt: &str) -> impl IntoElement {
             gradient: None,
             wiggle: None,
         };
-    div().w(px(155.)).child(crate::inline::inline(
-        vec![
-            piece("\u{fffc}", Some((picture, px(20.)))),
-            piece(dc_intl::tr(prompt), None),
-        ],
-        px(18.),
-    ))
+    div().w(px(155.)).child(
+        crate::inline::inline(
+            vec![
+                piece("\u{fffc}", Some((picture, px(20.)))),
+                piece(dc_intl::tr(prompt), None),
+            ],
+            px(18.),
+        )
+        .direction(crate::inline::Direction::AutoStart),
+    )
 }
 
 /// `outer_rmCN9_`: this client's empty custom status, a speech bubble with two thought dots trailing to the avatar.

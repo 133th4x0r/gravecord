@@ -948,6 +948,7 @@ impl Root {
                 }
                 let root = root.clone();
                 crate::inline::inline(pieces, px(line))
+                    .direction(crate::inline::Direction::AutoLeft)
                     .on_piece_click(move |piece, _, cx| {
                         if let Some(Some((url, label))) = links.get(piece).cloned() {
                             let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
@@ -1069,10 +1070,10 @@ impl Root {
             pieces.extend(self.message_logger_pieces(&text, tint, size, emoji).0);
         }
         let _ = cx;
-        Some(gpui::IntoElement::into_any_element(crate::inline::inline(
-            pieces,
-            gpui::px(line),
-        )))
+        Some(gpui::IntoElement::into_any_element(
+            crate::inline::inline(pieces, gpui::px(line))
+                .direction(crate::inline::Direction::AutoLeft),
+        ))
     }
 
     /// "Message Edit History" (size lg): Show Diff, the versions' tabs by time (the first, not logged, disabled when

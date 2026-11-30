@@ -459,10 +459,84 @@ index a9878f4..3695099 100644
                          .style
                          .object_fit
 diff --git a/crates/gpui/src/elements/list.rs b/crates/gpui/src/elements/list.rs
-index 4268774..b25dd8f 100644
+index 4268774..68fab34 100644
 --- a/crates/gpui/src/elements/list.rs
 +++ b/crates/gpui/src/elements/list.rs
-@@ -557,7 +557,7 @@ impl ListState {
+@@ -10,8 +10,8 @@
+ use crate::{
+     Along as _, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, DispatchPhase, Edges,
+     Element, EntityId, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
+-    IntoElement, Overflow, Pixels, Point, ScrollDelta, ScrollEvent, Size, Style, StyleRefinement,
+-    Styled, Window, point, px, size,
++    IntoElement, Overflow, Pixels, Point, ScrollEvent, Size, Style, StyleRefinement, Styled,
++    Window, point, px, size,
+ };
+ use collections::VecDeque;
+ use refineable::Refineable as _;
+@@ -304,6 +304,15 @@ struct Count(usize);
+ #[derive(Clone, Debug, Default)]
+ struct Height(Pixels);
+ 
++/// Initial sizing information for an item supplied to [`ListState::reset_with_items`].
++#[derive(Clone, Copy, Debug)]
++pub enum ListItemInit {
++    /// An already-measured size cached from an earlier layout pass.
++    Measured(Size<Pixels>),
++    /// An estimated pixel height used until the item enters the viewport or overdraw.
++    Estimated(Pixels),
++}
++
+ impl ListState {
+     /// Construct a new list state, for storage on a view.
+     ///
+@@ -373,6 +382,46 @@ impl ListState {
+         self.apply_uniform_item_height(height);
+     }
+ 
++    /// Reset the list from an explicit per-item sequence of known measurements and
++    /// estimated heights, avoiding a one-frame unknown-height snap while keeping
++    /// unmeasured items ready to be laid out in `prepaint`.
++    pub fn reset_with_items(&self, items: impl IntoIterator<Item = ListItemInit>) {
++        let new_items = SumTree::from_iter(
++            items.into_iter().map(|init| match init {
++                ListItemInit::Measured(size) => ListItem::Measured {
++                    size,
++                    focus_handle: None,
++                },
++                ListItemInit::Estimated(height) => ListItem::Unmeasured {
++                    size_hint: Some(Size {
++                        width: px(0.),
++                        height,
++                    }),
++                    focus_handle: None,
++                },
++            }),
++            (),
++        );
++        let mut state = self.0.borrow_mut();
++        state.reset = true;
++        state.measuring_behavior.reset();
++        state.set_scroll_anchor(None);
++        state.scrollbar_drag_start_height = None;
++        state.items = new_items;
++    }
++
++    /// Return the measured pixel size of item `ix`, if it has been measured.
++    pub fn measured_size(&self, ix: usize) -> Option<Size<Pixels>> {
++        let state = self.0.borrow();
++        let mut cursor = state.items.cursor::<Count>(());
++        cursor.seek(&Count(ix), Bias::Right);
++        if cursor.start().0 == ix {
++            cursor.item().and_then(|item| item.size())
++        } else {
++            None
++        }
++    }
++
+     fn apply_uniform_item_height(&self, height: Pixels) {
+         let size_hint = Size {
+             width: px(0.),
+@@ -557,7 +606,7 @@ impl ListState {
              return;
          }
  
@@ -471,7 +545,7 @@ index 4268774..b25dd8f 100644
          let state = &mut *self.0.borrow_mut();
  
          if distance < px(0.) {
-@@ -715,7 +715,7 @@ impl ListState {
+@@ -715,7 +764,7 @@ impl ListState {
  
          let bounds = state.last_layout_bounds.unwrap_or_default();
          let padding = state.last_padding.unwrap_or_default();
@@ -480,7 +554,20 @@ index 4268774..b25dd8f 100644
          if ix < scroll_top.item_ix {
              return None;
          }
-@@ -939,6 +939,26 @@ impl StateInner {
+@@ -874,9 +923,9 @@ impl StateInner {
+         window: &mut Window,
+         cx: &mut App,
+     ) {
+-        // Drop scroll events after a reset, since we can't calculate
+-        // the new logical scroll top without the item heights
+-        if self.reset || delta.y == px(0.) {
++        // Drop scroll events after a reset when heights are still unknown, since
++        // we can't calculate the new logical scroll top without item heights.
++        if (self.reset && self.items.summary().has_unknown_height) || delta.y == px(0.) {
+             return;
+         }
+ 
+@@ -939,6 +988,26 @@ impl StateInner {
              })
      }
  
@@ -507,7 +594,48 @@ index 4268774..b25dd8f 100644
      fn scroll_top(&self, logical_scroll_top: &ListOffset) -> Pixels {
          let (start, ..) = self.items.find::<ListItemSummary, _>(
              (),
-@@ -1863,6 +1883,44 @@ mod test {
+@@ -1573,7 +1642,7 @@ impl Element for List {
+         {
+             let new_items = SumTree::from_iter(
+                 state.items.iter().map(|item| ListItem::Unmeasured {
+-                    size_hint: None,
++                    size_hint: item.size_hint(),
+                     focus_handle: item.focus_handle(),
+                 }),
+                 (),
+@@ -1625,14 +1694,13 @@ impl Element for List {
+         // div-based scroll containers.
+         let list_state = self.state.clone();
+         let height = bounds.size.height;
+-        let scroll_top = prepaint.layout.scroll_top;
+         let hitbox_id = prepaint.hitbox.id;
+-        let mut accumulated_scroll_delta = ScrollDelta::default();
+         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
+-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
+-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+-                list_state.0.borrow_mut().scroll(
++                let pixel_delta = event.delta.pixel_delta(px(20.));
++                let mut state = list_state.0.borrow_mut();
++                let scroll_top = state.visual_scroll_top();
++                state.scroll(
+                     &scroll_top,
+                     height,
+                     pixel_delta,
+@@ -1762,9 +1830,9 @@ mod test {
+ 
+     use crate::{
+         self as gpui, AnyElement, AppContext, Bounds, Context, Element, FollowMode,
+-        InteractiveElement, IntoElement, ListOffset, ListSizingBehavior, ListState, ParentElement,
+-        Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, canvas, div, list,
+-        point, px, size,
++        InteractiveElement, IntoElement, ListItemInit, ListOffset, ListSizingBehavior, ListState,
++        ParentElement, Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, canvas,
++        div, list, point, px, size,
+     };
+ 
+     #[gpui::test]
+@@ -1863,6 +1931,44 @@ mod test {
          assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
      }
  
@@ -552,6 +680,59 @@ index 4268774..b25dd8f 100644
      #[gpui::test]
      fn test_scroll_by_positive_and_negative_distance(cx: &mut TestAppContext) {
          let cx = cx.add_empty_window();
+@@ -3889,4 +3995,52 @@ mod test {
+             .h_full()
+         }
+     }
++
++    #[gpui::test]
++    fn test_reset_with_items_preserves_scrollbar_max_offset(cx: &mut TestAppContext) {
++        let cx = cx.add_empty_window();
++
++        let state = ListState::new(5, crate::ListAlignment::Bottom, px(10.)).measure_all();
++        draw_list(&state, 60., |_| div().h(px(20.)).w_full().into_any(), cx);
++        assert_eq!(state.max_offset_for_scrollbar().y, px(40.));
++
++        let mut items = vec![ListItemInit::Estimated(px(30.)); 3];
++        items.extend((0..5).map(|ix| {
++            state
++                .measured_size(ix)
++                .map_or(ListItemInit::Estimated(px(20.)), ListItemInit::Measured)
++        }));
++        state.reset_with_items(items);
++        state.scroll_to(list_offset(3, 0.));
++
++        assert_eq!(state.measured_size(0), None);
++        assert_eq!(state.measured_size(3), Some(size(px(100.), px(20.))));
++        assert_eq!(state.max_offset_for_scrollbar().y, px(130.));
++    }
++
++    #[gpui::test]
++    fn test_scroll_after_reset_with_items_uses_new_anchor_before_paint(cx: &mut TestAppContext) {
++        let cx = cx.add_empty_window();
++
++        let state = ListState::new(10, crate::ListAlignment::Top, px(0.));
++        state.scroll_to(list_offset(2, 0.));
++        draw_list(&state, 60., |_| div().h(px(20.)).w_full().into_any(), cx);
++
++        let mut items = vec![ListItemInit::Estimated(px(20.)); 5];
++        items.extend((0..10).map(|ix| {
++            state
++                .measured_size(ix)
++                .map_or(ListItemInit::Estimated(px(20.)), ListItemInit::Measured)
++        }));
++        state.reset_with_items(items);
++        state.scroll_to(list_offset(7, 0.));
++
++        cx.simulate_event(ScrollEvent {
++            position: point(px(10.), px(10.)),
++            delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
++            ..Default::default()
++        });
++
++        assert_eq!(state.logical_scroll_top(), list_offset(8, 0.));
++    }
+ }
 diff --git a/crates/gpui/src/elements/svg.rs b/crates/gpui/src/elements/svg.rs
 index 176072f..caf1731 100644
 --- a/crates/gpui/src/elements/svg.rs
@@ -596,10 +777,18 @@ index 176072f..caf1731 100644
                          .paint_svg(bounds, path.clone(), None, transformation, color, cx)
                          .log_err();
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..2e58cab 100644
+index b84bcc5..6608c83 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -3095,6 +3095,42 @@ pub enum CursorStyle {
+@@ -1688,6 +1688,7 @@ impl PlatformTextSystem for NoopTextSystem {
+             runs.push(ShapedRun {
+                 font_id: FontId(0),
+                 glyphs,
++                rtl: false,
+             });
+         } else {
+             position = px(0.);
+@@ -3095,6 +3096,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -642,7 +831,7 @@ index b84bcc5..2e58cab 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3703,6 +3739,7 @@ mod atlas_tests {
+@@ -3703,6 +3740,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -1137,7 +1326,7 @@ index 7c12b5c..937cfe0 100644
 +    }
 +}
 diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
-index 5691782..fbeb952 100644
+index 5691782..1ba268f 100644
 --- a/crates/gpui/src/text_system/line.rs
 +++ b/crates/gpui/src/text_system/line.rs
 @@ -142,6 +142,7 @@ impl ShapedLine {
@@ -1148,7 +1337,15 @@ index 5691782..fbeb952 100644
          paint_line(
              origin,
              &self.layout,
-@@ -470,6 +471,12 @@ impl WrappedLine {
+@@ -324,6 +325,7 @@ impl<'a> ShapedLineCursor<'a> {
+                             is_emoji: glyph.is_emoji,
+                         })
+                         .collect(),
++                    rtl: run.rtl,
+                 });
+             }
+             if let Some(glyph) = run.glyphs.get(self.glyph_index) {
+@@ -470,6 +472,12 @@ impl WrappedLine {
              Some(bounds) => Some(bounds.size.width),
              None => self.layout.wrap_width,
          };
@@ -1161,7 +1358,7 @@ index 5691782..fbeb952 100644
  
          paint_line(
              origin,
-@@ -545,8 +552,12 @@ fn paint_line(
+@@ -545,8 +553,12 @@ fn paint_line(
          wrap_boundaries,
      );
      window.paint_layer(line_bounds, |window| {
@@ -1176,7 +1373,7 @@ index 5691782..fbeb952 100644
          let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
          let mut decoration_runs = decoration_runs.iter();
          let mut wraps = wrap_boundaries.iter().peekable();
-@@ -728,8 +739,12 @@ fn paint_line(
+@@ -728,8 +740,12 @@ fn paint_line(
                      size: max_glyph_size,
                  };
  
@@ -1190,11 +1387,354 @@ index 5691782..fbeb952 100644
                      let vertical_offset = point(px(0.0), glyph.position.y);
                      if glyph.is_emoji {
                          window.paint_emoji(
+@@ -1042,6 +1058,7 @@ mod tests {
+                 runs: vec![ShapedRun {
+                     font_id: FontId(0),
+                     glyphs: shaped_glyphs,
++                    rtl: false,
+                 }],
+                 len: text.len(),
+             }),
+@@ -1508,6 +1525,7 @@ mod tests {
+                                 is_emoji: false,
+                             },
+                         ],
++                        rtl: false,
+                     },
+                     ShapedRun {
+                         font_id: FontId(1),
+@@ -1531,6 +1549,7 @@ mod tests {
+                                 is_emoji: false,
+                             },
+                         ],
++                        rtl: false,
+                     },
+                 ],
+                 len: 6,
+@@ -1754,6 +1773,7 @@ mod tests {
+                                 is_emoji: false,
+                             },
+                         ],
++                        rtl: false,
+                     },
+                     ShapedRun {
+                         font_id: FontId(8),
+@@ -1771,6 +1791,7 @@ mod tests {
+                                 is_emoji: false,
+                             },
+                         ],
++                        rtl: false,
+                     },
+                 ],
+                 len: 10,
 diff --git a/crates/gpui/src/text_system/line_layout.rs b/crates/gpui/src/text_system/line_layout.rs
-index bfccb8b..06149c1 100644
+index bfccb8b..c9b17b3 100644
 --- a/crates/gpui/src/text_system/line_layout.rs
 +++ b/crates/gpui/src/text_system/line_layout.rs
-@@ -269,7 +269,12 @@ impl LineLayout {
+@@ -39,6 +39,8 @@ pub struct ShapedRun {
+     pub font_id: FontId,
+     /// The glyphs that make up this run
+     pub glyphs: Vec<ShapedGlyph>,
++    /// Whether this run was shaped right-to-left (visual glyph order).
++    pub rtl: bool,
+ }
+ 
+ /// A single glyph, ready to paint.
+@@ -57,11 +59,146 @@ pub struct ShapedGlyph {
+     pub is_emoji: bool,
+ }
+ 
++/// The glyphs of one cluster as shaping left them: where its characters start in the text, the span it covers on
++/// screen, and whether it was shaped right to left.
++struct Cluster {
++    index: usize,
++    left: Pixels,
++    right: Pixels,
++    rtl: bool,
++}
++
++impl Cluster {
++    /// Where the character at `index` begins: right to left puts that on the right edge.
++    fn leading(&self) -> Pixels {
++        if self.rtl { self.right } else { self.left }
++    }
++
++    /// Where the character ends.
++    fn trailing(&self) -> Pixels {
++        if self.rtl { self.left } else { self.right }
++    }
++}
++
+ impl LineLayout {
++    /// Whether any run on this line was shaped right to left (or already holds visually descending indices).
++    fn has_rtl_run(&self) -> bool {
++        self.runs.iter().any(|run| {
++            run.rtl
++                || matches!(
++                    (run.glyphs.first(), run.glyphs.last()),
++                    (Some(first), Some(last)) if first.index > last.index
++                )
++        })
++    }
++
++    /// The clusters of a line with right-to-left runs, in the order they are drawn.
++    fn clusters(&self) -> Vec<Cluster> {
++        let directions: Vec<Option<bool>> = self
++            .runs
++            .iter()
++            .map(|run| {
++                if run.rtl {
++                    Some(true)
++                } else {
++                    match (run.glyphs.first(), run.glyphs.last()) {
++                        (Some(first), Some(last)) if first.index != last.index => {
++                            Some(first.index > last.index)
++                        }
++                        _ => None,
++                    }
++                }
++            })
++            .collect();
++        let mut clusters: Vec<Cluster> = Vec::new();
++        for (run_ix, run) in self.runs.iter().enumerate() {
++            let rtl = directions[run_ix]
++                .or_else(|| directions[..run_ix].iter().rev().find_map(|d| *d))
++                .or_else(|| directions[run_ix..].iter().find_map(|d| *d))
++                .unwrap_or(false);
++            let run_end = self
++                .runs
++                .get(run_ix + 1)
++                .and_then(|next| next.glyphs.first())
++                .map_or(self.width, |glyph| glyph.position.x);
++            let first_cluster = clusters.len();
++            for glyph in &run.glyphs {
++                let previous = clusters[first_cluster..]
++                    .last()
++                    .map(|cluster| cluster.index);
++                if previous == Some(glyph.index) {
++                    continue;
++                }
++                if let Some(cluster) = clusters[first_cluster..].last_mut() {
++                    cluster.right = glyph.position.x;
++                }
++                clusters.push(Cluster {
++                    index: glyph.index,
++                    left: glyph.position.x,
++                    right: run_end,
++                    rtl,
++                });
++            }
++        }
++        clusters
++    }
++
++    /// `x_for_index` of a line with right-to-left runs: the edge where the character at `index` begins, and for an
++    /// index past the last character the edge where the last character ends.
++    fn x_for_index_bidi(&self, index: usize) -> Pixels {
++        let clusters = self.clusters();
++        if let Some(cluster) = clusters.iter().find(|cluster| cluster.index == index) {
++            return cluster.leading();
++        }
++        if let Some(cluster) = clusters
++            .iter()
++            .filter(|cluster| cluster.index > index)
++            .min_by_key(|cluster| cluster.index)
++        {
++            return cluster.leading();
++        }
++        clusters
++            .iter()
++            .max_by_key(|cluster| cluster.index)
++            .map_or(self.width, Cluster::trailing)
++    }
++
++    /// `closest_index_for_x` of a line with right-to-left runs: the character edge nearest to `x`.
++    fn closest_index_for_x_bidi(&self, x: Pixels) -> usize {
++        let clusters = self.clusters();
++        let mut starts: Vec<usize> = clusters.iter().map(|cluster| cluster.index).collect();
++        starts.sort_unstable();
++        starts.dedup();
++        let mut best = (self.len, Pixels::MAX);
++        for cluster in &clusters {
++            let next = starts
++                .iter()
++                .copied()
++                .find(|start| *start > cluster.index)
++                .unwrap_or(self.len);
++            for (index, edge) in [
++                (cluster.index, cluster.leading()),
++                (next, cluster.trailing()),
++            ] {
++                let distance = (edge - x).abs();
++                if distance < best.1 {
++                    best = (index, distance);
++                }
++            }
++        }
++        best.0
++    }
++
+     /// The index for the character at the given x coordinate
+     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
+         if x >= self.width {
+             None
++        } else if self.has_rtl_run() {
++            self.clusters()
++                .iter()
++                .find(|cluster| cluster.left <= x && x < cluster.right)
++                .map(|cluster| cluster.index)
++                .or(Some(0))
+         } else {
+             for run in self.runs.iter().rev() {
+                 for glyph in run.glyphs.iter().rev() {
+@@ -77,6 +214,9 @@ impl LineLayout {
+     /// closest_index_for_x returns the character boundary closest to the given x coordinate
+     /// (e.g. to handle aligning up/down arrow keys)
+     pub fn closest_index_for_x(&self, x: Pixels) -> usize {
++        if self.has_rtl_run() {
++            return self.closest_index_for_x_bidi(x);
++        }
+         let mut prev_index = 0;
+         let mut prev_x = px(0.);
+ 
+@@ -107,6 +247,9 @@ impl LineLayout {
+ 
+     /// The x position of the character at the given index
+     pub fn x_for_index(&self, index: usize) -> Pixels {
++        if self.has_rtl_run() {
++            return self.x_for_index_bidi(index);
++        }
+         for run in &self.runs {
+             for glyph in &run.glyphs {
+                 if glyph.index >= index {
+@@ -119,6 +262,22 @@ impl LineLayout {
+ 
+     /// The corresponding Font at the given index
+     pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
++        if self.has_rtl_run() {
++            let mut best: Option<(usize, FontId)> = None;
++            for run in &self.runs {
++                for glyph in &run.glyphs {
++                    if glyph.index == index {
++                        return Some(run.font_id);
++                    }
++                    if glyph.index > index
++                        && best.is_none_or(|(best_ix, _)| glyph.index < best_ix)
++                    {
++                        best = Some((glyph.index, run.font_id));
++                    }
++                }
++            }
++            return best.map(|(_, font_id)| font_id);
++        }
+         for run in &self.runs {
+             for glyph in &run.glyphs {
+                 if glyph.index >= index {
+@@ -137,6 +296,87 @@ impl LineLayout {
+     ///   shifted left so the first glyph starts at x=0, and byte indices rebased to 0.
+     /// - `font_size`, `ascent`, and `descent` are copied to both halves.
+     pub fn split_at(&self, byte_index: usize) -> (LineLayout, LineLayout) {
++        if self.has_rtl_run() {
++            let clusters = self.clusters();
++            let left_width = clusters
++                .iter()
++                .filter(|cluster| cluster.index < byte_index)
++                .fold(px(0.), |acc, cluster| acc + (cluster.right - cluster.left));
++            let left_min_x = self
++                .runs
++                .iter()
++                .flat_map(|run| run.glyphs.iter())
++                .filter(|g| g.index < byte_index)
++                .map(|g| g.position.x)
++                .min()
++                .unwrap_or(px(0.));
++            let right_min_x = self
++                .runs
++                .iter()
++                .flat_map(|run| run.glyphs.iter())
++                .filter(|g| g.index >= byte_index)
++                .map(|g| g.position.x)
++                .min()
++                .unwrap_or(px(0.));
++            let mut left_runs = Vec::new();
++            let mut right_runs = Vec::new();
++            for run in &self.runs {
++                let left_glyphs: Vec<ShapedGlyph> = run
++                    .glyphs
++                    .iter()
++                    .filter(|g| g.index < byte_index)
++                    .map(|g| ShapedGlyph {
++                        id: g.id,
++                        position: point(g.position.x - left_min_x, g.position.y),
++                        index: g.index,
++                        is_emoji: g.is_emoji,
++                    })
++                    .collect();
++                if !left_glyphs.is_empty() {
++                    left_runs.push(ShapedRun {
++                        font_id: run.font_id,
++                        glyphs: left_glyphs,
++                        rtl: run.rtl,
++                    });
++                }
++                let right_glyphs: Vec<ShapedGlyph> = run
++                    .glyphs
++                    .iter()
++                    .filter(|g| g.index >= byte_index)
++                    .map(|g| ShapedGlyph {
++                        id: g.id,
++                        position: point(g.position.x - right_min_x, g.position.y),
++                        index: g.index - byte_index,
++                        is_emoji: g.is_emoji,
++                    })
++                    .collect();
++                if !right_glyphs.is_empty() {
++                    right_runs.push(ShapedRun {
++                        font_id: run.font_id,
++                        glyphs: right_glyphs,
++                        rtl: run.rtl,
++                    });
++                }
++            }
++            let left = LineLayout {
++                font_size: self.font_size,
++                width: left_width,
++                ascent: self.ascent,
++                descent: self.descent,
++                runs: left_runs,
++                len: byte_index,
++            };
++            let right = LineLayout {
++                font_size: self.font_size,
++                width: self.width - left_width,
++                ascent: self.ascent,
++                descent: self.descent,
++                runs: right_runs,
++                len: self.len - byte_index,
++            };
++            return (left, right);
++        }
++
+         let x_offset = self.x_for_index(byte_index);
+ 
+         // Partition glyph runs. A single run may contribute glyphs to both halves.
+@@ -150,6 +390,7 @@ impl LineLayout {
+                 left_runs.push(ShapedRun {
+                     font_id: run.font_id,
+                     glyphs: run.glyphs[..split_pos].to_vec(),
++                    rtl: run.rtl,
+                 });
+             }
+ 
+@@ -166,6 +407,7 @@ impl LineLayout {
+                 right_runs.push(ShapedRun {
+                     font_id: run.font_id,
+                     glyphs: right_glyphs,
++                    rtl: run.rtl,
+                 });
+             }
+         }
+@@ -269,7 +511,12 @@ impl LineLayout {
              let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
              let width = next_x - last_boundary_x;
  
@@ -1208,7 +1748,15 @@ index bfccb8b..06149c1 100644
                  // When used line_clamp, we should limit the number of lines.
                  if let Some(max_lines) = max_lines
                      && boundaries.len() >= max_lines.saturating_sub(1)
-@@ -921,6 +926,46 @@ mod tests {
+@@ -878,6 +1125,7 @@ mod tests {
+             runs: vec![ShapedRun {
+                 font_id: FontId(0),
+                 glyphs,
++                rtl: false,
+             }],
+             len: 0,
+         }
+@@ -921,6 +1169,46 @@ mod tests {
          );
      }
  
@@ -1341,7 +1889,7 @@ index 3741851..b68f3d9 100644
                      element
                  });
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..f5f1be6 100644
+index 4e2e1a7..c6c6935 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -2104,8 +2652,8 @@ index 4e2e1a7..f5f1be6 100644
 +        // Recorded while painting, so a reused view keeps its title bar buttons and drag area in the platform's
 +        // hit test instead of dropping them until the view renders again.
 +        self.next_frame.window_control_hitboxes.extend(
-+            self.rendered_frame.window_control_hitboxes
-+                [range.start.window_control_hitboxes_index..range.end.window_control_hitboxes_index]
++            self.rendered_frame.window_control_hitboxes[range.start.window_control_hitboxes_index
++                ..range.end.window_control_hitboxes_index]
 +                .iter()
 +                .cloned(),
 +        );
@@ -2592,7 +3140,7 @@ index 4e2e1a7..f5f1be6 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6220,61 @@ impl Window {
+@@ -5421,15 +6220,65 @@ impl Window {
          });
      }
  
@@ -2620,7 +3168,11 @@ index 4e2e1a7..f5f1be6 100644
 +        }
 +        // Sizes inside a scale transition may take three of the four places; the fourth is kept for a size drawn
 +        // unscaled, so the size a picture rests at after the transition always gets its copy.
-+        let room = if self.paint_scale_factor() != 1. { 3 } else { 4 };
++        let room = if self.paint_scale_factor() != 1. {
++            3
++        } else {
++            4
++        };
 +        let fit = (width as u32, height as u32);
 +        let known = self.image_fits.entry(data.id).or_default();
 +        if !known.contains(&fit) {
@@ -2654,7 +3206,7 @@ index 4e2e1a7..f5f1be6 100644
          }
  
          Ok(())
-@@ -5444,6 +6289,7 @@ impl Window {
+@@ -5444,6 +6293,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -2662,7 +3214,7 @@ index 4e2e1a7..f5f1be6 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6371,7 @@ impl Window {
+@@ -5525,6 +6375,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -2670,7 +3222,7 @@ index 4e2e1a7..f5f1be6 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5864,6 +6711,7 @@ impl Window {
+@@ -5864,6 +6715,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -2678,7 +3230,7 @@ index 4e2e1a7..f5f1be6 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6925,14 +7773,31 @@ impl Window {
+@@ -6925,14 +7777,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -2710,7 +3262,7 @@ index 4e2e1a7..f5f1be6 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -10517,6 +11382,67 @@ mod tests {
+@@ -10517,6 +11386,69 @@ mod tests {
      }
  }
  
@@ -2723,9 +3275,11 @@ index 4e2e1a7..f5f1be6 100644
 +
 +    impl Render for Bar {
 +        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-+            div()
-+                .size_full()
-+                .child(div().size(px(32.)).window_control_area(WindowControlArea::Close))
++            div().size_full().child(
++                div()
++                    .size(px(32.))
++                    .window_control_area(WindowControlArea::Close),
++            )
 +        }
 +    }
 +
@@ -2778,7 +3332,7 @@ index 4e2e1a7..f5f1be6 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +11603,121 @@ mod inspector_tests {
+@@ -10677,4 +11609,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -2924,6 +3478,18 @@ index 9b98a23..98c1440 100644
                  PrimitiveBatch::Quads(range) => {
                      self.draw_quads(range, instance_bindings, viewport_size, &command_encoder)
                  }
+diff --git a/crates/gpui_apple/src/text_system.rs b/crates/gpui_apple/src/text_system.rs
+index 74cd7cc..5b8e2a7 100644
+--- a/crates/gpui_apple/src/text_system.rs
++++ b/crates/gpui_apple/src/text_system.rs
+@@ -607,6 +607,7 @@ impl AppleTextSystemState {
+                     runs.push(ShapedRun {
+                         font_id,
+                         glyphs: Vec::with_capacity(run.glyph_count().try_into().unwrap_or(0)),
++                        rtl: false,
+                     });
+                     &mut runs.last_mut().unwrap().glyphs
+                 }
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
 index b24300b..a8ff6de 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
@@ -3024,6 +3590,54 @@ index b496aa4..30f7757 100644
          };
  
          self.last_cursor_css.set(css_cursor);
+diff --git a/crates/gpui_web/src/run_replacements.rs b/crates/gpui_web/src/run_replacements.rs
+index 2a190a2..0bfbb46 100644
+--- a/crates/gpui_web/src/run_replacements.rs
++++ b/crates/gpui_web/src/run_replacements.rs
+@@ -168,6 +168,7 @@ pub(crate) fn apply_replacements(layout: &mut LineLayout, replacements: Vec<Repl
+     layout.runs.resize_with(final_run_count, || ShapedRun {
+         font_id: FontId(0),
+         glyphs: Vec::new(),
++        rtl: false,
+     });
+ 
+     // Every destination is at or after its source. Expanding from the right
+@@ -192,6 +193,7 @@ pub(crate) fn apply_replacements(layout: &mut LineLayout, replacements: Vec<Repl
+                 layout.runs[destination_index] = ShapedRun {
+                     font_id: segment.font_id,
+                     glyphs,
++                    rtl: false,
+                 };
+                 glyph_end = glyph_start;
+             }
+@@ -376,6 +378,7 @@ mod tests {
+                 ShapedRun {
+                     font_id: FontId(font),
+                     glyphs,
++                    rtl: false,
+                 }
+             })
+             .collect();
+@@ -440,6 +443,7 @@ mod tests {
+                 layout.runs.push(ShapedRun {
+                     font_id,
+                     glyphs: vec![glyph],
++                    rtl: false,
+                 });
+             }
+         }
+diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
+index 7750675..4937d52 100644
+--- a/crates/gpui_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
+@@ -830,6 +830,7 @@ impl CosmicTextSystemState {
+                 runs.push(ShapedRun {
+                     font_id,
+                     glyphs: vec![shaped_glyph],
++                    rtl: false,
+                 });
+             }
+         }
 diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atlas.rs
 index b2a7bfe..7c81842 100644
 --- a/crates/gpui_wgpu/src/wgpu_atlas.rs
@@ -3295,10 +3909,259 @@ index 4ad4cc7..1546543 100644
          // A new gesture interrupted inertia, so end the old sequence.
          if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
 diff --git a/crates/gpui_windows/src/direct_write.rs b/crates/gpui_windows/src/direct_write.rs
-index 82ff963..1ba6feb 100644
+index 82ff963..83466dc 100644
 --- a/crates/gpui_windows/src/direct_write.rs
 +++ b/crates/gpui_windows/src/direct_write.rs
-@@ -1631,23 +1631,28 @@ fn apply_font_features(
+@@ -515,11 +515,18 @@ impl DirectWriteState {
+                 if let Some(ref fallbacks) = font_info.fallbacks {
+                     format.SetFontFallback(fallbacks)?;
+                 }
++                // `dir="auto"`: text that starts right to left is ordered with a right-to-left base, so
++                // punctuation and embedded Latin words sit where a right-to-left reader expects them.
++                let rtl = starts_right_to_left(text);
++                if rtl {
++                    format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
++                    format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
++                }
+ 
+                 let layout = components.factory.CreateTextLayout(
+                     text_wide,
+                     &format,
+-                    f32::INFINITY,
++                    if rtl { 0.0 } else { f32::INFINITY },
+                     f32::INFINITY,
+                 )?;
+                 let current_text = &text[utf8_offset..(utf8_offset + first_run.len)];
+@@ -572,14 +579,13 @@ impl DirectWriteState {
+                 break_ligatures = !break_ligatures;
+             }
+ 
+-            let mut runs = Vec::new();
++            let mut positioned_runs = Vec::new();
+             let mut renderer_context = RendererContext {
+                 text_system: self,
+                 components,
+                 index_converter: StringIndexConverter::new(text),
+-                runs: &mut runs,
++                runs: &mut positioned_runs,
+                 layout: &text_layout,
+-                width: 0.0,
+             };
+             text_layout.Draw(
+                 Some((&raw mut renderer_context).cast::<c_void>().cast_const()),
+@@ -587,7 +593,27 @@ impl DirectWriteState {
+                 0.0,
+                 0.0,
+             )?;
+-            let width = px(renderer_context.width);
++            positioned_runs.sort_by(|a, b| a.left.total_cmp(&b.left));
++            let min_x = positioned_runs
++                .iter()
++                .map(|run| run.left)
++                .fold(f64::INFINITY, f64::min);
++            let min_x = if min_x.is_finite() { min_x } else { 0.0 };
++            let max_right = positioned_runs
++                .iter()
++                .map(|run| run.left + run.width)
++                .fold(min_x, f64::max);
++            let mut runs = Vec::with_capacity(positioned_runs.len());
++            for mut positioned in positioned_runs {
++                let run_shift = px((positioned.left - min_x) as f32);
++                if run_shift != px(0.0) {
++                    for glyph in &mut positioned.run.glyphs {
++                        glyph.position.x += run_shift;
++                    }
++                }
++                runs.push(positioned.run);
++            }
++            let width = px((max_right - min_x).max(0.0) as f32);
+ 
+             Ok(LineLayout {
+                 font_size,
+@@ -1185,13 +1211,18 @@ impl TextRenderer {
+     }
+ }
+ 
++struct PositionedRun {
++    left: f64,
++    width: f64,
++    run: ShapedRun,
++}
++
+ struct RendererContext<'t, 'a, 'b> {
+     text_system: &'t mut DirectWriteState,
+     components: &'a DirectWriteComponents,
+     index_converter: StringIndexConverter<'a>,
+-    runs: &'b mut Vec<ShapedRun>,
++    runs: &'b mut Vec<PositionedRun>,
+     layout: &'b IDWriteTextLayout,
+-    width: f32,
+ }
+ 
+ #[derive(Debug)]
+@@ -1250,6 +1281,17 @@ impl Iterator for ClusterAnalyzer<'_> {
+     }
+ }
+ 
++/// Whether the first letter of `text` is written right to left (`dir="auto"`).
++fn starts_right_to_left(text: &str) -> bool {
++    let is_rtl = |character: char| {
++        matches!(character as u32,
++            0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
++    };
++    text.chars()
++        .find(|&character| character == '\u{200F}' || character.is_alphabetic())
++        .is_some_and(|character| character == '\u{200F}' || is_rtl(character))
++}
++
+ #[allow(non_snake_case)]
+ impl IDWritePixelSnapping_Impl for TextRenderer_Impl {
+     fn IsPixelSnappingDisabled(
+@@ -1290,7 +1332,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+     fn DrawGlyphRun(
+         &self,
+         clientdrawingcontext: *const ::core::ffi::c_void,
+-        _baselineoriginx: f32,
++        baselineoriginx: f32,
+         _baselineoriginy: f32,
+         _measuringmode: DWRITE_MEASURING_MODE,
+         glyphrun: *const DWRITE_GLYPH_RUN,
+@@ -1354,7 +1396,6 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+         if let Some(text) = text {
+             // Tabs have layout advances but no glyph advances. Keep invisible
+             // glyphs so LineLayout can map their byte indices to caret positions.
+-            let mut glyphs = Vec::new();
+             for (offset, &character) in text.iter().enumerate() {
+                 if character != u16::from(b'\t') {
+                     continue;
+@@ -1377,16 +1418,20 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+                 context
+                     .index_converter
+                     .advance_to_utf16_ix(position as usize);
+-                glyphs.push(ShapedGlyph {
+-                    id: GlyphId(u32::from(space)),
+-                    position: point(px(context.width), px(0.0)),
+-                    index: context.index_converter.utf8_ix,
+-                    is_emoji: false,
++                context.runs.push(PositionedRun {
++                    left: f64::from(metrics.left),
++                    width: f64::from(metrics.width),
++                    run: ShapedRun {
++                        font_id,
++                        glyphs: vec![ShapedGlyph {
++                            id: GlyphId(u32::from(space)),
++                            position: point(px(0.0), px(0.0)),
++                            index: context.index_converter.utf8_ix,
++                            is_emoji: false,
++                        }],
++                        rtl: glyphrun.bidiLevel & 1 == 1,
++                    },
+                 });
+-                context.width += metrics.width;
+-            }
+-            if !glyphs.is_empty() {
+-                context.runs.push(ShapedRun { font_id, glyphs });
+             }
+         } else {
+             let color_font = unsafe { font_face.IsColorFont().as_bool() };
+@@ -1423,6 +1468,55 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+             let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
+             let mut utf16_idx = desc.textPosition as usize;
+             let mut glyph_idx = 0;
++            let run_width: f64 = glyph_advances.iter().map(|&advance| f64::from(advance)).sum();
++
++            // DirectWrite passes RTL glyph arrays and `clusterMap` in logical order while `baselineoriginx` marks
++            // the right edge of the run and advances move leftward. Compute coordinates relative to the run's left
++            // edge in `f64` and reverse clusters into visual left-to-right order so `LineLayout` sees ascending X positions.
++            if glyphrun.bidiLevel & 1 == 1 {
++                let mut rel_x = run_width;
++                let mut clusters = Vec::new();
++                for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
++                    context.index_converter.advance_to_utf16_ix(utf16_idx);
++                    utf16_idx += cluster_utf16_len;
++                    let mut cluster_glyphs = Vec::with_capacity(cluster_glyph_count);
++                    for (cluster_glyph_idx, glyph_id) in glyph_ids
++                        [glyph_idx..(glyph_idx + cluster_glyph_count)]
++                        .iter()
++                        .enumerate()
++                    {
++                        let id = GlyphId(*glyph_id as u32);
++                        let is_emoji =
++                            color_font && is_color_glyph(font_face, id, &context.components.factory);
++                        let this_glyph_idx = glyph_idx + cluster_glyph_idx;
++                        rel_x -= f64::from(glyph_advances[this_glyph_idx]);
++                        cluster_glyphs.push(ShapedGlyph {
++                            id,
++                            position: point(
++                                px((rel_x - f64::from(glyph_offsets[this_glyph_idx].advanceOffset)) as f32),
++                                px(-glyph_offsets[this_glyph_idx].ascenderOffset),
++                            ),
++                            index: context.index_converter.utf8_ix,
++                            is_emoji,
++                        });
++                    }
++                    clusters.push(cluster_glyphs);
++                    glyph_idx += cluster_glyph_count;
++                }
++                let glyphs = clusters.into_iter().rev().flatten().collect();
++                context.runs.push(PositionedRun {
++                    left: f64::from(baselineoriginx) - run_width,
++                    width: run_width,
++                    run: ShapedRun {
++                        font_id,
++                        glyphs,
++                        rtl: true,
++                    },
++                });
++                return Ok(());
++            }
++
++            let mut rel_x = 0.0f64;
+             let mut glyphs = Vec::with_capacity(glyph_count);
+             for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
+                 context.index_converter.advance_to_utf16_ix(utf16_idx);
+@@ -1439,17 +1533,25 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+                     glyphs.push(ShapedGlyph {
+                         id,
+                         position: point(
+-                            px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
++                            px((rel_x + f64::from(glyph_offsets[this_glyph_idx].advanceOffset)) as f32),
+                             px(-glyph_offsets[this_glyph_idx].ascenderOffset),
+                         ),
+                         index: context.index_converter.utf8_ix,
+                         is_emoji,
+                     });
+-                    context.width += glyph_advances[this_glyph_idx];
++                    rel_x += f64::from(glyph_advances[this_glyph_idx]);
+                 }
+                 glyph_idx += cluster_glyph_count;
+             }
+-            context.runs.push(ShapedRun { font_id, glyphs });
++            context.runs.push(PositionedRun {
++                left: f64::from(baselineoriginx),
++                width: run_width,
++                run: ShapedRun {
++                    font_id,
++                    glyphs,
++                    rtl: false,
++                },
++            });
+         }
+         Ok(())
+     }
+@@ -1550,6 +1652,11 @@ impl<'a> StringIndexConverter<'a> {
+     }
+ 
+     fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
++        // Visual order puts a right-to-left run before text that comes earlier in the string.
++        if utf16_target < self.utf16_ix {
++            self.utf8_ix = 0;
++            self.utf16_ix = 0;
++        }
+         for (ix, c) in self.text[self.utf8_ix..].char_indices() {
+             if self.utf16_ix >= utf16_target {
+                 self.utf8_ix += ix;
+@@ -1631,23 +1738,28 @@ fn apply_font_features(
  ) -> Result<()> {
      let tag_values = features.tag_value_list();
  
@@ -3334,14 +4197,208 @@ index 82ff963..1ba6feb 100644
              continue;
          }
  
-@@ -1659,6 +1664,7 @@ fn apply_font_features(
+@@ -1659,6 +1771,24 @@ fn apply_font_features(
          direct_write_features.AddFontFeature(feature_liga)?;
          direct_write_features.AddFontFeature(feature_clig)?;
          direct_write_features.AddFontFeature(feature_calt)?;
 +        direct_write_features.AddFontFeature(feature_kern)?;
++    }
++
++    // A typography replaces the features a script applies on its own, so the ones cursive scripts need to join their
++    // letters into connected forms are listed as well (a user setting for one of them still wins above).
++    for tag in [
++        "ccmp", "locl", "isol", "fina", "medi", "init", "rlig", "mark", "mkmk", "curs",
++    ] {
++        if features
++            .tag_value_list()
++            .iter()
++            .any(|(set, _)| set.as_str() == tag)
++        {
++            continue;
++        }
++        unsafe {
++            direct_write_features.AddFontFeature(make_direct_write_feature(tag, 1))?;
++        }
      }
  
      Ok(())
+@@ -1875,6 +2005,23 @@ mod tests {
+                             }]
+                         };
+                         let shaped = text_system.shape_line(text.into(), font_size, &runs, None);
++                        assert!(
++                            (shaped.width - px(native_metrics.widthIncludingTrailingWhitespace))
++                                .abs()
++                                < px(0.001),
++                            "{family}, {font_size:?}, {text:?}, {split_runs}: width {:?} != native {}",
++                            shaped.width,
++                            native_metrics.widthIncludingTrailingWhitespace
++                        );
++                        if text.chars().any(|ch| ('\u{0590}'..='\u{08FF}').contains(&ch)) {
++                            let mut cursor = shaped.cursor();
++                            for (index, character) in text.char_indices() {
++                                let end = index + character.len_utf8();
++                                let piece = cursor.take_until(end);
++                                assert_eq!(piece.text.as_ref(), character.to_string());
++                            }
++                            continue;
++                        }
+                         let mut cursor = shaped.cursor();
+                         let mut expected_x = px(0.0);
+                         for (index, character) in text.char_indices() {
+@@ -2037,6 +2184,152 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn arabic_shaping_connects_letters_and_orders_mixed_runs() -> Result<()> {
++        use windows::Win32::Graphics::DirectWrite::{
++            DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_WORD_WRAPPING_NO_WRAP,
++            IDWriteTextFormat1,
++        };
++        use windows::core::Interface;
++
++        let platform_text_system = Arc::new(DirectWriteTextSystem::new()?);
++        let text_system =
++            WindowTextSystem::new(Arc::new(TextSystem::new(platform_text_system.clone())));
++        let font = Font {
++            family: "Segoe UI".into(),
++            ..Default::default()
++        };
++        let font_id = platform_text_system.font_id(&font)?;
++        let font_size = px(16.0);
++        let word = "مرحبا";
++        let full_run = TextRun {
++            len: word.len(),
++            font: font.clone(),
++            ..Default::default()
++        };
++        let shaped = text_system.shape_line(word.into(), font_size, &[full_run], None);
++        let glyphs: Vec<_> = shaped.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
++        assert!(
++            glyphs.len() >= 4,
++            "expected shaped Arabic glyphs for {word:?}, got {}",
++            glyphs.len()
++        );
++        // Right-to-left visual order places the first letter ('م', index 0) rightmost and the last letter ('ا') leftmost.
++        let first_x = glyphs
++            .iter()
++            .filter(|g| g.index == 0)
++            .map(|g| g.position.x)
++            .max()
++            .unwrap();
++        let last_index = word.char_indices().last().unwrap().0;
++        let last_x = glyphs
++            .iter()
++            .filter(|g| g.index == last_index)
++            .map(|g| g.position.x)
++            .min()
++            .unwrap();
++        assert!(
++            first_x > last_x,
++            "expected RTL visual order ('م' at {first_x:?} > 'ا' at {last_x:?})"
++        );
++
++        // Contextual joining must match native DirectWrite shaping without forced typography overrides.
++        let native_glyph_ids: Vec<gpui::GlyphId> = unsafe {
++            let mut positioned_runs = Vec::new();
++            let mut state = platform_text_system.state.write();
++            let layout = {
++                let font_info = &state.fonts[font_id.0];
++                let format: IDWriteTextFormat1 = platform_text_system
++                    .components
++                    .factory
++                    .CreateTextFormat(
++                        &font_info.font_family_h,
++                        &font_info.font_collection,
++                        font_info.font_face.GetWeight(),
++                        font_info.font_face.GetStyle(),
++                        DWRITE_FONT_STRETCH_NORMAL,
++                        font_size.as_f32(),
++                        &platform_text_system.components.locale,
++                    )?
++                    .cast()?;
++                format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
++                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
++                platform_text_system.components.factory.CreateTextLayout(
++                    &word.encode_utf16().collect::<Vec<_>>(),
++                    &format,
++                    0.0,
++                    f32::INFINITY,
++                )?
++            };
++            let mut renderer_context = super::RendererContext {
++                text_system: &mut state,
++                components: &platform_text_system.components,
++                index_converter: super::StringIndexConverter::new(word),
++                runs: &mut positioned_runs,
++                layout: &layout,
++            };
++            layout.Draw(
++                Some((&raw mut renderer_context).cast::<core::ffi::c_void>().cast_const()),
++                &platform_text_system.components.text_renderer.0,
++                0.0,
++                0.0,
++            )?;
++            positioned_runs.sort_by(|a, b| a.left.total_cmp(&b.left));
++            positioned_runs
++                .iter()
++                .flat_map(|p| p.run.glyphs.iter().map(|g| g.id))
++                .collect()
++        };
++        let connected_ids: Vec<gpui::GlyphId> = glyphs.iter().map(|g| g.id).collect();
++        assert_eq!(
++            connected_ids, native_glyph_ids,
++            "Arabic letters shaped differently from native DirectWrite: {connected_ids:?} != {native_glyph_ids:?}"
++        );
++
++        let isolated_ids: Vec<gpui::GlyphId> = word
++            .chars()
++            .map(|ch| {
++                let single = ch.to_string();
++                let run = TextRun {
++                    len: single.len(),
++                    font: font.clone(),
++                    ..Default::default()
++                };
++                text_system.shape_line(single.into(), font_size, &[run], None).runs[0].glyphs[0].id
++            })
++            .collect();
++        assert_ne!(
++            connected_ids, isolated_ids,
++            "Arabic letters shaped as isolated forms instead of connected forms: {connected_ids:?}"
++        );
++
++        // Mixed RTL + LTR text in an RTL paragraph places Latin left of the leading Arabic word.
++        let mixed = "مرحبا hello";
++        let mixed_run = TextRun {
++            len: mixed.len(),
++            font,
++            ..Default::default()
++        };
++        let mixed_shaped = text_system.shape_line(mixed.into(), font_size, &[mixed_run], None);
++        let arabic_start_x = mixed_shaped.x_for_index(0);
++        let latin_start_x = mixed_shaped.x_for_index(mixed.find('h').unwrap());
++        assert!(
++            arabic_start_x > latin_start_x,
++            "expected leading Arabic at right ({arabic_start_x:?}) > embedded Latin ({latin_start_x:?})"
++        );
++        Ok(())
++    }
++
++    #[test]
++    fn test_starts_right_to_left() {
++        use crate::direct_write::starts_right_to_left;
++        assert!(starts_right_to_left("مرحبا"));
++        assert!(starts_right_to_left("  123 שלום abc"));
++        assert!(!starts_right_to_left("abc مرحبا"));
++        assert!(!starts_right_to_left("123 !?"));
++        assert!(!starts_right_to_left(""));
++    }
++
+     #[test]
+     fn test_cluster_map() {
+         let cluster_map = [0];
 diff --git a/crates/gpui_windows/src/directx_atlas.rs b/crates/gpui_windows/src/directx_atlas.rs
 index 622c1cb..8ae6180 100644
 --- a/crates/gpui_windows/src/directx_atlas.rs

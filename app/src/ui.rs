@@ -2,7 +2,7 @@
 //! Geometry and colors are from `design/dom/channel/text-darker-cozy.json`; every color is an official token.
 
 use crate::editor::{Editor, EditorEvent, EditorStyle};
-use crate::inline::{BoxStyle, Inline, Piece, SharedSelection, inline};
+use crate::inline::{BoxStyle, Direction, Inline, Piece, SharedSelection, inline};
 use crate::net::{Request, Requests, Update};
 use crate::parity::Parity;
 use chrono::Datelike;
@@ -6220,7 +6220,9 @@ impl Root {
                 piece
             })
             .collect();
-        inline(pieces, px(18.)).truncate()
+        inline(pieces, px(18.))
+            .truncate()
+            .direction(Direction::AutoLeft)
     }
 
     /// User text on one line cut with an ellipsis, its unicode and custom emoji drawn as Discord's pictures (the global
@@ -6262,7 +6264,9 @@ impl Root {
                 piece
             })
             .collect();
-        inline(pieces, px(line_height)).truncate()
+        inline(pieces, px(line_height))
+            .truncate()
+            .direction(Direction::AutoLeft)
     }
 
     /// Plain text (a tooltip, a toast, a plugin's line) with its unicode emoji as Discord's pictures, wrapping as text
@@ -6292,7 +6296,7 @@ impl Root {
             .iter()
             .map(|span| self.piece(span, base, size, weight, emoji))
             .collect();
-        Some(inline(pieces, px(line_height)))
+        Some(inline(pieces, px(line_height)).direction(Direction::AutoLeft))
     }
 
     /// Every text field that is open now, for the test harness to find the focused one.
@@ -9949,8 +9953,9 @@ impl Root {
         } else {
             px((font_size * 1.375).round())
         };
-        let element =
-            inline(pieces, line).selectable(key, self.selection.clone(), hsla_from(SELECTION));
+        let element = inline(pieces, line)
+            .selectable(key, self.selection.clone(), hsla_from(SELECTION))
+            .direction(Direction::AutoLeft);
         let element = self.wire_inline_spans(
             element,
             spans,
@@ -10389,8 +10394,9 @@ impl Root {
                 piece
             })
             .collect();
-        let element =
-            inline(pieces, px(line)).selectable(key, self.selection.clone(), hsla_from(SELECTION));
+        let element = inline(pieces, px(line))
+            .selectable(key, self.selection.clone(), hsla_from(SELECTION))
+            .direction(Direction::AutoLeft);
         self.wire_inline_spans(element, spans, &spoilers, key, &[], &[])
     }
 
@@ -10408,8 +10414,9 @@ impl Root {
                 self.piece_with_spoiler(span, *start, key, muted, (14., 400., 19.))
             })
             .collect();
-        let element =
-            inline(pieces, px(19.25)).selectable(key, self.selection.clone(), hsla_from(SELECTION));
+        let element = inline(pieces, px(19.25))
+            .selectable(key, self.selection.clone(), hsla_from(SELECTION))
+            .direction(Direction::AutoLeft);
         self.wire_inline_spans(element, spans, &spoilers, key, &[], &[])
     }
 

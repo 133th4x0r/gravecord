@@ -248,7 +248,9 @@ impl Root {
                     || piece.image.is_some()
             })
             .collect();
-        crate::inline::inline(pieces, px(line)).on_piece_click(move |piece, _, cx| {
+        crate::inline::inline(pieces, px(line))
+            .direction(crate::inline::Direction::AutoStart)
+            .on_piece_click(move |piece, _, cx| {
             if own_press.get(piece).copied().unwrap_or(false) {
                 TOPIC_PIECE_PRESSED.set(true);
             }

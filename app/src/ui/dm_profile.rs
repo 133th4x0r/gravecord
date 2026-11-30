@@ -480,7 +480,9 @@ impl Root {
                 .collect();
             let links = super::link_runs(&spans);
             let root = cx.weak_entity();
-            crate::inline::inline(pieces, px(18.)).on_piece_click(move |piece, _, cx| {
+            crate::inline::inline(pieces, px(18.))
+                .direction(crate::inline::Direction::AutoStart)
+                .on_piece_click(move |piece, _, cx| {
                 if let Some(Some((url, label))) = links.get(piece).cloned() {
                     let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
                 }
@@ -534,6 +536,7 @@ impl Root {
         let root = cx.weak_entity();
         crate::inline::inline(pieces, px(18.))
             .line_clamp(lines, cut)
+            .direction(crate::inline::Direction::AutoStart)
             .on_piece_click(move |piece, _, cx| {
                 if let Some(Some((url, label))) = links.get(piece).cloned() {
                     let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));

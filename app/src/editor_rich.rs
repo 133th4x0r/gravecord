@@ -202,8 +202,10 @@ impl Line {
                     let first = from.max(row.start);
                     let last = to.min(row.end);
                     if first < last {
-                        let left = row.x_at(first);
-                        let right = row.x_at(last);
+                        let from_x = row.x_at(first);
+                        let to_x = row.x_at(last);
+                        let left = from_x.min(to_x);
+                        let right = from_x.max(to_x);
                         result.push(Bounds::new(
                             point(left, line_height * index as f32),
                             size(right - left, line_height),

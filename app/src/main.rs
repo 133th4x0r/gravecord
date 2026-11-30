@@ -4,6 +4,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod autostart;
+mod bidi;
 mod branding;
 mod clipboard_image;
 #[cfg(windows)]

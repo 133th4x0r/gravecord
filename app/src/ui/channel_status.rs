@@ -343,7 +343,11 @@ impl Root {
                         .collect();
                     div()
                         .overflow_hidden()
-                        .child(crate::inline::inline(pieces, px(16.)).truncate())
+                        .child(
+                            crate::inline::inline(pieces, px(16.))
+                                .truncate()
+                                .direction(crate::inline::Direction::AutoStart),
+                        )
                         .into_any_element()
                 }
                 None => div()

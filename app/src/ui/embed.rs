@@ -478,11 +478,13 @@ impl Root {
                         })
                         .collect()
                 });
-                let element = crate::inline::inline(pieces, px(line)).selectable(
-                    block_key,
-                    self.selection.clone(),
-                    super::hsla_from(super::SELECTION),
-                );
+                let element = crate::inline::inline(pieces, px(line))
+                    .selectable(
+                        block_key,
+                        self.selection.clone(),
+                        super::hsla_from(super::SELECTION),
+                    )
+                    .direction(crate::inline::Direction::AutoStart);
                 self.wire_inline_spans(element, &spans, &spoilers, block_key, &[], &[])
             }))
             .into_any_element()
@@ -773,11 +775,13 @@ impl Root {
                         })
                         .collect()
                 });
-                let element = crate::inline::inline(pieces, px(line)).selectable(
-                    row_key,
-                    self.selection.clone(),
-                    super::hsla_from(super::SELECTION),
-                );
+                let element = crate::inline::inline(pieces, px(line))
+                    .selectable(
+                        row_key,
+                        self.selection.clone(),
+                        super::hsla_from(super::SELECTION),
+                    )
+                    .direction(crate::inline::Direction::AutoStart);
                 if interactive {
                     self.wire_inline_spans(element, &spans, &spoilers, row_key, &[], &[])
                 } else {
