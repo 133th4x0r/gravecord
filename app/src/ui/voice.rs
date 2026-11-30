@@ -1824,9 +1824,10 @@ impl Root {
         } else {
             "voice-member"
         };
-        self.stores
-            .voice_members(guild, channel)
-            .into_iter()
+        let mut members = self.stores.voice_members(guild, channel);
+        // Stable within each group so starting or stopping a stream preserves join order.
+        members.sort_by_key(|state| !state.self_stream);
+        members.into_iter()
             .filter(|state| !self.client_side_block_hides_voice_member(state.user_id, guild))
             .map(|state| {
                 let user = self
@@ -1920,6 +1921,8 @@ impl Root {
                         }))
                     })
                     .cursor_pointer()
+                    .rounded(px(6.))
+                    .hover(|style| style.bg(color("--interactive-background-hover")))
                     .relative()
                     .child({
                         let anchors = self.tip_anchors.clone();

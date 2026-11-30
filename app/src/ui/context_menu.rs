@@ -5142,6 +5142,36 @@ impl Root {
         )
     }
 
+    pub(super) fn open_channel_list_menu(
+        &mut self,
+        guild: Id,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_context_menu(Target::Guild(guild), at, cx);
+        if let Some(menu) = &mut self.context.open {
+            let available = std::mem::take(&mut menu.items);
+            let mut items = Vec::new();
+            for actions in [
+                &[Act::HideMuted][..],
+                &[Act::PluginViewIcon],
+                &[Act::Invite],
+                &[Act::CreateChannel, Act::CreateCategory],
+            ] {
+                let rows = available
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        Entry::Row(row) if actions.contains(&row.act) => Some(row.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                group(&mut items, rows);
+            }
+            menu.items = tidy(items);
+            menu.at = flip_above(at, menu_height(&menu.items), self.viewport.1);
+        }
+    }
+
     pub(super) fn open_context_menu(
         &mut self,
         mut target: Target,

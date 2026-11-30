@@ -163,6 +163,7 @@ pub(crate) fn overlay_pixels(count: i64) -> Option<Result<Vec<u8>>> {
 pub(super) struct Taskbar {
     hwnd: HWND,
     api: Option<ITaskbarList3>,
+    toolbar: super::call_toolbar::Toolbar,
     icons: [Option<HICON>; 11],
     applied: Option<(Option<usize>, String)>,
     count: i64,
@@ -173,6 +174,7 @@ impl Taskbar {
         Self {
             hwnd: HWND(handle as *mut _),
             api: None,
+            toolbar: Default::default(),
             icons: [None; 11],
             applied: None,
             count: 0,
@@ -186,8 +188,15 @@ impl Taskbar {
             api.HrInit()?;
         }
         self.api = Some(api);
+        self.toolbar = Default::default();
         self.applied = None;
         self.badge(self.count)
+    }
+    pub(super) fn call_buttons(&mut self, state: super::call_toolbar::Buttons) -> Result<()> {
+        if let Some(api) = &self.api {
+            self.toolbar.apply(api, self.hwnd, state)?;
+        }
+        Ok(())
     }
     pub fn badge(&mut self, count: i64) -> Result<()> {
         self.count = count;
@@ -263,6 +272,7 @@ impl Taskbar {
 impl Drop for Taskbar {
     fn drop(&mut self) {
         self.flash(false);
+        let _ = self.call_buttons(Default::default());
         let _ = self.badge(0);
         for icon in self.icons.iter().flatten() {
             unsafe {

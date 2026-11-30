@@ -157,6 +157,8 @@ struct SelectableBlock {
     epoch: u64,
 }
 
+pub const TIMESTAMP_BLOCK: u32 = u32::MAX;
+
 #[derive(Default)]
 pub struct Selection {
     anchor: Option<Position>,
@@ -407,6 +409,18 @@ impl Selection {
     pub fn range(&self) -> Option<(Position, Position)> {
         let (anchor, head) = (self.anchor?, self.head?);
         (anchor != head).then(|| (min(anchor, head), max(anchor, head)))
+    }
+
+    pub fn selected_timestamp(&self) -> Option<String> {
+        let (start, end) = self.range()?;
+        if start.key != end.key || start.key.1 != TIMESTAMP_BLOCK {
+            return None;
+        }
+        self.blocks
+            .get(&start.key)?
+            .text
+            .get(start.offset..end.offset)
+            .map(str::to_owned)
     }
 
     /// The selected bytes of one block of `length` bytes.

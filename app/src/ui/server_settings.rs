@@ -970,7 +970,7 @@ impl Root {
         }
 
         // Private Profile beside the card non-members see, faded while the profile is public (module 989433 `I4`).
-        let private_card = self.private_server_card(guild, open.color.as_deref());
+        let private_card = self.private_server_card(guild, open.color.as_deref(), 192.);
         let private_row = div()
             .flex()
             .gap(px(32.))
@@ -1071,18 +1071,23 @@ impl Root {
     }
 
     /// Module 576055: the card non-members see for a private server, the banner over "Private Server".
-    fn private_server_card(&self, guild: Id, color_hex: Option<&str>) -> AnyElement {
+    pub(super) fn private_server_card(
+        &self,
+        guild: Id,
+        color_hex: Option<&str>,
+        width: f32,
+    ) -> AnyElement {
         let base = color_hex
             .and_then(hex_rgb)
             .unwrap_or_else(|| self.guild_banner_base(guild));
-        let banner = self.banner_image(base, 190, 120);
+        let banner = self.banner_image(base, (width - 2.) as u32, 120);
         let known = self.stores.guilds.iter().find(|known| known.id == guild);
         // Module 576055 is given `name: null` here: no picture, a "?" in its place, as captured.
         let _ = known;
         let picture = None;
         let acronym = "?".to_owned();
         div()
-            .w(px(192.))
+            .w(px(width))
             .rounded(px(16.))
             .border_1()
             .border_color(color("--border-subtle"))
@@ -1090,7 +1095,7 @@ impl Root {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(img(banner).w(px(190.)).h(px(120.)).rounded_t(px(15.)))
+            .child(img(banner).w(px(width - 2.)).h(px(120.)).rounded_t(px(15.)))
             .child(
                 div()
                     .mt(px(-34.))
@@ -1106,7 +1111,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child("Private Server"),
+                    .child(dc_intl::tr("Private Server")),
             )
             .child(
                 div()
@@ -1115,7 +1120,9 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-subtle"))
-                    .child("The server has limited who can see this profile."),
+                    .child(dc_intl::tr(
+                        "The server has limited who can see this profile.",
+                    )),
             )
             .into_any_element()
     }

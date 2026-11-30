@@ -287,8 +287,7 @@ pub(crate) fn call(setup: Setup, echo: Option<Echo>, far_talks: bool, gaps: bool
         for sample in &mut mic {
             *sample += (noise.next() - 0.5) * 0.000_6;
         }
-        processor.capture(&mut mic, &prefs);
-        let (_, open) = gate.update(&mic, &prefs);
+        let open = crate::audio::process_frame(&mut mic, &mut processor, &mut gate, &prefs);
         output.extend_from_slice(&mic);
         if open {
             gated.extend_from_slice(&mic);
@@ -333,8 +332,7 @@ pub(crate) fn mic_test(setup: Setup, reference: bool, latency: usize, echo: f32)
         for sample in &mut mic {
             *sample += (noise.next() - 0.5) * 0.000_6;
         }
-        processor.capture(&mut mic, &prefs);
-        let (_, open) = gate.update(&mic, &prefs);
+        let open = crate::audio::process_frame(&mut mic, &mut processor, &mut gate, &prefs);
         output.extend_from_slice(&mic);
         let sent = if open { mic } else { [0.0; FRAME] };
         gated.extend_from_slice(&sent);
@@ -353,6 +351,31 @@ pub(crate) fn mic_test(setup: Setup, reference: bool, latency: usize, echo: f32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_threshold_tracks_the_same_microphone_under_both_filters() {
+        let (speech, _) = talker(2.0, 115.0, 0.01, 3);
+        for suppression in [Suppression::Standard, Suppression::DeepFilterNet] {
+            let prefs = ProcessingPrefs::new();
+            prefs.set_auto_threshold(false);
+            prefs.set_threshold_db(-62.0);
+            prefs.set_automatic_gain_control(false);
+            prefs.set_suppression(suppression);
+            let mut processor = ready_processor(&prefs);
+            let mut gate = crate::gate::Gate::new();
+            let mut reference = crate::gate::Gate::new();
+            let mut opened = false;
+            for index in 0..speech.len() / FRAME {
+                let mut mic = frame_at(&speech, index);
+                let expected = reference.update(&mic, &prefs);
+                let sent = crate::audio::process_frame(&mut mic, &mut processor, &mut gate, &prefs);
+                assert_eq!(prefs.meter(), expected);
+                assert_eq!(sent, expected.1);
+                opened |= sent;
+            }
+            assert!(opened);
+        }
+    }
 
     fn show(name: &str, outcome: Outcome) {
         println!(

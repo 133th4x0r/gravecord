@@ -9,7 +9,7 @@ mod apps;
 mod data;
 pub(crate) mod hub_add_server;
 mod hubs;
-mod profile;
+pub(super) mod profile;
 mod servers;
 
 use super::{Root, color, editor_style, icon};
