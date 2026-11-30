@@ -22,6 +22,7 @@ use windows::{
         SizeInt32,
     },
     Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
+    System::DispatcherQueueController,
     Win32::{
         Foundation::{HMODULE, HWND},
         Graphics::{
@@ -32,9 +33,14 @@ use windows::{
         },
         System::Com::CoIncrementMTAUsage,
         System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
+            DispatcherQueueOptions,
             Graphics::Capture::IGraphicsCaptureItemInterop,
             RO_INIT_MULTITHREADED, RoInitialize,
+        },
+        UI::WindowsAndMessaging::{
+            DispatchMessageW, IsWindow, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_QUIT,
         },
     },
     core::{IInspectable, Interface},
@@ -219,6 +225,8 @@ pub(crate) struct Capture {
     pool: Direct3D11CaptureFramePool,
     reader: SharedReader,
     window: Option<u64>,
+    closed_flag: Arc<AtomicBool>,
+    dispatcher_queue: Option<DispatcherQueueController>,
     session: GraphicsCaptureSession,
     item: GraphicsCaptureItem,
     arrived: i64,
@@ -251,6 +259,17 @@ impl Capture {
             });
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
+        // `GraphicsCaptureItem::Closed` is delivered via a DispatcherQueue bound to the creating thread. Creating one
+        // here lets WinRT post closure notifications into this thread's message queue (pumped in `pump_events`).
+        // SAFETY: plain stack options struct; a thread that already owns a DispatcherQueue returns an error ignored here.
+        let dispatcher_queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })
+        }
+        .ok();
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             return Err(Error::unavailable(
                 "Windows Graphics Capture is unavailable on this Windows build",
@@ -339,8 +358,11 @@ impl Capture {
         let arrived = pool
             .FrameArrived(&handler)
             .map_err(|e| failed("frame events", &e))?;
+        let closed_flag = Arc::new(AtomicBool::new(false));
+        let closed_signal = closed_flag.clone();
         let closed_handler =
             TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+                closed_signal.store(true, Ordering::Release);
                 on_closed();
                 Ok(())
             });
@@ -355,6 +377,8 @@ impl Capture {
                 SourceId::Window(handle) => Some(handle),
                 SourceId::Display(_) => None,
             },
+            closed_flag,
+            dispatcher_queue,
             session,
             item,
             arrived,
@@ -365,12 +389,52 @@ impl Capture {
 }
 
 impl Capture {
-    /// Acts on a stale source (see [`stale_step`]).
-    pub(crate) fn refresh(&self, step: Stale) {
+    /// Drains queued WinRT DispatcherQueue messages on this capture thread so `GraphicsCaptureItem::Closed` fires.
+    pub(crate) fn pump_events(&self) {
+        if self.dispatcher_queue.is_none() {
+            return;
+        }
+        let mut msg = MSG::default();
+        for _ in 0..64 {
+            // SAFETY: `msg` is stack-allocated and owned by this loop; dispatches only this thread's queued messages.
+            let has = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool();
+            if !has {
+                break;
+            }
+            if msg.message == WM_QUIT {
+                break;
+            }
+            // SAFETY: `msg` came from `PeekMessageW` on this thread.
+            unsafe {
+                let _ = TranslateMessage(&raw const msg);
+                let _ = DispatchMessageW(&raw const msg);
+            }
+        }
+    }
+
+    /// Whether the captured window or display is still alive. Minimizing keeps `IsWindow` true, so minimizing does not
+    /// trigger closure.
+    pub(crate) fn is_source_alive(&self) -> bool {
+        if self.closed_flag.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Some(handle) = self.window {
+            return window_handle_exists(handle);
+        }
+        true
+    }
+
+    /// Acts on a stale source (see [`stale_step`]). Returns `false` if the captured source is no longer alive.
+    pub(crate) fn refresh(&self, step: Stale) -> bool {
+        if !self.is_source_alive() {
+            return false;
+        }
         match step {
             Stale::Repaint => {
                 // A display has nothing to repaint: a still desktop is simply still.
-                let Some(handle) = self.window else { return };
+                let Some(handle) = self.window else {
+                    return true;
+                };
                 // SAFETY: a stale handle makes the call fail; nothing is read back.
                 unsafe {
                     let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
@@ -382,11 +446,14 @@ impl Capture {
                             | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN,
                     );
                 }
+                self.is_source_alive()
             }
             Stale::Reset => {
-                let Ok(size) = self.item.Size() else { return };
+                let Ok(size) = self.item.Size() else {
+                    return self.is_source_alive();
+                };
                 if size.Width <= 0 || size.Height <= 0 {
-                    return;
+                    return self.is_source_alive();
                 }
                 let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
                 let Locked((reader, _)) = &mut *guard;
@@ -402,9 +469,19 @@ impl Capture {
                 {
                     reader.last_size = size;
                 }
+                true
             }
         }
     }
+}
+
+/// Checks whether a Win32 window handle still exists. Stays `true` while the window is minimized.
+pub(crate) fn window_handle_exists(handle: u64) -> bool {
+    if handle == 0 {
+        return false;
+    }
+    // SAFETY: `IsWindow` validates the HWND without dereferencing user memory.
+    unsafe { IsWindow(Some(HWND(handle as usize as _))).as_bool() }
 }
 
 impl Drop for Capture {
@@ -413,6 +490,23 @@ impl Drop for Capture {
         let _ = self.item.RemoveClosed(self.closed);
         let _ = self.session.Close();
         let _ = self.pool.Close();
+        if let Some(queue) = self.dispatcher_queue.take() {
+            let _ = queue.ShutdownQueueAsync();
+            let mut msg = MSG::default();
+            for _ in 0..16 {
+                // SAFETY: draining final dispatcher messages on shutdown.
+                if !unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    break;
+                }
+                if msg.message != WM_QUIT {
+                    // SAFETY: `msg` came from `PeekMessageW` on this thread.
+                    unsafe {
+                        let _ = TranslateMessage(&raw const msg);
+                        let _ = DispatchMessageW(&raw const msg);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -855,6 +949,50 @@ mod tests {
             client_crop((0, 0, 800, 600), (900, 0), (10, 10), (800, 600)),
             None
         );
+    }
+
+    #[test]
+    fn closed_or_destroyed_window_handle_is_not_alive() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        };
+        use windows::core::PCWSTR;
+
+        assert!(!window_handle_exists(0));
+        assert!(!window_handle_exists(0x00FF_FFFF));
+
+        let class: [u16; 7] = [
+            b'S' as u16,
+            b'T' as u16,
+            b'A' as u16,
+            b'T' as u16,
+            b'I' as u16,
+            b'C' as u16,
+            0,
+        ];
+        // SAFETY: creates and destroys a message-only STATIC window with valid null-terminated UTF-16 class name.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class.as_ptr()),
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .expect("message-only test window");
+            let raw = hwnd.0 as usize as u64;
+            assert!(window_handle_exists(raw));
+            let _ = DestroyWindow(HWND(raw as usize as _));
+            assert!(!window_handle_exists(raw));
+        }
     }
 
     /// The first frames of the primary display: each one handed over is the picture that just arrived, so its
