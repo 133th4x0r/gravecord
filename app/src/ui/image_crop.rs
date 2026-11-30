@@ -1283,7 +1283,10 @@ impl Root {
                                         .cursor_pointer()
                                         .bg(color("--background-mod-normal"))
                                         .children(picture.map(|picture| {
-                                            img(picture).size_full().object_fit(gpui::ObjectFit::Cover)
+                                            img(picture)
+                                                .size_full()
+                                                .rounded_full()
+                                                .object_fit(gpui::ObjectFit::Cover)
                                         }))
                                         .when(hovered, |this| {
                                             this.child(div().absolute().inset_0().rounded_full().bg(color("--opacity-black-20")))
@@ -2125,7 +2128,12 @@ impl Root {
                     .rounded_full()
                     .overflow_hidden()
                     .bg(color("--background-mod-normal"))
-                    .children(picture.map(|picture| img(picture).size_full())),
+                    .children(picture.map(|picture| {
+                        img(picture)
+                            .size_full()
+                            .rounded_full()
+                            .object_fit(gpui::ObjectFit::Cover)
+                    })),
             )
             .child(
                 div()

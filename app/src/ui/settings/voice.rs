@@ -1508,6 +1508,17 @@ impl Root {
         }
     }
 
+    pub(in crate::ui) fn mouse_button_from_code(code: u32) -> Option<MouseButton> {
+        use gpui::NavigationDirection::{Back, Forward};
+        match code {
+            1 => Some(MouseButton::Right),
+            2 => Some(MouseButton::Middle),
+            3 => Some(MouseButton::Navigate(Back)),
+            4 => Some(MouseButton::Navigate(Forward)),
+            _ => None,
+        }
+    }
+
     /// A mouse button pressed or released anywhere in the window. While recording it becomes part of the keybind (true:
     /// nobody else takes it).
     pub(in crate::ui) fn voice_mouse(
@@ -1598,6 +1609,30 @@ impl Root {
         }
         #[cfg(not(windows))]
         let _ = shortcut;
+    }
+
+    pub(in crate::ui) fn is_recording_shortcut(&self) -> bool {
+        self.voice_is_recording() || self.kb_recording_any() || self.clips_recording()
+    }
+
+    pub(in crate::ui) fn sync_mouse_record_tap(&mut self) {
+        let want = !storage::is_capture_run() && self.is_recording_shortcut();
+        if !want {
+            if let Some(tap) = self.mouse_record_tap.take() {
+                tap.stop();
+            }
+            return;
+        }
+        if self.mouse_record_tap.is_some() {
+            return;
+        }
+        let updates = self.updates.clone();
+        match dc_hotkey::watch_mouse(move |code, down| {
+            let _ = updates.send(crate::net::Update::RawMouseButton { code, down });
+        }) {
+            Ok(tap) => self.mouse_record_tap = Some(tap),
+            Err(error) => tracing::warn!("mouse record tap not started: {error}"),
+        }
     }
 
     /// The window lost the focus with no hook to see the keys: nothing may stay held.
@@ -3058,5 +3093,22 @@ mod tests {
         let saved: std::collections::HashMap<&str, serde_json::Value> =
             off.values().into_iter().collect();
         assert!(!Stored::read(|key| saved.get(key).cloned()).room_echo);
+    }
+
+    #[test]
+    fn mouse_button_codes_round_trip() {
+        use gpui::NavigationDirection::{Back, Forward};
+        for (button, code) in [
+            (MouseButton::Right, 1),
+            (MouseButton::Middle, 2),
+            (MouseButton::Navigate(Back), 3),
+            (MouseButton::Navigate(Forward), 4),
+        ] {
+            assert_eq!(Root::mouse_code(button), Some(code));
+            assert_eq!(Root::mouse_button_from_code(code), Some(button));
+        }
+        assert_eq!(Root::mouse_code(MouseButton::Left), None);
+        assert_eq!(Root::mouse_button_from_code(0), None);
+        assert_eq!(Root::mouse_button_from_code(5), None);
     }
 }

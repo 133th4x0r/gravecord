@@ -22,7 +22,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentThread, GetCurrentThreadId, INFINITE, SetEvent, SetThreadInformation,
@@ -32,15 +32,25 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows_sys::Win32::UI::Input::{
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+    RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE, RegisterRawInputDevices,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
-    WM_XBUTTONUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    HC_ACTION, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED, MSG,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RI_MOUSE_BUTTON_4_DOWN,
+    RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
+    RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN,
+    RI_MOUSE_RIGHT_BUTTON_UP, RegisterClassW, SetWindowsHookExW, UnhookWindowsHookEx,
+    UnregisterClassW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_INPUT, WM_KEYDOWN, WM_KEYUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
 };
 
 const WM_SYNC_MOUSE_HOOK: u32 = WM_APP + 1;
+const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
+const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 
 fn has_mouse_part(shortcut: &[Part]) -> bool {
     shortcut.iter().any(|&[kind, _, _]| kind == MOUSE_BUTTON)
@@ -220,9 +230,11 @@ static RING: Ring = Ring::new();
 /// The auto-reset event the worker waits on, as an `isize` so the callbacks can signal it without a lock.
 static WAKE: AtomicIsize = AtomicIsize::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
-/// Some keybind has a mouse button in it, so the mouse hook should be installed.
+/// Some keybind or mouse recorder tap wants mouse events.
 static WANT_MOUSE: AtomicBool = AtomicBool::new(false);
 static MOUSE_INSTALLED: AtomicBool = AtomicBool::new(false);
+/// True while Windows Raw Input (`RIDEV_INPUTSINK`) is actively receiving hardware mouse events on the hook thread.
+static RAW_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// One keybind: its matcher and what to tell when it goes down or up.
 struct Entry {
@@ -411,6 +423,38 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
+/// Maps Windows Raw Input `usButtonFlags` to `(native_button_code, down)` pairs.
+/// The primary (left) button and mouse moves produce nothing.
+fn raw_mouse_events(button_flags: u16) -> ([Option<(u32, bool)>; 8], usize) {
+    const MAP: [(u32, u32, bool); 8] = [
+        (RI_MOUSE_RIGHT_BUTTON_DOWN, 1, true),
+        (RI_MOUSE_RIGHT_BUTTON_UP, 1, false),
+        (RI_MOUSE_MIDDLE_BUTTON_DOWN, 2, true),
+        (RI_MOUSE_MIDDLE_BUTTON_UP, 2, false),
+        (RI_MOUSE_BUTTON_4_DOWN, 3, true),
+        (RI_MOUSE_BUTTON_4_UP, 3, false),
+        (RI_MOUSE_BUTTON_5_DOWN, 4, true),
+        (RI_MOUSE_BUTTON_5_UP, 4, false),
+    ];
+    let bits = u32::from(button_flags);
+    let mut out = [None; 8];
+    let mut count = 0;
+    for (flag, code, down) in MAP {
+        if bits & flag != 0 {
+            out[count] = Some((code, down));
+            count += 1;
+        }
+    }
+    (out, count)
+}
+
+/// Real hardware clicks arrive through Raw Input (`WM_INPUT`), even when a low-level hook swallows them before
+/// `mouse_proc` runs; synthetic `SendInput`/`mouse_event` clicks only reach `WH_MOUSE_LL` (`LLMHF_INJECTED`).
+fn should_submit_from_hook(raw_active: bool, flags: u32) -> bool {
+    let injected = flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0;
+    injected || !raw_active
+}
+
 /// What a mouse message adds to the queue and whether the event is kept from other apps; nothing for a mouse move or
 /// any button that is not a keybind button.
 fn on_mouse(swallow: &Swallow, message: u32, mouse_data: u32) -> Option<(Input, bool)> {
@@ -418,29 +462,66 @@ fn on_mouse(swallow: &Swallow, message: u32, mouse_data: u32) -> Option<(Input, 
     Some((Input::Button { code, down }, swallow.decide(code, down)))
 }
 
+unsafe extern "system" fn raw_mouse_wnd_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_INPUT {
+        let mut raw = RAWINPUT::default();
+        let mut size = size_of::<RAWINPUT>() as u32;
+        // SAFETY: `lparam` is a valid HRAWINPUT during WM_INPUT, and `raw` holds one fixed-size mouse RAWINPUT.
+        let read = unsafe {
+            GetRawInputData(
+                lparam as HRAWINPUT,
+                RID_INPUT,
+                (&raw mut raw).cast(),
+                &mut size,
+                size_of::<RAWINPUTHEADER>() as u32,
+            )
+        };
+        if read != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE {
+            // SAFETY: `dwType == RIM_TYPEMOUSE` guarantees the `mouse` union variant is active.
+            let flags = unsafe { raw.data.mouse.Anonymous.Anonymous.usButtonFlags };
+            if flags != 0 {
+                let (events, count) = raw_mouse_events(flags);
+                for (code, down) in events[..count].iter().flatten().copied() {
+                    submit(Input::Button { code, down });
+                }
+            }
+        }
+    }
+    // SAFETY: plain default window procedure for our message-only window.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // A mouse move, the only message that matters for speed, matches nothing here and goes straight on.
-    if code == HC_ACTION as i32
-        && lparam != 0
+    if code == HC_ACTION as i32 && lparam != 0 {
         // SAFETY: for HC_ACTION, lParam points at the MSLLHOOKSTRUCT of this event.
-        && let Some((input, swallowed)) = on_mouse(
-            &SWALLOW,
-            wparam as u32,
-            unsafe { &*(lparam as *const MSLLHOOKSTRUCT) }.mouseData,
-        )
-    {
-        // The keybind sees the button either way.
-        submit(input);
-        if swallowed {
-            // A non-zero result keeps the event from the rest of the hook chain and from the window under the cursor.
-            return 1;
+        let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        if let Some((input, swallowed)) = on_mouse(&SWALLOW, wparam as u32, info.mouseData) {
+            if should_submit_from_hook(RAW_MOUSE_ACTIVE.load(Ordering::Acquire), info.flags) {
+                submit(input);
+            }
+            if swallowed {
+                // A non-zero result keeps the event from the rest of the hook chain and from the window under the cursor.
+                return 1;
+            }
         }
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// Everything that exists while at least one keybind is running.
+/// A live mouse button tap while recording keybinds.
+struct MouseTapEntry {
+    closed: AtomicBool,
+    on_button: Box<dyn Fn(u32, bool) + Send + Sync>,
+}
+
+/// Everything that exists while at least one keybind or mouse recorder tap is running.
 struct Service {
     hook_thread_id: u32,
     hook_thread: JoinHandle<()>,
@@ -452,10 +533,12 @@ struct Service {
 unsafe impl Send for Service {}
 
 /// The running service. Held only by code that starts, changes or stops keybinds; neither the callbacks nor the worker
-/// take it.
+/// take it. Lock order is always `SERVICE` -> `ENTRIES` -> `MOUSE_TAPS`.
 static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
 /// The keybinds the worker feeds. Held briefly; `on_change` is never called under it.
 static ENTRIES: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
+/// Active mouse button observers (used by keybind recording). Held briefly; `on_button` is never called under it.
+static MOUSE_TAPS: Mutex<Vec<Arc<MouseTapEntry>>> = Mutex::new(Vec::new());
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -553,10 +636,11 @@ impl Service {
         unsafe { CloseHandle(self.wake) };
     }
 
-    /// Has the hook thread install or remove the mouse hook to match what the keybinds ask for.
+    /// Has the hook thread install or remove the mouse hook and Raw Input device to match what keybinds and taps ask for.
     fn sync_mouse(&self) {
-        WANT_MOUSE.store(mouse_wanted(&lock(&ENTRIES)), Ordering::Release);
-        // SAFETY: posts a wakeup so the hook thread reconciles WH_MOUSE_LL on its own thread.
+        let wanted = mouse_wanted(&lock(&ENTRIES)) || !lock(&MOUSE_TAPS).is_empty();
+        WANT_MOUSE.store(wanted, Ordering::Release);
+        // SAFETY: posts a wakeup so the hook thread reconciles WH_MOUSE_LL and Raw Input on its own thread.
         unsafe { PostThreadMessageW(self.hook_thread_id, WM_SYNC_MOUSE_HOOK, 0, 0) };
     }
 }
@@ -580,8 +664,19 @@ fn exempt_from_power_throttling() {
     }
 }
 
-/// The hook thread: install the keyboard hook (and the mouse hook when asked), pump messages until `WM_QUIT`, remove
-/// them. It does nothing else, so the highest priority cannot starve anything.
+fn register_raw_mouse(hwnd_target: HWND, enable: bool) -> bool {
+    let device = RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_GENERIC,
+        usUsage: HID_USAGE_GENERIC_MOUSE,
+        dwFlags: if enable { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if enable { hwnd_target } else { ptr::null_mut() },
+    };
+    // SAFETY: `device` points at one initialized RAWINPUTDEVICE whose `hwndTarget` lives on this thread while enabled.
+    unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
+}
+
+/// The hook thread: install the keyboard hook (and the mouse hook + Raw Input sink when asked), pump messages until
+/// `WM_QUIT`, then remove them cleanly. It never runs keybind callbacks, so highest priority cannot starve anything.
 fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
     // SAFETY: plain calls on the calling thread.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
@@ -594,20 +689,70 @@ fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
         let _ = ready.send(Err("Windows refused the keyboard hook"));
         return;
     }
-    let mut mouse: HHOOK = ptr::null_mut();
-    let reconcile = |mouse: &mut HHOOK| {
-        let wanted = WANT_MOUSE.load(Ordering::Acquire);
-        if wanted && mouse.is_null() {
-            // SAFETY: `mouse_proc` matches HOOKPROC and lives as long as the process.
-            *mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
-            SWALLOW.forget_pending();
-        } else if !wanted && !mouse.is_null() {
-            unhook(*mouse);
-            *mouse = ptr::null_mut();
-            // The up of a kept down now reaches no hook, so nothing is waiting for it any more.
-            SWALLOW.forget_pending();
+    let class_name: Vec<u16> = "dc-hotkey-raw-mouse\0".encode_utf16().collect();
+    let wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(raw_mouse_wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: module,
+        hIcon: ptr::null_mut(),
+        hCursor: ptr::null_mut(),
+        hbrBackground: ptr::null_mut(),
+        lpszMenuName: ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+    };
+    // SAFETY: `wc` holds static/thread-lived pointers and `class_name` is nul-terminated UTF-16.
+    let atom = unsafe { RegisterClassW(&wc) };
+    // SAFETY: message-only window owned by this thread for `RIDEV_INPUTSINK` Raw Input delivery.
+    let raw_hwnd = if atom != 0 {
+        unsafe {
+            CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                module,
+                ptr::null(),
+            )
         }
-        MOUSE_INSTALLED.store(!mouse.is_null(), Ordering::Release);
+    } else {
+        ptr::null_mut()
+    };
+    let mut raw_registered = false;
+    let mut mouse: HHOOK = ptr::null_mut();
+    let reconcile = |mouse: &mut HHOOK, raw_registered: &mut bool| {
+        let wanted = WANT_MOUSE.load(Ordering::Acquire);
+        if wanted {
+            if !raw_hwnd.is_null() && !*raw_registered {
+                *raw_registered = register_raw_mouse(raw_hwnd, true);
+            }
+            RAW_MOUSE_ACTIVE.store(*raw_registered, Ordering::Release);
+            if mouse.is_null() {
+                // SAFETY: `mouse_proc` matches HOOKPROC and lives as long as the process.
+                *mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
+                SWALLOW.forget_pending();
+            }
+        } else {
+            if *raw_registered {
+                register_raw_mouse(ptr::null_mut(), false);
+                *raw_registered = false;
+            }
+            RAW_MOUSE_ACTIVE.store(false, Ordering::Release);
+            if !mouse.is_null() {
+                unhook(*mouse);
+                *mouse = ptr::null_mut();
+                // The up of a kept down now reaches no hook, so nothing is waiting for it any more.
+                SWALLOW.forget_pending();
+            }
+        }
+        MOUSE_INSTALLED.store(!mouse.is_null() || *raw_registered, Ordering::Release);
     };
     let mut message = MSG {
         hwnd: ptr::null_mut(),
@@ -621,15 +766,30 @@ fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
     // control side is never dropped.
     // SAFETY: `message` is valid and `PM_NOREMOVE` initializes the queue without consuming events.
     unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_NOREMOVE) };
-    // The mouse hook is optional: without it, only the keyboard works.
-    reconcile(&mut mouse);
+    // The mouse hook / Raw Input sink are optional: without them, keyboard hooks still work.
+    reconcile(&mut mouse, &mut raw_registered);
     // SAFETY: plain call.
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
     // SAFETY: `message` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
     while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
-        if message.message == WM_SYNC_MOUSE_HOOK {
-            reconcile(&mut mouse);
+        if message.hwnd.is_null() && message.message == WM_SYNC_MOUSE_HOOK {
+            reconcile(&mut mouse, &mut raw_registered);
+        } else {
+            // SAFETY: dispatches `WM_INPUT` and other window messages to `raw_mouse_wnd_proc`.
+            unsafe { DispatchMessageW(&message) };
         }
+    }
+    if raw_registered {
+        register_raw_mouse(ptr::null_mut(), false);
+    }
+    RAW_MOUSE_ACTIVE.store(false, Ordering::Release);
+    if !raw_hwnd.is_null() {
+        // SAFETY: `raw_hwnd` was created on this thread.
+        unsafe { DestroyWindow(raw_hwnd) };
+    }
+    if atom != 0 {
+        // SAFETY: `class_name` was registered on `module` and its window is destroyed.
+        unsafe { UnregisterClassW(class_name.as_ptr(), module) };
     }
     unhook(keyboard);
     unhook(mouse);
@@ -637,7 +797,7 @@ fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
     MOUSE_INSTALLED.store(false, Ordering::Release);
 }
 
-/// The worker: takes inputs off the ring and runs them through every keybind.
+/// The worker: takes inputs off the ring and runs them through every keybind and active mouse tap.
 fn run_worker(wake: isize) {
     // SAFETY: plain call on the calling thread.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
@@ -670,6 +830,14 @@ fn drain() {
         let entries: Vec<Arc<Entry>> = lock(&ENTRIES).clone();
         for entry in entries {
             entry.dispatch(input);
+        }
+        if let Input::Button { code, down } = input {
+            let taps: Vec<Arc<MouseTapEntry>> = lock(&MOUSE_TAPS).clone();
+            for tap in taps {
+                if !tap.closed.load(Ordering::Acquire) {
+                    (tap.on_button)(code, down);
+                }
+            }
         }
     }
 }
@@ -748,7 +916,7 @@ impl Hook {
             let empty = {
                 let mut entries = lock(&ENTRIES);
                 entries.retain(|entry| !Arc::ptr_eq(entry, &self.entry));
-                entries.is_empty()
+                entries.is_empty() && lock(&MOUSE_TAPS).is_empty()
             };
             if empty {
                 if let Some(service) = service.take() {
@@ -766,6 +934,69 @@ impl Hook {
 }
 
 impl Drop for Hook {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// An active listener for global raw mouse button transitions (`(native_button_code, down)`).
+pub struct MouseTap {
+    entry: Arc<MouseTapEntry>,
+    stopped: bool,
+}
+
+/// Starts listening for global mouse buttons (backed by Windows Raw Input `RIDEV_INPUTSINK` so blocked hooks in
+/// other utilities do not hide side buttons during shortcut recording).
+pub fn watch_mouse(
+    on_button: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> Result<MouseTap, &'static str> {
+    let entry = Arc::new(MouseTapEntry {
+        closed: AtomicBool::new(false),
+        on_button: Box::new(on_button),
+    });
+    let mut service = lock(&SERVICE);
+    if service.is_none() {
+        *service = Some(Service::start()?);
+    }
+    lock(&MOUSE_TAPS).push(entry.clone());
+    if let Some(service) = service.as_ref() {
+        service.sync_mouse();
+    }
+    Ok(MouseTap {
+        entry,
+        stopped: false,
+    })
+}
+
+impl MouseTap {
+    pub fn stop(mut self) {
+        self.finish();
+    }
+
+    fn finish(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
+        self.entry.closed.store(true, Ordering::Release);
+        let mut service = lock(&SERVICE);
+        let empty = {
+            let entries_empty = lock(&ENTRIES).is_empty();
+            let mut taps = lock(&MOUSE_TAPS);
+            taps.retain(|tap| !Arc::ptr_eq(tap, &self.entry));
+            entries_empty && taps.is_empty()
+        };
+        if empty {
+            if let Some(service) = service.take() {
+                service.stop();
+            }
+            WANT_MOUSE.store(false, Ordering::Release);
+        } else if let Some(service) = service.as_ref() {
+            service.sync_mouse();
+        }
+    }
+}
+
+impl Drop for MouseTap {
     fn drop(&mut self) {
         self.finish();
     }
@@ -1140,11 +1371,42 @@ mod tests {
         assert_eq!(hidden_bits(&all), 0);
     }
 
+    #[test]
+    fn raw_mouse_flags_map_right_middle_and_side_buttons_and_ignore_left_and_moves() {
+        let collect = |flags: u16| -> Vec<(u32, bool)> {
+            let (events, count) = raw_mouse_events(flags);
+            events[..count].iter().flatten().copied().collect()
+        };
+        assert!(collect(0).is_empty());
+        assert!(collect(0x0003).is_empty()); // RI_MOUSE_LEFT_BUTTON_DOWN | UP
+        assert_eq!(collect(RI_MOUSE_RIGHT_BUTTON_DOWN as u16), [(1, true)]);
+        assert_eq!(collect(RI_MOUSE_MIDDLE_BUTTON_UP as u16), [(2, false)]);
+        assert_eq!(collect(RI_MOUSE_BUTTON_4_DOWN as u16), [(3, true)]);
+        assert_eq!(collect(RI_MOUSE_BUTTON_4_UP as u16), [(3, false)]);
+        assert_eq!(collect(RI_MOUSE_BUTTON_5_DOWN as u16), [(4, true)]);
+        assert_eq!(collect(RI_MOUSE_BUTTON_5_UP as u16), [(4, false)]);
+        assert_eq!(
+            collect((RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_UP) as u16),
+            [(3, true), (4, false)]
+        );
+    }
+
+    #[test]
+    fn mouse_hook_skips_physical_submit_when_raw_input_is_active_but_keeps_swallow_and_injected() {
+        assert!(!should_submit_from_hook(true, 0));
+        assert!(should_submit_from_hook(true, LLMHF_INJECTED));
+        assert!(should_submit_from_hook(true, LLMHF_LOWER_IL_INJECTED));
+        assert!(should_submit_from_hook(false, 0));
+    }
+
+    static TEST_SERVICE_LOCK: Mutex<()> = Mutex::new(());
+
     /// The hooks share one thread, a second keybind runs beside the first with its own state, and stopping removes the
     /// keybind and lets go of a held one. No input is sent: it only watches the system, and the callbacks keep nothing,
     /// so running this beside a person typing is harmless.
     #[test]
     fn hooks_run_side_by_side_and_stop_releases_push_to_talk() {
+        let _guard = TEST_SERVICE_LOCK.lock().unwrap();
         let changes = Arc::new(AtomicUsize::new(0));
         let held = Arc::new(Mutex::new(false));
         let (count, state) = (changes.clone(), held.clone());
@@ -1178,6 +1440,7 @@ mod tests {
     #[test]
     fn mouse_hook_installs_only_for_mouse_bindings() {
         use std::time::{Duration, Instant};
+        let _guard = TEST_SERVICE_LOCK.lock().unwrap();
 
         let wait_mouse = |expected: bool| {
             let deadline = Instant::now() + Duration::from_secs(1);
@@ -1215,6 +1478,42 @@ mod tests {
         hook.stop();
     }
 
+    #[test]
+    fn watch_mouse_installs_raw_mouse_listener_and_stops_cleanly() {
+        use std::time::{Duration, Instant};
+        let _guard = TEST_SERVICE_LOCK.lock().unwrap();
+
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = received.clone();
+        let tap = watch_mouse(move |code, down| log.lock().unwrap().push((code, down)))
+            .expect("raw mouse tap starts");
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !RAW_MOUSE_ACTIVE.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            RAW_MOUSE_ACTIVE.load(Ordering::Acquire),
+            "Raw Input mouse sink did not become active"
+        );
+        assert!(MOUSE_INSTALLED.load(Ordering::Acquire));
+
+        let hook = start(vec![[KEYBOARD_KEY, 135, 1]], |_| {}).expect("keyboard hook starts");
+        tap.stop();
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while (MOUSE_INSTALLED.load(Ordering::Acquire) || RAW_MOUSE_ACTIVE.load(Ordering::Acquire))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!RAW_MOUSE_ACTIVE.load(Ordering::Acquire));
+        assert!(!MOUSE_INSTALLED.load(Ordering::Acquire));
+
+        hook.stop();
+        assert!(received.lock().unwrap().is_empty());
+    }
+
     /// The hook thread has to be scheduled at once for every mouse move of the desktop, so it runs at the highest
     /// priority, and the worker above normal.
     #[test]
@@ -1222,6 +1521,7 @@ mod tests {
         use windows_sys::Win32::System::Threading::{
             GetThreadPriority, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
         };
+        let _guard = TEST_SERVICE_LOCK.lock().unwrap();
         let hook = start(vec![[KEYBOARD_KEY, 135, 1]], |_| {}).expect("the hook installs");
         let id = lock(&SERVICE)
             .as_ref()

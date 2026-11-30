@@ -777,6 +777,10 @@ impl Root {
         self.settings_extra.kb.recording.as_deref() == Some(id)
     }
 
+    pub(in crate::ui) fn kb_recording_any(&self) -> bool {
+        self.settings_extra.kb.recording.is_some()
+    }
+
     /// The recorder's button: starts recording a keybind's shortcut, or stops it.
     pub(in crate::ui) fn kb_toggle_recording(&mut self, id: &str, cx: &mut Context<Self>) {
         self.voice_stop_recording();

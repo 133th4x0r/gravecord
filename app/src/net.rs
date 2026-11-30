@@ -98,6 +98,11 @@ pub enum Update {
     Voice(u64, dc_voice::Event),
     /// The system-wide push to talk keybind went down or up.
     PushToTalk(bool),
+    /// A global raw mouse button transition observed for active keybind recording.
+    RawMouseButton {
+        code: u32,
+        down: bool,
+    },
     /// The system-wide `SAVE_CLIP` keybind went down.
     ClipSaveKey,
     /// A custom keybind (`KeybindsStore`) went down or up.

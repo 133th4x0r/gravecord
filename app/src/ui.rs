@@ -1534,6 +1534,8 @@ pub struct Root {
     updates: UnboundedSender<Update>,
     /// The system-wide push to talk hook, while connected to voice in push to talk mode.
     ptt_hook: Option<dc_hotkey::Hook>,
+    /// Global Raw Input mouse listener while recording a voice, keybind, or clip shortcut.
+    mouse_record_tap: Option<dc_hotkey::MouseTap>,
     /// Push to talk is down, as far as the sounds know.
     ptt_down: bool,
     /// Users the voice connection reports as speaking.
@@ -2168,6 +2170,7 @@ impl Root {
             soundboard: soundboard::Board::new(),
             updates,
             ptt_hook: None,
+            mouse_record_tap: None,
             ptt_down: false,
             self_mute: false,
             self_deaf: false,
@@ -3100,6 +3103,14 @@ impl Root {
                 event,
             } => self.on_stream_event(generation, key, event, cx),
             Update::PushToTalk(held) => self.ptt_held_changed(held),
+            Update::RawMouseButton { code, down } => {
+                if motion::window_active()
+                    && self.is_recording_shortcut()
+                    && let Some(button) = Self::mouse_button_from_code(code)
+                {
+                    self.voice_mouse(button, down, cx);
+                }
+            }
             Update::ClipSaveKey => self.clips_save_key(cx),
             Update::Keybind { id, down } => self.kb_fire(&id, down, cx),
             // The shell, which owns the login, takes this one before it reaches the view.
@@ -14921,6 +14932,7 @@ impl Render for Root {
             top.item_ix + usize::from(top.offset_in_item > px(0.)),
         );
         self.sync_focus(window, cx);
+        self.sync_mouse_record_tap();
         self.pump_window(window);
         self.trace_start_frame(window, cx);
         self.request_rail_dm_images();
