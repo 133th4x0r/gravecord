@@ -311,6 +311,7 @@ impl Root {
 
     /// The pointer moved over the window: the controls show, and fade 1.8 seconds later.
     fn video_pip_moved(&mut self, cx: &mut Context<Self>) {
+        let was_idle = self.video_pip_idle();
         self.video_pip.moved = Some(Instant::now());
         if !self.video_pip.idle_check {
             self.video_pip.idle_check = true;
@@ -336,7 +337,9 @@ impl Root {
             })
             .detach();
         }
-        cx.notify();
+        if was_idle {
+            cx.notify();
+        }
     }
 
     /// `openPosition` and the video width of `PictureInPictureStore` (the defaults when nothing is stored).
@@ -384,8 +387,7 @@ impl Root {
     }
 
     /// The press on the window (`handleMouseDown` with `dragAnywhere`).
-    fn video_pip_press(&mut self, pointer: (f32, f32), max: (f32, f32)) {
-        let (_, at) = self.video_pip_rect(max);
+    fn video_pip_press(&mut self, pointer: (f32, f32), at: (f32, f32)) {
         self.video_pip.drag = Some(Drag {
             start: pointer,
             offset: (pointer.0 - at.0, pointer.1 - at.1),
@@ -426,8 +428,6 @@ impl Root {
             );
             drag.last = (pointer.0, pointer.1, now);
         }
-        // GAP: the official window follows on a spring (tension 80, friction 8) and glides into its corner; here it
-        // follows the pointer directly and docks at once.
         drag.at = kept_inside(
             (pointer.0 - drag.offset.0, pointer.1 - drag.offset.1),
             size,
@@ -659,7 +659,25 @@ impl Root {
         let own_stream = on_screen == OnScreen::Stream(me);
         let size = window.viewport_size();
         let max = (f32::from(size.width), f32::from(size.height));
-        let ((width, height), (x, y)) = self.video_pip_rect(max);
+        let ((width, height), target) = self.video_pip_rect(max);
+        let position = if super::motion::reduced() || self.video_pip.resize.is_some() {
+            target
+        } else {
+            let config = super::motion::SpringConfig::new(80., 8.);
+            let follow = |axis, value| {
+                super::motion::spring_value(
+                    super::motion::key(&("video-pip-position", guild, channel, axis)),
+                    value,
+                    config,
+                )
+            };
+            kept_inside(
+                (follow(0, target.0), follow(1, target.1)),
+                (width, height),
+                max,
+            )
+        };
+        let (x, y) = position;
         let (corner, _) = self.video_pip_place();
         // The picture, or the person's 80px avatar (module 806911 renders the video component's avatar fallback).
         let content = match picture {
@@ -806,6 +824,7 @@ impl Root {
         });
         let shift = if idle { 8. } else { 0. };
         let controls = div()
+            .rounded(px(8.))
             .absolute()
             .inset_0()
             .p(px(8.))
@@ -825,6 +844,7 @@ impl Root {
                     .right_0()
                     .bottom_0()
                     .h(px(height * 0.4))
+                    .rounded_b(px(8.))
                     .bg(gpui::linear_gradient(
                         180.,
                         gpui::linear_color_stop(gpui::hsla(0., 0., 0., 0.), 0.),
@@ -962,7 +982,7 @@ impl Root {
                 .cursor(if self.video_pip.resize.is_some() {
                     gpui::CursorStyle::ResizeLeftRight
                 } else {
-                    gpui::CursorStyle::ClosedHand
+                    gpui::CursorStyle::PointingHand
                 })
                 .on_mouse_move(
                     cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -984,6 +1004,17 @@ impl Root {
                 div()
                     .absolute()
                     .inset_0()
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            // A fast first move can already be outside the tile.
+                            if event.dragging()
+                                && this.video_pip.drag.is_some_and(|d| !d.dragging)
+                                && this.video_pip_drag_to(point(event.position), max)
+                            {
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -991,6 +1022,14 @@ impl Root {
                             .top(px(y))
                             .w(px(width))
                             .h(px(height))
+                            .rounded(px(8.))
+                            .shadow(vec![gpui::BoxShadow {
+                                color: gpui::hsla(0., 0., 0., 0.32),
+                                offset: gpui::point(px(0.), px(2.)),
+                                blur_radius: px(8.),
+                                spread_radius: px(0.),
+                                inset: false,
+                            }])
                             .child(
                                 div()
                                     .id("video-pip")
@@ -999,12 +1038,15 @@ impl Root {
                                     .rounded(px(8.))
                                     .overflow_hidden()
                                     .bg(color("--primary-800"))
-                                    .cursor(gpui::CursorStyle::OpenHand)
+                                    .cursor_pointer()
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         cx.listener(
                                             move |this, event: &gpui::MouseDownEvent, _, _| {
-                                                this.video_pip_press(point(event.position), max);
+                                                this.video_pip_press(
+                                                    point(event.position),
+                                                    position,
+                                                );
                                             },
                                         ),
                                     )
@@ -1027,6 +1069,14 @@ impl Root {
                                                 cx.notify();
                                             },
                                         ),
+                                    )
+                                    .on_mouse_up_out(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|this, _: &gpui::MouseUpEvent, _, _| {
+                                            if this.video_pip.drag.is_some_and(|d| !d.dragging) {
+                                                this.video_pip.drag = None;
+                                            }
+                                        }),
                                     )
                                     .on_click(cx.listener(
                                         move |this, event: &gpui::ClickEvent, _, cx| {

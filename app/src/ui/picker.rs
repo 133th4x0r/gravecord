@@ -186,6 +186,10 @@ pub(crate) enum Tab {
 }
 
 pub(crate) struct Picker {
+    // Left-edge drag: pointer origin, starting width and available space at the anchored right edge.
+    resize: Option<(f32, f32, f32)>,
+    pub(super) width: f32,
+    columns: usize,
     pub target: Target,
     pub tab: Tab,
     /// The window position the picker opens from: the composer's emoji button, or the hover bar's react button.
@@ -327,7 +331,12 @@ pub(crate) fn search_unicode(query: &str) -> Vec<u16> {
     ranked.into_iter().map(|(_, index)| index).collect()
 }
 
-fn rows_of(sections: &[Section], collapsed: &HashSet<String>, headings: bool) -> Vec<Row> {
+fn rows_of(
+    sections: &[Section],
+    collapsed: &HashSet<String>,
+    headings: bool,
+    columns: usize,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     for (section, entry) in sections.iter().enumerate() {
         if headings {
@@ -336,11 +345,11 @@ fn rows_of(sections: &[Section], collapsed: &HashSet<String>, headings: bool) ->
         if collapsed.contains(&entry.key) {
             continue;
         }
-        let count = entry.items.len().div_ceil(COLUMNS);
+        let count = entry.items.len().div_ceil(columns);
         for chunk in 0..count {
             rows.push(Row::Cells {
                 section,
-                start: chunk * COLUMNS,
+                start: chunk * columns,
                 last: chunk + 1 == count,
             });
         }
@@ -794,7 +803,7 @@ impl Root {
         }
         let sections = self.picker_sections_for(target, "");
         let collapsed = HashSet::new();
-        let rows = rows_of(&sections, &collapsed, true);
+        let rows = rows_of(&sections, &collapsed, true, COLUMNS);
         let list = ListState::new(rows.len(), ListAlignment::Top, px(400.));
         let hovered = sections
             .first()
@@ -804,6 +813,9 @@ impl Root {
         // Not in the pinned client: SuperReactionTweaks' `superReactByDefault` (`plugin_hooks/super_reaction_tweaks.rs`).
         let burst = matches!(target, Target::Reaction { .. }) && self.super_react_by_default();
         self.picker = Some(Picker {
+            resize: None,
+            width: PICKER_WIDTH,
+            columns: COLUMNS,
             target,
             tab: Tab::Emoji,
             anchor,
@@ -919,7 +931,7 @@ impl Root {
             return;
         };
         let headings = query.trim().is_empty();
-        picker.rows = rows_of(&sections, &picker.collapsed, headings);
+        picker.rows = rows_of(&sections, &picker.collapsed, headings, picker.columns);
         picker.hovered = sections
             .first()
             .and_then(|section| section.items.first())
@@ -935,7 +947,7 @@ impl Root {
         if !picker.collapsed.remove(key) {
             picker.collapsed.insert(key.to_owned());
         }
-        picker.rows = rows_of(&picker.sections, &picker.collapsed, true);
+        picker.rows = rows_of(&picker.sections, &picker.collapsed, true, picker.columns);
         picker.list.reset(picker.rows.len());
     }
 
@@ -1246,7 +1258,7 @@ impl Root {
                 last,
             }) => {
                 let items = &picker.sections[section].items;
-                let end = (start + COLUMNS).min(items.len());
+                let end = (start + picker.columns).min(items.len());
                 div()
                     .h(px(CELL + if last { SECTION_GAP } else { 0. }))
                     .pl(px(8.))
@@ -1324,7 +1336,7 @@ impl Root {
                     index,
                     *section,
                     *start,
-                    (picker.sections[*section].items.len() - start).min(COLUMNS),
+                    (picker.sections[*section].items.len() - start).min(picker.columns),
                 )),
                 Row::Heading(_) => None,
             })
@@ -1626,11 +1638,77 @@ impl Root {
             .into_any_element()
     }
 
+    pub(super) fn move_expression_edge(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((start, width, max)) = self.picker.as_ref().and_then(|p| p.resize) else {
+            return false;
+        };
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            return self.release_expression_edge(cx);
+        }
+        let next = (width + start - f32::from(event.position.x)).clamp(320_f32.min(max), max);
+        if self.expression_width != next {
+            self.expression_width = next;
+            cx.notify();
+        }
+        cx.stop_propagation();
+        true
+    }
+
+    pub(super) fn release_expression_edge(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.picker.as_mut().and_then(|p| p.resize.take()).is_none() {
+            return false;
+        }
+        if !crate::storage::is_capture_run() {
+            crate::storage::set(
+                "expression-picker-width",
+                serde_json::json!(self.expression_width),
+            );
+        }
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
     pub(super) fn picker_layer(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let composer = matches!(self.picker.as_ref()?.target, Target::Composer);
+        let viewport = window.viewport_size();
+        let right = self
+            .tip_anchors
+            .borrow()
+            .get("composer-box")
+            .map_or(f32::from(viewport.width) - 8., |bounds| {
+                f32::from(bounds.right()) + 1.
+            })
+            - 24.;
+        let max_width = (right.min(f32::from(viewport.width) - EDGE) - EDGE).max(1.);
+        let width = if composer {
+            self.expression_width
+                .clamp(320_f32.min(max_width), max_width)
+        } else {
+            PICKER_WIDTH
+        };
+        let picker = self.picker.as_mut()?;
+        picker.width = width;
+        let columns = (((width - 66.) / CELL).floor() as usize).max(1);
+        if picker.columns != columns {
+            picker.columns = columns;
+            picker.rows = rows_of(
+                &picker.sections,
+                &picker.collapsed,
+                picker.search.read(cx).text().trim().is_empty(),
+                columns,
+            );
+            picker.list.reset(picker.rows.len());
+        }
+        self.resize_sticker_columns(width);
         let picker = self.picker.as_ref()?;
         if self.nitro_packs_active() && self.nitro_packs_needs_sync() {
             cx.spawn(async move |this, cx| {
@@ -1652,7 +1730,6 @@ impl Root {
             .detach();
         }
         let viewing_packs = picker.show_emoji_packs && self.nitro_packs_active();
-        let viewport = window.viewport_size();
         let inventory_reply = matches!(picker.target, Target::InventoryReply(_));
         // Composer: the right edge 32px in from the window's, the bottom 8px above the composer.
         // Reactions: beside the hover bar, kept inside the window.
@@ -1706,23 +1783,9 @@ impl Root {
                 f32::from(picker.anchor.y).min(f32::from(viewport.height) - EDGE - height),
             )
         } else {
-            // 24px in from the composer's right edge, which a docked member list pulls in from the window's.
-            let right = self
-                .tip_anchors
-                .borrow()
-                .get("composer-box")
-                .map_or(f32::from(viewport.width) - 8., |bounds| {
-                    f32::from(bounds.right()) + 1.
-                });
-            (
-                right - 24. - PICKER_WIDTH,
-                f32::from(picker.anchor.y) - height,
-            )
+            (right - width, f32::from(picker.anchor.y) - height)
         };
-        let left = left.clamp(
-            EDGE,
-            (f32::from(viewport.width) - PICKER_WIDTH - EDGE).max(EDGE),
-        );
+        let left = left.clamp(EDGE, (f32::from(viewport.width) - width - EDGE).max(EDGE));
         // The gift picker's box (border included) starts one pixel above the window in the capture: its content
         // is at 0 and the clamp is on the content.
         let top = if gift_confetti {
@@ -1791,7 +1854,7 @@ impl Root {
                     } else if reaction {
                         260.
                     } else {
-                        300.
+                        (width - 198.).max(60.)
                     }))
                     .h(px(40.))
                     .rounded(px(8.))
@@ -2091,7 +2154,7 @@ impl Root {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(px(440.))
+                    .right(px(8.))
                     .child(self.picker_heading(section, true, cx))
             }));
         let panel = if viewing_packs {
@@ -2111,7 +2174,8 @@ impl Root {
                         .child(self.picker_rail(cx))
                         .child(
                             div()
-                                .w(px(if inventory_reply { 450. } else { 448. }))
+                                .flex_1()
+                                .min_w(px(0.))
                                 .flex()
                                 .flex_col()
                                 .child(body)
@@ -2135,7 +2199,7 @@ impl Root {
                     .absolute()
                     .left(px(left))
                     .top(px(top))
-                    .w(px(PICKER_WIDTH))
+                    .w(px(width))
                     .h(px(height))
                     .pt(px(16.))
                     .rounded(px(8.))
@@ -2181,6 +2245,32 @@ impl Root {
                         Tab::Gifs => self.gif_panel(window, cx),
                         Tab::Stickers => self.sticker_panel(window, cx),
                         Tab::Emoji => panel,
+                    })
+                    .when(composer, |panel| {
+                        panel.child(
+                            div()
+                                .id("expression-resize-edge")
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(6.))
+                                .block_mouse_except_scroll()
+                                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        if let Some(picker) = &mut this.picker {
+                                            picker.resize = Some((
+                                                f32::from(event.position.x),
+                                                width,
+                                                max_width,
+                                            ));
+                                        }
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
                     })
                     .children(picker.inline_nitro_upsell.map(|_| {
                         // Module 148361 + 335588 + 632150 (`.container_IM8diO`): scrim + bottom-anchored

@@ -36,6 +36,7 @@ impl Marks {
     pub(super) fn of(state: &VoiceState, local_mute: bool) -> Self {
         Self {
             mute: state.self_mute
+                || state.self_deaf
                 || state.mute
                 || state.suppress
                 || state.request_to_speak_timestamp.is_some(),
@@ -127,11 +128,10 @@ mod tests {
     }
 
     #[test]
-    fn a_deafened_person_shows_the_slashed_headphones_everywhere_not_the_microphone() {
-        // Deafening also self-mutes, as the gateway reports it.
+    fn self_deafen_alone_shows_both_row_marks_and_prioritizes_headphones_on_tiles() {
+        // Some clients send only self_deaf for the implicit microphone mute.
         let marks = Marks::of(
             &VoiceState {
-                self_mute: true,
                 self_deaf: true,
                 ..state()
             },

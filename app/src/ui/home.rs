@@ -843,6 +843,7 @@ impl Root {
             .child(
                 div()
                     .id("home-sidebar-scroll")
+                    .track_scroll(&self.dm_scroll.handle)
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
@@ -1161,7 +1162,17 @@ impl Root {
                         list.child(no_private_channels_art())
                     })
                     // `scroller_Bce46W`: padding-bottom so the last DM row clears the floating `user_panel`.
-                    .child(div().flex_none().h(px(24.))),
+                    .child(div().flex_none().h(px(24.)))
+                    .map(|list| {
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(list)
+                            .child(self.dm_scroll.bar())
+                    }),
             )
             .child(
                 div()

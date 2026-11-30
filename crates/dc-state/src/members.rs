@@ -186,6 +186,14 @@ impl GuildMembers {
         };
         match name {
             "GUILD_CREATE" => self.apply_list(guild, &data["members"]),
+            "VOICE_STATE_UPDATE" => {
+                let member = &data["member"];
+                // A full embedded member is available before a profile lookup or member-list update.
+                // Some events carry only the account. Leave those to the usual member lookup.
+                if member["roles"].is_array() && id(&member["user"]["id"]) == id(&data["user_id"]) {
+                    self.apply_member(guild, member, None);
+                }
+            }
             "GUILD_MEMBERS_CHUNK" => {
                 self.apply_list(guild, &data["members"]);
                 // Asked for by id and not a member (any more): what was known of them is gone.

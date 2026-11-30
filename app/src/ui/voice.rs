@@ -7,7 +7,7 @@ use super::tooltip::{Body, Side, Tip};
 use super::voice_panel::{Popout, Tab};
 use super::voice_user_popout::VoiceUserTarget;
 use super::voice_view::lottie_hover;
-use super::{Root, avatar_source, color};
+use super::{Root, color};
 use crate::net::Request;
 use dc_state::Id;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, img, prelude::*, px};
@@ -196,8 +196,8 @@ impl Root {
         let _ = self.requests.send(Request::VoiceState {
             guild,
             channel,
-            // `isSelfMute()`, which holds while Use Voice Activity is missing (module 754712 `tf`).
-            self_mute: self.self_mute || !self.vad.has_permission,
+            // Advertise the same effective mute that the audio engine applies.
+            self_mute: self.engine_mute(),
             self_deaf: self.self_deaf,
             self_video: self.call.as_ref().is_some_and(|call| call.camera),
             flags: self.voice_flags(),
@@ -632,7 +632,7 @@ impl Root {
             return;
         }
         let before = (self.self_mute || self.self_deaf, self.self_deaf);
-        self.self_mute = !self.self_mute;
+        self.self_mute = !(self.self_mute || self.self_deaf);
         // Unmuting while deafened undeafens too, as the official toggle does.
         if !self.self_mute {
             self.self_deaf = false;
@@ -1824,19 +1824,14 @@ impl Root {
         members.into_iter()
             .filter(|state| !self.client_side_block_hides_voice_member(state.user_id, guild))
             .map(|state| {
-                let user = self
-                    .stores
-                    .users
-                    .get(&state.user_id)
-                    .cloned()
-                    .or_else(|| {
-                        self.stores
-                            .current_user
-                            .clone()
-                            .filter(|user| user.id == state.user_id)
-                    })
-                    .unwrap_or_default();
-                let avatar = self.images.get(&avatar_source(&user).0).cloned();
+                let scope = (guild != 0).then_some(guild);
+                let member_info = scope.and_then(|id| self.stores.members.get(id, state.user_id));
+                let user = self.voice_user_identity(scope, state.user_id);
+                let (key, url) = self.guild_avatar_source_in(&user, scope);
+                let avatar = self.images.get(&key).cloned();
+                if avatar.is_none() {
+                    self.want_image(key, url, cx);
+                }
                 // Module 588224: `mute: isVoiceMuted() || isLocalMute`, `localMute`, `serverMute: mute`,
                 // `deaf: isVoiceDeafened()`, `serverDeaf: deaf`.
                 let local_mute = self
@@ -1996,9 +1991,10 @@ impl Root {
                                 let voice_name = self
                                     .smyn_first_name(
                                         &user,
-                                        Some(guild),
+                                        scope,
                                         super::plugin_hooks::show_me_your_name::Place::VoiceChannels,
                                     )
+                                    .or_else(|| member_info.and_then(|member| member.nick.clone()))
                                     .unwrap_or_else(|| user.display_name().to_owned());
                                 match role_look.and_then(|look| look.gradient) {
                                     Some(colors) => {
@@ -2008,7 +2004,7 @@ impl Root {
                                     None => super::name_styles::name(
                                         format!("voice-member-name-{}", user.id),
                                         voice_name,
-                                        self.name_styles(&user, Some(guild)).as_ref(),
+                                        self.name_styles(&user, scope).as_ref(),
                                         super::name_styles::Display::Font,
                                     )
                                     .into_any_element(),
