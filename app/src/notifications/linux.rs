@@ -1,7 +1,8 @@
 //! Desktop notifications over the XDG notifications D-Bus interface (`org.freedesktop.Notifications`) through
 //! notify-rust, as gpui's own Linux notifications are sent. Activating one opens its channel, like a clicked toast.
-//! The taskbar badge and window flashing have no portable equivalent and do nothing here. Capture runs never construct
-//! this worker.
+//! The taskbar badge and the window's flashing go out as the `com.canonical.Unity.LauncherEntry` signal, which KDE's
+//! task manager and most docks (Dash to Dock, Plank, Latte) read for gravecord.desktop: the count, and urgency while a
+//! mention waits. Capture runs never construct this worker.
 
 use super::{Command, Notice};
 use crate::net::Update;
@@ -65,16 +66,83 @@ fn show(
     }
 }
 
+/// What the launcher entry says: the count it shows, whether it shows one, and whether the entry asks for attention.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Launcher {
+    count: i64,
+    urgent: bool,
+}
+
+impl Launcher {
+    /// The badge's count as the taskbar takes it: a count shows, an unread dot (-1) and none (0) show nothing, as no
+    /// launcher draws a dot.
+    fn shown(self) -> Option<i64> {
+        (self.count > 0).then_some(self.count)
+    }
+}
+
+/// Sends the launcher entry's state on the session bus, made once.
+fn update_launcher(launcher: Launcher) {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    use zbus::zvariant::Value;
+    static BUS: OnceLock<Option<zbus::blocking::Connection>> = OnceLock::new();
+    let Some(bus) = BUS
+        .get_or_init(|| zbus::blocking::Connection::session().ok())
+        .as_ref()
+    else {
+        return;
+    };
+    let shown = launcher.shown();
+    let properties: HashMap<&str, Value> = HashMap::from([
+        ("count", Value::from(shown.unwrap_or(0))),
+        ("count-visible", Value::from(shown.is_some())),
+        ("urgent", Value::from(launcher.urgent)),
+    ]);
+    let sent = bus.emit_signal(
+        None::<&str>,
+        "/com/canonical/unity/launcherentry/gravecord",
+        "com.canonical.Unity.LauncherEntry",
+        "Update",
+        &("application://gravecord.desktop", properties),
+    );
+    if let Err(error) = sent {
+        tracing::debug!(%error, "launcher entry not updated");
+    }
+}
+
 pub(super) fn run(commands: Receiver<Command>, updates: UnboundedSender<Update>) {
     let waiting = Arc::new(AtomicUsize::new(0));
+    let mut launcher = Launcher::default();
     for command in commands {
+        let before = launcher;
         match command {
             Command::Show(notice, icon) => show(notice, icon.as_deref(), &updates, &waiting),
-            Command::Clear(_)
-            | Command::Window(_)
-            | Command::Badge(..)
-            | Command::Flash(_)
-            | Command::TaskbarReady => {}
+            Command::Badge(count, _) => launcher.count = count,
+            Command::Flash(enabled) => launcher.urgent = enabled,
+            Command::Clear(_) | Command::Window(_) | Command::TaskbarReady => {}
         }
+        if launcher != before {
+            update_launcher(launcher);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_count_shows_on_the_launcher() {
+        let shown = |count| {
+            Launcher {
+                count,
+                urgent: false,
+            }
+            .shown()
+        };
+        assert_eq!(shown(3), Some(3));
+        assert_eq!(shown(0), None);
+        assert_eq!(shown(-1), None, "an unread dot has no launcher form");
     }
 }
