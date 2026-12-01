@@ -908,7 +908,7 @@ pub(super) fn stream_tile_items(facts: &StreamFacts) -> Vec<Item> {
             if dc_media::screen::CHOOSES_APPLICATIONS {
                 out.push(Item::Line(Line::new(
                     "stream-settings-audio-apps",
-                    dc_intl::tr("Stream Audio Settings"),
+                    "Stream Audio Settings",
                     Run::StreamAudio,
                 )));
             }

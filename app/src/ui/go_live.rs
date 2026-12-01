@@ -700,9 +700,9 @@ fn go_live_picking(window: bool) -> AnyElement {
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-default"))
                 .child(if window {
-                    dc_intl::tr("Choose a window in your desktop's picker.")
+                    "Choose a window in your desktop's picker."
                 } else {
-                    dc_intl::tr("Choose a screen in your desktop's picker.")
+                    "Choose a screen in your desktop's picker."
                 }),
         )
         .into_any_element()
@@ -1089,7 +1089,7 @@ impl Root {
                         state.step = Step::Chosen(Source {
                             id,
                             name: if window {
-                                dc_intl::tr("Window").to_owned()
+                                "Window".to_owned()
                             } else {
                                 dc_intl::tr("Entire Screen").to_owned()
                             },
@@ -2280,9 +2280,9 @@ impl Root {
                                         this.go_live_start_pick(window, cx);
                                     }))
                                     .child(if window {
-                                        dc_intl::tr("Change Window")
+                                        "Change Window"
                                     } else {
-                                        dc_intl::tr("Change Screen")
+                                        "Change Screen"
                                     }),
                             ),
                     ),
@@ -2335,10 +2335,10 @@ impl Root {
         };
         let apps = LISTING.with(|listing| listing.borrow().audio_apps.clone());
         let description = match selection.mode {
-            screen::AudioMode::System => dc_intl::tr(
-                "Everything playing on your computer, except gravecord. Turn off the apps you want to leave out.",
-            ),
-            screen::AudioMode::Only => dc_intl::tr("Only the apps you turn on are heard."),
+            screen::AudioMode::System => {
+                "Everything playing on your computer, except gravecord. Turn off the apps you want to leave out."
+            }
+            screen::AudioMode::Only => "Only the apps you turn on are heard.",
         };
         let row = |index: usize, app: AudioApp, cx: &mut Context<Root>| {
             let AudioApp {
@@ -2434,15 +2434,15 @@ impl Root {
             index += 1;
         }
         if !before.is_empty() {
-            row_list.push(group(dc_intl::tr("Heard Before")));
+            row_list.push(group("Heard Before"));
         }
         for app in before {
             row_list.push(row(index, app, cx).into_any_element());
             index += 1;
         }
         let pills = [
-            mode_pill(screen::AudioMode::System, dc_intl::tr("All Apps"), cx),
-            mode_pill(screen::AudioMode::Only, dc_intl::tr("Chosen Apps"), cx),
+            mode_pill(screen::AudioMode::System, "All Apps", cx),
+            mode_pill(screen::AudioMode::Only, "Chosen Apps", cx),
         ];
         let empty = apps.is_empty();
         div()
@@ -2495,7 +2495,7 @@ impl Root {
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .text_color(color("--text-muted"))
-                        .child(dc_intl::tr("The stream is muted: no sound is shared.")),
+                        .child("The stream is muted: no sound is shared."),
                 )
             })
             .when(!muted, |this| {
@@ -2533,9 +2533,7 @@ impl Root {
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .text_color(color("--text-muted"))
-                                    .child(dc_intl::tr(
-                                        "No apps are playing sound right now. Apps appear here once they play.",
-                                    )),
+                                    .child("No apps are playing sound right now. Apps appear here once they play."),
                             )
                         })
                         .children(row_list),
