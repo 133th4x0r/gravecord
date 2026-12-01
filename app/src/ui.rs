@@ -3428,8 +3428,8 @@ impl Root {
                     return;
                 }
                 if key.starts_with(premium_uncancel::UNCANCEL_KEY) {
-                    let ok = !body.is_null() && body.get("code").is_none();
-                    self.handle_premium_uncancel_response(ok, Some(&body), cx);
+                    let (ok, inner) = unwrap_rest_response(&body);
+                    self.handle_premium_uncancel_response(ok, Some(inner), cx);
                     return;
                 }
                 if key == claim_account::CLAIM_KEY {
@@ -3515,6 +3515,12 @@ impl Root {
                     self.handle_monetization_terms_response(&body, cx);
                     return;
                 }
+                if key.starts_with(server_monetization::ONBOARDING_ACCEPT_TERMS_PREFIX)
+                    || key.starts_with(server_monetization::ONBOARDING_ENABLE_REQUEST_PREFIX)
+                {
+                    self.handle_monetization_onboarding_response(&key, &body, cx);
+                    return;
+                }
                 if key == forum_default_reaction::DEFAULT_REACTION_PATCH_KEY {
                     self.handle_forum_default_reaction_response(&body, cx);
                     return;
@@ -3526,6 +3532,7 @@ impl Root {
                 if key == orb_wallet::TOTAL_REDEEMED_KEY
                     || key == orb_wallet::ACHIEVEMENTS_LIST_KEY
                     || key.starts_with(orb_wallet::ACHIEVEMENTS_CLAIM_PREFIX)
+                    || key.starts_with(orb_wallet::REDEEM_SKU_PREFIX)
                 {
                     self.handle_orb_wallet_response(&key, &body, cx);
                     return;
@@ -3759,6 +3766,11 @@ impl Root {
                 if key.starts_with(activity_shelf::SHELF_PREFIX) {
                     self.fetched.insert(key.clone(), body);
                     self.activity_shelf_fetched(&key, cx);
+                    return;
+                }
+                if key == activity_shelf::MINI_SHELF_COLLECTIONS_KEY {
+                    self.fetched.insert(key, body);
+                    self.activity_voice_banner_fetched(cx);
                     return;
                 }
                 if key.starts_with("soundboard:") {
@@ -4991,7 +5003,7 @@ impl Root {
             || self.app_test_mode_modal.take().is_some()
             || self.accept_invite_modal.take().is_some()
             || self.app_widget_state_overlay.take().is_some()
-            || self.forum_tag_editor.take().is_some()
+            || self.close_forum_tag_editor_if_open()
             || self.game_leaderboard_overlay.take().is_some()
             || self.verify_email_modal.take().is_some()
             || self.server_shop_purchase_success.take().is_some()
@@ -18983,6 +18995,30 @@ fn sync_guild_icon_in(
     }
 }
 
+/// Unwraps `Request::Rest`'s `{"ok", "status", "body"}` envelope (`net.rs`).
+/// Also tolerates raw unwrapped JSON payloads in unit tests.
+pub(super) fn unwrap_rest_response(envelope: &serde_json::Value) -> (bool, &serde_json::Value) {
+    if let Some(ok) = envelope.get("ok").and_then(serde_json::Value::as_bool) {
+        let inner = envelope.get("body").unwrap_or(&serde_json::Value::Null);
+        let status_bad = envelope
+            .get("status")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|s| s >= 400);
+        return (ok && !status_bad, inner);
+    }
+    let failed = envelope.is_null()
+        || envelope
+            .get("error")
+            .is_some_and(serde_json::Value::is_string)
+        || envelope
+            .get("status")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|s| s >= 400)
+        || envelope.get("code").is_some();
+    let inner = envelope.get("body").unwrap_or(envelope);
+    (!failed, inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{block_gaps, relative_time};
@@ -19206,5 +19242,47 @@ mod tests {
             "https://cdn.discordapp.com/attachments/1/2/a.png".to_owned(),
         );
         assert_eq!(sent.len(), 1);
+    }
+
+    #[test]
+    fn unwrap_rest_response_handles_envelopes_and_unwrapped_bodies() {
+        use serde_json::{Value, json};
+
+        let ok_body = json!({"ok": true, "status": 200, "body": {"id": "1"}});
+        assert_eq!(
+            super::unwrap_rest_response(&ok_body),
+            (true, &json!({"id": "1"}))
+        );
+
+        let ok_empty = json!({"ok": true, "status": 200, "body": null});
+        assert_eq!(super::unwrap_rest_response(&ok_empty), (true, &Value::Null));
+
+        let http_err =
+            json!({"ok": false, "status": 400, "body": {"code": 50035, "message": "Invalid"}});
+        assert_eq!(
+            super::unwrap_rest_response(&http_err),
+            (false, &json!({"code": 50035, "message": "Invalid"}))
+        );
+
+        let transport_err = json!({"ok": false, "status": 0, "body": null});
+        assert_eq!(
+            super::unwrap_rest_response(&transport_err),
+            (false, &Value::Null)
+        );
+
+        let refused = json!({"ok": false, "status": 0, "body": null, "refused": true});
+        assert_eq!(super::unwrap_rest_response(&refused), (false, &Value::Null));
+
+        let raw_ok = json!({"id": "1"});
+        assert_eq!(super::unwrap_rest_response(&raw_ok), (true, &raw_ok));
+
+        let raw_code = json!({"code": 50013});
+        assert_eq!(super::unwrap_rest_response(&raw_code), (false, &raw_code));
+
+        let raw_status = json!({"status": 403, "body": {"message": "no"}});
+        assert_eq!(
+            super::unwrap_rest_response(&raw_status),
+            (false, &json!({"message": "no"}))
+        );
     }
 }

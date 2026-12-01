@@ -384,7 +384,7 @@ impl Selection {
                 .y
                 .partial_cmp(&b.bounds.origin.y)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| ka.cmp(kb))
+                .then_with(|| document_key(*ka).cmp(&document_key(*kb)))
         });
         let hit = active
             .iter()
@@ -3018,5 +3018,42 @@ mod tests {
         assert!(laid.fragments[0].join_reversed);
         assert_eq!(laid.fragments[0].text_offset, px(0.));
         assert_eq!(laid.fragments[1].x, px(61.));
+    }
+
+    #[test]
+    fn drag_to_point_breaks_same_y_ties_by_document_key() {
+        use super::AUTHOR_BLOCK;
+        use gpui::{Bounds, point, size};
+        use std::rc::Rc;
+
+        let mut sel = Selection::default();
+        sel.begin_frame();
+        let row_bounds = Bounds::new(point(px(60.), px(20.)), size(px(80.), px(18.)));
+        sel.register_block(
+            (10, 0),
+            row_bounds,
+            px(18.),
+            None,
+            Rc::new("hello".to_owned()),
+        );
+        sel.register_block(
+            (10, AUTHOR_BLOCK),
+            row_bounds,
+            px(18.),
+            None,
+            Rc::new("Alice".to_owned()),
+        );
+        sel.begin(Position {
+            key: (10, AUTHOR_BLOCK),
+            offset: 0,
+        });
+        assert!(sel.drag_to_point(point(px(200.), px(200.))));
+        assert_eq!(
+            sel.head,
+            Some(Position {
+                key: (10, 0),
+                offset: 5,
+            })
+        );
     }
 }
