@@ -3916,6 +3916,10 @@ impl Root {
                     self.engagement_fetched(&key, cx);
                     return;
                 }
+                if key.starts_with(server_members::BULK_BAN_PREFIX) {
+                    self.bulk_ban_answered(&key, &body, cx);
+                    return;
+                }
                 if key.starts_with(server_members::MEMBERS_PREFIX) {
                     self.fetched.insert(key.clone(), body.clone());
                     self.members_fetched(&key, cx);
@@ -4040,6 +4044,17 @@ impl Root {
                 if key == saved::SAVED_KEY {
                     self.stores.load_saved(&body);
                 }
+                let body = if key == "user-offer" {
+                    match nitro::normalize_user_offer_payload(&body) {
+                        Some(unwrapped) => unwrapped,
+                        None => {
+                            cx.notify();
+                            return;
+                        }
+                    }
+                } else {
+                    body
+                };
                 self.fetched.insert(key.clone(), body);
                 if key.starts_with(badge_modal::CATALOG_PREFIX) {
                     self.badge_catalog_fetched(&key);
