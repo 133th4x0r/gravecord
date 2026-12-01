@@ -1,6 +1,8 @@
 //! Desktop notifications over the XDG notifications D-Bus interface (`org.freedesktop.Notifications`) through
-//! notify-rust, as gpui's own Linux notifications are sent. Activating one opens its channel, like a clicked toast,
-//! and reading the channel closes its notifications, as Windows takes a channel's toasts out of the Action Center.
+//! notify-rust, as gpui's own Linux notifications are sent. Activating one opens its channel and brings the window
+//! forward, like a clicked toast, with the activation token the server sends before the click (notification spec 1.2,
+//! `ActivationToken`) so a Wayland compositor gives the window focus; reading the channel closes its notifications, as
+//! Windows takes a channel's toasts out of the Action Center.
 //! The taskbar badge and the window's flashing go out as the `com.canonical.Unity.LauncherEntry` signal, which KDE's
 //! task manager and most docks (Dash to Dock, Plank, Latte) read for gravecord.desktop: the count, and urgency while a
 //! mention waits. Capture runs never construct this worker.
@@ -9,15 +11,12 @@ use super::{Command, Notice};
 use crate::net::Update;
 use dc_state::Id;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// The action key the server sends when the notification's body is activated.
 const DEFAULT_ACTION: &str = "default";
-/// Notifications whose answer is still awaited, each on a thread of its own; more are shown without one.
-const MAX_WAITING: usize = 20;
 /// The notifications kept per channel for closing; past it the oldest are forgotten (and stay until dismissed).
 const MAX_SHOWN_PER_CHANNEL: usize = 32;
 
@@ -33,6 +32,15 @@ impl Shown {
             ids.remove(0);
         }
         ids.push(id);
+    }
+
+    /// The channel a notification of ours was shown for.
+    fn channel_of(&self, id: u32) -> Option<Id> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find_map(|(channel, ids)| ids.contains(&id).then_some(*channel))
     }
 
     fn take(&self, channel: Id) -> Vec<u32> {
@@ -79,46 +87,79 @@ fn build(notice: &Notice, icon: Option<&std::path::Path>) -> notify_rust::Notifi
     builder.finalize()
 }
 
-fn show(
-    notice: Notice,
-    icon: Option<&std::path::Path>,
-    updates: &UnboundedSender<Update>,
-    waiting: &Arc<AtomicUsize>,
-    shown: &Arc<Shown>,
-) {
-    let built = build(&notice, icon);
-    let channel = notice.channel;
-    if waiting.load(Ordering::Acquire) >= MAX_WAITING {
-        match built.show() {
-            Ok(handle) => shown.add(channel, handle.id()),
-            Err(error) => tracing::warn!(%error, "desktop notification failed"),
-        }
-        return;
+fn show(notice: Notice, icon: Option<&std::path::Path>, shown: &Shown) {
+    match build(&notice, icon).show() {
+        Ok(handle) => shown.add(notice.channel, handle.id()),
+        Err(error) => tracing::warn!(%error, "desktop notification failed"),
     }
-    let shown = shown.clone();
-    let updates = updates.clone();
-    let count = waiting.clone();
-    count.fetch_add(1, Ordering::AcqRel);
-    // `show` talks to the session bus and `wait_for_action` blocks until the notification closes.
-    let spawned = std::thread::Builder::new()
-        .name("gravecord-notification".to_owned())
-        .spawn(move || {
-            match built.show() {
-                Ok(handle) => {
-                    shown.add(channel, handle.id());
-                    handle.wait_for_action(|action| {
-                        if action == DEFAULT_ACTION {
-                            let _ = updates.send(Update::NotificationClicked(channel));
-                        }
-                    });
+}
+
+/// The activation token of the last notification clicked, until the window takes it.
+static ACTIVATION_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
+pub(crate) fn take_activation_token() -> Option<String> {
+    ACTIVATION_TOKEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+/// What a signal from the notification server means for us.
+#[derive(Debug, PartialEq, Eq)]
+enum Signal {
+    /// `ActivationToken`: the token to focus the window with, sent just before the click it belongs to.
+    Token(u32, String),
+    /// `ActionInvoked` with the default action: the notification's body was clicked.
+    Clicked(u32),
+    Other,
+}
+
+fn signal(member: &str, body: &zbus::message::Body) -> Signal {
+    match member {
+        "ActivationToken" => body
+            .deserialize::<(u32, String)>()
+            .map_or(Signal::Other, |(id, token)| Signal::Token(id, token)),
+        "ActionInvoked" => match body.deserialize::<(u32, String)>() {
+            Ok((id, action)) if action == DEFAULT_ACTION => Signal::Clicked(id),
+            _ => Signal::Other,
+        },
+        _ => Signal::Other,
+    }
+}
+
+/// Reads the server's signals on a connection of its own: a click on one of our notifications opens its channel,
+/// with the token the server sent for it. The server sends them to every client, so only our ids count.
+fn listen(updates: UnboundedSender<Update>, shown: Arc<Shown>) -> zbus::Result<()> {
+    let bus = zbus::blocking::Connection::session()?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.freedesktop.Notifications")?
+        .path("/org/freedesktop/Notifications")?
+        .build();
+    let mut tokens: HashMap<u32, String> = HashMap::new();
+    for message in zbus::blocking::MessageIterator::for_match_rule(rule, &bus, Some(64))? {
+        let Ok(message) = message else { continue };
+        let header = message.header();
+        let Some(member) = header.member() else {
+            continue;
+        };
+        match signal(member.as_str(), &message.body()) {
+            Signal::Token(id, token) => {
+                if shown.channel_of(id).is_some() {
+                    tokens.insert(id, token);
                 }
-                Err(error) => tracing::warn!(%error, "desktop notification failed"),
             }
-            count.fetch_sub(1, Ordering::AcqRel);
-        });
-    if spawned.is_err() {
-        waiting.fetch_sub(1, Ordering::AcqRel);
+            Signal::Clicked(id) => {
+                if let Some(channel) = shown.channel_of(id) {
+                    *ACTIVATION_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) =
+                        tokens.remove(&id);
+                    let _ = updates.send(Update::NotificationClicked(channel));
+                }
+            }
+            Signal::Other => {}
+        }
     }
+    Ok(())
 }
 
 /// What the launcher entry says: the count it shows, whether it shows one, and whether the entry asks for attention.
@@ -167,15 +208,23 @@ fn update_launcher(launcher: Launcher) {
 }
 
 pub(super) fn run(commands: Receiver<Command>, updates: UnboundedSender<Update>) {
-    let waiting = Arc::new(AtomicUsize::new(0));
     let shown = Arc::new(Shown::default());
+    let listener = (updates.clone(), shown.clone());
+    let started = std::thread::Builder::new()
+        .name("gravecord-notification-clicks".to_owned())
+        .spawn(move || {
+            if let Err(error) = listen(listener.0, listener.1) {
+                tracing::warn!(%error, "notification clicks unavailable");
+            }
+        });
+    if let Err(error) = started {
+        tracing::warn!(%error, "notification clicks unavailable");
+    }
     let mut launcher = Launcher::default();
     for command in commands {
         let before = launcher;
         match command {
-            Command::Show(notice, icon) => {
-                show(notice, icon.as_deref(), &updates, &waiting, &shown);
-            }
+            Command::Show(notice, icon) => show(notice, icon.as_deref(), &shown),
             Command::Clear(channel) => close(&shown.take(channel)),
             Command::Badge(count, _) => launcher.count = count,
             Command::Flash(enabled) => launcher.urgent = enabled,
@@ -203,6 +252,15 @@ mod tests {
         assert_eq!(taken.first(), Some(&8), "the oldest are forgotten");
         assert!(shown.take(7).is_empty());
         assert_eq!(shown.take(8), [100]);
+    }
+
+    #[test]
+    fn a_notification_is_found_by_its_id() {
+        let shown = Shown::default();
+        shown.add(7, 1);
+        shown.add(8, 2);
+        assert_eq!(shown.channel_of(2), Some(8));
+        assert_eq!(shown.channel_of(3), None, "another app's notification");
     }
 
     #[test]

@@ -901,10 +901,23 @@ index 176072f..caf1731 100644
                          .paint_svg(bounds, path.clone(), None, transformation, color, cx)
                          .log_err();
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..6608c83 100644
+index b84bcc5..c4ba046 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -1688,6 +1688,7 @@ impl PlatformTextSystem for NoopTextSystem {
+@@ -1290,6 +1290,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         answers: &[PromptButton],
+     ) -> Option<oneshot::Receiver<usize>>;
+     fn activate(&self);
++    /// Activates the window with a token another program handed over, such as a notification server's on a click
++    /// (`xdg_activation_v1`): the compositor grants focus to it as it would not to the app's own token without a
++    /// recent input event. Elsewhere the same as [`Self::activate`].
++    fn activate_with_token(&self, _token: String) {
++        self.activate();
++    }
+     /// Requests that the operating system draw attention to this window.
+     fn request_attention(&self) {}
+     fn is_active(&self) -> bool;
+@@ -1688,6 +1694,7 @@ impl PlatformTextSystem for NoopTextSystem {
              runs.push(ShapedRun {
                  font_id: FontId(0),
                  glyphs,
@@ -912,7 +925,7 @@ index b84bcc5..6608c83 100644
              });
          } else {
              position = px(0.);
-@@ -3095,6 +3096,42 @@ pub enum CursorStyle {
+@@ -3095,6 +3102,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -955,7 +968,7 @@ index b84bcc5..6608c83 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3703,6 +3740,7 @@ mod atlas_tests {
+@@ -3703,6 +3746,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -2013,7 +2026,7 @@ index 3741851..b68f3d9 100644
                      element
                  });
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..fafa648 100644
+index 4e2e1a7..6c46482 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -3391,7 +3404,21 @@ index 4e2e1a7..fafa648 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6925,14 +7787,31 @@ impl Window {
+@@ -6918,6 +7780,13 @@ impl Window {
+         self.platform_window.activate();
+     }
+ 
++    /// Activates the window with an activation token another program handed over, such as a notification server's
++    /// when its notification is clicked. On Wayland the compositor focuses the window for it; elsewhere this is
++    /// [`Self::activate_window`].
++    pub fn activate_window_with_token(&self, token: String) {
++        self.platform_window.activate_with_token(token);
++    }
++
+     /// Requests that the operating system draw attention to this window.
+     pub fn request_attention(&self) {
+         self.platform_window.request_attention();
+@@ -6925,14 +7794,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -3423,7 +3450,7 @@ index 4e2e1a7..fafa648 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8036,20 @@ impl Window {
+@@ -7157,6 +8043,20 @@ impl Window {
          }
      }
  
@@ -3444,7 +3471,7 @@ index 4e2e1a7..fafa648 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -10517,6 +11410,69 @@ mod tests {
+@@ -10517,6 +11417,69 @@ mod tests {
      }
  }
  
@@ -3514,7 +3541,7 @@ index 4e2e1a7..fafa648 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +11633,121 @@ mod inspector_tests {
+@@ -10677,4 +11640,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -3715,6 +3742,27 @@ index cbc962b..ba36bd6 100644
 +        CursorStyle::PanSouthWest => Shape::SwResize,
      }
  }
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index 6647a8e..8c02d12 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -1886,6 +1886,16 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn activate_with_token(&self, token: String) {
++        let state = self.borrow();
++        if let Some(activation) = &state.globals.activation {
++            activation.activate(token, &state.surface);
++        } else {
++            drop(state);
++            self.activate();
++        }
++    }
++
+     fn request_attention(&self) {}
+ 
+     fn is_active(&self) -> bool {
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
 index 32a6a54..b0addd5 100644
 --- a/crates/gpui_macos/src/window.rs
