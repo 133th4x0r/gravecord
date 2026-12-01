@@ -260,6 +260,10 @@ impl Capture {
                 if worker.backend() == Some(dc_media::Backend::Hardware) {
                     return "MediaFoundation";
                 }
+                #[cfg(target_os = "linux")]
+                if worker.backend() == Some(dc_media::Backend::Hardware) {
+                    return "GStreamer";
+                }
                 let _ = worker;
                 "OpenH264"
             }
