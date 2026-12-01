@@ -426,6 +426,8 @@ pub struct Channel {
 
 /// `ChannelFlags.IS_GUILD_RESOURCE_CHANNEL` (module 746080, `1 << 7`).
 pub const IS_GUILD_RESOURCE_CHANNEL: u64 = 1 << 7;
+/// `ChannelFlags.OBFUSCATED` (module 746080 `lx`, `1 << 17`): server-side obfuscation of channels the account cannot view.
+pub const IS_OBFUSCATED: u64 = 1 << 17;
 /// `ChannelFlags.IS_MODERATOR_REPORT_CHANNEL` (module 746080 `lx`, `1 << 19`).
 pub const IS_MODERATOR_REPORT_CHANNEL: u64 = 1 << 19;
 
@@ -493,6 +495,11 @@ impl Channel {
     /// `channel.isModeratorReportChannel()` (module 95701 / 95616): `ChannelFlags.IS_MODERATOR_REPORT_CHANNEL`.
     pub fn is_moderator_report_channel(&self) -> bool {
         self.flags & IS_MODERATOR_REPORT_CHANNEL != 0
+    }
+
+    /// `channel.isObfuscated()` (module 95701): `ChannelFlags.OBFUSCATED` (`1 << 17`).
+    pub fn is_obfuscated(&self) -> bool {
+        self.flags & IS_OBFUSCATED != 0
     }
 
     fn from_value(value: &Value) -> Option<Self> {

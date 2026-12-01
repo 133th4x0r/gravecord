@@ -2712,6 +2712,24 @@ impl Root {
                 {
                     cx.notify();
                 }
+                if matches!(
+                    name.as_str(),
+                    "CHANNEL_UPDATE"
+                        | "GUILD_ROLE_UPDATE"
+                        | "GUILD_ROLE_DELETE"
+                        | "GUILD_MEMBER_UPDATE"
+                        | "GUILD_UPDATE"
+                ) && let (Some(guild_id), Some(ch_id)) = (self.guild, self.channel)
+                    && !self.call.as_ref().is_some_and(|c| c.channel == ch_id)
+                    && self
+                        .stores
+                        .guild(guild_id)
+                        .is_some_and(|g| !self.can_select_guild_channel(g, ch_id))
+                {
+                    let next = self.last_channel_of(guild_id);
+                    self.select(guild_id, next);
+                    cx.notify();
+                }
                 self.spotify_devices_changed(cx);
                 self.spotify_loading_changed();
                 if name == "READY" {
@@ -4372,7 +4390,7 @@ impl Root {
             Some(guild_id) => {
                 if let Some(guild) = self.stores.guild(guild_id) {
                     if let Some(chan) = prev_channel
-                        && guild.channels.iter().any(|ch| ch.id == chan)
+                        && self.can_select_guild_channel(guild, chan)
                     {
                         self.guild = Some(guild_id);
                         self.channel = Some(chan);
@@ -4572,7 +4590,12 @@ impl Root {
         self.selection.borrow_mut().clear_all();
         // `CHANNEL_SELECT` is activity to `IdleStore` (module 885576).
         self.note_activity();
-        last_channel::remember(guild, channel);
+        let remembered = channel.filter(|cid| {
+            self.stores
+                .guild(guild)
+                .is_none_or(|g| self.can_select_guild_channel(g, *cid))
+        });
+        last_channel::remember(guild, remembered);
         self.keep_current_channel_record_guild(guild, channel);
         self.member_view = None;
         self.unread_from = None;
@@ -4582,15 +4605,11 @@ impl Root {
             self.forum_reopened(channel);
         }
         if let Some(channel) = channel {
-            if self.current_channel_is_hidden() {
+            self.subscribe_selected_channel(guild, channel);
+            if self.current_channel().is_some_and(Channel::is_forum) {
                 self.ready = true;
             } else {
-                self.subscribe_selected_channel(guild, channel);
-                if self.current_channel().is_some_and(Channel::is_forum) {
-                    self.ready = true;
-                } else {
-                    self.open_channel_messages_reselecting(channel, same_channel);
-                }
+                self.open_channel_messages_reselecting(channel, same_channel);
             }
         }
         self.stop_lurking_elsewhere();
@@ -8428,20 +8447,7 @@ impl Root {
             && matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
             && self.stores.is_unread(channel.id);
         let mentions = self.stores.read_states.mentions(channel.id);
-        let hidden_ch = self.guild.is_some_and(|guild| {
-            plugin_hooks::show_hidden_channels::on()
-                && self.stores.guild(guild).is_some_and(|g| {
-                    plugin_hooks::show_hidden_channels::channel_is_hidden_in_guild(
-                        &self.stores,
-                        g,
-                        channel,
-                    )
-                })
-        });
-        let dim = (muted || (hidden_ch && plugin_hooks::show_hidden_channels::should_dim_hidden()))
-            && !selected
-            && !in_call
-            && mentions == 0;
+        let dim = muted && !selected && !in_call && mentions == 0;
         // A live Stage this client is connected to: green glyph and the three row actions, like a voice row
         // (stage-ann/stage-live).
         let in_stage = channel.kind == ChannelKind::Other(13)
@@ -8462,11 +8468,7 @@ impl Root {
             .and_then(|guild| guild.rules_channel_id)
             == Some(channel.id);
         let facts = self.channel_icon_facts(channel, rules);
-        let name = if hidden_ch && plugin_hooks::show_hidden_channels::replaces_channel_icon() {
-            "channel_private_lock"
-        } else {
-            channel_icon::name(&facts)
-        };
+        let name = channel_icon::name(&facts);
         let group = SharedString::from(format!("channel-{}", channel.id));
         let voice = channel.kind == ChannelKind::Voice;
         // The status line under the name (`linkBottom_TNyK-N`) makes the row 50 tall.
@@ -8587,13 +8589,6 @@ impl Root {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if voice {
-            if hidden_ch {
-                if let Some(guild) = this.guild {
-                    this.select(guild, Some(target));
-                }
-                cx.notify();
-                return;
-            }
                         // The clicked row keeps its action icons until a press lands elsewhere (`:focus-within`).
                         this.vv.row_focus = true;
                         // Not in the pinned client: VoiceChatDoubleClick joins on the second click
@@ -8679,12 +8674,6 @@ impl Root {
                         // Not in the pinned client: TypingIndicator (`plugin_hooks/typing_indicator.rs`).
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         .children(self.channel_badges_for_channel(channel, cx))
-                        .children(
-                            hidden_ch
-                                .then(plugin_hooks::show_hidden_channels::right_side_glyph)
-                                .flatten()
-                                .map(|g| icon(g, 14., if dim { "--icon-muted" } else { tint })),
-                        )
                         // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
                         // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
                         .children(
@@ -8904,7 +8893,12 @@ impl Root {
             || self.current_guild().is_some_and(|guild| {
                 guild
                     .sidebar_rows()
-                    .first()
+                    .into_iter()
+                    .find(|row| {
+                        self.sidebar_can_view(guild, row)
+                            && self.followed_sidebar_row(guild, row)
+                            && self.view_as_role_shows(guild, row)
+                    })
                     .is_some_and(|first| first.kind != ChannelKind::Category)
             }) {
             14.
@@ -17617,10 +17611,6 @@ impl Render for Root {
                         {
                             // Module 140354 in place of the channel, header included (`gk` of 596339).
                             self.onboarding_blocked_page(cx)
-                        } else if self.current_channel_is_hidden()
-                            && let Some(channel) = self.current_channel()
-                        {
-                            self.hidden_channel_lock_screen(channel)
                         } else if self.voice_view_open() {
                             self.voice_view(window, cx)
                         } else if self.stage_view_open() {
