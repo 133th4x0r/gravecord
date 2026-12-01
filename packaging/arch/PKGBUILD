@@ -26,6 +26,7 @@ depends=(
   'gcc-libs'
   'glib2'
   'glibc'
+  'gst-libav'
   'gst-plugin-pipewire'
   'gst-plugin-va'
   'gst-plugins-base'
@@ -45,7 +46,6 @@ depends=(
 )
 optdepends=(
   'gst-plugins-bad: hardware H.264 encoding on NVIDIA graphics (NVENC), or through Vulkan Video'
-  'gst-libav: HEVC videos in chat'
   'hunspell-en_us: spell checking in English (or another hunspell dictionary)'
 )
 options=('!lto' '!debug')
