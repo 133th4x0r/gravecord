@@ -2017,6 +2017,7 @@ dependencies = [
  "gstreamer-app",
  "gstreamer-video",
  "image",
+ "libc",
  "libpulse-sys",
  "openh264",
  "png 0.17.16",
