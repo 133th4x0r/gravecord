@@ -342,6 +342,14 @@ fn scaled_image_url_at(base: &str, animated: bool, width: u32, height: u32, rati
     image_url(base, animated, target_w as u32, target_h as u32)
 }
 
+/// `LazyImage.getFormatQuality` (module 619517): still images convert to WebP (`format=webp`),
+/// requesting `quality=lossless` only for PNG and AVIF sources so JPEG photos don't inflate into
+/// multi-megabyte lossless WebPs.
+fn wants_lossless_webp(url: &reqwest::Url) -> bool {
+    let path = url.path().to_ascii_lowercase();
+    path.ends_with(".png") || path.ends_with(".avif")
+}
+
 /// The proxy address with exactly these pixel dimensions (the viewer asks for the original size).
 pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> String {
     let Ok(mut url) = reqwest::Url::parse(base) else {
@@ -352,6 +360,7 @@ pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> 
     if url.host_str() == Some("cdn.discordapp.com") {
         return base.trim_end_matches(['?', '&']).to_owned();
     }
+    let lossless = !animated && wants_lossless_webp(&url);
     // A proxy URL may already describe a thumbnail. Replace its sizing parameters instead of sending two
     // widths (the proxy can keep the first), while retaining the attachment's signed query.
     let retained: Vec<(String, String)> = url
@@ -369,9 +378,10 @@ pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> 
         let mut query = url.query_pairs_mut();
         query.extend_pairs(retained);
         if !animated {
-            query
-                .append_pair("format", "webp")
-                .append_pair("quality", "lossless");
+            query.append_pair("format", "webp");
+            if lossless {
+                query.append_pair("quality", "lossless");
+            }
         }
         query
             .append_pair("width", &width.to_string())
@@ -838,6 +848,8 @@ impl Root {
             .child(inner_media)
             .when(!hidden, |this| {
                 let open_key = key.clone();
+                let (hover_msg, press_msg, press_key) =
+                    (clicked.clone(), clicked.clone(), key.clone());
                 // Not in the pinned client: where the viewer opens from (`motion/media_open.rs`).
                 this.child(self.anchor_probe(super::lightbox::source_key(&key)))
                     .children(self.alt_text_overlay(attachment, cx))
@@ -856,8 +868,17 @@ impl Root {
                         )
                     }))
                     .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                        this.media_hover(&hovered, *inside, cx)
+                        this.media_hover(&hovered, *inside, cx);
+                        if *inside {
+                            this.preload_lightbox_item(&hover_msg, &hovered);
+                        }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _| {
+                            this.preload_lightbox_item(&press_msg, &press_key);
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_lightbox(&clicked, &open_key, cx);
                     }))
@@ -1629,7 +1650,27 @@ mod tests {
         assert!(!attachment.is_animated());
         attachment.proxy_url = "https://example.com/static.webp".into();
         let url = attachment_url(&attachment, 160, 96);
-        assert!(url.contains("?format=webp&quality=lossless&width=160&height=96"));
+        assert!(url.contains("?format=webp&width=160&height=96"));
+        assert!(!url.contains("quality=lossless"));
+
+        for photo in [
+            "https://example.com/photo.jpg",
+            "https://example.com/photo.JPEG",
+        ] {
+            attachment.proxy_url = photo.into();
+            let u = attachment_url(&attachment, 320, 240);
+            assert!(u.contains("?format=webp&width=320&height=240"));
+            assert!(!u.contains("quality=lossless"));
+        }
+
+        for lossless in [
+            "https://example.com/shot.png",
+            "https://example.com/shot.AVIF",
+        ] {
+            attachment.proxy_url = lossless.into();
+            let u = attachment_url(&attachment, 320, 240);
+            assert!(u.contains("?format=webp&quality=lossless&width=320&height=240"));
+        }
     }
 
     #[test]

@@ -6,7 +6,8 @@ use super::{
 };
 use crate::parity::Parity;
 use base64::Engine as _;
-use dc_state::{Id, PrivateChannel, Stores, User};
+use chrono::{DateTime, Utc};
+use dc_state::{ChannelKind, Guild, Id, PrivateChannel, Stores, User, permissions};
 use gpui::{
     AnyElement, Context, Image, ImageFormat, IntoElement, RenderImage, SharedString, div, img,
     prelude::*, px,
@@ -186,6 +187,351 @@ fn compute_upper_badge(
     Some((glyph, bg))
 }
 
+/// Guild rail activity state (`GuildMediaStateStore`, module 34162).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct GuildMediaState {
+    pub audio: bool,
+    pub video: bool,
+    pub screenshare: bool,
+    pub live_stage: bool,
+    pub active_event: bool,
+    pub activity: bool,
+    pub is_current_user_connected: bool,
+}
+
+/// Priority order and tint matching module 771640 (`N` / `oi`).
+pub(super) fn guild_media_badge(state: GuildMediaState) -> Option<(&'static str, &'static str)> {
+    let glyph = if state.active_event {
+        "events"
+    } else if state.live_stage {
+        "stage_channel"
+    } else if state.screenshare {
+        "rail_stream_badge"
+    } else if state.video {
+        "rail_camera_badge"
+    } else if state.audio {
+        "overlay_voice_normal"
+    } else if state.activity {
+        "cp_apps"
+    } else {
+        return None;
+    };
+    let bg = if state.is_current_user_connected {
+        "--status-positive"
+    } else {
+        "--icon-overlay-dark"
+    };
+    Some((glyph, bg))
+}
+
+/// Shared 20x20 outer cutout (`--background-base-lowest`) with 16x16 filled circle and 12x12 white glyph
+/// matching module 771640 + `BlobMask` (862328).
+pub(super) fn render_rail_upper_badge(
+    glyph: &'static str,
+    bg: &'static str,
+    right_px: f32,
+) -> AnyElement {
+    div()
+        .absolute()
+        .right(px(right_px))
+        .top(px(-2.))
+        .size(px(20.))
+        .rounded_full()
+        .bg(color("--background-base-lowest"))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(color(bg))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(super::icon(glyph, 12., "--white")),
+        )
+        .into_any_element()
+}
+
+fn can_in_guild_channel(
+    stores: &Stores,
+    guild: &Guild,
+    channel: &dc_state::Channel,
+    perm: u64,
+) -> bool {
+    if guild.role_permissions.is_empty() {
+        return true;
+    }
+    let Some(me) = stores.me() else {
+        return true;
+    };
+    permissions::can_in_channel(guild, channel, me, perm)
+}
+
+fn can_view_guild_channel(stores: &Stores, guild: &Guild, channel: &dc_state::Channel) -> bool {
+    can_in_guild_channel(stores, guild, channel, permissions::VIEW_CHANNEL)
+}
+
+pub(super) fn compute_guild_media_state(
+    stores: &Stores,
+    guild_id: Id,
+    call: Option<(Id, Id, bool)>,
+    in_a_stream: bool,
+    activities: &[super::activity_launch::Instance],
+    show_muted_badges: bool,
+    now: DateTime<Utc>,
+) -> GuildMediaState {
+    let connected = call.filter(|(g, _, _)| *g == guild_id);
+    let is_connected = connected.is_some();
+    let muted = stores.guild_settings.is_guild_muted(guild_id, now);
+    if !is_connected && muted && !show_muted_badges {
+        return GuildMediaState::default();
+    }
+    let Some(guild) = stores.guild(guild_id) else {
+        return GuildMediaState::default();
+    };
+    let blocked_or_ignored =
+        |uid: Id| stores.relationships.get(&uid) == Some(&2) || stores.is_ignored(uid);
+    let guild_id_str = guild_id.to_string();
+    let guild_activities: Vec<(&super::activity_launch::Instance, &dc_state::Channel)> = activities
+        .iter()
+        .filter(|instance| instance.guild_id.as_deref() == Some(guild_id_str.as_str()))
+        .filter_map(|instance| {
+            let ch_id: Id = instance
+                .channel_id
+                .as_deref()
+                .or((!instance.location_id.is_empty()).then_some(instance.location_id.as_str()))
+                .and_then(|s| s.parse().ok())?;
+            let ch = guild.channels.iter().find(|ch| ch.id == ch_id)?;
+            if ch.kind == ChannelKind::Other(20) {
+                return None;
+            }
+            let has_visible_participant = instance
+                .participants
+                .iter()
+                .any(|p| p.user_id.parse::<Id>().is_ok_and(|u| !blocked_or_ignored(u)));
+            if !has_visible_participant
+                || !can_view_guild_channel(stores, guild, ch)
+                || stores.guild_settings.channel_muted(guild_id, ch.id, now)
+            {
+                return None;
+            }
+            Some((instance, ch))
+        })
+        .collect();
+
+    if let Some((_, call_channel, call_camera)) = connected {
+        let members = stores.voice_members(guild_id, call_channel);
+        let video = call_camera || members.iter().any(|vs| vs.self_video);
+        let screenshare = in_a_stream
+            || stores.current_user.as_ref().is_some_and(|me| {
+                members
+                    .iter()
+                    .any(|vs| vs.user_id == me.id && vs.self_stream)
+            });
+        let live_stage = guild
+            .channels
+            .iter()
+            .any(|ch| ch.id == call_channel && ch.kind == ChannelKind::Other(13));
+        let active_event = stores
+            .scheduled_events
+            .active(guild_id)
+            .iter()
+            .any(|ev| ev.channel_id == Some(call_channel));
+        return GuildMediaState {
+            audio: true,
+            video,
+            screenshare,
+            live_stage,
+            active_event,
+            activity: !guild_activities.is_empty(),
+            is_current_user_connected: true,
+        };
+    }
+
+    let afk = stores.afk_channels.get(&guild_id).copied();
+    let voice_states = stores
+        .voice_states
+        .get(&guild_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let eligible_voice_channel = |ch_id: Id| {
+        if afk == Some(ch_id) || stores.guild_settings.channel_muted(guild_id, ch_id, now) {
+            return false;
+        }
+        guild
+            .channels
+            .iter()
+            .find(|ch| ch.id == ch_id)
+            .is_some_and(|ch| {
+                ch.kind != ChannelKind::Other(13) && can_view_guild_channel(stores, guild, ch)
+            })
+    };
+    let audio = voice_states
+        .iter()
+        .any(|vs| !blocked_or_ignored(vs.user_id) && eligible_voice_channel(vs.channel_id));
+    let video = voice_states.iter().any(|vs| {
+        vs.self_video && !blocked_or_ignored(vs.user_id) && eligible_voice_channel(vs.channel_id)
+    });
+    let screenshare = voice_states.iter().any(|vs| {
+        vs.self_stream
+            && !blocked_or_ignored(vs.user_id)
+            && !stores
+                .guild_settings
+                .channel_muted(guild_id, vs.channel_id, now)
+            && guild
+                .channels
+                .iter()
+                .find(|ch| ch.id == vs.channel_id)
+                .is_some_and(|ch| can_view_guild_channel(stores, guild, ch))
+    });
+    let live_stage = stores
+        .stage_instances
+        .by_guild(guild_id)
+        .into_iter()
+        .any(|stage| {
+            !stores
+                .guild_settings
+                .channel_muted(guild_id, stage.channel_id, now)
+                && guild
+                    .channels
+                    .iter()
+                    .find(|ch| ch.id == stage.channel_id)
+                    .is_some_and(|ch| {
+                        can_in_guild_channel(
+                            stores,
+                            guild,
+                            ch,
+                            permissions::VIEW_CHANNEL | permissions::CONNECT,
+                        )
+                    })
+        });
+    let active_event = stores.scheduled_events.active(guild_id).iter().any(|ev| {
+        ev.channel_id.is_none_or(|cid| {
+            guild
+                .channels
+                .iter()
+                .find(|c| c.id == cid)
+                .is_none_or(|c| can_view_guild_channel(stores, guild, c))
+        })
+    });
+    let activity = guild_activities.iter().any(|(_, ch)| {
+        matches!(ch.kind, ChannelKind::Voice | ChannelKind::Other(13))
+            || can_in_guild_channel(stores, guild, ch, permissions::USE_EMBEDDED_ACTIVITIES)
+    });
+    GuildMediaState {
+        audio,
+        video,
+        screenshare,
+        live_stage,
+        active_event,
+        activity,
+        is_current_user_connected: false,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct GuildTooltipRows {
+    pub stage_speakers: Vec<Id>,
+    pub stage_listeners: usize,
+    pub voice: Vec<Id>,
+    pub stream: Vec<Id>,
+    pub activity: Vec<Id>,
+}
+
+pub(super) fn compute_guild_tooltip_rows(
+    stores: &Stores,
+    guild: &Guild,
+    activities: &[super::activity_launch::Instance],
+    now: DateTime<Utc>,
+) -> GuildTooltipRows {
+    let blocked_or_ignored =
+        |user: Id| stores.relationships.get(&user) == Some(&2) || stores.is_ignored(user);
+    let afk = stores.afk_channels.get(&guild.id).copied();
+
+    let mut stage_speakers = Vec::new();
+    let mut stage_listeners = 0usize;
+    for ch in &guild.channels {
+        if ch.kind == ChannelKind::Other(13)
+            && stores.stage_instances.is_live(ch.id)
+            && !stores.guild_settings.channel_muted(guild.id, ch.id, now)
+            && can_in_guild_channel(
+                stores,
+                guild,
+                ch,
+                permissions::VIEW_CHANNEL | permissions::CONNECT,
+            )
+        {
+            for vs in stores.voice_members(guild.id, ch.id) {
+                if blocked_or_ignored(vs.user_id) {
+                    continue;
+                }
+                if !vs.suppress && vs.request_to_speak_timestamp.is_none() {
+                    if !stage_speakers.contains(&vs.user_id) {
+                        stage_speakers.push(vs.user_id);
+                    }
+                } else {
+                    stage_listeners += 1;
+                }
+            }
+        }
+    }
+
+    let mut voice = Vec::new();
+    for vs in stores.voice_states.get(&guild.id).into_iter().flatten() {
+        if afk == Some(vs.channel_id)
+            || stores
+                .guild_settings
+                .channel_muted(guild.id, vs.channel_id, now)
+        {
+            continue;
+        }
+        if let Some(ch) = guild.channels.iter().find(|ch| ch.id == vs.channel_id)
+            && ch.kind != ChannelKind::Other(13)
+            && can_view_guild_channel(stores, guild, ch)
+        {
+            voice.push((vs.user_id, vs.self_stream));
+        }
+    }
+
+    let guild_id_str = guild.id.to_string();
+    let mut activity_users = Vec::new();
+    for instance in activities {
+        if instance.guild_id.as_deref() != Some(guild_id_str.as_str()) {
+            continue;
+        }
+        let Some(ch_id) = instance
+            .channel_id
+            .as_deref()
+            .or((!instance.location_id.is_empty()).then_some(instance.location_id.as_str()))
+            .and_then(|s| s.parse::<Id>().ok())
+        else {
+            continue;
+        };
+        if let Some(ch) = guild.channels.iter().find(|ch| ch.id == ch_id)
+            && ch.kind != ChannelKind::Other(20)
+            && !stores.guild_settings.channel_muted(guild.id, ch.id, now)
+            && can_view_guild_channel(stores, guild, ch)
+        {
+            for participant in &instance.participants {
+                if let Ok(uid) = participant.user_id.parse::<Id>() {
+                    activity_users.push(uid);
+                }
+            }
+        }
+    }
+
+    let deduped = dm_tooltip_rows(&voice, &activity_users, blocked_or_ignored);
+    GuildTooltipRows {
+        stage_speakers,
+        stage_listeners,
+        voice: deduped.voice,
+        stream: deduped.stream,
+        activity: deduped.activity,
+    }
+}
+
 /// The people a DM's tooltip lists (module 396655 `tg`): those in an Activity in it, those streaming in it who are
 /// not in the Activity, and those in its call who are in neither, each without blocked or ignored users and without
 /// users the client does not know (module 297334 `aw`), in the order the stores give them (module 907459 `L` sorts only
@@ -301,8 +647,15 @@ impl Root {
             .hovered_rail_guild()
             .and_then(|id| self.stores.guild(id))
         {
-            let rows = self.guild_voice_rows(guild);
-            for users in [&rows.voice, &rows.stream] {
+            let rows = self.guild_tooltip_rows(guild);
+            let (shown_stage, _) = summary_layout(rows.stage_speakers.len(), 3);
+            images.extend(
+                rows.stage_speakers
+                    .iter()
+                    .take(shown_stage)
+                    .map(|id| self.voice_summary_avatar(Some(guild.id), *id)),
+            );
+            for users in [&rows.voice, &rows.stream, &rows.activity] {
                 let (shown, _) = summary_layout(users.len(), 6);
                 images.extend(
                     users
@@ -376,29 +729,54 @@ impl Root {
         })
     }
 
-    pub(super) fn guild_voice_rows(&self, guild: &dc_state::Guild) -> DmTooltipRows {
-        let mut visible = HashMap::new();
-        let states = self
-            .stores
-            .voice_states
-            .get(&guild.id)
-            .into_iter()
-            .flatten();
-        let voice = states
-            .filter(|state| {
-                *visible.entry(state.channel_id).or_insert_with(|| {
-                    guild
-                        .channels
-                        .iter()
-                        .find(|ch| ch.id == state.channel_id)
-                        .is_some_and(|ch| self.sidebar_can_view(guild, ch))
-                })
-            })
-            .map(|state| (state.user_id, state.self_stream))
-            .collect::<Vec<_>>();
-        dm_tooltip_rows(&voice, &[], |user| {
-            self.stores.relationships.get(&user) == Some(&2) || self.stores.is_ignored(user)
-        })
+    pub(super) fn guild_media_state(&self, guild_id: Id) -> GuildMediaState {
+        let call = self.call.as_ref().map(|c| (c.guild, c.channel, c.camera));
+        compute_guild_media_state(
+            &self.stores,
+            guild_id,
+            call,
+            self.in_a_stream(),
+            &self.activities.instances,
+            super::plugin_hooks::show_muted_server_activity_badges(),
+            Utc::now(),
+        )
+    }
+
+    pub(super) fn folder_media_state(&self, folder_guilds: &[Id]) -> GuildMediaState {
+        let Some(call) = self
+            .call
+            .as_ref()
+            .filter(|c| folder_guilds.contains(&c.guild))
+        else {
+            return GuildMediaState::default();
+        };
+        let members = self.stores.voice_members(call.guild, call.channel);
+        let video = call.camera || members.iter().any(|vs| vs.self_video);
+        let screenshare = self.in_a_stream()
+            || self.stores.current_user.as_ref().is_some_and(|me| {
+                members
+                    .iter()
+                    .any(|vs| vs.user_id == me.id && vs.self_stream)
+            });
+        let live_stage = self.stores.guild(call.guild).is_some_and(|guild| {
+            guild
+                .channels
+                .iter()
+                .any(|ch| ch.id == call.channel && ch.kind == ChannelKind::Other(13))
+        });
+        GuildMediaState {
+            audio: !video,
+            video,
+            screenshare,
+            live_stage,
+            active_event: false,
+            activity: false,
+            is_current_user_connected: true,
+        }
+    }
+
+    pub(super) fn guild_tooltip_rows(&self, guild: &dc_state::Guild) -> GuildTooltipRows {
+        compute_guild_tooltip_rows(&self.stores, guild, &self.activities.instances, Utc::now())
     }
 
     pub(super) fn voice_user_identity(&self, guild: Option<Id>, user: Id) -> User {
@@ -446,6 +824,76 @@ impl Root {
             )
         };
         [
+            row("overlay_voice_normal", &rows.voice),
+            row("overlay_screen_arrow", &rows.stream),
+            row("cp_apps", &rows.activity),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub(super) fn guild_tooltip_lines(
+        &self,
+        guild: Id,
+        rows: &GuildTooltipRows,
+    ) -> Vec<AnyElement> {
+        let row = |glyph: &str, users: &[Id]| -> Option<AnyElement> {
+            if users.is_empty() {
+                return None;
+            }
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_none().mr(px(8.)).child(super::icon(
+                        glyph,
+                        20.,
+                        "--interactive-text-default",
+                    )))
+                    .child(self.user_summary(Some(guild), users))
+                    .into_any_element(),
+            )
+        };
+        let stage_row = (!rows.stage_speakers.is_empty()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .child(div().flex_none().mr(px(8.)).child(super::icon(
+                    "stage_channel",
+                    20.,
+                    "--interactive-text-default",
+                )))
+                .child(self.user_summary_max(Some(guild), &rows.stage_speakers, 3))
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(24.))
+                        .ml(px(8.))
+                        .px(px(8.))
+                        .rounded(px(12.))
+                        .bg(color("--background-base-lowest"))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(super::icon(
+                            "overlay_headphones",
+                            12.,
+                            "--interactive-text-default",
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .font_weight(gpui::FontWeight(500.))
+                                .text_color(color("--text-default"))
+                                .child(rows.stage_listeners.to_string()),
+                        ),
+                )
+                .into_any_element()
+        });
+        [
+            stage_row,
             row("overlay_voice_normal", &rows.voice),
             row("overlay_screen_arrow", &rows.stream),
             row("cp_apps", &rows.activity),
@@ -512,7 +960,11 @@ impl Root {
     /// box less a circle at (58/48, 1/2) of radius 26/48, module 573435), then a "+n" pill (`moreUsers_m-EqeQ`: 24px
     /// high, at least 24px wide, 8px inside, 12px radius, `--background-base-lowest`, 12px semibold `text-default`).
     fn user_summary(&self, guild: Option<Id>, users: &[Id]) -> AnyElement {
-        let (shown, more) = summary_layout(users.len(), 6);
+        self.user_summary_max(guild, users, 6)
+    }
+
+    fn user_summary_max(&self, guild: Option<Id>, users: &[Id], max: usize) -> AnyElement {
+        let (shown, more) = summary_layout(users.len(), max);
         // The mask's hole, painted in the tooltip's own fill (`frame`): what shows through it.
         let hole = || {
             div()
@@ -871,9 +1323,12 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::{
+        GuildMediaState, compute_guild_media_state, compute_guild_tooltip_rows,
         compute_rail_dm_entries, compute_upper_badge, decode_data_image, decode_data_render_image,
-        dm_tooltip_rows, group_icon, show_left_pill, summary_layout, uses_diagonal_facepile,
+        dm_tooltip_rows, group_icon, guild_media_badge, show_left_pill, summary_layout,
+        uses_diagonal_facepile,
     };
+    use chrono::{DateTime, Utc};
     use dc_state::{Stores, VoiceState};
     use serde_json::json;
 
@@ -1047,5 +1502,170 @@ mod tests {
             .find(|c| c.id == 889)
             .unwrap();
         assert!(uses_diagonal_facepile(managed));
+    }
+
+    #[test]
+    fn guild_media_badge_and_mute_gate_follow_spec() {
+        // Priority order: active_event > live_stage > screenshare > video > audio > activity.
+        let mut s = GuildMediaState {
+            audio: true,
+            video: true,
+            screenshare: true,
+            live_stage: true,
+            active_event: true,
+            activity: true,
+            is_current_user_connected: true,
+        };
+        assert_eq!(guild_media_badge(s), Some(("events", "--status-positive")));
+        s.active_event = false;
+        assert_eq!(
+            guild_media_badge(s),
+            Some(("stage_channel", "--status-positive"))
+        );
+        s.live_stage = false;
+        assert_eq!(
+            guild_media_badge(s),
+            Some(("rail_stream_badge", "--status-positive"))
+        );
+        s.screenshare = false;
+        assert_eq!(
+            guild_media_badge(s),
+            Some(("rail_camera_badge", "--status-positive"))
+        );
+        s.video = false;
+        s.is_current_user_connected = false;
+        assert_eq!(
+            guild_media_badge(s),
+            Some(("overlay_voice_normal", "--icon-overlay-dark"))
+        );
+        s.audio = false;
+        assert_eq!(
+            guild_media_badge(s),
+            Some(("cp_apps", "--icon-overlay-dark"))
+        );
+        s.activity = false;
+        assert_eq!(guild_media_badge(s), None);
+
+        let now = DateTime::parse_from_rfc3339("2026-11-30T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut stores = Stores::default();
+        stores.dispatch(
+            "READY",
+            &json!({
+                "user": { "id": "1", "username": "me" },
+                "guilds": [{
+                    "id": "10",
+                    "name": "G",
+                    "afk_channel_id": "103",
+                    "channels": [
+                        { "id": "101", "type": 2, "name": "general", "permission_overwrites": [] },
+                        { "id": "102", "type": 13, "name": "stage", "permission_overwrites": [] },
+                        { "id": "103", "type": 2, "name": "afk", "permission_overwrites": [] },
+                        { "id": "104", "type": 2, "name": "muted-vc", "permission_overwrites": [] },
+                        { "id": "105", "type": 2, "name": "hidden-vc", "permission_overwrites": [
+                            { "id": "10", "type": 0, "allow": "0", "deny": "1024" }
+                        ]}
+                    ],
+                    "roles": [
+                        { "id": "10", "name": "@everyone", "permissions": "3146752" }
+                    ],
+                    "members": [
+                        { "user": { "id": "1", "username": "me" }, "roles": [] }
+                    ],
+                    "stage_instances": [
+                        { "id": "500", "guild_id": "10", "channel_id": "102", "topic": "Talk", "privacy_level": 2 }
+                    ]
+                }],
+                "relationships": [
+                    { "id": "77", "type": 2, "user": { "id": "77", "username": "blk" } }
+                ],
+                "user_guild_settings": {
+                    "entries": [
+                        {
+                            "guild_id": "10",
+                            "muted": true,
+                            "mute_config": null,
+                            "channel_overrides": [
+                                { "channel_id": "104", "muted": true }
+                            ]
+                        }
+                    ]
+                }
+            }),
+        );
+        stores.voice_states.insert(
+            10,
+            vec![
+                // Ignored: blocked user in open channel.
+                VoiceState {
+                    user_id: 77,
+                    channel_id: 101,
+                    ..Default::default()
+                },
+                // Ignored: AFK channel.
+                VoiceState {
+                    user_id: 78,
+                    channel_id: 103,
+                    ..Default::default()
+                },
+                // Ignored: muted channel.
+                VoiceState {
+                    user_id: 79,
+                    channel_id: 104,
+                    self_video: true,
+                    self_stream: true,
+                    ..Default::default()
+                },
+                // Ignored: denied VIEW_CHANNEL.
+                VoiceState {
+                    user_id: 80,
+                    channel_id: 105,
+                    self_video: true,
+                    ..Default::default()
+                },
+                // Live stage speaker + listener.
+                VoiceState {
+                    user_id: 81,
+                    channel_id: 102,
+                    suppress: false,
+                    ..Default::default()
+                },
+                VoiceState {
+                    user_id: 82,
+                    channel_id: 102,
+                    suppress: true,
+                    ..Default::default()
+                },
+            ],
+        );
+
+        // Muted guild hides badge when unconnected and plugin is off.
+        assert_eq!(
+            compute_guild_media_state(&stores, 10, None, false, &[], false, now),
+            GuildMediaState::default()
+        );
+        // Connected muted guild always shows badge (even with plugin off).
+        let connected =
+            compute_guild_media_state(&stores, 10, Some((10, 101, false)), false, &[], false, now);
+        assert!(connected.is_current_user_connected && connected.audio);
+
+        // Plugin enabled shows muted guild's live stage badge while ignoring AFK/muted/blocked voice states.
+        let unlocked = compute_guild_media_state(&stores, 10, None, false, &[], true, now);
+        assert!(!unlocked.audio);
+        assert!(!unlocked.video);
+        assert!(!unlocked.screenshare);
+        assert!(unlocked.live_stage);
+        assert_eq!(
+            guild_media_badge(unlocked),
+            Some(("stage_channel", "--icon-overlay-dark"))
+        );
+
+        let guild = stores.guild(10).unwrap();
+        let tooltip = compute_guild_tooltip_rows(&stores, guild, &[], now);
+        assert_eq!(tooltip.stage_speakers, vec![81]);
+        assert_eq!(tooltip.stage_listeners, 1);
+        assert!(tooltip.voice.is_empty());
+        assert!(tooltip.stream.is_empty());
     }
 }

@@ -174,6 +174,12 @@ impl GuildSettingsStore {
         let own = self.channel(guild, channel);
         mute_active(own.muted, own.mute_end, now)
     }
+
+    pub fn is_guild_muted(&self, guild: Id, now: DateTime<Utc>) -> bool {
+        self.guilds
+            .get(&guild)
+            .is_some_and(|settings| mute_active(settings.muted, settings.mute_end, now))
+    }
 }
 
 #[cfg(test)]
@@ -213,5 +219,36 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc);
         assert!(store.channel_muted(1, 5, end));
+    }
+
+    #[test]
+    fn is_guild_muted_checks_indefinite_and_timed_mutes() {
+        let mut store = GuildSettingsStore::default();
+        let before = DateTime::parse_from_rfc3339("2026-11-08T01:40:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let after = DateTime::parse_from_rfc3339("2026-11-08T01:50:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert!(!store.is_guild_muted(99, before));
+
+        store.update(&json!({
+            "guild_id": "10", "muted": true, "mute_config": null
+        }));
+        assert!(store.is_guild_muted(10, before));
+        assert!(store.is_guild_muted(10, after));
+
+        store.update(&json!({
+            "guild_id": "11",
+            "muted": true,
+            "mute_config": {"selected_time_window": 900, "end_time": "2026-11-08T01:46:03.459000+00:00"}
+        }));
+        assert!(store.is_guild_muted(11, before));
+        assert!(!store.is_guild_muted(11, after));
+
+        store.update(&json!({
+            "guild_id": "12", "muted": false, "mute_config": null
+        }));
+        assert!(!store.is_guild_muted(12, before));
     }
 }

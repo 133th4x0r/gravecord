@@ -34,6 +34,8 @@ pub const SEND_VOICE_MESSAGES: u64 = 1 << 46;
 pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
 pub const MANAGE_THREADS: u64 = 1 << 34;
+/// `USE_EMBEDDED_ACTIVITIES` (module 818348, bit 39).
+pub const USE_EMBEDDED_ACTIVITIES: u64 = 1 << 39;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 pub const CREATE_GUILD_EXPRESSIONS: u64 = 1 << 43;
 pub const USE_EXTERNAL_SOUNDS: u64 = 1 << 45;

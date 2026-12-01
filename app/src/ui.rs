@@ -4733,9 +4733,11 @@ impl Root {
     fn request_images(&mut self) {
         if let Some(guild) = self.current_guild() {
             let id = guild.id;
-            let rows = self.guild_voice_rows(guild);
+            let rows = self.guild_tooltip_rows(guild);
             let mut users = rows.voice;
             users.extend(rows.stream);
+            users.extend(rows.stage_speakers);
+            users.extend(rows.activity);
             if let Some(messages) = self.channel.and_then(|ch| self.stores.messages.get(&ch)) {
                 users.extend(
                     messages
@@ -7381,49 +7383,11 @@ impl Root {
                 counts.high_mentions == 0,
                 selected.then_some("rail-mention-badge"),
             ))
-            // The server this client is in a call in carries a green speaker at the icon's top right.
-            .when(
-                self.call.as_ref().is_some_and(|call| call.guild == id),
-                |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .right(px(14.))
-                            .top(px(-2.))
-                            .size(px(14.))
-                            .rounded_full()
-                            .bg(color("--status-positive"))
-                            .shadow(vec![gpui::BoxShadow {
-                                color: color("--background-base-lowest").into(),
-                                offset: gpui::point(px(0.), px(0.)),
-                                blur_radius: px(0.),
-                                spread_radius: px(2.),
-                                inset: false,
-                            }])
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            // `getCurrentUserActiveStream` (module 396655): the stream this client sends or
-                            // the one it watches puts the screen on the badge.
-                            .child(if self.in_a_stream() {
-                                icon("rail_stream_badge", 12., "--white").into_any_element()
-                            } else if self.call.as_ref().is_some_and(|call| call.camera) {
-                                icon("rail_camera_badge", 10., "--white").into_any_element()
-                            } else if self.call.as_ref().is_some_and(|call| {
-                                self.stores.guild(call.guild).is_some_and(|guild| {
-                                    guild.channels.iter().any(|channel| {
-                                        channel.id == call.channel
-                                            && channel.kind == ChannelKind::Other(13)
-                                    })
-                                })
-                            }) {
-                                // A Stage's badge carries its own glyph (stage-ann/stage-live).
-                                icon("stage_channel", 10., "--white").into_any_element()
-                            } else {
-                                icon("voice_channel", 10., "--white").into_any_element()
-                            }),
-                    )
-                },
+            // Guild rail activity badge (GuildMediaStateStore 34162 / 771640): green when connected,
+            // dark overlay when active elsewhere (gated on server mute unless MutedServersActivityBadge is on).
+            .children(
+                unread_dms::guild_media_badge(self.guild_media_state(id))
+                    .map(|(glyph, bg)| unread_dms::render_rail_upper_badge(glyph, bg, 14.)),
             )
     }
 

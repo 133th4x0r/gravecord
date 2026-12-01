@@ -340,6 +340,76 @@ fn stamp(message: &Message) -> String {
     }
 }
 
+/// Target proxy resolution for the unzoomed lightbox stage, scaled by DPI and clamped to the
+/// original asset dimensions and media proxy 4096 cap (module 515718 / 967758).
+pub(super) fn stage_target_pixels(
+    many: bool,
+    width: u32,
+    height: u32,
+    viewport: (f32, f32),
+    dpr: f32,
+) -> (u32, u32) {
+    let vp = if viewport.0 <= 0. || viewport.1 <= 0. {
+        (1280., 720.)
+    } else {
+        viewport
+    };
+    let (w, h) = (width.max(1), height.max(1));
+    let (sw, sh) = stage(many, w, h, vp);
+    let ratio = dpr.clamp(1.0, 4.0);
+    let tw = ((sw as f32 * ratio).round().max(1.) as u32)
+        .min(w)
+        .min(4096);
+    let th = ((sh as f32 * ratio).round().max(1.) as u32)
+        .min(h)
+        .min(4096);
+    (tw, th)
+}
+
+fn lightbox_fetch_target(
+    item: &Item,
+    many: bool,
+    zoomed: bool,
+    plain: bool,
+    viewport: (f32, f32),
+    dpr: f32,
+) -> Option<(String, String)> {
+    if item.is_video || item.gifv_src.is_some() || item.proxy.is_empty() {
+        return None;
+    }
+    let original_key = format!("lightbox:original:{}", item.key);
+    if plain {
+        return Some((original_key, item.proxy.clone()));
+    }
+    // Not in the pinned client: FixImagesQuality loads the original file (`plugin_hooks.rs`).
+    if let Some(fixed) = super::plugin_hooks::fixed_image_url(
+        &item.proxy,
+        (item.width, item.height),
+        item.animated,
+        true,
+    ) {
+        return Some((original_key, fixed));
+    }
+    if zoomed {
+        return Some((
+            original_key,
+            super::media_image::image_url(&item.proxy, item.animated, item.width, item.height),
+        ));
+    }
+    let (tw, th) = stage_target_pixels(many, item.width, item.height, viewport, dpr);
+    if tw >= item.width && th >= item.height {
+        Some((
+            original_key,
+            super::media_image::image_url(&item.proxy, item.animated, item.width, item.height),
+        ))
+    } else {
+        Some((
+            format!("lightbox:stage:{}", item.key),
+            super::media_image::image_url(&item.proxy, item.animated, tw, th),
+        ))
+    }
+}
+
 impl Root {
     /// A click on a picture of `message`: opens the viewer on the one with `key`.
     pub(super) fn open_lightbox(&mut self, message: &Message, key: &str, cx: &mut Context<Self>) {
@@ -511,43 +581,61 @@ impl Root {
         cx.notify();
     }
 
+    /// Warms up the viewer-sized (stage) asset on hover or press so clicking opens crisp immediately.
+    pub(super) fn preload_lightbox_item(&mut self, message: &Message, key: &str) {
+        let items = items_of(message);
+        let many = items.len() > 1;
+        let Some(item) = items.iter().find(|item| item.key == key) else {
+            return;
+        };
+        if let Some((fetch_key, url)) = lightbox_fetch_target(
+            item,
+            many,
+            false,
+            false,
+            self.viewport,
+            super::media_image::pixel_ratio(),
+        ) {
+            self.request_image(fetch_key, url);
+        }
+    }
+
+    fn lightbox_request_original_current(&mut self) {
+        let Some(open) = self.lightbox.as_ref() else {
+            return;
+        };
+        if let Some((key, url)) = lightbox_fetch_target(
+            &open.items[open.index],
+            open.items.len() > 1,
+            true,
+            open.plain,
+            self.viewport,
+            super::media_image::pixel_ratio(),
+        ) {
+            self.request_image(key, url);
+        }
+    }
+
     /// The pictures next to the open one load at the viewer's size; the open one first.
     fn lightbox_images(&mut self) {
         let Some(open) = self.lightbox.as_ref() else {
             return;
         };
+        let dpr = super::media_image::pixel_ratio();
         let wanted: Vec<(String, String)> = [0i32, 1, -1]
             .iter()
             .filter(|delta| {
                 **delta == 0 || open.items.len() > 2 || (open.items.len() == 2 && **delta == 1)
             })
-            .map(|delta| {
+            .filter_map(|delta| {
                 let item = &open.items[step(open.index, open.items.len(), *delta)];
-                let key = format!("lightbox:original:{}", item.key);
-                if open.plain {
-                    return (key, item.proxy.clone());
-                }
-                // Not in the pinned client: FixImagesQuality loads the original file (`plugin_hooks.rs`).
-                let fixed = (!item.is_video)
-                    .then(|| {
-                        super::plugin_hooks::fixed_image_url(
-                            &item.proxy,
-                            (item.width, item.height),
-                            item.animated,
-                            true,
-                        )
-                    })
-                    .flatten();
-                (
-                    key,
-                    fixed.unwrap_or_else(|| {
-                        super::media_image::image_url(
-                            &item.proxy,
-                            item.animated,
-                            item.width,
-                            item.height,
-                        )
-                    }),
+                lightbox_fetch_target(
+                    item,
+                    open.items.len() > 1,
+                    open.zoomed && *delta == 0,
+                    open.plain,
+                    self.viewport,
+                    dpr,
                 )
             })
             .collect();
@@ -573,6 +661,9 @@ impl Root {
             open.zoomed = on;
             open.offset = Point::default();
             open.drag = None;
+        }
+        if on {
+            self.lightbox_images();
         }
         cx.notify();
     }
@@ -659,6 +750,7 @@ impl Root {
         let picture = self
             .images
             .get(&format!("lightbox:original:{}", item.key))
+            .or_else(|| self.images.get(&format!("lightbox:stage:{}", item.key)))
             .or_else(|| self.images.get(&item.key))
             .cloned();
         let avatar = self
@@ -1066,6 +1158,7 @@ impl Root {
                             cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                                 // Not in the pinned client: ImageZoom's lens takes the press.
                                 if this.image_zoom_press(event.position, cx) {
+                                    this.lightbox_request_original_current();
                                     cx.stop_propagation();
                                     return;
                                 }
@@ -1468,6 +1561,7 @@ impl Root {
             let picture = self
                 .images
                 .get(&format!("lightbox:original:{}", item.key))
+                .or_else(|| self.images.get(&format!("lightbox:stage:{}", item.key)))
                 .or_else(|| self.images.get(&item.key))
                 .cloned();
             match picture {
@@ -1672,5 +1766,54 @@ mod tests {
         assert_eq!(fav.url, "https://tenor.com/view/demo-gif-123");
         assert_eq!(fav.format, 2);
         assert_eq!((fav.width, fav.height), (498, 280));
+    }
+
+    #[test]
+    fn stage_target_and_fetch_key_scale_with_zoom_and_dpi() {
+        // Large 4000x3000 photo in 1280x720 at 1x scales down to fit the stage (736x552); at 2x gets 2x stage pixels.
+        let s1 = stage_target_pixels(false, 4000, 3000, (1280., 720.), 1.0);
+        assert_eq!(s1, (736, 552));
+        let s2 = stage_target_pixels(false, 4000, 3000, (1280., 720.), 2.0);
+        assert_eq!(s2, (1472, 1104));
+        // Small 400x300 photo never scales up beyond its native size.
+        assert_eq!(
+            stage_target_pixels(false, 400, 300, (1280., 720.), 2.0),
+            (400, 300)
+        );
+
+        let large = Item {
+            key: "attachment:1".into(),
+            url: "https://cdn.discordapp.com/attachments/1/2/photo.jpg".into(),
+            proxy: "https://media.discordapp.net/attachments/1/2/photo.jpg".into(),
+            width: 4000,
+            height: 3000,
+            filename: "photo.jpg".into(),
+            animated: false,
+            is_video: false,
+            video_src: None,
+            gifv_src: None,
+            favorite: None,
+            details: None,
+        };
+        let (unzoomed_key, unzoomed_url) =
+            lightbox_fetch_target(&large, false, false, false, (1280., 720.), 1.0).unwrap();
+        assert_eq!(unzoomed_key, "lightbox:stage:attachment:1");
+        assert!(unzoomed_url.contains("width=736&height=552"));
+        assert!(!unzoomed_url.contains("quality=lossless"));
+
+        let (zoomed_key, zoomed_url) =
+            lightbox_fetch_target(&large, false, true, false, (1280., 720.), 1.0).unwrap();
+        assert_eq!(zoomed_key, "lightbox:original:attachment:1");
+        assert!(zoomed_url.contains("width=4000&height=3000"));
+
+        let small = Item {
+            width: 400,
+            height: 300,
+            ..large
+        };
+        let (small_key, small_url) =
+            lightbox_fetch_target(&small, false, false, false, (1280., 720.), 1.0).unwrap();
+        assert_eq!(small_key, "lightbox:original:attachment:1");
+        assert!(small_url.contains("width=400&height=300"));
     }
 }

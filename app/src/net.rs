@@ -681,6 +681,7 @@ pub(crate) fn is_high_priority_image(key: &str) -> bool {
     key.starts_with("attachment:")
         || key.starts_with("embed:")
         || key.starts_with("gifv:")
+        || key.starts_with("lightbox:")
         || key.starts_with("sticker:")
         || key.starts_with("stickeranim:")
         || key.starts_with("custom:")
@@ -938,6 +939,7 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || key.starts_with("gifv:")
         || key.starts_with("attachment:")
         || key.starts_with("embed:")
+        || key.starts_with("lightbox:")
         || key.starts_with("custom:")
         || key.starts_with("custom-animated:")
         || key.starts_with("emoji-id:")
@@ -6735,6 +6737,12 @@ mod sheet_tests {
         assert!(disk_cacheable_raw_image_kind(
             "userpfp:1",
             "https://cdn.discordapp.com/avatars/1/abc.webp"
+        ));
+        assert!(is_high_priority_image("lightbox:stage:attachment:1"));
+        assert!(is_high_priority_image("lightbox:original:attachment:1"));
+        assert!(disk_cacheable_raw_image_kind(
+            "lightbox:stage:attachment:1",
+            "https://example.com/a.jpg"
         ));
 
         assert!(is_immutable_cdn_url(

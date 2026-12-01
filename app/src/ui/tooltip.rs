@@ -1096,7 +1096,9 @@ impl Root {
                     ),
                     _ => None,
                 };
-                let rows = self.rail_voice_lines(Some(*id), &self.guild_voice_rows(guild));
+                let guild_rows = self.guild_tooltip_rows(guild);
+                let rows = self.guild_tooltip_lines(*id, &guild_rows);
+                let has_rows = !rows.is_empty();
                 let muted = self.stores.guild_settings.guilds.get(id).filter(|s| {
                     dc_state::guild_settings::mute_active(s.muted, s.mute_end, chrono::Utc::now())
                 });
@@ -1119,7 +1121,7 @@ impl Root {
                     .children(rows.into_iter().map(|row| div().mt(px(8.)).child(row)))
                     .children(muted.map(|s| {
                         div()
-                            .mt(px(4.))
+                            .mt(px(if has_rows { 8. } else { 4. }))
                             .text_size(px(12.))
                             .text_color(color("--text-muted"))
                             .child(

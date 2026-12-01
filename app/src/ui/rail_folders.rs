@@ -847,6 +847,10 @@ impl Root {
             None,
         )
         .map(|badge| badge.right(px(10.)));
+        let upper_badge = (!expanded)
+            .then(|| super::unread_dms::guild_media_badge(self.folder_media_state(&folder.guilds)))
+            .flatten()
+            .map(|(glyph, bg)| super::unread_dms::render_rail_upper_badge(glyph, bg, 10.));
         div()
             .relative()
             .w(px(WIDTH))
@@ -863,6 +867,7 @@ impl Root {
                 cx,
             ))
             .children(badge)
+            .children(upper_badge)
             .into_any_element()
     }
 

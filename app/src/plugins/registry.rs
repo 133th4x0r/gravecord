@@ -8635,6 +8635,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "MutedServersActivityBadge",
+        name: "MutedServersActivityBadge",
+        description: "Keeps the servers activity badge visible even when server is muted.",
+        origin: Origin::Equicord,
+        source: "src/plugins/mutedServersActivityBadge/index.ts",
+        authors: &["NiNoX"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "MutualGroupDMs",
         name: "MutualGroupDMs",
         description: "Shows mutual group DMs in profiles.",

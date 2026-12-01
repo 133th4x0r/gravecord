@@ -1111,6 +1111,16 @@ pub(super) fn cancel_friend_request() -> bool {
     !crate::plugins::bypassed() && crate::plugin_on!("CancelFriendRequest")
 }
 
+/// MutedServersActivityBadge (Equicord `src/plugins/mutedServersActivityBadge/index.ts`):
+/// keeps the server rail activity badge visible on muted servers instead of hiding it.
+pub(super) fn show_muted_server_activity_badges_in(state: &State) -> bool {
+    state.is_on("MutedServersActivityBadge")
+}
+
+pub(super) fn show_muted_server_activity_badges() -> bool {
+    !crate::plugins::bypassed() && crate::plugins::with(show_muted_server_activity_badges_in)
+}
+
 /// The label of all three.
 pub(super) const CANCEL_FRIEND_REQUEST: &str = "Cancel Outgoing Friend Request";
 
@@ -2317,6 +2327,15 @@ mod tests {
         assert!(fix_codeblock_gap_on_in(&with_on("FixCodeblockGap")));
         assert!(frequent_quick_switcher_on_in(&with_on(
             "FrequentQuickSwitcher"
+        )));
+    }
+
+    #[test]
+    fn muted_servers_activity_badge_is_registered_and_follows_switch() {
+        assert!(crate::plugins::registry_has("MutedServersActivityBadge"));
+        assert!(!show_muted_server_activity_badges_in(&State::default()));
+        assert!(show_muted_server_activity_badges_in(&with_on(
+            "MutedServersActivityBadge"
         )));
     }
 }
