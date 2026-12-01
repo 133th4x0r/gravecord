@@ -352,6 +352,13 @@ pub fn run_args(repo: &Path, args: &[&str]) -> Result<()> {
     } else {
         None
     };
+    if skip_build && nightly {
+        // A nightly's version is stamped into the binary when it is built: a reused one names another, and the
+        // AppImage it went into would offer itself as an update forever.
+        bail!(
+            "GRAVECORD_PACKAGE_SKIP_BUILD cannot make a nightly: its version is stamped at build time"
+        );
+    }
     let base = package::app_version(repo)?;
     let version = if nightly {
         package::nightly_version(&base)?
