@@ -114,6 +114,21 @@ pub(crate) struct VideoQuestModal {
     pub progress_hovered: bool,
     /// Module 40705 `discord-web-video-player` control bar state.
     pub dvp: super::video_player::DvpControlState,
+    pub video_url: Option<String>,
+    pub video_key: String,
+    pub poster_key: Option<String>,
+    pub video_aspect: (u32, u32),
+    pub target_secs: u32,
+    pub next_report_secs: f64,
+    pub playing: bool,
+    pub timer_gen: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ActiveQuestHeartbeat {
+    pub generation: u64,
+    pub application_id: String,
+    pub executable_path: Option<String>,
 }
 
 /// Module `491147` / `738883`: hover progress percentage (capped at 99% until `completed == true`).
@@ -182,6 +197,10 @@ pub(super) struct State {
     pub activity_panel_card: Option<super::quest_bar::ActivityPanelQuestCard>,
     /// In-app Video Quest Player modal & end screen (module 767868).
     pub video_modal: Option<VideoQuestModal>,
+    pub video_modal_seq: u64,
+    /// Active desktop Play Quest heartbeat timers keyed by quest ID (module 378187).
+    pub(super) active_heartbeats: std::collections::HashMap<String, ActiveQuestHeartbeat>,
+    pub heartbeat_seq: u64,
 }
 
 impl Default for State {
@@ -210,6 +229,9 @@ impl Default for State {
             promoted_preview_quest: None,
             activity_panel_card: None,
             video_modal: None,
+            video_modal_seq: 0,
+            active_heartbeats: std::collections::HashMap::new(),
+            heartbeat_seq: 0,
         }
     }
 }
@@ -462,6 +484,7 @@ impl Root {
                     }
                 }
                 self.questify_on_quests_fetched(&prev_ids, &prev_excluded, cx);
+                self.sync_quest_heartbeats(cx);
             }
             CLAIMED_KEY if failed => self.quests.store.fail_claimed(),
             CLAIMED_KEY => {
@@ -483,9 +506,250 @@ impl Root {
             }
             BALANCE_KEY if failed => self.quests.currency.fail(),
             BALANCE_KEY => self.quests.currency.succeed(&body),
-            _ => {}
+            _ => {
+                if let Some(qid) = key.strip_prefix("quests:enroll:") {
+                    if !failed && self.apply_quest_rest_status(qid, &body).is_some() {
+                        self.sync_quest_heartbeats(cx);
+                    }
+                } else if let Some(qid) = key.strip_prefix("quests:heartbeat:") {
+                    if !failed
+                        && let Some((resolved_id, completed)) =
+                            self.apply_quest_rest_status(qid, &body)
+                        && completed
+                    {
+                        self.quests.active_heartbeats.remove(&resolved_id);
+                    }
+                } else if let Some(qid) = key.strip_prefix("quests:video-progress:") {
+                    if !failed && body["ok"].as_bool() == Some(true) {
+                        let applied = self.apply_quest_rest_status(qid, &body);
+                        let completed = applied.as_ref().is_some_and(|(_, done)| *done);
+                        if let Some((prog, claimed, is_done)) = self
+                            .quests
+                            .store
+                            .quests
+                            .iter()
+                            .find(|q| q.id == qid)
+                            .map(|q| {
+                                (
+                                    q.task_details().progress_seconds.floor() as u32,
+                                    q.is_claimed(),
+                                    q.is_completed(),
+                                )
+                            })
+                            && let Some(v) = self.quests.video_modal.as_mut()
+                            && v.quest_id == qid
+                        {
+                            v.claimed = claimed;
+                            if completed || is_done {
+                                v.watch_secs = v.duration_secs.max(v.target_secs);
+                                v.ended = true;
+                                v.dvp.ended = true;
+                                v.dvp.playing = false;
+                                v.playing = false;
+                            } else if prog > v.watch_secs {
+                                v.watch_secs = prog.min(v.duration_secs);
+                            }
+                        }
+                    }
+                } else if key.starts_with("quests:claim:")
+                    && !failed
+                    && body["ok"].as_bool() == Some(true)
+                {
+                    self.quests_fetch(CURRENT_KEY, dc_state::quests::CURRENT_ROUTE);
+                    self.quests_fetch(BALANCE_KEY, dc_state::quests::BALANCE_ROUTE);
+                    self.quests.currency.begin();
+                }
+            }
         }
         cx.notify();
+    }
+
+    fn apply_quest_rest_status(
+        &mut self,
+        fallback_quest_id: &str,
+        wrapper: &serde_json::Value,
+    ) -> Option<(String, bool)> {
+        if wrapper["ok"].as_bool() != Some(true) {
+            return None;
+        }
+        let payload = &wrapper["body"];
+        if !payload.is_object() {
+            return None;
+        }
+        let has_status_shape = payload["quest_id"].is_string()
+            || payload["enrolled_at"].is_string()
+            || payload["completed_at"].is_string()
+            || payload["claimed_at"].is_string()
+            || payload["progress"].is_object()
+            || payload["stream_progress_seconds"].is_number();
+        if !has_status_shape {
+            return None;
+        }
+        let mut status = dc_state::quests::UserStatus::from_value(payload);
+        if status.quest_id.is_empty() {
+            status.quest_id = fallback_quest_id.to_owned();
+        }
+        let qid = status.quest_id.clone();
+        let completed = status.completed_at.is_some();
+        self.quests.store.apply_user_status(status);
+        Some((qid, completed))
+    }
+
+    fn heartbeat_delay_for(&self, quest_id: &str) -> std::time::Duration {
+        let remaining_ms = self
+            .quests
+            .store
+            .quests
+            .iter()
+            .find(|q| q.id == quest_id)
+            .map(|q| {
+                let d = q.task_details();
+                ((d.target_seconds - d.progress_seconds).max(0.0) * 1000.0) as u64
+            })
+            .unwrap_or(60_000);
+        let delay = if remaining_ms <= 60_000 {
+            (remaining_ms + 1_000).clamp(5_000, 61_000)
+        } else {
+            60_000
+        };
+        std::time::Duration::from_millis(delay)
+    }
+
+    fn send_quest_heartbeat_now(
+        &self,
+        quest_id: &str,
+        application_id: Option<&str>,
+        executable_path: Option<&str>,
+        terminal: bool,
+    ) {
+        let req = dc_state::quests::heartbeat_request_desktop(
+            quest_id,
+            None,
+            application_id,
+            executable_path,
+            terminal,
+        );
+        let _ = self.requests.send(super::quest_menu::to_net_request(
+            format!("quests:heartbeat:{quest_id}"),
+            req,
+        ));
+    }
+
+    fn schedule_quest_heartbeat(
+        &self,
+        quest_id: String,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let delay = self.heartbeat_delay_for(&quest_id);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(active) = this.quests.active_heartbeats.get(&quest_id).cloned() else {
+                    return;
+                };
+                if active.generation != generation {
+                    return;
+                }
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let current = matching_play_quest_heartbeats(
+                    &this.quests.store.quests,
+                    this.detect.store.running_games(),
+                    now_ms,
+                );
+                if let Some((app_id, exe_path)) = current.get(&quest_id) {
+                    if let Some(entry) = this.quests.active_heartbeats.get_mut(&quest_id) {
+                        entry.application_id = app_id.clone();
+                        entry.executable_path = exe_path.clone();
+                    }
+                    this.send_quest_heartbeat_now(
+                        &quest_id,
+                        Some(app_id.as_str()),
+                        exe_path.as_deref(),
+                        false,
+                    );
+                    this.schedule_quest_heartbeat(quest_id, generation, cx);
+                } else {
+                    this.quests.active_heartbeats.remove(&quest_id);
+                    if this
+                        .quests
+                        .store
+                        .quests
+                        .iter()
+                        .find(|q| q.id == quest_id)
+                        .is_some_and(|q| q.is_actively_enrolled(now_ms))
+                    {
+                        this.send_quest_heartbeat_now(
+                            &quest_id,
+                            Some(active.application_id.as_str()),
+                            active.executable_path.as_deref(),
+                            true,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Synchronizes native Play-on-Desktop Quest heartbeats with detected running games (`378187`).
+    pub(super) fn sync_quest_heartbeats(&mut self, cx: &mut Context<Self>) {
+        if crate::inert::on() {
+            return;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let active = matching_play_quest_heartbeats(
+            &self.quests.store.quests,
+            self.detect.store.running_games(),
+            now_ms,
+        );
+        let stale: Vec<String> = self
+            .quests
+            .active_heartbeats
+            .keys()
+            .filter(|qid| !active.contains_key(*qid))
+            .cloned()
+            .collect();
+        for qid in stale {
+            if let Some(prev) = self.quests.active_heartbeats.remove(&qid)
+                && self
+                    .quests
+                    .store
+                    .quests
+                    .iter()
+                    .find(|q| q.id == qid)
+                    .is_some_and(|q| q.is_actively_enrolled(now_ms))
+            {
+                self.send_quest_heartbeat_now(
+                    &qid,
+                    Some(prev.application_id.as_str()),
+                    prev.executable_path.as_deref(),
+                    true,
+                );
+            }
+        }
+        for (qid, (app_id, exe_path)) in active {
+            if self.quests.active_heartbeats.contains_key(&qid) {
+                continue;
+            }
+            self.quests.heartbeat_seq = self.quests.heartbeat_seq.wrapping_add(1);
+            let generation = self.quests.heartbeat_seq;
+            self.quests.active_heartbeats.insert(
+                qid.clone(),
+                ActiveQuestHeartbeat {
+                    generation,
+                    application_id: app_id.clone(),
+                    executable_path: exe_path.clone(),
+                },
+            );
+            self.send_quest_heartbeat_now(
+                &qid,
+                Some(app_id.as_str()),
+                exe_path.as_deref(),
+                false,
+            );
+            self.schedule_quest_heartbeat(qid, generation, cx);
+        }
     }
 
     /// The header's tabs: `er` of module 635668 scrolls to the top and switches. The claimed list is asked for each
@@ -2767,12 +3031,200 @@ impl Root {
     }
 }
 
+/// Matches running non-launcher games against actively enrolled desktop Play Quests (`378187`).
+pub(super) fn matching_play_quest_heartbeats(
+    quests: &[Quest],
+    running: &[dc_state::running_games::Game],
+    now_ms: i64,
+) -> std::collections::BTreeMap<String, (String, Option<String>)> {
+    let mut active = std::collections::BTreeMap::new();
+    for quest in quests {
+        if !quest.is_actively_enrolled(now_ms) {
+            continue;
+        }
+        let app_ids = quest.play_on_desktop_application_ids();
+        if app_ids.is_empty() {
+            continue;
+        }
+        for game in running {
+            if game.is_launcher {
+                continue;
+            }
+            let Some(game_id) = game.id.as_deref() else {
+                continue;
+            };
+            if let Some(matched_app) = app_ids.iter().find(|id| id.as_str() == game_id) {
+                let exe = (!game.exe_path.is_empty()).then(|| game.exe_path.clone());
+                active.insert(quest.id.clone(), (matched_app.clone(), exe));
+                break;
+            }
+        }
+    }
+    active
+}
+
 /// A quest asset's address (`N` of module 760914): a path as it is, a bare name under the quest's folder.
 pub(super) fn quest_asset_url(quest: &str, asset: &str) -> String {
     quest_asset(quest, asset)
 }
 
 impl Root {
+    /// Closes the Video Quest modal and stops its underlying video playback cleanly.
+    pub(super) fn close_video_quest_modal(&mut self) {
+        if let Some(modal) = self.quests.video_modal.take() {
+            self.stop_video_key(&modal.video_key);
+        }
+    }
+
+    fn spawn_video_quest_ticker(&self, timer_gen: u64, cx: &mut Context<Self>) {
+        let interval = std::time::Duration::from_millis(500);
+        cx.spawn(async move |this, cx| {
+            let mut last_tick = std::time::Instant::now();
+            let mut fallback_accum: Option<f64> = None;
+            loop {
+                cx.background_executor().timer(interval).await;
+                let now = std::time::Instant::now();
+                let dt = now.saturating_duration_since(last_tick).as_secs_f64();
+                last_tick = now;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let Some(snapshot) = this.quests.video_modal.as_ref() else {
+                            return false;
+                        };
+                        if snapshot.timer_gen != timer_gen
+                            || snapshot.ended
+                            || snapshot.unsupported_fallback
+                        {
+                            return false;
+                        }
+                        let qid = snapshot.quest_id.clone();
+                        let vkey = snapshot.video_key.clone();
+                        let has_video_url = snapshot.video_url.is_some();
+                        let is_bounty = snapshot.bounty_orbs.is_some();
+                        let player_snap = if has_video_url {
+                            this.video_entry_snapshot(&vkey)
+                        } else {
+                            None
+                        };
+                        let already_completed = this
+                            .quests
+                            .store
+                            .quests
+                            .iter()
+                            .find(|q| q.id == qid)
+                            .is_some_and(|q| q.is_completed());
+                        let mut report_at: Option<f64> = None;
+                        let mut finished = false;
+                        let mut bounty_claim = false;
+                        let mut changed = false;
+
+                        if let Some(v) = this.quests.video_modal.as_mut() {
+                            match player_snap {
+                                Some((pos, dur_opt, is_playing, is_ended, false)) => {
+                                    fallback_accum = None;
+                                    if let Some(dur) = dur_opt.map(|d| d.ceil() as u32)
+                                        && dur > 0
+                                    {
+                                        let next_dur = dur.max(v.target_secs);
+                                        if v.duration_secs != next_dur {
+                                            v.duration_secs = next_dur;
+                                            v.dvp.duration_secs = next_dur;
+                                            changed = true;
+                                        }
+                                    }
+                                    let watched = pos.max(0.0);
+                                    let watch_u32 =
+                                        (watched.floor() as u32).min(v.duration_secs.max(1));
+                                    if watch_u32 != v.watch_secs {
+                                        v.watch_secs = watch_u32;
+                                        v.dvp.current_secs = watch_u32;
+                                        v.dvp.max_watched_secs =
+                                            v.dvp.max_watched_secs.max(watch_u32);
+                                        changed = true;
+                                    }
+                                    if v.playing != is_playing {
+                                        v.playing = is_playing;
+                                        v.dvp.playing = is_playing;
+                                        changed = true;
+                                    }
+                                    let target = f64::from(v.target_secs.max(1));
+                                    if !already_completed && watched >= v.next_report_secs {
+                                        v.next_report_secs = watched + 7.0;
+                                        report_at = Some(watched);
+                                    }
+                                    if watched >= target
+                                        || (is_ended && watched >= (target - 2.0).max(0.0))
+                                    {
+                                        finished = true;
+                                        bounty_claim = is_bounty;
+                                        report_at = (!already_completed)
+                                            .then_some(f64::from(v.duration_secs.max(v.target_secs) + 1));
+                                    }
+                                }
+                                _ => {
+                                    // Video unavailable, non-H264 codec, or still failing over: run real-time clock while playing.
+                                    if v.playing && !v.paused_away {
+                                        let acc = fallback_accum
+                                            .get_or_insert_with(|| f64::from(v.watch_secs));
+                                        *acc = (*acc + dt).min(f64::from(v.duration_secs.max(1)));
+                                        let watch_u32 = (*acc).min(f64::from(u32::MAX)).floor() as u32;
+                                        if watch_u32 != v.watch_secs {
+                                            v.watch_secs = watch_u32.min(v.duration_secs.max(1));
+                                            v.dvp.current_secs = v.watch_secs;
+                                            v.dvp.max_watched_secs =
+                                                v.dvp.max_watched_secs.max(v.watch_secs);
+                                            changed = true;
+                                        }
+                                        let watched = *acc;
+                                        if !already_completed && watched >= v.next_report_secs {
+                                            v.next_report_secs = watched + 7.0;
+                                            report_at = Some(watched);
+                                        }
+                                        if watched >= f64::from(v.target_secs.max(1)) {
+                                            finished = true;
+                                            bounty_claim = is_bounty;
+                                            report_at = (!already_completed)
+                                                .then_some(f64::from(v.duration_secs.max(v.target_secs) + 1));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if let Some(ts) = report_at {
+                            if bounty_claim && finished {
+                                this.claim_video_bounty_reward(&qid);
+                            } else {
+                                this.report_video_quest_progress(&qid, ts);
+                            }
+                        } else if finished && bounty_claim {
+                            this.claim_video_bounty_reward(&qid);
+                        }
+
+                        if finished && let Some(v) = this.quests.video_modal.as_mut() {
+                            v.watch_secs = v.target_secs.max(v.watch_secs).min(v.duration_secs);
+                            v.ended = true;
+                            v.playing = false;
+                            v.dvp.current_secs = v.watch_secs;
+                            v.dvp.max_watched_secs = v.watch_secs;
+                            v.dvp.ended = true;
+                            v.dvp.playing = false;
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                        !finished
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Opens the in-app Video Quest Player modal (module 767868 / 579666).
     pub(super) fn open_video_quest_modal(
         &mut self,
@@ -2783,12 +3235,16 @@ impl Root {
         cta_link: String,
         cx: &mut Context<Self>,
     ) {
-        let found = self.quests.store.quests.iter().find(|q| q.id == quest_id);
-        let completed = found.is_some_and(|q| {
-            q.user_status
-                .as_ref()
-                .is_some_and(|s| s.completed_at.is_some())
-        });
+        self.close_video_quest_modal();
+        let found = self
+            .quests
+            .store
+            .quests
+            .iter()
+            .find(|q| q.id == quest_id)
+            .cloned();
+        let completed = found.as_ref().is_some_and(|q| q.is_completed());
+        let enrolled = found.as_ref().is_some_and(|q| q.is_enrolled());
         // Module 700085 (`321538.es`): opening an uncompleted video quest while quest access is
         // suspended opens the Quests access suspended modal instead of starting the quest.
         if self.quests.store.is_quest_access_suspended() && !completed {
@@ -2796,28 +3252,77 @@ impl Root {
             cx.notify();
             return;
         }
+        // Reporting /video-progress requires active enrollment (`767868.js`: enrolledAt != null).
+        if !completed && !enrolled && found.is_some() {
+            self.send_quest_enroll(&quest_id, QuestSurface::QuestHome, cx);
+        }
+        let found = self
+            .quests
+            .store
+            .quests
+            .iter()
+            .find(|q| q.id == quest_id)
+            .cloned()
+            .or(found);
         let reward_name = found
+            .as_ref()
             .and_then(|q| q.config.rewards.first())
             .map(|r| r.name.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| title.clone());
         let publisher = found
+            .as_ref()
             .map(|q| q.config.game_publisher.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| subtitle.clone());
         let cta_subtitle = cta_label.clone();
         let reward_image = found
+            .as_ref()
             .and_then(|q| q.config.assets_reward_tile.as_deref())
             .filter(|s| !s.is_empty())
             .map(|asset| quest_asset(&quest_id, asset));
-        let claimed = found.is_some_and(|q| {
-            q.user_status
-                .as_ref()
-                .is_some_and(|s| s.claimed_at.is_some())
-        });
+        let claimed = found.as_ref().is_some_and(|q| q.is_claimed());
         if let Some(url) = &reward_image {
             self.request_image(format!("quest-reward:{quest_id}"), url.clone());
         }
+        let prefer_mobile = found
+            .as_ref()
+            .is_some_and(|q| q.is_watch_video_mobile_only());
+        let target_secs = found
+            .as_ref()
+            .map(|q| q.task_details().target_seconds.ceil() as u32)
+            .filter(|&s| s > 0)
+            .unwrap_or(30);
+        let initial_watch = found
+            .as_ref()
+            .map(|q| {
+                if completed {
+                    target_secs
+                } else {
+                    (q.task_details().progress_seconds.floor() as u32).min(target_secs)
+                }
+            })
+            .unwrap_or(0);
+        let video_url = found
+            .as_ref()
+            .and_then(|q| q.config.video_asset_path(prefer_mobile))
+            .map(|asset| quest_asset(&quest_id, asset));
+        let poster_key = found
+            .as_ref()
+            .and_then(|q| q.config.video_thumbnail_path(prefer_mobile))
+            .map(|thumb| {
+                let key = format!("quest-video-poster:{quest_id}");
+                self.request_image(key.clone(), quest_asset(&quest_id, thumb));
+                key
+            });
+        let video_aspect = found
+            .as_ref()
+            .and_then(|q| q.config.video_dimensions(prefer_mobile))
+            .unwrap_or((16, 9));
+        let video_key = format!("quest-video:{quest_id}");
+        self.quests.video_modal_seq = self.quests.video_modal_seq.wrapping_add(1);
+        let timer_gen = self.quests.video_modal_seq;
+        let next_report_secs = (f64::from(initial_watch) + 6.0).min(f64::from(target_secs));
         self.quests.video_modal = Some(VideoQuestModal {
             quest_id,
             title,
@@ -2826,8 +3331,8 @@ impl Root {
             cta_link,
             ended: false,
             unsupported_fallback: false,
-            watch_secs: 0,
-            duration_secs: 30,
+            watch_secs: initial_watch,
+            duration_secs: target_secs,
             bounty_orbs: None,
             paused_away: false,
             claim_error: false,
@@ -2837,8 +3342,25 @@ impl Root {
             reward_image,
             claimed,
             progress_hovered: false,
-            dvp: super::video_player::DvpControlState::for_video(0, 30, false),
+            dvp: {
+                let mut dvp = super::video_player::DvpControlState::for_video(
+                    initial_watch,
+                    target_secs,
+                    false,
+                );
+                dvp.playing = true;
+                dvp
+            },
+            video_url,
+            video_key,
+            poster_key,
+            video_aspect,
+            target_secs,
+            next_report_secs,
+            playing: true,
+            timer_gen,
         });
+        self.spawn_video_quest_ticker(timer_gen, cx);
         cx.notify();
     }
 
@@ -2896,7 +3418,7 @@ impl Root {
                     .hover(|s| s.bg(color("--control-secondary-background-hover")))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.quest_activity_header = None;
-                        this.quests.video_modal = None;
+                        this.close_video_quest_modal();
                         if claimed && is_orbs {
                             this.quests_open_orbs_shop(cx);
                         } else {
@@ -2941,7 +3463,7 @@ impl Root {
     }
 
     /// Reports video quest watch progress (`POST /quests/{questId}/video-progress`, module 343559.uI / 767868).
-    fn report_video_quest_progress(&self, quest_id: &str, timestamp: u32) {
+    fn report_video_quest_progress(&self, quest_id: &str, timestamp: f64) {
         let _ = self.requests.send(Request::Rest {
             key: Some(format!("quests:video-progress:{quest_id}")),
             method: reqwest::Method::POST,
@@ -2960,9 +3482,9 @@ impl Root {
         let _share_aria = dc_intl::t("RDE0Sc");
         let _web_unsupported = dc_intl::t("E1du/q");
         let share_url = format!("https://discord.com/quests/{}", modal.quest_id);
-        let qid_progress = modal.quest_id.clone();
+        let qid_end = modal.quest_id.clone();
         let duration = modal.duration_secs.max(1);
-        let remaining = duration.saturating_sub(modal.watch_secs);
+        let remaining = modal.target_secs.max(1).saturating_sub(modal.watch_secs);
         let pct = ((modal.watch_secs as f32) / (duration as f32)).clamp(0., 1.);
         let cta_link = modal.cta_link.clone();
         let cta_link_footer = modal.cta_link.clone();
@@ -3114,7 +3636,7 @@ impl Root {
                         .justify_center()
                         .child(icon("modal_close", 16., "--white"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.quests.video_modal = None;
+                            this.close_video_quest_modal();
                             cx.notify();
                         })),
                     cx,
@@ -3170,7 +3692,7 @@ impl Root {
                             if !cta_link.is_empty() {
                                 cx.open_url(&cta_link);
                             }
-                            this.quests.video_modal = None;
+                            this.close_video_quest_modal();
                             cx.notify();
                         }))
                         .child(
@@ -3201,231 +3723,275 @@ impl Root {
                 )
                 .into_any_element()
         } else {
-            // Active video quest player canvas + progress bar + Complete/End preview trigger.
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .p(px(24.))
-                .when(is_bounty, |col| col.pt(px(56.)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .when(!is_bounty, |col| {
-                            col.child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_weight(gpui::FontWeight(700.))
-                                    .text_color(color("--white"))
-                                    .child(modal.title.clone()),
-                            )
-                        })
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(color("--text-muted"))
-                                .child(format!("{}s / {}s", modal.watch_secs, duration)),
-                        ),
-                )
-                .child(
-                    div().flex_1().flex().items_center().justify_center().child(
+            let player_failed = self
+                .video_entry_snapshot(&modal.video_key)
+                .is_some_and(|(_, _, _, _, failed)| failed);
+            if let Some(url) = modal.video_url.as_ref().filter(|_| !player_failed) {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .bg(gpui::black())
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.render_media_player(
+                        super::video_player::PlayerSpec {
+                            key: modal.video_key.clone(),
+                            src: url.clone(),
+                            width: 718.0,
+                            height: 392.0,
+                            aspect_size: modal.video_aspect,
+                            radius: 0.0,
+                            poster_key: modal.poster_key.clone(),
+                            auto_play: true,
+                            allow_fullscreen: false,
+                            is_fullscreen_view: false,
+                            actions: None,
+                        },
+                        cx,
+                    ))
+                    .into_any_element()
+            } else {
+                // Fallback video quest player canvas + live watch timer + DVP control bar.
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .p(px(24.))
+                    .when(is_bounty, |col| col.pt(px(56.)))
+                    .child(
                         div()
-                            .id("video-quest-play-trigger")
-                            .size(px(64.))
-                            .rounded_full()
-                            .bg(rgba(0x5865f2ee))
-                            .hover(|s| s.bg(rgba(0x4752c4ff)))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon("clips_play", 24., "--white"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if is_bounty {
-                                    this.claim_video_bounty_reward(&qid_progress);
-                                } else {
-                                    this.report_video_quest_progress(&qid_progress, duration + 1);
-                                }
-                                if let Some(v) = this.quests.video_modal.as_mut() {
-                                    v.watch_secs = v.duration_secs;
-                                    v.paused_away = false;
-                                    v.ended = true;
-                                    v.dvp.current_secs = v.duration_secs;
-                                    v.dvp.max_watched_secs = v.duration_secs;
-                                    v.dvp.ended = true;
-                                    v.dvp.playing = false;
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                )
-                .when(
-                    modal.paused_away && !super::plugin_hooks::questify::prevents_video_pausing(),
-                    |col| {
-                    // Module 755372 / 579666 pause-on-unfocus notice (`w6PeBF`)
-                    col.child(
-                        div()
-                            .mb(px(8.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(8.))
-                            .bg(rgba(0x111214dd))
-                            .border_1()
-                            .border_color(rgba(0xffffff22))
-                            .text_size(px(12.))
-                            .text_color(color("--white"))
-                            .child(dc_intl::t("w6PeBF")),
-                    )
-                })
-                .when(modal.claim_error, |col| {
-                    // Module 579666 claim failure banner (`uLjCfn`)
-                    col.child(
-                        div()
-                            .mb(px(8.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(8.))
-                            .bg(rgba(0xda373c33))
-                            .border_1()
-                            .border_color(color("--status-danger"))
-                            .text_size(px(12.))
-                            .text_color(color("--text-strong"))
-                            .child(dc_intl::t("uLjCfn")),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .when(is_bounty, |bar| {
-                            bar.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap(px(4.))
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight(600.))
-                                    .text_color(color("--white"))
-                                    .child(icon("shop_orb_18", 14., "--white"))
-                                    .child(orbs_target_label),
-                            )
-                        })
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(6.))
-                                .rounded_full()
-                                .bg(rgba(0xffffff26))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(pct))
-                                        .bg(color("--control-primary-background-default")),
-                                ),
-                        )
-                        .child({
-                            // Module 40705 `discord-web-video-player` 3-group control bar
-                            let on_mutate: super::video_player::DvpMutator =
-                                std::rc::Rc::new(|this, apply, cx| {
-                                    if let Some(v) = this.quests.video_modal.as_mut() {
-                                        apply(&mut v.dvp);
-                                        v.watch_secs = v.dvp.current_secs;
-                                        v.ended = v.dvp.ended;
-                                    }
-                                    cx.notify();
-                                });
-                            self.render_dvp_control_bar(
-                                "quest-dvp",
-                                &modal.dvp,
-                                super::video_player::DvpSize::Md,
-                                false,
-                                false,
-                                false,
-                                None,
-                                on_mutate,
-                                cx,
-                            )
-                        }),
-                )
-                .when(modal.dvp.transcript_open && !modal.ended, |col| {
-                    // Module 40705 `transcriptCont_hFq1lM`: 363px panel (`VZkd/n` "Transcript" + `6/dkHh` close)
-                    col.child(
-                        div()
-                            .id("quest-dvp-transcript-drawer")
-                            .occlude()
-                            .absolute()
-                            .right(px(16.))
-                            .bottom(px(108.))
-                            .w(px(363.))
-                            .p(px(14.))
-                            .rounded(px(16.))
-                            .border_1()
-                            .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lowest"))
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .font_weight(gpui::FontWeight(600.))
-                                            .text_color(color("--text-strong"))
-                                            .child(dc_intl::t("VZkd/n")),
-                                    )
-                                    .child(
-                                        self.with_tip(
-                                            "quest-dvp-transcript-close-tip".to_owned(),
-                                            super::tooltip::Tip::text(
-                                                dc_intl::t("6/dkHh"),
-                                                super::tooltip::Side::Top,
-                                            ),
-                                            div()
-                                                .id("quest-dvp-transcript-close")
-                                                .size(px(24.))
-                                                .rounded(px(6.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .hover(|s| {
-                                                    s.bg(color("--interactive-background-hover"))
-                                                })
-                                                .child(icon("close", 14., "--icon-default"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    if let Some(v) =
-                                                        this.quests.video_modal.as_mut()
-                                                    {
-                                                        v.dvp.transcript_open = false;
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                            cx,
-                                        ),
-                                    ),
-                            )
+                            .gap(px(4.))
+                            .when(!is_bounty, |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(18.))
+                                        .font_weight(gpui::FontWeight(700.))
+                                        .text_color(color("--white"))
+                                        .child(modal.title.clone()),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_size(px(13.))
-                                    .line_height(px(18.))
-                                    .text_color(color("--text-default"))
-                                    .child(modal.title.clone()),
+                                    .text_color(color("--text-muted"))
+                                    .child(format!("{}s / {}s", modal.watch_secs, duration)),
                             ),
                     )
-                })
-                .into_any_element()
+                    .child(
+                        div().flex_1().flex().items_center().justify_center().child(
+                            div()
+                                .id("video-quest-play-trigger")
+                                .size(px(64.))
+                                .rounded_full()
+                                .bg(rgba(0x5865f2ee))
+                                .hover(|s| s.bg(rgba(0x4752c4ff)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(
+                                    if modal.playing {
+                                        "clips_pause"
+                                    } else {
+                                        "clips_play"
+                                    },
+                                    24.,
+                                    "--white",
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let claim_bounty =
+                                        if let Some(v) = this.quests.video_modal.as_mut() {
+                                            if v.ended {
+                                                v.playing = false;
+                                                is_bounty
+                                            } else {
+                                                v.playing = !v.playing;
+                                                v.paused_away = false;
+                                                v.dvp.playing = v.playing;
+                                                false
+                                            }
+                                        } else {
+                                            false
+                                        };
+                                    if claim_bounty {
+                                        this.claim_video_bounty_reward(&qid_end);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when(
+                        modal.paused_away && !super::plugin_hooks::questify::prevents_video_pausing(),
+                        |col| {
+                        // Module 755372 / 579666 pause-on-unfocus notice (`w6PeBF`)
+                        col.child(
+                            div()
+                                .mb(px(8.))
+                                .px(px(12.))
+                                .py(px(8.))
+                                .rounded(px(8.))
+                                .bg(rgba(0x111214dd))
+                                .border_1()
+                                .border_color(rgba(0xffffff22))
+                                .text_size(px(12.))
+                                .text_color(color("--white"))
+                                .child(dc_intl::t("w6PeBF")),
+                        )
+                    })
+                    .when(modal.claim_error, |col| {
+                        // Module 579666 claim failure banner (`uLjCfn`)
+                        col.child(
+                            div()
+                                .mb(px(8.))
+                                .px(px(12.))
+                                .py(px(8.))
+                                .rounded(px(8.))
+                                .bg(rgba(0xda373c33))
+                                .border_1()
+                                .border_color(color("--status-danger"))
+                                .text_size(px(12.))
+                                .text_color(color("--text-strong"))
+                                .child(dc_intl::t("uLjCfn")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .when(is_bounty, |bar| {
+                                bar.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(4.))
+                                        .text_size(px(12.))
+                                        .font_weight(gpui::FontWeight(600.))
+                                        .text_color(color("--white"))
+                                        .child(icon("shop_orb_18", 14., "--white"))
+                                        .child(orbs_target_label),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .bg(rgba(0xffffff26))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(pct))
+                                            .bg(color("--control-primary-background-default")),
+                                    ),
+                            )
+                            .child({
+                                // Module 40705 `discord-web-video-player` 3-group control bar
+                                let on_mutate: super::video_player::DvpMutator =
+                                    std::rc::Rc::new(|this, apply, cx| {
+                                        if let Some(v) = this.quests.video_modal.as_mut() {
+                                            apply(&mut v.dvp);
+                                            v.playing = v.dvp.playing;
+                                            v.watch_secs = v.dvp.current_secs;
+                                            v.ended = v.dvp.ended;
+                                        }
+                                        cx.notify();
+                                    });
+                                self.render_dvp_control_bar(
+                                    "quest-dvp",
+                                    &modal.dvp,
+                                    super::video_player::DvpSize::Md,
+                                    false,
+                                    false,
+                                    false,
+                                    None,
+                                    on_mutate,
+                                    cx,
+                                )
+                            }),
+                    )
+                    .when(modal.dvp.transcript_open && !modal.ended, |col| {
+                        // Module 40705 `transcriptCont_hFq1lM`: 363px panel (`VZkd/n` "Transcript" + `6/dkHh` close)
+                        col.child(
+                            div()
+                                .id("quest-dvp-transcript-drawer")
+                                .occlude()
+                                .absolute()
+                                .right(px(16.))
+                                .bottom(px(108.))
+                                .w(px(363.))
+                                .p(px(14.))
+                                .rounded(px(16.))
+                                .border_1()
+                                .border_color(color("--border-subtle"))
+                                .bg(color("--background-base-lowest"))
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .font_weight(gpui::FontWeight(600.))
+                                                .text_color(color("--text-strong"))
+                                                .child(dc_intl::t("VZkd/n")),
+                                        )
+                                        .child(
+                                            self.with_tip(
+                                                "quest-dvp-transcript-close-tip".to_owned(),
+                                                super::tooltip::Tip::text(
+                                                    dc_intl::t("6/dkHh"),
+                                                    super::tooltip::Side::Top,
+                                                ),
+                                                div()
+                                                    .id("quest-dvp-transcript-close")
+                                                    .size(px(24.))
+                                                    .rounded(px(6.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(color("--interactive-background-hover"))
+                                                    })
+                                                    .child(icon("close", 14., "--icon-default"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        if let Some(v) =
+                                                            this.quests.video_modal.as_mut()
+                                                        {
+                                                            v.dvp.transcript_open = false;
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                                cx,
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .line_height(px(18.))
+                                        .text_color(color("--text-default"))
+                                        .child(modal.title.clone()),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
         };
 
         // Footer: module 491147 (`U` 48x48 reward progress ring + `T` advertiser details `EQa7os` / `EuHF34`)
@@ -3681,7 +4247,7 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.quests.video_modal = None;
+                        this.close_video_quest_modal();
                         cx.notify();
                     }))
                     .child(dialog),
@@ -3696,13 +4262,15 @@ impl Root {
     pub(crate) fn script_video_quest(&mut self, arg: &str, cx: &mut Context<Self>) -> String {
         match arg.trim() {
             "close" => {
-                self.quests.video_modal = None;
+                self.close_video_quest_modal();
                 cx.notify();
                 "video-quest: closed".to_owned()
             }
             mode => {
                 let is_bounty = mode.starts_with("bounty");
                 let earned = mode == "bounty-earned" || mode == "end";
+                self.quests.video_modal_seq = self.quests.video_modal_seq.wrapping_add(1);
+                let timer_gen = self.quests.video_modal_seq;
                 self.quests.video_modal = Some(VideoQuestModal {
                     quest_id: "q_767868".to_owned(),
                     title: "Starfall Odyssey Launch Trailer".to_owned(),
@@ -3737,6 +4305,14 @@ impl Root {
                         }
                         d
                     },
+                    video_url: None,
+                    video_key: "quest-video:q_767868".to_owned(),
+                    poster_key: None,
+                    video_aspect: (16, 9),
+                    target_secs: 30,
+                    next_report_secs: 30.0,
+                    playing: mode != "end",
+                    timer_gen,
                 });
                 cx.notify();
                 format!("video-quest: {mode}")
@@ -4202,5 +4778,84 @@ mod tests {
         assert!((h1 - (454.0 / (2640.0 / 740.0))).abs() < 0.05);
         let (w3, _) = quest_hero_image_size(3.0);
         assert!((w3 - 908.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn matching_play_quest_heartbeats_filters_enrolled_unexpired_non_launcher_games() {
+        let now_ms = 1_767_312_000_000_i64;
+        let active_q = Quest::from_value(&serde_json::json!({
+            "id": "q_active",
+            "config": {
+                "config_version": 2,
+                "starts_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "messages": {"quest_name": "Q1", "game_title": "Game", "game_publisher": "Pub"},
+                "task_config_v2": {
+                    "tasks": {
+                        "PLAY_ON_DESKTOP": {"type": "PLAY_ON_DESKTOP", "target": 900, "applications": [{"id": "111"}]}
+                    }
+                },
+                "rewards_config": {"rewards": [], "platforms": [1]}
+            },
+            "user_status": {"quest_id": "q_active", "enrolled_at": "2026-01-01T00:00:00Z"}
+        }))
+        .unwrap();
+        let unenrolled_q = Quest::from_value(&serde_json::json!({
+            "id": "q_unenrolled",
+            "config": {
+                "config_version": 2,
+                "starts_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "messages": {"quest_name": "Q2", "game_title": "Game", "game_publisher": "Pub"},
+                "task_config_v2": {
+                    "tasks": {
+                        "PLAY_ON_DESKTOP": {"type": "PLAY_ON_DESKTOP", "target": 900, "applications": [{"id": "111"}]}
+                    }
+                },
+                "rewards_config": {"rewards": [], "platforms": [1]}
+            }
+        }))
+        .unwrap();
+        let completed_q = Quest::from_value(&serde_json::json!({
+            "id": "q_done",
+            "config": {
+                "config_version": 2,
+                "starts_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "messages": {"quest_name": "Q3", "game_title": "Game", "game_publisher": "Pub"},
+                "task_config_v2": {
+                    "tasks": {
+                        "PLAY_ON_DESKTOP": {"type": "PLAY_ON_DESKTOP", "target": 900, "applications": [{"id": "111"}]}
+                    }
+                },
+                "rewards_config": {"rewards": [], "platforms": [1]}
+            },
+            "user_status": {
+                "quest_id": "q_done",
+                "enrolled_at": "2026-01-01T00:00:00Z",
+                "completed_at": "2026-01-02T00:00:00Z"
+            }
+        }))
+        .unwrap();
+        let games = vec![
+            dc_state::running_games::Game {
+                id: Some("111".to_owned()),
+                exe_path: "c:/games/launcher.exe".to_owned(),
+                is_launcher: true,
+                ..Default::default()
+            },
+            dc_state::running_games::Game {
+                id: Some("111".to_owned()),
+                exe_path: "c:/games/game.exe".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let matched =
+            matching_play_quest_heartbeats(&[active_q, unenrolled_q, completed_q], &games, now_ms);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(
+            matched.get("q_active"),
+            Some(&("111".to_owned(), Some("c:/games/game.exe".to_owned())))
+        );
     }
 }

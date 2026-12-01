@@ -33,7 +33,10 @@ pub(crate) struct ThreadBrowser {
     /// The channel whose threads are listed, and the archived ones loaded for it so far (`Fr`, module 424798).
     parent: Option<Id>,
     archived: Vec<Id>,
+    archived_search: Vec<Id>,
     loading: bool,
+    searching: bool,
+    search_seq: u64,
     has_more: bool,
     failed: bool,
     scroll: gpui::ScrollHandle,
@@ -44,6 +47,7 @@ pub(crate) struct ThreadBrowser {
 
 /// The key of a page of archived threads asked for by the browser, followed by the channel id.
 const BROWSER_PAGE_KEY: &str = "thread-browser:";
+const BROWSER_SEARCH_KEY: &str = "thread-browser-search:";
 
 /// The New Thread form: name, private, and the first message.
 pub(crate) struct NewThread {
@@ -529,9 +533,16 @@ impl Root {
             cx.notify();
             return;
         }
+        let parent = self.channel.and_then(|channel| {
+            let guild = self.current_guild()?;
+            match guild.threads.iter().find(|thread| thread.id == channel) {
+                Some(thread) => Some(thread.parent_id),
+                None => Some(channel),
+            }
+        });
         self.request_image("threads:empty".to_owned(), EMPTY_PICTURE.to_owned());
         // Each card shows its thread's latest message.
-        for thread in self.guild_threads(self.channel) {
+        for thread in self.guild_threads(parent) {
             if !self.stores.messages.contains_key(&thread.id) {
                 let _ = self
                     .requests
@@ -552,32 +563,48 @@ impl Root {
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
-            if let Some(browser) = this.thread_browser.as_mut() {
-                match event {
-                    EditorEvent::Edited => browser.query = editor.read(cx).text().to_owned(),
-                    EditorEvent::Submit(text) => {
-                        editor.update(cx, |editor, _| editor.set_text(text))
+            match event {
+                EditorEvent::Edited => {
+                    let next = editor.read(cx).text().to_owned();
+                    let trimmed = next.trim().to_owned();
+                    let changed = if let Some(browser) = this.thread_browser.as_mut() {
+                        if next == browser.query {
+                            false
+                        } else {
+                            browser.query = next;
+                            if trimmed.is_empty() {
+                                browser.searching = false;
+                                browser.archived_search.clear();
+                            }
+                            true
+                        }
+                    } else {
+                        false
+                    };
+                    if changed && !trimmed.is_empty() {
+                        this.thread_browser_search(&trimmed);
                     }
-                    EditorEvent::Cancel => this.thread_browser = None,
+                }
+                EditorEvent::Submit(text) => {
+                    editor.update(cx, |editor, _| editor.set_text(text));
+                }
+                EditorEvent::Cancel => {
+                    this.thread_browser = None;
                 }
             }
             cx.notify();
         });
         window.focus(&gpui::Focusable::focus_handle(search.read(cx), cx), cx);
-        let parent = self.channel.and_then(|channel| {
-            let guild = self.current_guild()?;
-            match guild.threads.iter().find(|thread| thread.id == channel) {
-                Some(thread) => Some(thread.parent_id),
-                None => Some(channel),
-            }
-        });
         self.thread_browser = Some(ThreadBrowser {
             search,
             _events: events,
             query: String::new(),
             parent,
             archived: Vec::new(),
+            archived_search: Vec::new(),
             loading: false,
+            searching: false,
+            search_seq: 0,
             has_more: true,
             failed: false,
             scroll: gpui::ScrollHandle::new(),
@@ -664,6 +691,51 @@ impl Root {
         json!({"muted": true, "mute_config": {"selected_time_window": if seconds > 0 { seconds } else { -1 }, "end_time": end}})
     }
 
+    fn thread_browser_search_route(parent: Id, query: &str) -> String {
+        let encoded = percent_encoding::utf8_percent_encode(
+            query.trim(),
+            percent_encoding::NON_ALPHANUMERIC,
+        );
+        format!(
+            "/channels/{parent}/threads/search?name={encoded}&archived=true&sort_by=last_message_time&sort_order=desc&limit=25"
+        )
+    }
+
+    fn thread_browser_search(&mut self, query: &str) {
+        let Some(browser) = self.thread_browser.as_mut() else {
+            return;
+        };
+        let Some(parent) = browser.parent else {
+            return;
+        };
+        browser.search_seq = browser.search_seq.wrapping_add(1);
+        let seq = browser.search_seq;
+        browser.searching = true;
+        let route = Self::thread_browser_search_route(parent, query);
+        let _ = self.requests.send(Request::Rest {
+            key: Some(format!("{BROWSER_SEARCH_KEY}{parent}:{seq}")),
+            method: reqwest::Method::GET,
+            route,
+            body: None,
+        });
+    }
+
+    pub(super) fn can_create_threads_in(&self, parent: Option<Id>) -> bool {
+        let (Some(guild), Some(parent_id)) = (self.guild, parent) else {
+            return false;
+        };
+        let parent_channel = self
+            .stores
+            .guild(guild)
+            .and_then(|known| known.channels.iter().find(|channel| channel.id == parent_id));
+        self.my_permission_any(
+            guild,
+            parent_channel,
+            dc_state::permissions::CREATE_PUBLIC_THREADS
+                | dc_state::permissions::CREATE_PRIVATE_THREADS,
+        )
+    }
+
     /// The answer of `thread_browser_load` (`LOAD_ARCHIVED_THREADS_SUCCESS` / `_FAIL`): the threads join the guild's
     /// list as archived ones, their members the joined-threads store and the facepiles.
     pub(super) fn thread_browser_fetched(
@@ -672,11 +744,26 @@ impl Root {
         report: &serde_json::Value,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(parent) = key
+        enum ResponseKind {
+            Page(Id),
+            Search(Id, u64),
+        }
+        let kind = if let Some(parent) = key
             .strip_prefix(BROWSER_PAGE_KEY)
             .and_then(|parent| parent.parse::<Id>().ok())
-        else {
+        {
+            ResponseKind::Page(parent)
+        } else if let Some((parent, seq)) = key
+            .strip_prefix(BROWSER_SEARCH_KEY)
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(parent, seq)| Some((parent.parse::<Id>().ok()?, seq.parse::<u64>().ok()?)))
+        {
+            ResponseKind::Search(parent, seq)
+        } else {
             return false;
+        };
+        let parent = match kind {
+            ResponseKind::Page(parent) | ResponseKind::Search(parent, _) => parent,
         };
         let guild_id = self.guild;
         let Some(browser) = self.thread_browser.as_mut() else {
@@ -685,11 +772,24 @@ impl Root {
         if browser.parent != Some(parent) {
             return true;
         }
-        browser.loading = false;
-        if report["ok"].as_bool() != Some(true) {
-            browser.failed = true;
-            cx.notify();
-            return true;
+        match kind {
+            ResponseKind::Page(_) => {
+                browser.loading = false;
+                if report["ok"].as_bool() != Some(true) {
+                    browser.failed = true;
+                    cx.notify();
+                    return true;
+                }
+            }
+            ResponseKind::Search(_, seq) => {
+                if seq == browser.search_seq {
+                    browser.searching = false;
+                }
+                if report["ok"].as_bool() != Some(true) {
+                    cx.notify();
+                    return true;
+                }
+            }
         }
         let body = &report["body"];
         let threads: Vec<Thread> = body["threads"]
@@ -699,10 +799,20 @@ impl Root {
             .filter_map(Thread::from_value)
             .filter(|thread| thread.parent_id == parent)
             .collect();
-        browser.has_more = body["has_more"].as_bool().unwrap_or(false) && !threads.is_empty();
-        for thread in &threads {
-            if !browser.archived.contains(&thread.id) {
-                browser.archived.push(thread.id);
+        match kind {
+            ResponseKind::Page(_) => {
+                browser.has_more =
+                    body["has_more"].as_bool().unwrap_or(false) && !threads.is_empty();
+                for thread in &threads {
+                    if !browser.archived.contains(&thread.id) {
+                        browser.archived.push(thread.id);
+                    }
+                }
+            }
+            ResponseKind::Search(_, seq) => {
+                if seq == browser.search_seq {
+                    browser.archived_search = threads.iter().map(|thread| thread.id).collect();
+                }
             }
         }
         if let Some(guild) = guild_id {
@@ -1195,23 +1305,37 @@ impl Root {
         let card = width - 40.;
         let search_focused =
             gpui::Focusable::focus_handle(browser.search.read(cx), cx).is_focused(window);
+        let can_create_threads = self.can_create_threads_in(browser.parent);
         let query = browser.query.trim().to_lowercase();
         let threads: Vec<Thread> = self
-            .guild_threads(self.channel)
+            .guild_threads(browser.parent)
             .into_iter()
             .filter(|thread| !thread.archived)
             .filter(|thread| query.is_empty() || thread.name.to_lowercase().contains(&query))
             .collect();
         let joined: Vec<&Thread> = threads.iter().filter(|thread| thread.joined).collect();
         let others: Vec<&Thread> = threads.iter().filter(|thread| !thread.joined).collect();
-        // The third section: the archived threads loaded so far, as the store returned them (newest activity first).
+        // The third section: the archived threads loaded so far (plus server-side search results), newest activity first.
         let archived: Vec<Thread> = self
             .current_guild()
             .map(|guild| {
+                let mut seen = Vec::new();
                 browser
                     .archived
                     .iter()
-                    .filter_map(|id| guild.threads.iter().find(|thread| thread.id == *id))
+                    .chain(
+                        (!query.is_empty())
+                            .then_some(browser.archived_search.iter())
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .filter_map(|id| {
+                        if seen.contains(id) {
+                            return None;
+                        }
+                        seen.push(*id);
+                        guild.threads.iter().find(|thread| thread.id == *id)
+                    })
                     .filter(|thread| {
                         query.is_empty() || thread.name.to_lowercase().contains(&query)
                     })
@@ -1219,7 +1343,8 @@ impl Root {
                     .collect()
             })
             .unwrap_or_default();
-        let loading_first = threads.is_empty() && archived.is_empty() && browser.loading;
+        let loading_first =
+            threads.is_empty() && archived.is_empty() && (browser.loading || browser.searching);
         let empty = threads.is_empty() && archived.is_empty() && !loading_first;
         let picture = self.images.get("threads:empty").cloned();
         let mut list: Vec<AnyElement> = Vec::new();
@@ -1319,7 +1444,7 @@ impl Root {
                             "Stay focused on a conversation with a thread - a temporary text channel.",
                         )),
                 )
-                .child(
+                .children(can_create_threads.then(|| {
                     div()
                         .id("threads-create-cta")
                         .mt(px(24.))
@@ -1336,8 +1461,8 @@ impl Root {
                         .font_weight(FontWeight(500.))
                         .text_color(color("--white"))
                         .on_click(cx.listener(|this, _, window, cx| this.open_new_thread(window, cx)))
-                        .child(dc_intl::tr("Create Thread")),
-                )
+                        .child(dc_intl::tr("Create Thread"))
+                }))
                 .into_any_element()
         } else {
             // With threads the list fills the popout's `min-height: 400px` under the 49px header and grows with its
@@ -1457,7 +1582,7 @@ impl Root {
                             ),
                     )
                     .child(div().flex_1())
-                    .child(
+                    .children(can_create_threads.then(|| {
                         div()
                             .id("threads-create")
                             .ml(px(8.))
@@ -1477,8 +1602,8 @@ impl Root {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_new_thread(window, cx)),
                             )
-                            .child(dc_intl::tr("Create")),
-                    ),
+                            .child(dc_intl::tr("Create"))
+                    })),
             )
             .child(body);
         Some(
@@ -1959,5 +2084,71 @@ mod ago_tests {
             assert_eq!(body["mute_config"]["selected_time_window"], -1);
             assert!(body["mute_config"]["end_time"].is_null());
         }
+    }
+}
+
+#[cfg(test)]
+mod search_and_permission_tests {
+    use super::Root;
+    use serde_json::json;
+
+    #[test]
+    fn thread_browser_search_route_encodes_query_for_official_endpoint() {
+        assert_eq!(
+            Root::thread_browser_search_route(42, "  bug fix #1 & test "),
+            "/channels/42/threads/search?name=bug%20fix%20%231%20%26%20test&archived=true&sort_by=last_message_time&sort_order=desc&limit=25"
+        );
+    }
+
+    #[test]
+    fn thread_creation_permission_accepts_either_public_or_private_thread_bit() {
+        let mut stores = dc_state::Stores::default();
+        let pub_only = dc_state::permissions::VIEW_CHANNEL
+            | dc_state::permissions::CREATE_PUBLIC_THREADS;
+        let priv_only = dc_state::permissions::VIEW_CHANNEL
+            | dc_state::permissions::CREATE_PRIVATE_THREADS;
+        let none = dc_state::permissions::VIEW_CHANNEL | dc_state::permissions::SEND_MESSAGES;
+        stores.dispatch(
+            "READY",
+            &json!({
+                "user": {"id": "5", "username": "me"},
+                "guilds": [{
+                    "id": "100",
+                    "properties": {"name": "g", "owner_id": "9"},
+                    "roles": [{"id": "100", "name": "@everyone", "permissions": none.to_string()}],
+                    "channels": [
+                        {"id": "10", "type": 0, "name": "pub", "permission_overwrites": [{"id": "100", "type": 0, "allow": pub_only.to_string(), "deny": "0"}]},
+                        {"id": "11", "type": 0, "name": "priv", "permission_overwrites": [{"id": "100", "type": 0, "allow": priv_only.to_string(), "deny": "0"}]},
+                        {"id": "12", "type": 0, "name": "locked", "permission_overwrites": []}
+                    ]
+                }],
+                "merged_members": [[{"user_id": "5", "roles": []}]]
+            }),
+        );
+        let me = dc_state::permissions::Me {
+            id: 5,
+            mfa_enabled: false,
+        };
+        let guild = &stores.guilds[0];
+        let mask = dc_state::permissions::CREATE_PUBLIC_THREADS
+            | dc_state::permissions::CREATE_PRIVATE_THREADS;
+        assert!(dc_state::permissions::can_any_in_channel(
+            guild,
+            &guild.channels[0],
+            me,
+            mask
+        ));
+        assert!(dc_state::permissions::can_any_in_channel(
+            guild,
+            &guild.channels[1],
+            me,
+            mask
+        ));
+        assert!(!dc_state::permissions::can_any_in_channel(
+            guild,
+            &guild.channels[2],
+            me,
+            mask
+        ));
     }
 }

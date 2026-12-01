@@ -48,7 +48,7 @@ enum Entry {
 }
 
 /// `p.yC` of module 488926, behind `canAccessGuildSettings`: holding any one of these opens Server Settings.
-const SETTINGS_ACCESS: u64 = permissions::MANAGE_GUILD
+pub(super) const SETTINGS_ACCESS: u64 = permissions::MANAGE_GUILD
     | permissions::MANAGE_ROLES
     | permissions::ADMINISTRATOR
     | permissions::BAN_MEMBERS
@@ -56,8 +56,8 @@ const SETTINGS_ACCESS: u64 = permissions::MANAGE_GUILD
     | permissions::CREATE_GUILD_EXPRESSIONS
     | permissions::MANAGE_GUILD_EXPRESSIONS
     | permissions::MANAGE_WEBHOOKS
-    | (1 << 7)  // VIEW_AUDIT_LOG
-    | (1 << 19); // VIEW_GUILD_ANALYTICS
+    | permissions::VIEW_AUDIT_LOG
+    | permissions::VIEW_GUILD_ANALYTICS;
 /// `CREATE_EVENTS` of module 652215 (module 770666 lets Administrator or this create an event).
 const CREATE_EVENTS: u64 = 1 << 44;
 /// `OPT_IN_ENABLED` of a server's notification settings flags (module 395504 `WW`).

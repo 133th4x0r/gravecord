@@ -454,6 +454,7 @@ impl Root {
             .requests
             .send(to_net_request(format!("quests:enroll:{quest_id}"), req));
         self.quest_enroll_local(quest_id, cx);
+        self.sync_quest_heartbeats(cx);
     }
 
     /// Sends `POST /quests/{id}/dismissible-content/{c}/dismiss` (`270045` / `343559.g5`) and hides surface locally.

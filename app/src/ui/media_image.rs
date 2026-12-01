@@ -11,6 +11,15 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// Lossless high-resolution CDN URL for custom reaction emojis (`486020.js` DPR-scaled 96px).
+pub(super) fn custom_reaction_emoji_url(id: Id, animated: bool, animate_emoji: bool) -> String {
+    if animated && animate_emoji {
+        format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96&animated=true")
+    } else {
+        format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96&quality=lossless")
+    }
+}
+
 /// Assets used by the same message renderer in the timeline, pins and forwarded copies.
 pub(super) fn attachment_preview_url(attachment: &Attachment) -> Option<String> {
     let (width, height) = super::fit_media(
@@ -130,7 +139,7 @@ pub(super) fn wanted(
         if let Some(id) = reaction.emoji_id {
             media.push((
                 format!("emoji-id:{id}"),
-                format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+                custom_reaction_emoji_url(id, reaction.animated, animate_emoji),
             ));
         } else if let Some(file) = dc_tokens::emoji_file(&reaction.name) {
             media.push((

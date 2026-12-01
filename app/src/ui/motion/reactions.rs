@@ -788,6 +788,7 @@ mod tests {
         Reaction {
             name: name.to_owned(),
             emoji_id: None,
+            animated: false,
             count,
             me,
             burst_count: 0,

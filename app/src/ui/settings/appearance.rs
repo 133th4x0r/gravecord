@@ -66,6 +66,20 @@ pub(super) const APP_ICON_IDS: [&str; 23] = [
     "ColorWaveIcon",
 ];
 
+/// Active App Icon preview (`0` = off, `i + 1` = previewing icon index `i`).
+static APP_ICON_PREVIEW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Clears any active App Icon preview (e.g. when Settings close).
+pub(in crate::ui) fn clear_app_icon_preview() {
+    APP_ICON_PREVIEW.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn app_icon_preview_index() -> Option<usize> {
+    APP_ICON_PREVIEW
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .checked_sub(1)
+}
+
 /// `AppIconPersistedStoreState` (module 526162): a local store, `{client: {desktop, coachmarkImpressions}}`.
 const APP_ICON_STORE: &str = "AppIconPersistedStoreState";
 
@@ -486,16 +500,32 @@ impl Root {
         // upsell button, only Preview Icon.
         let unlock = (self.premium() == dc_state::premium::PremiumType::None)
             .then(|| self.unlock_with_nitro("icon-unlock", cx));
+        let previewing = app_icon_preview_index().is_some();
+        let preview_label = if previewing {
+            "Exit Preview"
+        } else {
+            dc_intl::tr("Preview Icon")
+        };
         div()
             .flex()
             .gap(px(12.))
             .child(
                 div()
                     .id("icon-preview-click")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_purchase(false, cx)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if app_icon_preview_index().is_some() {
+                            clear_app_icon_preview();
+                        } else {
+                            APP_ICON_PREVIEW.store(2, std::sync::atomic::Ordering::Relaxed);
+                            for index in 0..APP_ICONS.len() {
+                                this.request_image(app_icon_key(index), app_icon_url(index));
+                            }
+                        }
+                        cx.notify();
+                    }))
                     .child(button(
                         "icon-preview",
-                        dc_intl::tr("Preview Icon"),
+                        preview_label,
                         super::ButtonKind::Secondary,
                     )),
             )
@@ -504,8 +534,11 @@ impl Root {
     }
 
     /// The in-app icon worn now (`getCurrentDesktopIcon`). Without Nitro the store falls back to the default
-    /// (`f` of module 526162 resets it while `isUpsellPreview`).
+    /// (`f` of module 526162 resets it while `isUpsellPreview`), unless an App Icon preview is active.
     pub(in crate::ui) fn app_icon_selected(&self) -> usize {
+        if let Some(preview) = app_icon_preview_index() {
+            return preview;
+        }
         if self.premium() == dc_state::premium::PremiumType::None {
             return 0;
         }
@@ -542,6 +575,7 @@ impl Root {
     pub(super) fn app_icon_grid(&self, cx: &mut Context<Self>) -> AnyElement {
         let chosen = self.app_icon_selected();
         let enabled = self.premium() != dc_state::premium::PremiumType::None;
+        let previewing = app_icon_preview_index().is_some();
         let tiles: Vec<AnyElement> = APP_ICONS
             .iter()
             .enumerate()
@@ -554,10 +588,17 @@ impl Root {
                     .flex_none()
                     .size(px(48.))
                     .rounded(px(8.))
-                    .when(enabled, |this| {
-                        this.cursor_pointer().on_click(
-                            cx.listener(move |this, _, _, cx| this.choose_app_icon(index, cx)),
-                        )
+                    .when(enabled || previewing, |this| {
+                        this.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            if enabled {
+                                this.choose_app_icon(index, cx);
+                            } else {
+                                APP_ICON_PREVIEW
+                                    .store(index + 1, std::sync::atomic::Ordering::Relaxed);
+                                this.request_image(app_icon_key(index), app_icon_url(index));
+                                cx.notify();
+                            }
+                        }))
                     })
                     .children(picture.map(|image| img(image).size(px(48.)).rounded(px(8.))))
                     .when(selected, |this| {
@@ -855,5 +896,15 @@ mod tests {
             json!({"client": {"desktop": "BrandDarkIcon", "coachmarkImpressions": 2}})
         );
         assert_eq!(app_icon_of(&json!({"client": {"desktop": "Gone"}})), 0);
+    }
+
+    #[test]
+    fn app_icon_preview_tracks_temporary_selection_and_clears() {
+        clear_app_icon_preview();
+        assert_eq!(app_icon_preview_index(), None);
+        APP_ICON_PREVIEW.store(4, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(app_icon_preview_index(), Some(3));
+        clear_app_icon_preview();
+        assert_eq!(app_icon_preview_index(), None);
     }
 }

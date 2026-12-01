@@ -58,8 +58,6 @@ pub(super) struct GuildEvents {
     menu: Option<menu::EventMenu>,
     /// The Cancel Event, Start Event or End Event dialog.
     confirm: Option<menu::Confirm>,
-    /// Module 666394: recurring event RSVP picker ("I am interested in..." / "I am not interested in...").
-    rsvp_picker: Option<list::RsvpPicker>,
     /// Creators the member request was already sent for.
     asked: HashSet<Id>,
 }
@@ -251,7 +249,6 @@ impl Root {
             detail: None,
             menu: None,
             confirm: None,
-            rsvp_picker: None,
             asked: HashSet::new(),
         });
         let _ = self.requests.send(Request::Fetch {
@@ -263,22 +260,19 @@ impl Root {
 
     /// Escape: the open picker first, then the Create Event flow, then the Events modal.
     pub(super) fn guild_events_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some(open) = self.guild_events.as_ref() else {
-            return false;
-        };
         if key != "escape" {
             return false;
         }
-        if open.menu.is_some() {
-            if let Some(open) = self.guild_events.as_mut() {
-                open.menu = None;
-            }
+        if self.event_rsvp_picker.take().is_some() {
             cx.notify();
             return true;
         }
-        if open.rsvp_picker.is_some() {
+        let Some(open) = self.guild_events.as_ref() else {
+            return false;
+        };
+        if open.menu.is_some() {
             if let Some(open) = self.guild_events.as_mut() {
-                open.rsvp_picker = None;
+                open.menu = None;
             }
             cx.notify();
             return true;
@@ -410,6 +404,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if let Some(picker) = self.event_rsvp_picker.as_ref() {
+            return vec![self.event_rsvp_picker_layer(picker, cx)];
+        }
         let Some(open) = self.guild_events.as_ref() else {
             return Vec::new();
         };
@@ -417,9 +414,6 @@ impl Root {
             return self.create_event_layer(open.guild, create, window, cx);
         }
         // A dialog hides what is under it, behind a second dim layer.
-        if let Some(picker) = open.rsvp_picker.as_ref() {
-            return vec![self.event_rsvp_picker_layer(picker, cx)];
-        }
         if let Some(confirm) = self.event_confirm_layer(cx) {
             return vec![confirm];
         }

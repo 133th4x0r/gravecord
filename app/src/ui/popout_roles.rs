@@ -435,7 +435,13 @@ impl Root {
     }
 
     /// The chip's X: the list goes back without the role (`F` of module 166005).
-    fn remove_member_role(&mut self, guild: Id, user: Id, role: Id, cx: &mut Context<Self>) {
+    pub(super) fn remove_member_role(
+        &mut self,
+        guild: Id,
+        user: Id,
+        role: Id,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(roles) = self.known_member_roles(guild, user) {
             self.send_member_roles(guild, user, without_role(roles, role));
         }

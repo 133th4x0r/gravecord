@@ -1342,6 +1342,7 @@ pub struct Root {
     /// Capture only (`ch blocker on`): the Follow bar as a member without Send Messages sees it.
     follow_blocker_forced: bool,
     guild_events: Option<guild_events::GuildEvents>,
+    event_rsvp_picker: Option<guild_events::list::RsvpPicker>,
     guild_menu: bool,
     guild_menu_scroll: gpui::ScrollHandle,
     /// The Favorites server is open (`/channels/@favorites/<channel>`): its sidebar replaces the server's.
@@ -2046,6 +2047,7 @@ impl Root {
             follower_stats: Default::default(),
             follow_blocker_forced: false,
             guild_events: None,
+            event_rsvp_picker: None,
             guild_menu: false,
             favorites_view: false,
             favorites_suggest_dismissed: false,
@@ -2799,6 +2801,7 @@ impl Root {
                 if name == "QUESTS_USER_STATUS_UPDATE" {
                     self.quests.store.apply_gateway_status(&data);
                     self.questify_on_user_status_update(&data, cx);
+                    self.sync_quest_heartbeats(cx);
                 }
                 // Capture only: `gw QUESTS_CAPTURE_CURRENT <body>` stands for the answer of the current-quests request.
                 #[cfg(feature = "capture")]
@@ -4672,6 +4675,7 @@ impl Root {
             self.quest_bar_bounty.is_some(),
             self.quests.activity_panel_card.is_some(),
             self.quests.video_modal.is_some(),
+            self.event_rsvp_picker.is_some(),
             self.quests.split_modal.is_some(),
             self.quests.enrollment_blocked_modal.is_some(),
             self.quests.access_suspended_modal,
@@ -4880,8 +4884,14 @@ impl Root {
             self.close_changelog_modal();
             return true;
         }
+        if self.event_rsvp_picker.take().is_some() {
+            return true;
+        }
+        if self.quests.video_modal.is_some() {
+            self.close_video_quest_modal();
+            return true;
+        }
         if self.quests.activity_panel_card.take().is_some()
-            || self.quests.video_modal.take().is_some()
             || self.quests.split_modal.take().is_some()
             || self.quests.enrollment_blocked_modal.take().is_some()
             || self.quests.promoted_preview_quest.take().is_some()
@@ -7361,7 +7371,7 @@ impl Root {
                 }),
                 Kind::Emoji { id, .. } => Some((
                     format!("custom:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96&quality=lossless"),
                 )),
                 _ => None,
             };
@@ -11664,6 +11674,7 @@ impl Root {
                         burst_colors::burst_look(&reaction.burst_colors, f64::from(saturation()))
                     })
                     .flatten();
+                let animate_emoji = self.pref_on("animate_emojis", true);
                 let image = match reaction.emoji_id {
                     Some(id) => {
                         let key = format!("emoji-id:{id}");
@@ -11671,7 +11682,11 @@ impl Root {
                         if img.is_none() {
                             self.images.want(
                                 key,
-                                format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+                                media_image::custom_reaction_emoji_url(
+                                    id,
+                                    reaction.animated,
+                                    animate_emoji,
+                                ),
                             );
                         }
                         img

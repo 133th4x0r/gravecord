@@ -69,7 +69,8 @@ pub(super) fn activity_participants_subtitle(
         )
     }
 }
-const CHAT_WIDTH: f32 = 450.;
+/// Width of the docked voice/stage chat panel (`518530`).
+pub(super) const CHAT_WIDTH: f32 = 450.;
 const MORE_WIDTH: f32 = 239.6;
 
 /// The four checkboxes of the More Options menu; all on until the person changes them.
@@ -5029,7 +5030,7 @@ impl Root {
 
     /// The channel's own messages and composer, docked over the call's right edge (module 518530): 450px with a
     /// pixel of border, a 49px header with the chat icon, the name and a close button.
-    fn voice_chat_panel(&self, _guild: Id, channel: Id, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn voice_chat_panel(&self, _guild: Id, channel: Id, cx: &mut Context<Self>) -> AnyElement {
         let name = self
             .current_channel()
             .map(|channel| channel.name.clone())
@@ -5091,13 +5092,18 @@ impl Root {
     }
 
     /// The first row of a voice channel's chat: "Welcome to General!".
-    /// Whether the call view currently shows the docked chat.
+    /// Whether the call view or Stage view currently shows the docked chat.
     pub(super) fn voice_chat_docked(&self) -> bool {
-        self.voice_view_open()
+        let in_voice = self.voice_view_open()
             && self.call.as_ref().is_some_and(|call| {
                 self.current_channel().is_some_and(|c| c.id == call.channel)
                     && self.vv.chat_open.contains(&call.channel)
-            })
+            });
+        let in_stage = self.stage_view_open()
+            && self
+                .channel
+                .is_some_and(|ch| self.vv.chat_open.contains(&ch));
+        in_voice || in_stage
     }
 
     pub(super) fn voice_welcome(&self) -> Option<AnyElement> {

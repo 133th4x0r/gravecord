@@ -153,15 +153,25 @@ impl Root {
                     });
                     let weak_right = self.weak.clone();
                     let weak_left = self.weak.clone();
+                    let weak_remove = self.weak.clone();
+                    let me = self.stores.current_user.as_ref().map(|u| u.id);
+                    let removable = can_add
+                        && !role.guild_connection
+                        && !role.managed
+                        && me.is_some_and(|me| {
+                            dc_state::permissions::role_is_higher(guild, me, &guild.my_roles, id)
+                        });
                     let clickable = super::plugin_hooks::clickable_roles::is_enabled();
                     let probe_key = format!("profile-role-{id}");
+                    let role_name = guild.roles[&id].clone();
+                    let guild_id = guild.id;
                     div()
                         .id(gpui::SharedString::from(probe_key.clone()))
                         .relative()
                         .min_h(px(24.))
                         .max_w_full()
                         .pl(px(2.))
-                        .pr(px(8.))
+                        .pr(px(if removable { 0. } else { 8. }))
                         .border_1()
                         .border_color(border)
                         .rounded(px(8.))
@@ -212,10 +222,51 @@ impl Root {
                                 .line_height(px(16.))
                                 .font_weight(FontWeight(400.))
                                 .text_color(strong)
-                                .child(guild.roles[&id].clone()),
+                                .child(role_name.clone()),
                         )
                         // `.roleIcon_xL50-d`: 12px, 4px after the name.
                         .children(role_icon.map(|art| div().flex_none().ml(px(4.)).child(art)))
+                        .when(removable, |chip| {
+                            chip.child(
+                                div()
+                                    .id(gpui::SharedString::from(format!(
+                                        "profile-role-remove-{id}"
+                                    )))
+                                    .aria_label(dc_intl::format(
+                                        "QrxwhY",
+                                        &[(
+                                            "roleName",
+                                            dc_intl::Arg::Str(role_name.as_str().into()),
+                                        )],
+                                    ))
+                                    .flex_none()
+                                    .w(px(23.))
+                                    .h(px(24.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icon(
+                                        "sb_close",
+                                        12.,
+                                        if super::popout_roles::remove_icon_is_dark(role.color) {
+                                            "--primary-630"
+                                        } else {
+                                            "--interactive-icon-default"
+                                        },
+                                    ))
+                                    .on_mouse_up(
+                                        gpui::MouseButton::Left,
+                                        move |_, _, app: &mut gpui::App| {
+                                            app.stop_propagation();
+                                            let _ = weak_remove.update(app, |this, cx| {
+                                                this.remove_member_role(guild_id, user, id, cx);
+                                            });
+                                        },
+                                    )
+                                    .on_click(|_, _, cx| cx.stop_propagation()),
+                            )
+                        })
                 }))
                 .when_some(cx.filter(|_| can_add), |row, cx| {
                     row.child(self.profile_role_add_button(guild.id, user, none, cx))

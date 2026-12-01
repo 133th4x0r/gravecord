@@ -1015,6 +1015,29 @@ impl Root {
         self.video_hub.borrow_mut().seed_bytes(url, bytes);
     }
 
+    /// Reads the live playback state for `key`: `(position_secs, duration_secs, playing, ended, failed)`.
+    pub(super) fn video_entry_snapshot(&self, key: &str) -> Option<(f64, Option<f64>, bool, bool, bool)> {
+        let hub = self.video_hub.borrow();
+        let entry = hub.entries.get(key)?;
+        Some((
+            entry.tick.position,
+            entry.effective_duration(),
+            entry.tick.playing,
+            entry.tick.ended,
+            matches!(entry.tick.status, LoadStatus::Failed(_)),
+        ))
+    }
+
+    /// Drops and stops a standalone modal video player cleanly when its modal closes.
+    pub(super) fn stop_video_key(&mut self, key: &str) {
+        let mut hub = self.video_hub.borrow_mut();
+        if let Some(mut entry) = hub.entries.remove(key) {
+            entry.player.pause();
+            let retired = entry.player.take_all_images();
+            hub.pending_retired.extend(retired);
+        }
+    }
+
     pub(super) fn toggle_video_fullscreen(
         &mut self,
         spec: FullscreenVideo,

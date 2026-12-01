@@ -1006,14 +1006,17 @@ impl Root {
                 );
             }
             CtaAction::WatchOnMobile => {
-                let compat = self
+                let can_watch_in_app = self
                     .quests
                     .store
                     .quests
                     .iter()
                     .find(|q| q.id == quest_id)
-                    .is_some_and(super::plugin_hooks::questify::mobile_video_desktop_compatible);
-                if compat {
+                    .is_some_and(|q| {
+                        q.config.video_asset_path(true).is_some()
+                            || super::plugin_hooks::questify::mobile_video_desktop_compatible(q)
+                    });
+                if can_watch_in_app {
                     self.handle_quest_cta_action(quest_id, cta_link, CtaAction::WatchVideo, cx);
                 } else if !cta_link.is_empty() {
                     cx.open_url(cta_link);

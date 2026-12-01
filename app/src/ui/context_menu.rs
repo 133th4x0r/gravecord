@@ -4676,6 +4676,19 @@ impl Root {
         }
     }
 
+    pub(super) fn my_permission_any(&self, guild: Id, channel: Option<&Channel>, bits: u64) -> bool {
+        let Some(me) = self.stores.me() else {
+            return false;
+        };
+        let Some(guild) = self.stores.guild(guild) else {
+            return false;
+        };
+        match channel {
+            Some(channel) => permissions::can_any_in_channel(guild, channel, me, bits),
+            None => permissions::can_any_in_guild(guild, me, bits),
+        }
+    }
+
     /// The guild a channel belongs to.
     pub(super) fn guild_of_channel(&self, channel: Id) -> Option<Id> {
         self.stores.guilds.iter().find_map(|guild| {
@@ -5534,10 +5547,10 @@ impl Root {
                         can_invite: self.my_permission(guild, None, CREATE_INSTANT_INVITE)
                             || known.vanity_url_code.is_some(),
                         can_manage_channels: self.my_permission(guild, None, MANAGE_CHANNELS),
-                        can_manage_guild: self.my_permission(
+                        can_manage_guild: self.my_permission_any(
                             guild,
                             None,
-                            permissions::MANAGE_GUILD,
+                            super::guild_menu::SETTINGS_ACCESS,
                         ),
                         hide_muted: self.hide_muted(guild),
                         owner: known.owner_id == self.stores.current_user.as_ref().map(|me| me.id),

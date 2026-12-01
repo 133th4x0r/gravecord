@@ -1242,6 +1242,8 @@ pub struct Reaction {
     /// The unicode emoji, or a custom emoji's name.
     pub name: String,
     pub emoji_id: Option<Id>,
+    /// Whether this custom emoji is animated (`emoji.animated`).
+    pub animated: bool,
     /// Plain reactions (`count_details.normal`, as module 432005 reads the message).
     pub count: u64,
     pub me: bool,
@@ -1259,6 +1261,7 @@ impl Reaction {
         Some(Self {
             name: text(&value["emoji"]["name"])?,
             emoji_id: id(&value["emoji"]["id"]),
+            animated: value["emoji"]["animated"].as_bool().unwrap_or(false),
             count: details["normal"].as_u64().unwrap_or(total),
             me: value["me"].as_bool().unwrap_or(false),
             burst_count: details["burst"].as_u64().unwrap_or(0),
@@ -4288,6 +4291,7 @@ impl Stores {
             return;
         };
         let emoji_id = id(&data["emoji"]["id"]);
+        let animated = data["emoji"]["animated"].as_bool().unwrap_or(false);
         // A super reaction (`burst`, or `type: 1`) counts apart from the plain ones (module 383233).
         let burst = data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1);
         let found = message
@@ -4297,6 +4301,9 @@ impl Stores {
         match (found, change > 0) {
             (Some(index), _) => {
                 let reaction = &mut message.reactions[index];
+                if animated {
+                    reaction.animated = true;
+                }
                 let (count, me) = if burst {
                     (&mut reaction.burst_count, &mut reaction.me_burst)
                 } else {
@@ -4320,6 +4327,7 @@ impl Stores {
                 Reaction {
                     name,
                     emoji_id,
+                    animated,
                     burst_count: 1,
                     me_burst: mine,
                     burst_colors: burst_colors(&data["burst_colors"]),
@@ -4329,6 +4337,7 @@ impl Stores {
                 Reaction {
                     name,
                     emoji_id,
+                    animated,
                     count: 1,
                     me: mine,
                     ..Reaction::default()
@@ -6356,6 +6365,31 @@ mod tests {
         assert_eq!((reaction.count, reaction.me), (1, false));
         stores.dispatch("MESSAGE_REACTION_REMOVE", &reaction_event("11"));
         assert!(stores.messages[&23][0].reactions.is_empty());
+    }
+
+    #[test]
+    fn reaction_parses_custom_animated_emoji() {
+        let mut value = message("5", "x");
+        value["reactions"] = json!([
+            {"emoji": {"id": "123", "name": "party", "animated": true}, "count": 1, "me": false},
+            {"emoji": {"id": "456", "name": "pepe"}, "count": 2, "me": true}
+        ]);
+        let parsed = super::Message::from_value(&value).expect("message parses");
+        assert!(parsed.reactions[0].animated);
+        assert!(!parsed.reactions[1].animated);
+
+        let mut stores = Stores::default();
+        stores.dispatch("MESSAGE_CREATE", &message("5", "x"));
+        stores.dispatch(
+            "MESSAGE_REACTION_ADD",
+            &json!({
+                "channel_id": "23",
+                "message_id": "5",
+                "user_id": "99",
+                "emoji": {"id": "789", "name": "wave", "animated": true}
+            }),
+        );
+        assert!(stores.messages[&23][0].reactions[0].animated);
     }
 
     #[test]

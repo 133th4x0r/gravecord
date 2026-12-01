@@ -96,21 +96,18 @@ fn toggle_embed_revealed(message_id: Id, index: usize) -> bool {
     }
 }
 
-/// `d` in module 354777 (`hasSpoilerEmbeds`): true when the message's paragraph content wraps a link inside `||...||`.
+/// `d` in module 354777 (`hasSpoilerEmbeds`): true when a paragraph-rooted message wraps a link inside `||...||`.
 pub(super) fn message_has_spoiler_link(content: &str) -> bool {
     let blocks = parse(content);
-    !blocks.is_empty()
-        && blocks
-            .iter()
-            .all(|block| matches!(block, Block::Paragraph(_)))
-        && blocks.iter().any(|block| {
-            matches!(
-                block,
-                Block::Paragraph(spans)
-                    if spans
-                        .iter()
-                        .any(|span| span.style.spoiler && matches!(span.kind, Kind::Link(_)))
-            )
+    matches!(blocks.first(), Some(Block::Paragraph(_)))
+        && blocks.iter().any(|block| match block {
+            Block::Paragraph(spans)
+            | Block::Heading { spans, .. }
+            | Block::Subtext(spans)
+            | Block::ListItem { spans, .. } => spans.iter().any(|span| {
+                span.style.spoiler && matches!(span.kind, Kind::Link(_) | Kind::AttachmentLink(_))
+            }),
+            Block::Quote(_) | Block::Code { .. } => false,
         })
 }
 
@@ -2079,6 +2076,15 @@ mod tests {
             "||just text|| https://example.com"
         ));
         assert!(!message_has_spoiler_link("> ||https://example.com||"));
+        assert!(message_has_spoiler_link(
+            "check ||https://example.com||\n```rust\nlet x = 1;\n```"
+        ));
+        assert!(message_has_spoiler_link(
+            "intro\n# ||https://example.com||"
+        ));
+        assert!(message_has_spoiler_link(
+            "intro\n- ||https://example.com||"
+        ));
 
         set_embed_revealed(987_654, 2, false);
         assert!(!is_embed_revealed(987_654, 2));

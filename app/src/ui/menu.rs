@@ -2129,7 +2129,7 @@ impl Root {
             match emoji_id {
                 Some(id) => self.request_image(
                     format!("emoji-id:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96&quality=lossless"),
                 ),
                 None => self.request_emoji_image(name),
             }
@@ -3018,11 +3018,16 @@ impl Root {
         else {
             return;
         };
+        let animate_emoji = self.pref_on("animate_emojis", true);
         for reaction in reactions {
             match reaction.emoji_id {
                 Some(id) => self.request_image(
                     format!("emoji-id:{id}"),
-                    format!("https://cdn.discordapp.com/emojis/{id}.webp?size=48"),
+                    super::media_image::custom_reaction_emoji_url(
+                        id,
+                        reaction.animated,
+                        animate_emoji,
+                    ),
                 ),
                 None => self.request_emoji_image(&reaction.name),
             }

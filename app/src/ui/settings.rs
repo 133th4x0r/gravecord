@@ -1249,6 +1249,7 @@ impl Root {
     /// `motion::driver`.
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
+        appearance::clear_app_icon_preview();
         crate::sounds::stop_preview();
         cx.notify();
     }

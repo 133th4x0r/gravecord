@@ -54,6 +54,10 @@ pub const MOVE_MEMBERS: u64 = 1 << 24;
 /// `MUTE_MEMBERS` and `DEAFEN_MEMBERS` (module 375389, bits 22 and 23).
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const DEAFEN_MEMBERS: u64 = 1 << 23;
+pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
+pub const VIEW_GUILD_ANALYTICS: u64 = 1 << 19;
+pub const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
+pub const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
 pub const ALL: u64 = u64::MAX;
 /// `y`: what a lurker or a pending member keeps.
 const LURKER: u64 = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
@@ -239,6 +243,11 @@ pub fn can_in_channel(guild: &Guild, channel: &Channel, me: Me, permission: u64)
     channel_permissions(guild, channel, me) & permission == permission
 }
 
+/// True when `me` holds at least one bit in `permission` within `channel`.
+pub fn can_any_in_channel(guild: &Guild, channel: &Channel, me: Me, permission: u64) -> bool {
+    (channel_permissions(guild, channel, me) & permission) != 0
+}
+
 /// Module 279250 `vz`: guild streaming requires Stream, a non-AFK channel and Stage video capacity.
 /// The channel chooser also requires basic Connect/View access; an existing call checks Stream only.
 pub fn can_stream_in_channel(
@@ -260,6 +269,11 @@ pub fn can_stream_in_channel(
 /// `can(permission, guild)`.
 pub fn can_in_guild(guild: &Guild, me: Me, permission: u64) -> bool {
     guild_permissions(guild, me) & permission == permission
+}
+
+/// True when `me` holds at least one bit in `permission` at guild scope.
+pub fn can_any_in_guild(guild: &Guild, me: Me, permission: u64) -> bool {
+    (guild_permissions(guild, me) & permission) != 0
 }
 
 /// The account's real permissions in the guild, ignoring a View Server As Role preview (25742 `V`: `aH` with
@@ -703,5 +717,48 @@ mod role_rank_tests {
         assert!(role_is_higher(&guild, 100, &[], 10));
         assert!(!role_is_higher(&guild, 5, &[], 11));
         assert!(role_is_higher(&guild, 5, &[11], 1));
+    }
+}
+
+#[cfg(test)]
+mod any_permission_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn can_any_matches_single_bit_from_mask_while_can_in_requires_all_bits() {
+        let role_perms = VIEW_CHANNEL | VIEW_AUDIT_LOG | CREATE_PUBLIC_THREADS;
+        let mut stores = crate::Stores::default();
+        stores.dispatch(
+            "READY",
+            &json!({
+                "user": {"id": "5", "username": "me"},
+                "guilds": [{
+                    "id": "100",
+                    "properties": {"name": "g", "owner_id": "9"},
+                    "roles": [
+                        {"id": "100", "name": "@everyone", "permissions": "0"},
+                        {"id": "200", "name": "helpers", "permissions": role_perms.to_string()}
+                    ],
+                    "channels": [
+                        {"id": "1", "type": 0, "name": "general", "permission_overwrites": []}
+                    ]
+                }],
+                "merged_members": [[{"user_id": "5", "roles": ["200"]}]]
+            }),
+        );
+        let guild = &stores.guilds[0];
+        let channel = &guild.channels[0];
+        let me = Me {
+            id: 5,
+            mfa_enabled: false,
+        };
+        let thread_mask = CREATE_PUBLIC_THREADS | CREATE_PRIVATE_THREADS;
+        assert!(can_any_in_guild(guild, me, VIEW_AUDIT_LOG | MANAGE_GUILD));
+        assert!(!can_in_guild(guild, me, VIEW_AUDIT_LOG | MANAGE_GUILD));
+        assert!(can_any_in_channel(guild, channel, me, thread_mask));
+        assert!(!can_in_channel(guild, channel, me, thread_mask));
+        assert!(!can_any_in_guild(guild, me, MANAGE_GUILD | MANAGE_ROLES));
+        assert!(!can_any_in_guild(guild, me, 0));
     }
 }

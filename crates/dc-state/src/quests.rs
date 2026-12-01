@@ -291,7 +291,7 @@ impl UserStatus {
     }
 }
 
-/// One task entry from `config.task_config_v2.tasks[type]` (module 792620).
+/// One task entry from `config.task_config_v2.tasks[type]` (module 792620 / 247512).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QuestTask {
     pub kind: String,
@@ -301,10 +301,16 @@ pub struct QuestTask {
     pub task_description: Option<String>,
     pub video_title: Option<String>,
     pub account_link_instructions: Option<String>,
+    pub video_url: Option<String>,
+    pub video_low_res_url: Option<String>,
+    pub video_thumbnail: Option<String>,
+    pub video_width: Option<u32>,
+    pub video_height: Option<u32>,
 }
 
 impl QuestTask {
     fn from_value(key: &str, value: &Value) -> Self {
+        let opt_str = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         let applications = value["applications"]
             .as_array()
             .map(|apps| {
@@ -313,6 +319,8 @@ impl QuestTask {
                     .collect()
             })
             .unwrap_or_default();
+        let video = &value["assets"]["video"];
+        let low_res = &value["assets"]["video_low_res"];
         Self {
             kind: value["type"].as_str().unwrap_or(key).to_owned(),
             target: value["target"].as_f64().unwrap_or(0.),
@@ -325,6 +333,11 @@ impl QuestTask {
             account_link_instructions: value["account_link_instructions"]
                 .as_str()
                 .map(str::to_owned),
+            video_url: opt_str(&video["url"]),
+            video_low_res_url: opt_str(&low_res["url"]),
+            video_thumbnail: opt_str(&video["thumbnail"]).or_else(|| opt_str(&low_res["thumbnail"])),
+            video_width: video["width"].as_u64().and_then(|n| u32::try_from(n).ok()),
+            video_height: video["height"].as_u64().and_then(|n| u32::try_from(n).ok()),
         }
     }
 }
@@ -581,6 +594,62 @@ impl QuestConfig {
             .or_else(|| self.task_details.get(task::WATCH_VIDEO))
             .and_then(|t| t.video_title.as_deref())
     }
+
+    fn ordered_video_tasks(&self, prefer_mobile: bool) -> [Option<&QuestTask>; 2] {
+        let primary = if prefer_mobile {
+            task::WATCH_VIDEO_ON_MOBILE
+        } else {
+            task::WATCH_VIDEO
+        };
+        let secondary = if prefer_mobile {
+            task::WATCH_VIDEO
+        } else {
+            task::WATCH_VIDEO_ON_MOBILE
+        };
+        [
+            self.task_details.get(primary),
+            self.task_details.get(secondary),
+        ]
+    }
+
+    /// Video asset path from `task_config_v2.tasks[].assets` (`video.url`, falling back to `video_low_res.url`).
+    pub fn video_asset_path(&self, prefer_mobile: bool) -> Option<&str> {
+        for task in self.ordered_video_tasks(prefer_mobile).into_iter().flatten() {
+            if let Some(url) = task.video_url.as_deref().filter(|s| !s.is_empty()) {
+                return Some(url);
+            }
+            if let Some(url) = task.video_low_res_url.as_deref().filter(|s| !s.is_empty()) {
+                return Some(url);
+            }
+        }
+        None
+    }
+
+    /// Video poster asset path from the watch-video task, falling back to `config.assets`.
+    pub fn video_thumbnail_path(&self, prefer_mobile: bool) -> Option<&str> {
+        for task in self.ordered_video_tasks(prefer_mobile).into_iter().flatten() {
+            if let Some(thumb) = task.video_thumbnail.as_deref().filter(|s| !s.is_empty()) {
+                return Some(thumb);
+            }
+        }
+        self.assets_video_thumbnail
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.assets_hero.as_deref().filter(|s| !s.is_empty()))
+    }
+
+    /// Display dimensions for the watch-video task, if reported.
+    pub fn video_dimensions(&self, prefer_mobile: bool) -> Option<(u32, u32)> {
+        for task in self.ordered_video_tasks(prefer_mobile).into_iter().flatten() {
+            if let (Some(w), Some(h)) = (task.video_width, task.video_height)
+                && w > 0
+                && h > 0
+            {
+                return Some((w, h));
+            }
+        }
+        None
+    }
 }
 
 /// A quest (`rO` of module 247512).
@@ -643,6 +712,34 @@ impl Quest {
     /// `Y.GR` of module 710969: finished but not yet claimed.
     pub fn awaits_claim(&self) -> bool {
         self.is_completed() && !self.is_claimed()
+    }
+
+    /// `M(e)` of module 378187: enrolled, not completed, and not expired.
+    pub fn is_actively_enrolled(&self, now_ms: i64) -> bool {
+        !self.is_expired(now_ms) && self.is_enrolled() && !self.is_completed()
+    }
+
+    fn task_application_ids(&self, task_key: &str) -> Vec<String> {
+        if let Some(apps) = self
+            .config
+            .task_details
+            .get(task_key)
+            .map(|t| &t.applications)
+            .filter(|apps| !apps.is_empty())
+        {
+            return apps.clone();
+        }
+        self.config.application_id.iter().cloned().collect()
+    }
+
+    /// `pU` of module 792620 / 378187: desktop application IDs eligible for `PLAY_ON_DESKTOP`.
+    pub fn play_on_desktop_application_ids(&self) -> Vec<String> {
+        self.task_application_ids(task::PLAY_ON_DESKTOP)
+    }
+
+    /// `a2` of module 792620 / 378187: desktop application IDs eligible for `STREAM_ON_DESKTOP`.
+    pub fn stream_on_desktop_application_ids(&self) -> Vec<String> {
+        self.task_application_ids(task::STREAM_ON_DESKTOP)
     }
 
     // ---- Official task predicates (modules 792620, 814793) ----
@@ -1450,6 +1547,32 @@ pub fn heartbeat_request_with_terminal(
     }
 }
 
+/// Progress of a desktop play/stream task including optional `executable_path`: `POST /quests/{id}/heartbeat`.
+pub fn heartbeat_request_desktop(
+    quest_id: &str,
+    stream_key: Option<&str>,
+    application_id: Option<&str>,
+    executable_path: Option<&str>,
+    terminal: bool,
+) -> QuestRequest {
+    let mut body = serde_json::Map::new();
+    if let Some(stream_key) = stream_key.filter(|s| !s.is_empty()) {
+        body.insert("stream_key".to_owned(), Value::from(stream_key));
+    }
+    if let Some(application_id) = application_id.filter(|s| !s.is_empty()) {
+        body.insert("application_id".to_owned(), Value::from(application_id));
+    }
+    if let Some(executable_path) = executable_path.filter(|s| !s.is_empty()) {
+        body.insert("executable_path".to_owned(), Value::from(executable_path));
+    }
+    body.insert("terminal".to_owned(), Value::Bool(terminal));
+    QuestRequest {
+        method: "POST",
+        route: format!("/quests/{quest_id}/heartbeat"),
+        body: Some(Value::Object(body)),
+    }
+}
+
 /// Progress of a video task: `POST /quests/{id}/video-progress` with `{timestamp}` in seconds.
 pub fn video_progress_request(quest_id: &str, timestamp: f64) -> QuestRequest {
     QuestRequest {
@@ -1904,5 +2027,95 @@ mod tests {
         let video = video_progress_request("42", 12.5);
         assert_eq!(video.route, "/quests/42/video-progress");
         assert_eq!(video.body, Some(json!({"timestamp": 12.5})));
+
+        let desktop_beat = heartbeat_request_desktop(
+            "42",
+            None,
+            Some("1124351860434010172"),
+            Some("game.exe"),
+            false,
+        );
+        assert_eq!(desktop_beat.route, "/quests/42/heartbeat");
+        assert_eq!(
+            desktop_beat.body,
+            Some(json!({
+                "application_id": "1124351860434010172",
+                "executable_path": "game.exe",
+                "terminal": false,
+            }))
+        );
+    }
+
+    #[test]
+    fn desktop_play_app_ids_and_video_task_assets_parse_cleanly() {
+        let play_quest = Quest::from_value(&json!({
+            "id": "play_1",
+            "config": {
+                "config_version": 2,
+                "starts_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "application": {"id": "fallback_app"},
+                "messages": {"quest_name": "Play", "game_title": "Game", "game_publisher": "Pub"},
+                "task_config_v2": {
+                    "tasks": {
+                        "PLAY_ON_DESKTOP": {
+                            "type": "PLAY_ON_DESKTOP",
+                            "target": 900,
+                            "applications": [{"id": "app_a"}, {"id": "app_b"}]
+                        }
+                    }
+                },
+                "rewards_config": {"rewards": [], "platforms": [1]}
+            },
+            "user_status": {
+                "quest_id": "play_1",
+                "enrolled_at": "2026-01-02T00:00:00Z",
+                "completed_at": null,
+                "claimed_at": null
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            play_quest.play_on_desktop_application_ids(),
+            vec!["app_a".to_owned(), "app_b".to_owned()]
+        );
+        assert!(play_quest.is_actively_enrolled(1_767_312_000_000));
+
+        let watch_quest = Quest::from_value(&json!({
+            "id": "watch_1",
+            "config": {
+                "config_version": 2,
+                "starts_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "messages": {"quest_name": "Watch", "game_title": "Trailer", "game_publisher": "Pub"},
+                "task_config_v2": {
+                    "tasks": {
+                        "WATCH_VIDEO": {
+                            "type": "WATCH_VIDEO",
+                            "target": 45,
+                            "assets": {
+                                "video": {"url": "hd.mp4", "width": 1920, "height": 1080, "thumbnail": "thumb.jpg"},
+                                "video_low_res": {"url": "sd.mp4", "width": 1280, "height": 720}
+                            },
+                            "messages": {"video_title": "Launch"}
+                        },
+                        "WATCH_VIDEO_ON_MOBILE": {
+                            "type": "WATCH_VIDEO_ON_MOBILE",
+                            "target": 45,
+                            "assets": {
+                                "video": {"url": "mobile.mp4", "width": 1080, "height": 1920}
+                            },
+                            "messages": {"video_title": "Mobile"}
+                        }
+                    }
+                },
+                "rewards_config": {"rewards": [], "platforms": [1]}
+            }
+        }))
+        .unwrap();
+        assert_eq!(watch_quest.config.video_asset_path(false), Some("hd.mp4"));
+        assert_eq!(watch_quest.config.video_asset_path(true), Some("mobile.mp4"));
+        assert_eq!(watch_quest.config.video_thumbnail_path(false), Some("thumb.jpg"));
+        assert_eq!(watch_quest.config.video_dimensions(false), Some((1920, 1080)));
     }
 }

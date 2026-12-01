@@ -135,7 +135,7 @@ pub(super) fn text_error(text: &str, required: bool, min: u64, max: u64) -> Opti
     if length == 0 && required {
         return Some(REQUIRED.to_owned());
     }
-    if length == 0 && min == 0 {
+    if length == 0 {
         return None;
     }
     (length < min || length > max).then(|| format!("Must be between {min} and {max} in length."))
@@ -1285,5 +1285,13 @@ mod tests {
         assert!(!dm_url.contains("guild_id="));
         let guild_url = iframe_modal_url(&modal, Some(777));
         assert!(guild_url.ends_with("&guild_id=777"));
+    }
+
+    #[test]
+    fn optional_text_input_with_min_length_accepts_empty() {
+        assert_eq!(text_error("", false, 5, 50), None);
+        assert!(text_error("abc", false, 5, 50).is_some());
+        assert_eq!(text_error("abcde", false, 5, 50), None);
+        assert!(text_error("", true, 5, 50).is_some());
     }
 }

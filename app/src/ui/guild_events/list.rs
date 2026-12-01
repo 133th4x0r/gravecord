@@ -23,7 +23,7 @@ use serde_json::Value;
 
 /// Module 666394 (`EventRsvpPickerModal`): state for picking series vs single-occurrence RSVP.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct RsvpPicker {
+pub(in super::super) struct RsvpPicker {
     pub event: Id,
     pub recurrence_id: String,
     /// True when the user is currently interested in the series (`8MPCVr` "I am not interested in..."),
@@ -456,14 +456,12 @@ impl Root {
                 recurrence_id,
                 interested_in_series,
             } => {
-                if let Some(open) = self.guild_events.as_mut() {
-                    open.rsvp_picker = Some(RsvpPicker {
-                        event,
-                        recurrence_id,
-                        interested_in_series,
-                        selected_recurrence: false,
-                    });
-                }
+                self.event_rsvp_picker = Some(RsvpPicker {
+                    event,
+                    recurrence_id,
+                    interested_in_series,
+                    selected_recurrence: false,
+                });
                 cx.notify();
             }
         }
@@ -476,7 +474,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let (Some(guild), Some(me)) = (
-            self.guild_events.as_ref().map(|open| open.guild),
+            self.guild_events
+                .as_ref()
+                .map(|open| open.guild)
+                .or_else(|| {
+                    self.stores
+                        .scheduled_events
+                        .get_guild_scheduled_event(event)
+                        .map(|e| e.guild_id)
+                }),
             self.stores.me(),
         ) else {
             return;
@@ -626,11 +632,7 @@ impl Root {
                         .child(label),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(p) = this
-                        .guild_events
-                        .as_mut()
-                        .and_then(|open| open.rsvp_picker.as_mut())
-                    {
+                    if let Some(p) = this.event_rsvp_picker.as_mut() {
                         p.selected_recurrence = is_recurrence;
                     }
                     cx.notify();
@@ -675,9 +677,7 @@ impl Root {
                             .cursor_pointer()
                             .child(icon("lb_close", 20., "--text-muted"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = this.guild_events.as_mut() {
-                                    open.rsvp_picker = None;
-                                }
+                                this.event_rsvp_picker = None;
                                 cx.notify();
                             })),
                     ),
@@ -727,9 +727,7 @@ impl Root {
                             .text_color(color("--text-default"))
                             .child(dc_intl::t("ETE/oC"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = this.guild_events.as_mut() {
-                                    open.rsvp_picker = None;
-                                }
+                                this.event_rsvp_picker = None;
                                 cx.notify();
                             })),
                     )
@@ -755,9 +753,7 @@ impl Root {
                                 } else {
                                     None
                                 };
-                                if let Some(open) = this.guild_events.as_mut() {
-                                    open.rsvp_picker = None;
-                                }
+                                this.event_rsvp_picker = None;
                                 this.toggle_event_interest_target(event, target_rec, cx);
                             })),
                     ),
@@ -768,9 +764,7 @@ impl Root {
             0.,
             card,
             |this, _, _| {
-                if let Some(open) = this.guild_events.as_mut() {
-                    open.rsvp_picker = None;
-                }
+                this.event_rsvp_picker = None;
             },
             cx,
         )
@@ -779,25 +773,12 @@ impl Root {
     #[cfg(feature = "capture")]
     pub(crate) fn script_event_rsvp_picker(&mut self, arg: &str, cx: &mut Context<Self>) -> String {
         if arg.eq_ignore_ascii_case("close") {
-            self.guild_events = None;
+            self.event_rsvp_picker = None;
             cx.notify();
             return "event-rsvp-picker: closed".to_owned();
         }
-        let guild = self
-            .guild
-            .or_else(|| self.stores.guilds.first().map(|g| g.id))
-            .unwrap_or(1);
         let uninterested = arg.eq_ignore_ascii_case("uninterested");
-        let open = self.guild_events.get_or_insert_with(|| super::GuildEvents {
-            guild,
-            create: None,
-            detail: None,
-            menu: None,
-            confirm: None,
-            rsvp_picker: None,
-            asked: std::collections::HashSet::new(),
-        });
-        open.rsvp_picker = Some(RsvpPicker {
+        self.event_rsvp_picker = Some(RsvpPicker {
             event: 99_666_394,
             recurrence_id: "1300000000000000000".to_owned(),
             interested_in_series: uninterested,
