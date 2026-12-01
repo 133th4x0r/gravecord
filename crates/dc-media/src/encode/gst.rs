@@ -1,5 +1,6 @@
 //! The hardware H.264 encoder on Linux, through GStreamer: VA-API for AMD and Intel graphics (`vah264enc`, the low
-//! power `vah264lpenc`, the older `vaapih264enc`), NVENC for NVIDIA (`nvh264enc`), and Vulkan Video
+//! power `vah264lpenc`, the older `vaapih264enc`), NVENC for NVIDIA (`nvh264enc`, then `nvautogpuh264enc`, which
+//! picks the NVIDIA GPU itself on a machine with several), and Vulkan Video
 //! (`vulkanh264enc`, any driver with H.264 encode) when none of those is installed, the first that opens. Tight NV12
 //! pictures go in through an appsrc stamped with their capture times; Annex B access units come out of an appsink
 //! with the times of the pictures they encode. The element choices and settings follow Serein's `screen/gstreamer.rs`
@@ -19,11 +20,12 @@ use std::time::Duration;
 const OUTPUT_WAIT: Duration = Duration::from_millis(30);
 
 /// The encoders tried, in order.
-const ELEMENTS: [&str; 5] = [
+const ELEMENTS: [&str; 6] = [
     "vah264enc",
     "vah264lpenc",
     "vaapih264enc",
     "nvh264enc",
+    "nvautogpuh264enc",
     "vulkanh264enc",
 ];
 
@@ -68,12 +70,15 @@ fn configure(element: &str, encoder: &gst::Element, config: Config, gop: u32) {
             set("max-bframes", 0u32.to_value());
             choose("rate-control", "cbr");
         }
-        "nvh264enc" => {
+        "nvh264enc" | "nvautogpuh264enc" => {
             set("gop-size", (gop as i32).to_value());
             set("bframes", 0u32.to_value());
             set("rc-lookahead", 0u32.to_value());
             set("zerolatency", true.to_value());
             choose("rc-mode", "cbr");
+            // NVENC's lowest-latency tuning at its medium preset, the low-latency mode Media Foundation asks for.
+            choose("tune", "ultra-low-latency");
+            choose("preset", "p4");
         }
         "vulkanh264enc" => {
             set("idr-period", gop.to_value());
@@ -271,10 +276,13 @@ impl Encoder {
     }
 
     pub(super) fn set_bitrate(&mut self, bitrate: u32) -> Result<()> {
-        let mutable = self
-            .encoder
-            .find_property("bitrate")
-            .is_some_and(|property| property.flags().contains(gst::PARAM_FLAG_MUTABLE_PLAYING));
+        // GStreamer's NVENC elements do not flag the rate as changeable while playing, but take a new one on the next
+        // picture (they reconfigure the session when `bitrate` changes, gstnvh264encoder.cpp `bitrate_updated`).
+        let mutable = self.element.starts_with("nv")
+            || self
+                .encoder
+                .find_property("bitrate")
+                .is_some_and(|property| property.flags().contains(gst::PARAM_FLAG_MUTABLE_PLAYING));
         if !mutable {
             return Err(Error::unavailable(
                 "the encoder's rate is fixed while it runs",
