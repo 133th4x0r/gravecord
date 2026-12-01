@@ -861,6 +861,10 @@ impl Cache {
         let tile = self.entries.get(key)?;
         tile.frame.clone().or_else(|| tile.poster.clone())
     }
+
+    pub(super) fn has_frame(&self, key: &str) -> bool {
+        self.frame(key).is_some()
+    }
 }
 
 /// `wake` moved up to the next slot of `GRID` counted from `now`.

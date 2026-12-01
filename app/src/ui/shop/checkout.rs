@@ -776,6 +776,7 @@ impl Root {
             let inner: AnyElement = match user_avatar.clone() {
                 Some(image) => img(image)
                     .size_full()
+                    .rounded_full()
                     .object_fit(gpui::ObjectFit::Cover)
                     .into_any_element(),
                 None => text(avatar_px * 0.44, avatar_px * 0.55, 700., "--white")
@@ -872,6 +873,13 @@ impl Root {
                             cx,
                         )
                     });
+                let holder_banner_img = holder
+                    .as_ref()
+                    .and_then(|u| self.profile_banner_image_in(u.id, None));
+                let holder_banner_fill = holder
+                    .as_ref()
+                    .map(|u| self.profile_banner_fill(u, None))
+                    .unwrap_or_else(|| color("--background-brand"));
                 div()
                     .size(px(size))
                     .flex()
@@ -887,7 +895,19 @@ impl Root {
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .bg(color("--background-surface-high"))
-                            .child(div().h(px(card_h * 0.44)).w_full().bg(gpui::rgb(0x5c64f4)))
+                            .child(
+                                div()
+                                    .h(px(card_h * 0.44))
+                                    .w_full()
+                                    .relative()
+                                    .overflow_hidden()
+                                    .bg(holder_banner_fill)
+                                    .children(holder_banner_img.map(|image| {
+                                        img(image)
+                                            .size_full()
+                                            .object_fit(gpui::ObjectFit::Cover)
+                                    })),
+                            )
                             .child(
                                 div()
                                     .absolute()
@@ -950,7 +970,11 @@ impl Root {
             .items_center()
             .justify_center()
             .child(match art {
-                Some(image) => img(image).size_full().into_any_element(),
+                Some(image) => img(image)
+                    .size_full()
+                    .rounded_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .into_any_element(),
                 None => text(size * 0.48, size * 0.6, 700., "--white")
                     .child(initial)
                     .into_any_element(),

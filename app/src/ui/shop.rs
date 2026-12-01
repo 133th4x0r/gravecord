@@ -330,6 +330,12 @@ impl Root {
         image
     }
 
+    /// Returns an already-cached shop image without triggering a network download.
+    pub(super) fn shop_img_ready(&self, url: &str) -> Option<std::sync::Arc<gpui::Image>> {
+        let key = format!("shop:img:{url}");
+        self.images.get(&key).cloned()
+    }
+
     /// The pictures the Shop asked for, drawn and still missing, with the times from asking to the first draw.
     #[cfg(feature = "capture")]
     pub(super) fn shop_image_report(&self) -> String {
@@ -561,6 +567,15 @@ impl Root {
                     data::parse_game_shops(&self.shop.storefront_apps.clone(), &body);
             }
             "shop:profile" => {
+                if let Some(me) = self.stores.current_user.as_ref() {
+                    let uid = me.id;
+                    self.fetched.insert(format!("profile:{uid}"), body.clone());
+                    if let Some((banner_key, banner_url)) =
+                        crate::ui::profile_art::banner_source(uid, None, &body)
+                    {
+                        self.want_image(banner_key, banner_url, cx);
+                    }
+                }
                 // The wishlist ids are the keys of `wishlist_settings`; the first one is read (`getFirstWishlistId`).
                 if let Some(id) = data::wishlist_ids(&body).into_iter().next() {
                     self.shop.wishlist_id = Some(id.clone());

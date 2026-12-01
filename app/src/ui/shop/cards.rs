@@ -48,6 +48,120 @@ pub(super) fn strikethrough_price(
 /// Maximum number of overlapping avatars in the Wishlisted Avatar Pile badge (module 532423).
 pub(super) const MAX_WISHLIST_AVATARS: usize = 3;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum OrbsRedeemRun {
+    Text(String),
+    Icon,
+}
+
+/// Splits an Orbs redeem template (`JC15qj`) into text runs and the inline `orbIconHook` slot.
+pub(super) fn orbs_redeem_runs(key: &str, amount: i64) -> Vec<OrbsRedeemRun> {
+    let amount_str = amount.to_string();
+    dc_intl::format_runs(
+        key,
+        &[(
+            "orbPrice",
+            dc_intl::Arg::Str(std::borrow::Cow::Borrowed(&amount_str)),
+        )],
+    )
+    .into_iter()
+    .filter_map(|(part, tag)| {
+        if tag.as_deref() == Some("orbIconHook") {
+            Some(OrbsRedeemRun::Icon)
+        } else {
+            let trimmed = part.trim();
+            (!trimmed.is_empty()).then(|| OrbsRedeemRun::Text(trimmed.to_owned()))
+        }
+    })
+    .collect()
+}
+
+/// Renders `"Redeem [orb] {amount}"` (`JC15qj`) with the Orbs icon placed at `orbIconHook`.
+pub(super) fn orbs_redeem_row(
+    amount: i64,
+    text_size: f32,
+    line_height: f32,
+    weight: f32,
+    icon_size: f32,
+    tint: &'static str,
+) -> gpui::Div {
+    let mut row = div().flex().items_center().justify_center().gap(px(4.));
+    for run in orbs_redeem_runs("JC15qj", amount) {
+        match run {
+            OrbsRedeemRun::Icon => {
+                row = row.child(icon("shop_orb_18", icon_size, tint));
+            }
+            OrbsRedeemRun::Text(s) => {
+                row = row.child(text(text_size, line_height, weight, tint).child(s));
+            }
+        }
+    }
+    row
+}
+
+/// Draws an avatar disc behind a decoration and fades the user's real circular avatar in on hover (`929283` `1.5s`).
+fn shop_deco_avatar_circle(
+    surface: &str,
+    id: &str,
+    avatar_px: f32,
+    brand: bool,
+    hovering: bool,
+    bundle_dark: bool,
+    user_avatar: Option<std::sync::Arc<gpui::Image>>,
+) -> gpui::Div {
+    let avatar_t = if brand {
+        1.
+    } else {
+        crate::ui::motion::value(
+            crate::ui::motion::key(&("shop-deco-avatar", surface, bundle_dark, id)),
+            if hovering { 1. } else { 0. },
+            if hovering {
+                crate::ui::motion::Css::new(1500., crate::ui::motion::Ease::Ease)
+            } else {
+                crate::ui::motion::Css::new(250., crate::ui::motion::Ease::EaseOut)
+            },
+        )
+        .clamp(0., 1.)
+    };
+    let base = div()
+        .relative()
+        .size(px(avatar_px))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(if bundle_dark && !brand {
+            gpui::rgb(0x0c0e0e)
+        } else if brand {
+            color("--background-brand")
+        } else {
+            color("--background-mod-strong")
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(
+            "sb_discord",
+            avatar_px * 0.55,
+            if brand { "--white" } else { "--text-muted" },
+        ));
+    match user_avatar {
+        Some(image) if avatar_t > 0.005 => base.child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .overflow_hidden()
+                .opacity(avatar_t)
+                .child(
+                    img(image)
+                        .size_full()
+                        .rounded_full()
+                        .object_fit(ObjectFit::Cover),
+                ),
+        ),
+        _ => base,
+    }
+}
+
 /// Screen-reader price label for a Shop price line (module 219103: `niC6DK`, `6C36MF`, `ckguyq`, `a/Y8PK`).
 pub(super) fn shop_price_aria_label(
     price_text: &str,
@@ -98,7 +212,7 @@ impl Root {
             .min(product.variants.len().saturating_sub(1))
     }
 
-    /// Draws an animated Shop asset via `media_tile` when active, falling back to its `/static` image.
+    /// Draws an animated Shop asset via `media_tile` when active, smoothly crossfading over its `/static` image.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn shop_animated_media(
         &mut self,
@@ -113,41 +227,85 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let live = animate && window.is_window_active() && !crate::ui::motion::reduced();
-        if live
-            && let Some(art) = self.shop_img(animated_url)
-            && crate::ui::gif_tiles::animated(art.bytes())
+        let anim_art = if live {
+            self.shop_img(animated_url)
+        } else {
+            self.shop_img_ready(animated_url)
+        }
+        .filter(|art| crate::ui::gif_tiles::animated(art.bytes()));
+        let ready = live && anim_art.is_some() && self.gif_tiles.borrow().has_frame(tile_key);
+        let anim_t = crate::ui::motion::value(
+            crate::ui::motion::key(&("shop-anim", tile_key)),
+            if ready { 1. } else { 0. },
+            if ready {
+                crate::ui::motion::Css::new(220., crate::ui::motion::Ease::EaseOut)
+            } else {
+                crate::ui::motion::Css::new(180., crate::ui::motion::Ease::EaseOut)
+            },
+        )
+        .clamp(0., 1.);
+        let tile_layer = if (live || anim_t > 0.01)
+            && let Some(art) = anim_art
         {
             let scale = window.scale_factor().max(1.);
             let pixels = (
                 (size.0 * scale).round().max(1.) as u32,
                 (size.1 * scale).round().max(1.) as u32,
             );
-            return Some(self.media_tile(
-                tile_key,
-                art,
-                crate::ui::gif_tiles::TileLook {
-                    pixels,
-                    radius,
-                    cover,
-                    post: None,
-                    wanted: true,
-                },
-                cx,
-            ));
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    // Keep alpha > 0 while waiting on frame 1 so canvas visibility probing runs immediately.
+                    .opacity(if ready || !live { anim_t } else { anim_t.max(0.004) })
+                    .child(self.media_tile(
+                        tile_key,
+                        art,
+                        crate::ui::gif_tiles::TileLook {
+                            pixels,
+                            radius,
+                            cover,
+                            post: None,
+                            wanted: live,
+                        },
+                        cx,
+                    )),
+            )
+        } else {
+            None
+        };
+        let static_layer = if tile_layer.is_none() || anim_t < 0.99 {
+            self.shop_img(static_url).map(|art| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(tile_layer.is_some(), |el| el.opacity(1. - anim_t))
+                    .child(
+                        img(art)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .when(radius > 0., |el| el.rounded(px(radius)))
+                            .object_fit(if cover {
+                                ObjectFit::Cover
+                            } else {
+                                ObjectFit::Contain
+                            }),
+                    )
+            })
+        } else {
+            None
+        };
+        if static_layer.is_none() && tile_layer.is_none() {
+            return None;
         }
-        let art = self.shop_img(static_url)?;
         Some(
-            img(art)
+            div()
                 .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .when(radius > 0., |el| el.rounded(px(radius)))
-                .object_fit(if cover {
-                    ObjectFit::Cover
-                } else {
-                    ObjectFit::Contain
-                })
+                .inset_0()
+                .children(static_layer)
+                .children(tile_layer)
                 .into_any_element(),
         )
     }
@@ -176,6 +334,17 @@ impl Root {
         let resolved = product.resolved_variant(self.shop_active_variant_index(product));
         let product = &resolved;
         let item = product.items.first();
+        let user_avatar = matches!(
+            product.kind,
+            data::KIND_AVATAR_DECORATION | data::KIND_BUNDLE
+        )
+        .then(|| {
+            self.stores
+                .current_user
+                .clone()
+                .and_then(|u| self.shop_user_avatar_image(&u, 160))
+        })
+        .flatten();
         // Module 929283: the avatar with its decoration, "Avatar Decoration Preview: {label}".
         let deco = |this: &mut Root,
                     window: &mut Window,
@@ -196,44 +365,35 @@ impl Root {
                 window,
                 cx,
             );
-                div()
-                    .id(gpui::SharedString::from(format!(
-                        "shop-card-decoration-{id}"
-                    )))
-                    .aria_label(decoration_preview_label(label))
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .relative()
-                            .size(px(ring))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .size(px(avatar))
-                                    .rounded_full()
-                                    .bg(if brand {
-                                        color("--background-brand")
-                                    } else {
-                                        color("--background-mod-strong")
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(
-                                        "sb_discord",
-                                        avatar * 0.55,
-                                        if brand { "--white" } else { "--text-muted" },
-                                    )),
-                            )
-                            .children(art),
-                    )
-                    .into_any_element()
-            };
+            div()
+                .id(gpui::SharedString::from(format!(
+                    "shop-card-decoration-{id}"
+                )))
+                .aria_label(decoration_preview_label(label))
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .relative()
+                        .size(px(ring))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(shop_deco_avatar_circle(
+                            surface,
+                            id,
+                            avatar,
+                            brand,
+                            hovering,
+                            false,
+                            user_avatar.clone(),
+                        ))
+                        .children(art),
+                )
+                .into_any_element()
+        };
         let no_footer_pad = brand || matches!(surface, "checkout-gift" | "collected" | "orb-checkout");
         match product.kind {
             data::KIND_BUNDLE => {
@@ -473,24 +633,26 @@ impl Root {
                 .into_any_element();
         }
         if let Some(fg_static) = product.fg_static.clone() {
-            let live = hovering && window.is_window_active() && !crate::ui::motion::reduced();
-            let grow = if hovering { 1.08 } else { 1. };
+            let grow_t = crate::ui::motion::value(
+                crate::ui::motion::key(&("shop-bundle-grow", surface, &product.sku_id)),
+                if hovering { 1. } else { 0. },
+                crate::ui::motion::Css::new(250., crate::ui::motion::Ease::Ease),
+            )
+            .clamp(0., 1.);
+            let grow = 1. + 0.08 * grow_t;
             let drawn = size * grow;
-            let art = if live
-                && let Some(url) = product.fg_animated.as_deref()
-                && let Some(anim) = self.shop_animated_media(
+            let art = if let Some(url) = product.fg_animated.as_deref() {
+                self.shop_animated_media(
                     &format!("shop-bundle-fg-{surface}-{}", product.sku_id),
                     url,
                     &fg_static,
-                    true,
+                    hovering,
                     (drawn, drawn),
                     0.,
                     true,
                     window,
                     cx,
                 )
-            {
-                Some(anim)
             } else {
                 self.shop_cover_at(Some(&fg_static), drawn, drawn, (0.5, 1.))
             };
@@ -563,13 +725,19 @@ impl Root {
                 .children(art)
         });
         let avatar = if three { 72. } else { 80. } * scale;
+        let bundle_user_avatar = decoration.as_ref().and_then(|_| {
+            self.stores
+                .current_user
+                .clone()
+                .and_then(|u| self.shop_user_avatar_image(&u, 160))
+        });
         let decoration_art = decoration.as_ref().map(|item| {
             let ring = avatar * 1.2;
             let art = self.shop_animated_media(
                 &format!("shop-bundle-deco-{surface}-{}", item.sku_id),
                 &item_animated(&item.sku_id),
                 &item_static(&item.sku_id),
-                hovering,
+                hovering || brand,
                 (ring, ring),
                 0.,
                 false,
@@ -584,16 +752,15 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .size(px(avatar))
-                        .rounded_full()
-                        .bg(gpui::rgb(0x0c0e0e))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("sb_discord", avatar * 0.55, "--text-muted")),
-                )
+                .child(shop_deco_avatar_circle(
+                    surface,
+                    &item.sku_id,
+                    avatar,
+                    brand,
+                    hovering,
+                    true,
+                    bundle_user_avatar.clone(),
+                ))
                 .children(art)
         });
         let nameplate_art = nameplate.filter(|_| three).map(|item| {
@@ -708,7 +875,17 @@ impl Root {
             // The page asks for its missing products in one batch (`shop_featured`); a card does not ask alone.
             return super::featured::skeleton_card(0, width, window);
         }
+        let hovering = self.shop.hover_card.as_deref() == Some(sku);
         let id = SharedString::from(format!("shop-card-{sku}"));
+        let border_col = crate::ui::motion::color(
+            crate::ui::motion::key(&("shop-card-border", sku)),
+            if hovering {
+                color("--border-subtle")
+            } else {
+                color("--border-muted")
+            },
+            crate::ui::motion::Css::new(200., crate::ui::motion::Ease::Ease),
+        );
         let outer = div()
             .id(id.clone())
             .group(id.clone())
@@ -719,8 +896,7 @@ impl Root {
             .rounded(px(8.))
             .border(px(2.))
             // `border-muted`, `border-subtle` while hovered (`hovered_UGbKo5`).
-            .border_color(color("--border-muted"))
-            .hover(|card| card.border_color(color("--border-subtle")))
+            .border_color(border_col)
             .bg(color("--background-base-low"))
             .overflow_hidden()
             .on_hover({
@@ -772,11 +948,22 @@ impl Root {
                 .or_else(|| orb_price.clone())
         };
         let limited = self.shop_limited_text(&product);
-        let hovering = self.shop.hover_card.as_deref() == Some(sku);
         let preview = self.shop_preview(&product, "card", 242., false, hovering, window, cx);
         // `tb` of module 987421: a bundle with a static foreground does not lift on hover.
         let static_bundle = product.kind == data::KIND_BUNDLE && product.fg_static.is_some();
         let lift = hovering && !static_bundle;
+        let lift_t = crate::ui::motion::value(
+            crate::ui::motion::key(&("shop-card-lift", sku)),
+            if lift { 1. } else { 0. },
+            crate::ui::motion::Css::new(250., crate::ui::motion::Ease::Ease),
+        )
+        .clamp(0., 1.);
+        let hover_t = crate::ui::motion::value(
+            crate::ui::motion::key(&("shop-card-hover", sku)),
+            if hovering { 1. } else { 0. },
+            crate::ui::motion::Css::new(250., crate::ui::motion::Ease::EaseOut),
+        )
+        .clamp(0., 1.);
         // `tg`: the bundle's own backdrop behind the preview, except in the feed.
         let backdrop = (product.kind == data::KIND_BUNDLE && !hide_bundle_background)
             .then(|| self.shop_cover_at(product.bg_static.as_deref(), 242., 242., (0.5, 0.5)))
@@ -908,6 +1095,52 @@ impl Root {
         );
         let swatches_collapsed = self.shop_variant_swatches(&product, false, Some(4), false, cx);
         let swatches_expanded = self.shop_variant_swatches(&product, true, Some(4), false, cx);
+        let footer_slot = div()
+            .relative()
+            .h(px(20. + 20. * hover_t))
+            .overflow_hidden()
+            .when(hover_t < 0.85, |slot| {
+                slot.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .opacity((1. - hover_t * 1.4).clamp(0., 1.))
+                        .children(price_row)
+                        .children(price_note.map(|note| {
+                            text(
+                                16.,
+                                20.,
+                                600.,
+                                if owned {
+                                    "--text-feedback-positive"
+                                } else {
+                                    "--text-strong"
+                                },
+                            )
+                            .child(note)
+                        })),
+                )
+            })
+            .when(hovering || hover_t > 0.01, |slot| {
+                slot.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(-8. * (1. - hover_t)))
+                        .h(px(40.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .opacity(((hover_t - 0.12) / 0.88).clamp(0., 1.))
+                        .children(actions),
+                )
+            });
         outer
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -918,7 +1151,8 @@ impl Root {
                 div()
                     .absolute()
                     .inset_0()
-                    .when(lift, |wrap| wrap.top(px(-6.)).bottom(px(6.)))
+                    .top(px(-6. * lift_t))
+                    .bottom(px(6. * lift_t))
                     .child(preview),
             )
             .child(footer_gradient(static_bundle))
@@ -932,54 +1166,14 @@ impl Root {
                     .pb(px(12.))
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .group_hover(id.clone(), |row| row.invisible())
-                    .children(swatches_collapsed)
+                    .gap(px(4. + 3. * hover_t))
+                    .children(if hovering || hover_t > 0.5 {
+                        swatches_expanded
+                    } else {
+                        swatches_collapsed
+                    })
                     .child(name_row(&product))
-                    .child(
-                        div()
-                            .h(px(20.))
-                            .flex()
-                            .items_center()
-                            .children(price_row)
-                            .children(price_note.map(|note| {
-                                text(
-                                    16.,
-                                    20.,
-                                    600.,
-                                    if owned {
-                                        "--text-feedback-positive"
-                                    } else {
-                                        "--text-strong"
-                                    },
-                                )
-                                .child(note)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .px(px(12.))
-                    .pb(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.))
-                    .invisible()
-                    .group_hover(id.clone(), |row| row.visible())
-                    .children(swatches_expanded)
-                    .child(name_row(&product))
-                    .child(
-                        div()
-                            .h(px(40.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .children(actions),
-                    ),
+                    .child(footer_slot),
             )
             // The badge order of module 268959: limited time, (new), Orbs exclusive, Nitro exclusive.
             .child(match (limited, orbs_only, product.premium_type.is_some()) {
@@ -1177,6 +1371,7 @@ impl Root {
                         .child(match avatar_img {
                             Some(image) => img(image)
                                 .size_full()
+                                .rounded_full()
                                 .object_fit(ObjectFit::Cover)
                                 .into_any_element(),
                             None => text(10., 12., 700., "--white")
@@ -1229,6 +1424,10 @@ impl Root {
         let use_mode = owned && can_use_now;
         let orb_price = product.orb_price(nitro);
         let has_orb_price = orb_price.is_some();
+        let orbs_redeem = (!use_mode && !owned && !nitro_only_locked && show_orbs)
+            .then_some(orb_price)
+            .flatten()
+            .map(|p| orbs_redeem_row(p.amount, 14., 18., 500., 16., "--white").into_any_element());
         let label = if use_mode {
             dc_intl::t("MAS7uK").to_owned()
         } else if owned {
@@ -1236,9 +1435,7 @@ impl Root {
         } else if nitro_only_locked {
             dc_intl::t("sEAnVH").to_owned()
         } else if show_orbs {
-            orb_price
-                .map(|p| dc_intl::format("JC15qj", &[("orbPrice", p.amount.to_string().into())]))
-                .unwrap_or_else(|| dc_intl::t("KLBTgF").to_owned())
+            dc_intl::t("KLBTgF").to_owned()
         } else {
             match product.fiat_price(nitro) {
                 Some(price) => {
@@ -1282,11 +1479,12 @@ impl Root {
                         this.shop_buy(&sku, false, cx);
                     }
                 }))
-                .child(
+                .child(orbs_redeem.unwrap_or_else(|| {
                     text(14., 18., 500., "--white")
                         .font_weight(FontWeight(500.))
-                        .child(label),
-                )
+                        .child(label)
+                        .into_any_element()
+                }))
                 .into_any_element()
         };
         let mut out = vec![buy];
@@ -1428,6 +1626,27 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_card = card_hover_group.is_some();
+        let modal_btn_bg = gpui::Rgba {
+            a: 0.72,
+            ..color("--background-base-lowest")
+        };
+        let modal_btn_hover = gpui::Rgba {
+            a: 0.88,
+            ..color("--background-base-lowest")
+        };
+        let heart_t = if is_card && !wished {
+            crate::ui::motion::value(
+                crate::ui::motion::key(&("shop-card-heart", &sku)),
+                if attach_tip { 1. } else { 0. },
+                crate::ui::motion::Css::new(200., crate::ui::motion::Ease::Ease),
+            )
+            .clamp(0., 1.)
+        } else {
+            1.
+        };
+        if is_card && !wished && !attach_tip && heart_t <= 0.01 {
+            return div().into_any_element();
+        }
         let mut btn = div()
             .id(id)
             .size(px(if is_card { 40. } else { 32. }))
@@ -1442,7 +1661,12 @@ impl Root {
                     .border_1()
                     .border_color(color("--border-muted"))
             })
-            .when(!is_card, |b| b.bg(color("--background-base-lower")))
+            .when(!is_card, |b| {
+                b.bg(modal_btn_bg)
+                    .hover(|h| h.bg(modal_btn_hover))
+                    .border_1()
+                    .border_color(color("--border-muted"))
+            })
             .when(disabled, |b| b.opacity(0.5))
             .when(!disabled, |b| {
                 let wished_sku = sku.clone();
@@ -1467,10 +1691,10 @@ impl Root {
                     "--text-strong"
                 },
             ));
-        if let Some(group) = card_hover_group {
-            // Module 301198: stay visible when wishlisted; only reveal on hover when un-wishlisted.
+        if is_card {
+            // Module 301198: stay visible when wishlisted; smoothly fade in on hover when un-wishlisted.
             if !wished {
-                btn = btn.invisible().group_hover(group, |h| h.visible());
+                btn = btn.opacity(heart_t);
             }
             if !attach_tip {
                 return btn
@@ -1515,14 +1739,16 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let card = self.shop_product_embed_preview.as_ref()?;
+        let embed_orbs = (card.sub_state.is_none())
+            .then_some(card.orb_price)
+            .flatten()
+            .map(|orbs| {
+                orbs_redeem_row(orbs as i64, 13., 16., 600., 14., "--white").into_any_element()
+            });
         let buy_label = if let Some((st, ref rate)) = card.sub_state {
             st.label(Some(rate))
-        } else if let Some(orbs) = card.orb_price {
-            dc_intl::format_runs("JC15qj", &[("orbPrice", dc_intl::Arg::Num(orbs as f64))])
-                .into_iter()
-                .filter(|(_, h)| h.as_deref() != Some("orbIconHook"))
-                .map(|(s, _)| s)
-                .collect::<String>()
+        } else if card.orb_price.is_some() {
+            String::new()
         } else {
             one_time_purchase_label(!card.eligible, card.price.as_deref())
         };
@@ -1700,10 +1926,13 @@ impl Root {
                                                 .text_size(px(13.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(color("--white"))
-                                                .when(card.orb_price.is_some(), |b| {
-                                                    b.child(icon("shop_orb_18", 14., "--white"))
-                                                })
-                                                .child(buy_label),
+                                                .child(
+                                                    embed_orbs.unwrap_or_else(|| {
+                                                        gpui::IntoElement::into_any_element(
+                                                            buy_label,
+                                                        )
+                                                    }),
+                                                ),
                                         )
                                         .child(
                                             div()
@@ -1943,6 +2172,28 @@ mod tests {
         assert_eq!(super::data::parse_swatch_rgb("invalid"), 0x5865f2);
         assert_eq!(dc_intl::t("6cfuDj"), "Acquired");
         assert_eq!(dc_intl::t("+0zcgs"), "See more variants");
+    }
+
+    #[test]
+    fn orbs_redeem_runs_replaces_orb_icon_hook() {
+        let runs = super::orbs_redeem_runs("JC15qj", 4100);
+        assert!(
+            runs.contains(&super::OrbsRedeemRun::Icon),
+            "expected orb icon run, got {runs:?}"
+        );
+        assert!(
+            runs.iter()
+                .any(|r| matches!(r, super::OrbsRedeemRun::Text(s) if s == "4100")),
+            "expected 4100 amount run, got {runs:?}"
+        );
+        for r in &runs {
+            if let super::OrbsRedeemRun::Text(s) = r {
+                assert!(
+                    !s.contains("orbIcon"),
+                    "raw orbIconHook leaked into text run: {runs:?}"
+                );
+            }
+        }
     }
 }
 

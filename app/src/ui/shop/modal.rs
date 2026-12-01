@@ -9,8 +9,8 @@ use super::{Root, color, icon, text};
 use crate::parity::Parity;
 use crate::ui::motion::Posed as _;
 use gpui::{
-    AnyElement, Context, IntoElement, ObjectFit, SharedString, Window, deferred, div, img,
-    prelude::*, px,
+    AnyElement, BoxShadow, Context, IntoElement, ObjectFit, SharedString, Window, deferred, div,
+    img, linear_color_stop, linear_gradient, point, prelude::*, px,
 };
 
 /// The checkout the Buy and gift buttons open.
@@ -542,10 +542,10 @@ impl Root {
     ) -> Option<AnyElement> {
         let sku = self.shop.modal.clone()?;
         let product = self.shop_product(&sku);
-        let width = (f32::from(window.viewport_size().width) - 48.).clamp(320., 960.);
-        let height = (f32::from(window.viewport_size().height) - 112.).clamp(300., 608.);
+        let width = (f32::from(window.viewport_size().width) - 48.).clamp(320., 945.);
+        let height = (f32::from(window.viewport_size().height) - 96.).clamp(300., 650.);
         let body: AnyElement = match product {
-            Some(product) => self.shop_modal_body(&product, window, cx),
+            Some(product) => self.shop_modal_body(&product, height, window, cx),
             None => div()
                 .relative()
                 .size_full()
@@ -612,6 +612,7 @@ impl Root {
     fn shop_modal_body(
         &mut self,
         product: &Product,
+        modal_height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -762,7 +763,6 @@ impl Root {
         let orbs_btn = orb_price.as_ref().filter(|_| !owned && dual_orbs).map(|orb_p| {
             let sku = action_sku.clone();
             let blocked = orb_state != data::OrbButton::Ready;
-            let label = dc_intl::format("JC15qj", &[("orbPrice", orb_p.amount.to_string().into())]);
             let button = div()
                 .id("shop-modal-claim-orbs")
                 .h(px(36.))
@@ -772,7 +772,6 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(6.))
                 .when(blocked, |button| button.opacity(0.5).cursor_not_allowed())
                 .when(!blocked, |button| {
                     button
@@ -783,8 +782,14 @@ impl Root {
                             this.shop_buy_with_orbs(&sku, cx);
                         }))
                 })
-                .child(icon("shop_orb_18", 16., "--text-strong"))
-                .child(text(14., 18., 600., "--text-strong").child(label));
+                .child(super::cards::orbs_redeem_row(
+                    orb_p.amount,
+                    14.,
+                    18.,
+                    600.,
+                    16.,
+                    "--text-strong",
+                ));
             match orb_state.modal_tip() {
                 Some(tip) => self
                     .with_tip(
@@ -833,6 +838,36 @@ impl Root {
                 .bg(color("--background-feedback-mod-positive"))
                 .child(text(11., 14., 700., "--text-feedback-positive").child(dc_intl::t("6cfuDj")))
         };
+        let fiat_discount = resolved_variant.fiat_discount(nitro);
+        let bundle_discount = resolved_variant
+            .bundle_discount(nitro)
+            .filter(|&(_, pct)| pct >= data::Product::MIN_DISCOUNT_PERCENT);
+        let discount_source = (!orbs_only)
+            .then(|| {
+                fiat_discount.map(|(src, _)| src).or_else(|| {
+                    (nitro && bundle_discount.is_some()).then_some(data::DiscountSource::Nitro)
+                })
+            })
+            .flatten();
+        let discount_badge = discount_source.map(|src| {
+            let (glyph, tip_key) = match src {
+                data::DiscountSource::Nitro => ("nitro_wheel", "MPFyJ5"),
+                data::DiscountSource::ThirdParty => ("storefront_badge", "DePOcS"),
+            };
+            self.with_tip(
+                format!("shop-modal-disc-{action_sku}"),
+                crate::ui::tooltip::Tip::text(
+                    dc_intl::t(tip_key),
+                    crate::ui::tooltip::Side::Top,
+                ),
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(icon(glyph, 16., "--text-strong")),
+                cx,
+            )
+        });
         let pricing = div()
             .flex()
             .flex_col()
@@ -878,22 +913,48 @@ impl Root {
                             )
                     })
                     .when(!orbs_only, |row| {
-                        let original = product.original_price(nitro);
-                        row.when_some(original, |row, orig| {
-                            row.child(super::cards::strikethrough_price(
-                                format!("shop-modal-orig-price-{}", product.sku_id),
-                                &orig.text(),
-                                14.,
-                                18.,
-                                500.,
-                            ))
-                        })
-                        .child(
-                            text(16., 20., 600., "--text-strong").child(
-                                price.as_ref().map(|price| price.text()).unwrap_or_default(),
-                            ),
-                        )
-                        .children(owned.then(make_owned_pill))
+                        let original = resolved_variant.original_price(nitro);
+                        let dual_orb_side = (dual_orbs).then_some(orb_price.as_ref()).flatten().map(|orb_p| {
+                            let orb_dim = !owned && orb_state != data::OrbButton::Ready;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .when(orb_dim, |el| el.opacity(0.5))
+                                .child(icon("shop_orb_18", 18., "--text-default"))
+                                .child(
+                                    text(15., 20., 600., "--text-default")
+                                        .child(orb_p.amount.to_string()),
+                                )
+                        });
+                        row.w_full()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .when_some(original, |left, orig| {
+                                        left.child(super::cards::strikethrough_price(
+                                            format!("shop-modal-orig-price-{action_sku}"),
+                                            &orig.text(),
+                                            14.,
+                                            18.,
+                                            500.,
+                                        ))
+                                    })
+                                    .children(discount_badge)
+                                    .child(
+                                        text(16., 20., 600., "--text-strong").child(
+                                            price
+                                                .as_ref()
+                                                .map(|price| price.text())
+                                                .unwrap_or_default(),
+                                        ),
+                                    )
+                                    .children(owned.then(make_owned_pill)),
+                            )
+                            .children(dual_orb_side)
                     }),
             )
             .children(nitro_price.map(|nitro_price| {
@@ -1023,12 +1084,23 @@ impl Root {
                     )
                     .child(pricing),
             );
+        let pill_bg = gpui::Rgba {
+            a: 0.72,
+            ..color("--background-base-lowest")
+        };
+        let pill_hover = gpui::Rgba {
+            a: 0.88,
+            ..color("--background-base-lowest")
+        };
         let close = |cx: &mut Context<Self>| {
             div()
                 .id("shop-modal-close")
                 .size(px(32.))
                 .rounded(px(8.))
-                .bg(color("--background-base-lower"))
+                .bg(pill_bg)
+                .border_1()
+                .border_color(color("--border-muted"))
+                .hover(|s| s.bg(pill_hover))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1047,7 +1119,10 @@ impl Root {
                 .id(id)
                 .size(px(32.))
                 .rounded(px(8.))
-                .bg(color("--background-base-lower"))
+                .bg(pill_bg)
+                .border_1()
+                .border_color(color("--border-muted"))
+                .hover(|s| s.bg(pill_hover))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1082,6 +1157,20 @@ impl Root {
             cx,
         );
         let current_user = self.stores.current_user.clone();
+        if let Some(u) = current_user.as_ref() {
+            let profile_key = format!("profile:{}", u.id);
+            if !self.fetched.contains_key(&profile_key)
+                && let Some(shop_prof) = self.fetched.get("shop:profile").cloned()
+            {
+                self.fetched.insert(profile_key.clone(), shop_prof);
+            }
+            if let Some(body) = self.fetched.get(&profile_key).cloned()
+                && let Some((bk, burl)) = crate::ui::profile_art::banner_source(u.id, None, &body)
+                && !self.images.contains_key(&bk)
+            {
+                self.want_image(bk, burl, cx);
+            }
+        }
         let display_name = current_user
             .as_ref()
             .and_then(|u| u.global_name.as_deref().filter(|s| !s.is_empty()))
@@ -1092,11 +1181,14 @@ impl Root {
             .as_ref()
             .map(|u| u.username.clone())
             .unwrap_or_default();
-        let presence = current_user
-            .as_ref()
-            .and_then(|u| self.stores.presences.get(&u.id))
-            .cloned()
-            .unwrap_or_else(|| "online".to_owned());
+        let presence = if !self.stores.status.is_empty() {
+            self.stores.status.clone()
+        } else {
+            current_user
+                .as_ref()
+                .map(|u| self.stores.status(u.id).to_owned())
+                .unwrap_or_else(|| "online".to_owned())
+        };
         let user_avatar = current_user
             .as_ref()
             .and_then(|u| self.shop_user_avatar_image(u, 160));
@@ -1143,6 +1235,7 @@ impl Root {
             let inner: AnyElement = match user_avatar.clone() {
                 Some(image) => img(image)
                     .size_full()
+                    .rounded_full()
                     .object_fit(ObjectFit::Cover)
                     .into_any_element(),
                 None => icon("sb_discord", size * 0.6, "--white").into_any_element(),
@@ -1167,58 +1260,6 @@ impl Root {
                 )
                 .children(art)
         };
-        let ring = |inner: AnyElement| {
-            div()
-                .size(px(92.))
-                .rounded_full()
-                .bg(color("--background-surface-high"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(inner)
-        };
-        let status = div()
-            .absolute()
-            .left(px(66.))
-            .top(px(66.))
-            .size(px(24.))
-            .rounded_full()
-            .bg(color("--background-surface-high"))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(match presence.as_str() {
-                "dnd" => div()
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(color("--status-danger"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(px(8.))
-                            .h(px(2.))
-                            .rounded(px(1.))
-                            .bg(color("--white")),
-                    ),
-                "idle" => div()
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(color("--status-warning")),
-                "offline" | "invisible" => div()
-                    .size(px(16.))
-                    .rounded_full()
-                    .border(px(4.))
-                    .border_color(color("--text-muted")),
-                _ => div()
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(color("--status-positive")),
-            });
-        let orb_badge_shown = product.sku_id == data::ORB_BADGE;
-        // The preview card lists the account's own badges (the profile read of the Shop), then the Orbs badge when the
-        // product is that badge (`badge_IqWmhA`: 20px images in a 22px pill, 3px padding and a 2px gap).
         let badge_urls = data::profile_badge_urls(
             self.fetched
                 .get("shop:profile")
@@ -1228,6 +1269,7 @@ impl Root {
             .iter()
             .filter_map(|url| self.shop_img(url))
             .collect();
+        let orb_badge_shown = product.sku_id == data::ORB_BADGE;
         if orb_badge_shown {
             badge_art.extend(self.shop_img(data::ORB_BADGE_PNG));
         }
@@ -1264,72 +1306,227 @@ impl Root {
                 let surface = crate::ui::profile_effects::Surface::shop_preview(302., true, true);
                 self.profile_effect_layer(&format!("shop-modal-card-{sku}"), sku, surface, window, cx)
             });
+        let palette = current_user
+            .as_ref()
+            .map(|u| self.profile_palette(u.id, None, false));
+        let themed = palette.as_ref().is_some_and(|p| p.themed);
+        let surface_top = palette
+            .as_ref()
+            .filter(|p| p.themed)
+            .map(|p| p.top)
+            .unwrap_or_else(|| color("--background-surface-high"));
+        let surface_bottom = palette
+            .as_ref()
+            .filter(|p| p.themed)
+            .map(|p| p.bottom)
+            .unwrap_or(surface_top);
+        let surface_overlay = palette
+            .as_ref()
+            .filter(|p| p.themed)
+            .map(|p| p.overlay)
+            .unwrap_or_else(|| gpui::hsla(0., 0., 0., 0.));
+        let name_color: gpui::Hsla = palette
+            .as_ref()
+            .filter(|p| p.themed)
+            .map(|p| p.token("--text-strong").into())
+            .unwrap_or_else(|| color("--text-strong").into());
+        let sub_color: gpui::Hsla = palette
+            .as_ref()
+            .filter(|p| p.themed)
+            .map(|p| p.subtle)
+            .unwrap_or_else(|| color("--text-strong").into());
+        let banner_fill = current_user
+            .as_ref()
+            .map(|u| {
+                if themed {
+                    surface_top
+                } else {
+                    self.profile_banner_fill(u, None)
+                }
+            })
+            .unwrap_or_else(|| color("--background-brand"));
+        let banner_img = current_user
+            .as_ref()
+            .and_then(|u| self.profile_banner_image_in(u.id, None));
+        let live_banner = current_user
+            .as_ref()
+            .and_then(|u| self.live_banner_in(u.id, None, 302., 105., cx));
+        let cutout = |w: f32, h: f32, r: f32| {
+            div()
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(r))
+                .bg(surface_top)
+                .overflow_hidden()
+                .child(div().size_full().bg(surface_overlay))
+        };
+        let ring = |inner: AnyElement| {
+            div()
+                .size(px(92.))
+                .rounded_full()
+                .bg(surface_top)
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(surface_overlay)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(inner),
+                )
+        };
+        let status = div()
+            .absolute()
+            .left(px(66.))
+            .top(px(66.))
+            .size(px(24.))
+            .rounded_full()
+            .bg(surface_top)
+            .child(
+                div()
+                    .size_full()
+                    .rounded_full()
+                    .bg(surface_overlay)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(match presence.as_str() {
+                        "dnd" => div()
+                            .size(px(16.))
+                            .rounded_full()
+                            .bg(color("--status-danger"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(cutout(10., 3., 1.5)),
+                        "idle" => div()
+                            .relative()
+                            .size(px(16.))
+                            .rounded_full()
+                            .bg(color("--status-warning"))
+                            .child(div().absolute().top(px(1.)).left(px(1.)).child(cutout(8., 8., 4.))),
+                        "offline" | "invisible" => div()
+                            .size(px(16.))
+                            .rounded_full()
+                            .border(px(4.))
+                            .border_color(color("--text-muted")),
+                        _ => div()
+                            .size(px(16.))
+                            .rounded_full()
+                            .bg(color("--status-positive")),
+                    }),
+            );
         let profile = div()
             .relative()
             .flex_none()
             .w(px(302.))
             .h(px(224.))
             .rounded(px(8.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(color("--border-subtle"))
-            .bg(color("--background-surface-high"))
-            .child(div().h(px(105.)).w_full().bg(gpui::rgb(0x5c64f4)))
+            .p(px(if themed { 2. } else { 0. }))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(surface_top, 0.),
+                linear_color_stop(surface_bottom, 1.),
+            ))
+            .shadow(vec![BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.35),
+                offset: point(px(0.), px(8.)),
+                blur_radius: px(20.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .child(
                 div()
-                    .absolute()
-                    .left(px(9.))
-                    .top(px(54.))
-                    .child(ring(
-                        // Module 929283: "Avatar Decoration Preview: {label}".
-                        div()
-                            .id("shop-modal-decoration-preview")
-                            .when_some(deco_label, |preview, label| preview.aria_label(label))
-                            .child(avatar(80., profile_deco))
-                            .into_any_element(),
-                    ))
-                    .child(status),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(15.))
-                    .top(px(161.))
-                    .flex()
-                    .flex_col()
-                    .child(text(20., 24., 700., "--text-strong").child(display_name.clone()))
-                    .child(div().h(px(3.)))
+                    .relative()
+                    .size_full()
+                    .rounded(px(if themed { 6. } else { 8. }))
+                    .overflow_hidden()
+                    .when(!themed, |card| {
+                        card.border_1().border_color(color("--border-subtle"))
+                    })
+                    .bg(surface_overlay)
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(text(14., 18., 500., "--text-strong").child(handle_name))
-                            .children((!badge_art.is_empty()).then(|| {
+                            .h(px(105.))
+                            .w_full()
+                            .relative()
+                            .overflow_hidden()
+                            .bg(banner_fill)
+                            .children(
+                                banner_img
+                                    .map(|image| img(image).size_full().object_fit(ObjectFit::Cover)),
+                            )
+                            .children(live_banner),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(9.))
+                            .top(px(54.))
+                            .child(ring(
+                                // Module 929283: "Avatar Decoration Preview: {label}".
                                 div()
-                                    .h(px(22.))
-                                    .px(px(3.))
-                                    .rounded(px(6.))
-                                    .bg(color("--background-mod-subtle"))
+                                    .id("shop-modal-decoration-preview")
+                                    .when_some(deco_label, |preview, label| preview.aria_label(label))
+                                    .child(avatar(80., profile_deco))
+                                    .into_any_element(),
+                            ))
+                            .child(status),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(15.))
+                            .top(px(161.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                text(20., 24., 700., "--text-strong")
+                                    .text_color(name_color)
+                                    .child(display_name.clone()),
+                            )
+                            .child(div().h(px(3.)))
+                            .child(
+                                div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(2.))
-                                    .children(badge_art.into_iter().map(|art| {
-                                        img(art).size(px(20.)).object_fit(ObjectFit::Contain)
-                                    }))
-                            })),
-                    ),
-            )
-            .children(effect)
-            .children(frame_art.into_iter().map(|art| {
-                img(art)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-            }));
+                                    .gap(px(8.))
+                                    .child(
+                                        text(14., 18., 500., "--text-strong")
+                                            .text_color(sub_color)
+                                            .child(handle_name),
+                                    )
+                                    .children((!badge_art.is_empty()).then(|| {
+                                        div()
+                                            .h(px(22.))
+                                            .px(px(3.))
+                                            .rounded(px(6.))
+                                            .bg(color("--background-mod-subtle"))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.))
+                                            .children(badge_art.into_iter().map(|art| {
+                                                img(art)
+                                                    .size(px(20.))
+                                                    .object_fit(ObjectFit::Contain)
+                                            }))
+                                    })),
+                            ),
+                    )
+                    .children(effect)
+                    .children(frame_art.into_iter().map(|art| {
+                        img(art)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                    })),
+            );
         let chat_shown = kind == data::KIND_AVATAR_DECORATION;
+        let now = chrono::Local::now();
+        let chat_time = crate::ui::timestamps::header_time(now, now);
         let chat = chat_shown.then(|| {
             div()
                 .relative()
@@ -1339,7 +1536,16 @@ impl Root {
                 .w(px(322.))
                 .h(px(132.))
                 .rounded(px(8.))
+                .border_1()
+                .border_color(color("--border-subtle"))
                 .bg(color("--background-base-low"))
+                .shadow(vec![BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.35),
+                    offset: point(px(0.), px(8.)),
+                    blur_radius: px(20.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
                 .p(px(16.))
                 .flex()
                 .flex_col()
@@ -1362,9 +1568,7 @@ impl Root {
                                             text(16., 22., 500., "--text-strong")
                                                 .child(display_name),
                                         )
-                                        .child(
-                                            text(12., 16., 500., "--text-muted").child("1:18 PM"),
-                                        ),
+                                        .child(text(12., 16., 500., "--text-muted").child(chat_time)),
                                 )
                                 .child(
                                     text(16., 22., 400., "--text-default")
@@ -1406,6 +1610,7 @@ impl Root {
             .as_ref()
             .map(|(_, name)| name.clone())
             .unwrap_or_else(|| dc_intl::tr("Shop").to_owned());
+        let content_h = modal_height.max(608.);
         let bundle_chevrons = (resolved_variant.kind == data::KIND_BUNDLE
             && resolved_variant.items.len() > 1)
             .then(|| {
@@ -1437,7 +1642,7 @@ impl Root {
                     .absolute()
                     .left(px(16.))
                     .right(px(16.))
-                    .top(px(280.))
+                    .top(px(content_h * 0.5 - 16.))
                     .flex()
                     .justify_between()
                     .child(chevron(
@@ -1462,25 +1667,22 @@ impl Root {
             .overflow_hidden()
             .bg(color("--background-surface-highest"))
             .children(banner.map(|banner| {
-                // The preview container paints the art `cover` over its whole 650px; the art is blurred by the
-                // server and ends in the flat surface colour at 294px, so the top 294px of it show.
+                img(banner)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+            }))
+            .child(
                 div()
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(294.))
-                    .overflow_hidden()
-                    .child(
-                        img(banner)
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h(px(650.))
-                            .object_fit(ObjectFit::Cover),
-                    )
-            }))
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(centre),
+            )
             .child(
                 div()
                     .id("shop-modal-collection-pill")
@@ -1490,13 +1692,15 @@ impl Root {
                     .h(px(32.))
                     .px(px(12.))
                     .rounded(px(8.))
-                    .bg(color("--background-base-lower"))
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(color("--border-muted"))
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .when_some(collection_info, |pill, (cat_id, _)| {
                         pill.cursor_pointer()
-                            .hover(|s| s.bg(color("--background-mod-subtle")))
+                            .hover(|s| s.bg(pill_hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.shop.modal = None;
@@ -1519,20 +1723,10 @@ impl Root {
                     .child(share)
                     .child(close(cx)),
             )
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(centre),
-            )
             .children(bundle_chevrons);
         let content = div()
             .w_full()
-            .max_w(px(945.))
-            .min_h_full()
+            .h(px(content_h))
             .flex()
             .child(left)
             .child(right);
@@ -1711,6 +1905,7 @@ impl Root {
         let avatar_dot: AnyElement = match user_avatar {
             Some(image) => img(image)
                 .size_full()
+                .rounded_full()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             None => icon("sb_discord", 20., "--white").into_any_element(),
@@ -2446,5 +2641,16 @@ mod storefront_pdp_tests {
         assert_eq!(dc_intl::t("nb5PC/"), "Promo");
         let tip = promo_offer_tooltip("Nitro 20% Off");
         assert!(tip.contains("Nitro 20% Off"), "got {tip}");
+    }
+
+    #[test]
+    fn header_time_formats_current_time_without_placeholder() {
+        let now = chrono::Local::now();
+        let formatted = crate::ui::timestamps::header_time(now, now);
+        assert!(!formatted.is_empty());
+        assert!(
+            formatted.contains(':') || formatted.contains('.'),
+            "unexpected formatted time: {formatted}"
+        );
     }
 }
