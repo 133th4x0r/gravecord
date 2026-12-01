@@ -52,9 +52,30 @@ pub mod feature {
     pub const PACKAGE_HOLIDAY_SEASON: u64 = 33;
     pub const PACKAGE_NEW_YEARS: u64 = 34;
     pub const CLOUD_GAMING_PROVIDER_NVIDIA: u64 = 43;
+    pub const DO_NOT_DISPLAY: u64 = 21;
     pub const NITRO_2_POINT_0_CTA: u64 = 39;
     pub const ORBS_MULTIPLIER_QUEST: u64 = 40;
     pub const XBOX_GAME_PASS_QUEST: u64 = 44;
+}
+
+/// `QuestContent` surface codes (`QUEST_CONTENT_TYPE`, module 696292).
+pub mod content {
+    pub const GIFT_INVENTORY_SETTINGS_BADGE: u64 = 0;
+    pub const QUEST_BAR: u64 = 1;
+    pub const QUESTS_EMBED: u64 = 3;
+    pub const ACTIVITY_PANEL: u64 = 4;
+    pub const QUEST_LIVE_STREAM: u64 = 5;
+    pub const QUEST_BAR_V2: u64 = 10;
+    pub const QUEST_HOME_DESKTOP: u64 = 11;
+    pub const QUEST_BAR_MOBILE: u64 = 13;
+}
+
+/// Bitflags in `user_status.dismissed_quest_content` (module 247512).
+pub mod dismiss_flag {
+    pub const GIFT_INVENTORY_SETTINGS_BADGE: u64 = 1 << 0;
+    pub const QUEST_BAR: u64 = 1 << 1;
+    pub const ACTIVITY_PANEL: u64 = 1 << 2;
+    pub const QUEST_LIVE_STREAM: u64 = 1 << 3;
 }
 
 /// `QuestRewardAssignmentMethod` & collectible `expirationMode` (module 417404).
@@ -264,6 +285,7 @@ pub struct UserStatus {
     pub claimed_tier: Option<u64>,
     pub orb_quantity_claimed: Option<u64>,
     pub stream_progress_seconds: f64,
+    pub dismissed_quest_content: u64,
     pub progress: BTreeMap<String, TaskProgress>,
 }
 
@@ -286,6 +308,7 @@ impl UserStatus {
             claimed_tier: value["claimed_tier"].as_u64(),
             orb_quantity_claimed: value["orb_quantity_claimed"].as_u64(),
             stream_progress_seconds: value["stream_progress_seconds"].as_f64().unwrap_or(0.),
+            dismissed_quest_content: value["dismissed_quest_content"].as_u64().unwrap_or(0),
             progress,
         }
     }
@@ -696,6 +719,7 @@ impl QuestConfig {
 pub struct Quest {
     pub id: String,
     pub preview: bool,
+    pub targeted_content: Vec<u64>,
     pub config: QuestConfig,
     pub user_status: Option<UserStatus>,
 }
@@ -709,6 +733,10 @@ impl Quest {
         Some(Quest {
             id: value["id"].as_str()?.to_owned(),
             preview: value["preview"].as_bool().unwrap_or(false),
+            targeted_content: value["targeted_content"]
+                .as_array()
+                .map(|list| list.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default(),
             config: QuestConfig::from_value(&value["config"]),
             user_status: value["user_status"]
                 .is_object()
@@ -756,6 +784,30 @@ impl Quest {
     /// `M(e)` of module 378187: enrolled, not completed, and not expired.
     pub fn is_actively_enrolled(&self, now_ms: i64) -> bool {
         !self.is_expired(now_ms) && self.is_enrolled() && !self.is_completed()
+    }
+
+    pub fn is_dismissed_for(&self, flag: u64) -> bool {
+        self.user_status
+            .as_ref()
+            .is_some_and(|status| (status.dismissed_quest_content & flag) != 0)
+    }
+
+    pub fn is_bar_dismissed(&self) -> bool {
+        self.is_dismissed_for(dismiss_flag::QUEST_BAR)
+    }
+
+    pub fn is_do_not_display(&self) -> bool {
+        self.config.has_feature(feature::DO_NOT_DISPLAY)
+    }
+
+    pub fn allows_quest_bar(&self) -> bool {
+        !self.is_do_not_display()
+            && !self.is_bar_dismissed()
+            && (self.is_enrolled()
+                || self.is_completed()
+                || self.targeted_content.is_empty()
+                || self.targeted_content.contains(&content::QUEST_BAR)
+                || self.targeted_content.contains(&content::QUEST_BAR_V2))
     }
 
     fn task_application_ids(&self, task_key: &str) -> Vec<String> {
@@ -2183,5 +2235,42 @@ mod tests {
         assert_eq!(metadata_quest.config.video_asset_path(false), Some("meta.mp4"));
         assert_eq!(metadata_quest.config.video_thumbnail_path(false), Some("meta_thumb.jpg"));
         assert_eq!(metadata_quest.config.video_dimensions(false), Some((1280, 720)));
+    }
+
+    #[test]
+    fn parses_dismissed_content_and_gates_quest_bar() {
+        let mut hidden = Quest::from_value(&json!({
+            "id": "q_dismissed",
+            "targeted_content": [content::QUEST_BAR_V2],
+            "config": {
+                "config_version": 2,
+                "id": "q_dismissed",
+                "starts_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "messages": {"quest_name": "Box", "game_title": "Box", "game_publisher": "Pub"},
+                "task_config_v2": {"tasks": {"PLAY_ON_DESKTOP": {"type": "PLAY_ON_DESKTOP", "target": 900}}},
+                "rewards_config": {"rewards": [], "platforms": [0]}
+            },
+            "user_status": {
+                "quest_id": "q_dismissed",
+                "dismissed_quest_content": dismiss_flag::QUEST_BAR
+            }
+        }))
+        .unwrap();
+        assert!(hidden.is_bar_dismissed());
+        assert!(!hidden.allows_quest_bar());
+
+        hidden.user_status.as_mut().unwrap().dismissed_quest_content = 0;
+        assert!(hidden.allows_quest_bar());
+
+        hidden.targeted_content = vec![content::QUEST_HOME_DESKTOP];
+        assert!(!hidden.allows_quest_bar());
+
+        hidden.user_status.as_mut().unwrap().enrolled_at = Some("2026-02-01T00:00:00Z".into());
+        assert!(hidden.allows_quest_bar());
+
+        hidden.config.features.push(feature::DO_NOT_DISPLAY);
+        assert!(hidden.is_do_not_display());
+        assert!(!hidden.allows_quest_bar());
     }
 }

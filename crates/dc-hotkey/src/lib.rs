@@ -15,6 +15,6 @@ pub use matcher::{
     GAMEPAD_BUTTON, KEYBOARD_KEY, KEYBOARD_MODIFIER_KEY, MOUSE_BUTTON, Matcher, Part,
 };
 #[cfg(not(windows))]
-pub use unsupported::{Hook, MouseTap, start, watch_mouse};
+pub use unsupported::{Hook, MouseTap, raw_mouse_active, start, watch_mouse};
 #[cfg(windows)]
-pub use windows::{Hook, MouseTap, start, watch_mouse};
+pub use windows::{Hook, MouseTap, raw_mouse_active, start, watch_mouse};

@@ -237,6 +237,15 @@ impl Default for State {
     }
 }
 
+impl State {
+    pub fn load() -> Self {
+        Self {
+            bar: QuestBarState::load(),
+            ..Self::default()
+        }
+    }
+}
+
 /// The text of the Filters button (`CEfkXl`): the count shows once something is chosen.
 fn filters_label(selected: usize) -> String {
     if selected == 0 {
@@ -661,6 +670,10 @@ impl Root {
                             .to_owned();
                         self.put_app_toast(msg, false, cx);
                     }
+                } else if let Some(qid) = key.strip_prefix("quests:dismiss:")
+                    && !failed
+                {
+                    self.apply_quest_rest_status(qid, &body);
                 }
             }
         }
@@ -683,6 +696,7 @@ impl Root {
             || payload["enrolled_at"].is_string()
             || payload["completed_at"].is_string()
             || payload["claimed_at"].is_string()
+            || payload["dismissed_quest_content"].is_number()
             || payload["progress"].is_object()
             || payload["stream_progress_seconds"].is_number();
         if !has_status_shape {
