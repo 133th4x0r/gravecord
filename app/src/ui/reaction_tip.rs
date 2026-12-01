@@ -126,11 +126,31 @@ impl super::Root {
                 )
             })
             .flatten();
+        let animate = self.pref_on("animate_emojis", true) && !super::motion::reduced();
+        let scale = self.ui_scale.get().max(1.);
+        let pixels = (20. * scale).round().max(1.) as u32;
         div()
+            .relative()
             .size(px(20.))
             .flex_none()
             .overflow_hidden()
-            .children(image.map(|image| img(image).size(px(20.))))
+            .children(image.map(|image| {
+                if animate && super::gif_tiles::animated(image.bytes()) {
+                    self.media_tile_weak(
+                        &format!("reaction-pill-{key}"),
+                        image,
+                        super::gif_tiles::TileLook {
+                            pixels: (pixels, pixels),
+                            radius: 0.,
+                            cover: false,
+                            post: None,
+                            wanted: true,
+                        },
+                    )
+                } else {
+                    img(image).size(px(20.)).into_any_element()
+                }
+            }))
             .children(fallback.map(|text| {
                 div()
                     .text_size(px(20.))

@@ -1013,7 +1013,8 @@ impl Root {
                     .iter()
                     .find(|q| q.id == quest_id)
                     .is_some_and(|q| {
-                        q.config.video_asset_path(true).is_some()
+                        q.is_watch_video()
+                            || q.config.video_asset_path(true).is_some()
                             || super::plugin_hooks::questify::mobile_video_desktop_compatible(q)
                     });
                 if can_watch_in_app {

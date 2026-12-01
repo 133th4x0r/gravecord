@@ -448,13 +448,26 @@ pub struct QuestConfig {
     pub assets_game_tile: Option<String>,
     pub assets_reward_tile: Option<String>,
     pub assets_video_thumbnail: Option<String>,
+    /// `video_metadata.assets` (fallback for modern video quests that store video assets outside `task_config_v2`).
+    pub video_metadata_url: Option<String>,
+    pub video_metadata_low_res_url: Option<String>,
+    pub video_metadata_hls_url: Option<String>,
+    pub video_metadata_thumbnail: Option<String>,
+    pub video_metadata_width: Option<u32>,
+    pub video_metadata_height: Option<u32>,
 }
 
 impl QuestConfig {
     fn from_value(value: &Value) -> Self {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let opt_text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        let task_details: BTreeMap<String, QuestTask> = value["task_config_v2"]["tasks"]
+        let task_cfg = value["task_config_v2"]
+            .get("tasks")
+            .and_then(Value::as_object)
+            .filter(|m| !m.is_empty())
+            .map(|_| &value["task_config_v2"])
+            .unwrap_or(&value["task_config"]);
+        let task_details: BTreeMap<String, QuestTask> = task_cfg["tasks"]
             .as_object()
             .map(|tasks| {
                 tasks
@@ -468,6 +481,7 @@ impl QuestConfig {
             .map(|rewards| rewards.iter().map(QuestReward::from_value).collect())
             .unwrap_or_default();
         let assets = &value["assets"];
+        let vm_assets = &value["video_metadata"]["assets"];
         Self {
             starts_at: text(&value["starts_at"]),
             expires_at: text(&value["expires_at"]),
@@ -475,7 +489,8 @@ impl QuestConfig {
             game_title: text(&value["messages"]["game_title"]),
             game_publisher: text(&value["messages"]["game_publisher"]),
             application_id: opt_text(&value["application"]["id"]),
-            task_join_operator: opt_text(&value["task_config_v2"]["join_operator"]),
+            task_join_operator: opt_text(&task_cfg["join_operator"])
+                .or_else(|| opt_text(&value["task_config"]["join_operator"])),
             tasks: task_details.keys().cloned().collect(),
             task_details,
             reward_types: rewards.iter().map(|r| r.kind).collect(),
@@ -506,6 +521,16 @@ impl QuestConfig {
                     .and_then(|r| opt_text(&r["asset"]))
             }),
             assets_video_thumbnail: opt_text(&assets["video_player_thumbnail"]),
+            video_metadata_url: opt_text(&vm_assets["video_player_video"]["url"]),
+            video_metadata_low_res_url: opt_text(&vm_assets["video_player_video_low_res"]["url"]),
+            video_metadata_hls_url: opt_text(&vm_assets["video_player_video_hls"]["url"]),
+            video_metadata_thumbnail: opt_text(&vm_assets["video_player_thumbnail"]["url"]),
+            video_metadata_width: vm_assets["video_player_video"]["width"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok()),
+            video_metadata_height: vm_assets["video_player_video"]["height"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok()),
         }
     }
 
@@ -612,7 +637,8 @@ impl QuestConfig {
         ]
     }
 
-    /// Video asset path from `task_config_v2.tasks[].assets` (`video.url`, falling back to `video_low_res.url`).
+    /// Video asset path from `task_config_v2.tasks[].assets` (`video.url`, falling back to
+    /// `video_low_res.url`), then `video_metadata.assets`.
     pub fn video_asset_path(&self, prefer_mobile: bool) -> Option<&str> {
         for task in self.ordered_video_tasks(prefer_mobile).into_iter().flatten() {
             if let Some(url) = task.video_url.as_deref().filter(|s| !s.is_empty()) {
@@ -622,19 +648,26 @@ impl QuestConfig {
                 return Some(url);
             }
         }
-        None
+        self.video_metadata_url
+            .as_deref()
+            .or(self.video_metadata_low_res_url.as_deref())
+            .or(self.video_metadata_hls_url.as_deref())
     }
 
-    /// Video poster asset path from the watch-video task, falling back to `config.assets`.
+    /// Video poster asset path from the watch-video task, falling back to `video_metadata` and `config.assets`.
     pub fn video_thumbnail_path(&self, prefer_mobile: bool) -> Option<&str> {
         for task in self.ordered_video_tasks(prefer_mobile).into_iter().flatten() {
             if let Some(thumb) = task.video_thumbnail.as_deref().filter(|s| !s.is_empty()) {
                 return Some(thumb);
             }
         }
-        self.assets_video_thumbnail
+        self.video_metadata_thumbnail
             .as_deref()
-            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.assets_video_thumbnail
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+            })
             .or_else(|| self.assets_hero.as_deref().filter(|s| !s.is_empty()))
     }
 
@@ -647,6 +680,12 @@ impl QuestConfig {
             {
                 return Some((w, h));
             }
+        }
+        if let (Some(w), Some(h)) = (self.video_metadata_width, self.video_metadata_height)
+            && w > 0
+            && h > 0
+        {
+            return Some((w, h));
         }
         None
     }
@@ -2117,5 +2156,32 @@ mod tests {
         assert_eq!(watch_quest.config.video_asset_path(true), Some("mobile.mp4"));
         assert_eq!(watch_quest.config.video_thumbnail_path(false), Some("thumb.jpg"));
         assert_eq!(watch_quest.config.video_dimensions(false), Some((1920, 1080)));
+
+        let metadata_quest = Quest::from_value(&json!({
+            "id": "watch_meta",
+            "config": {
+                "config_version": 2,
+                "starts_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+                "messages": {"quest_name": "MetaWatch", "game_title": "Trailer", "game_publisher": "Pub"},
+                "task_config": {
+                    "tasks": {
+                        "WATCH_VIDEO": {"type": "WATCH_VIDEO", "target": 30}
+                    }
+                },
+                "video_metadata": {
+                    "assets": {
+                        "video_player_video": {"url": "meta.mp4", "width": 1280, "height": 720},
+                        "video_player_thumbnail": {"url": "meta_thumb.jpg"}
+                    }
+                },
+                "rewards_config": {"rewards": [], "platforms": [1]}
+            }
+        }))
+        .unwrap();
+        assert!(metadata_quest.is_watch_video());
+        assert_eq!(metadata_quest.config.video_asset_path(false), Some("meta.mp4"));
+        assert_eq!(metadata_quest.config.video_thumbnail_path(false), Some("meta_thumb.jpg"));
+        assert_eq!(metadata_quest.config.video_dimensions(false), Some((1280, 720)));
     }
 }

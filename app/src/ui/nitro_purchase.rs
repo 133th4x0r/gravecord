@@ -265,6 +265,11 @@ pub(crate) struct CheckoutExtraState {
     pub gift_eu_dropdown_open: bool,
     pub gift_submitting: bool,
     pub gift_added_price: String,
+    /// The bulk gift count (`1..=50`, `0` while unset) and whether the custom count row is active.
+    pub gift_quantity: u32,
+    pub gift_quantity_custom: bool,
+    /// True after a submit fails with a network/5xx error so the user cannot accidentally charge twice.
+    pub purchase_uncertain: bool,
 }
 
 /// Plan tier/interval identity used by module 231308's confirmation copy (`B`, `G`).
@@ -768,10 +773,14 @@ pub(crate) fn gift_sku_preview_request(
     plan_id: u64,
     payment_source_id: Option<&str>,
     currency: &str,
+    quantity: u32,
 ) -> crate::net::Request {
     let mut route = format!(
         "/store/skus/{sku}/purchase?gift=true&subscription_plan_id={plan_id}&currency={currency}"
     );
+    if quantity > 1 {
+        route.push_str(&format!("&quantity={quantity}"));
+    }
     if let Some(ps) = payment_source_id.filter(|s| !s.is_empty()) {
         route.push_str(&format!("&payment_source_id={ps}"));
     }
@@ -3215,56 +3224,70 @@ impl Root {
                     .child("Create a Gift Link"),
             );
 
-        let right = div()
-            .flex_none()
-            .w(px(435.))
-            .pt(px(8.))
-            .flex()
-            .flex_col()
-            .child(delivery_toggle)
-            .when(direct_gift, |this| {
-                this.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(label(dc_intl::tr("Send to")))
-                        .child(recipient_selector),
-                )
+        let content = if let Some(selector) = self.gift_quantity_selector(cx) {
+            let _ = (left, recipient_selector, message_box, options, label);
+            div()
+                .w_full()
+                .max_w(px(958.))
+                .px(px(24.))
+                .pb(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(delivery_toggle)
+                .child(selector)
+        } else {
+            let right = div()
+                .flex_none()
+                .w(px(435.))
+                .pt(px(8.))
+                .flex()
+                .flex_col()
+                .child(delivery_toggle)
+                .when(direct_gift, |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(label(dc_intl::tr("Send to")))
+                            .child(recipient_selector),
+                    )
+                    .child(
+                        div()
+                            .mt(px(18.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(label(dc_intl::tr("Add message (optional)")))
+                            .child(message_box),
+                    )
+                })
                 .child(
                     div()
-                        .mt(px(18.))
+                        .when(direct_gift, |this| this.mt(px(16.)))
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(label(dc_intl::tr("Add message (optional)")))
-                        .child(message_box),
-                )
-            })
-            .child(
-                div()
-                    .when(direct_gift, |this| this.mt(px(16.)))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(Self::nitro_text(
-                        dc_intl::tr("Select gift"),
-                        16.,
-                        20.,
-                        600.,
-                        "--text-strong",
-                    ))
-                    .child(options),
-            );
-        let content = div()
-            .w_full()
-            .max_w(px(958.))
-            .px(px(24.))
-            .py(px(12.))
-            .flex()
-            .gap(px(30.))
-            .child(left)
-            .child(right);
+                        .child(Self::nitro_text(
+                            dc_intl::tr("Select gift"),
+                            16.,
+                            20.,
+                            600.,
+                            "--text-strong",
+                        ))
+                        .child(options),
+                );
+            div()
+                .w_full()
+                .max_w(px(958.))
+                .px(px(24.))
+                .py(px(12.))
+                .flex()
+                .gap(px(30.))
+                .child(left)
+                .child(right)
+        };
 
         let banner = self.gifting_banner_row();
         // Everything but the body: borders 2, top padding 8, header 48, the two spacers 17 and 9, the banner with its
@@ -5618,6 +5641,7 @@ impl Root {
                 .map(|s| s.id.clone())
         });
         let preview_loading = purchase.is_some_and(|p| p.preview_loading);
+        let purchase_uncertain = purchase.is_some_and(|p| p.extra.purchase_uncertain);
         let error_block = self.payment_error_block(cx);
 
         let body = div()
@@ -5628,6 +5652,21 @@ impl Root {
             .flex_col()
             .gap(px(12.))
             .children(error_block)
+            .when(purchase_uncertain, |col| {
+                col.child(
+                    div()
+                        .id("purchase-uncertain-banner")
+                        .p(px(12.))
+                        .rounded(px(8.))
+                        .bg(rgba(0xf0b2321a))
+                        .border_1()
+                        .border_color(color("--status-warning"))
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(color("--text-default"))
+                        .child("Payment status could not be confirmed. Check Billing History before retrying to avoid duplicate charges."),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -6187,6 +6226,7 @@ impl Root {
                             ),
                     ),
             );
+        let submit_locked = is_submitting || preview_loading || purchase_uncertain;
         let primary_btn = div()
             .id("purchase-review-submit")
             .h(px(40.))
@@ -6197,8 +6237,8 @@ impl Root {
             } else {
                 color("--control-primary-background-default")
             })
-            .when(is_submitting, |b| b.opacity(0.6).cursor_not_allowed())
-            .when(!is_submitting, |b| {
+            .when(submit_locked, |b| b.opacity(0.6).cursor_not_allowed())
+            .when(!submit_locked, |b| {
                 b.hover(move |s| {
                     s.bg(if expressive {
                         rgba(0x8847e8ff)
@@ -6221,6 +6261,10 @@ impl Root {
             .when(expressive, |b| b.child(icon("nitro_wheel", 16., "--white")))
             .child(if is_submitting {
                 "Processing...".to_owned()
+            } else if preview_loading {
+                "Loading...".to_owned()
+            } else if purchase_uncertain {
+                "Check Billing History".to_owned()
             } else {
                 cta_text
             });
@@ -6542,6 +6586,16 @@ impl Root {
             });
         let price = premium::find_plan(&self.nitro.plans, sku, yearly)
             .and_then(|plan| plan.price(u32::from(gift), chosen_src_id.as_deref()));
+        let qty = self.gift_quantity().unwrap_or(1);
+        let (fallback_sub, discount_pct) = match (gift && qty > 1, price.as_ref()) {
+            (true, Some(pr)) => {
+                let (discounted, pct) = super::gift_quantity::total(pr.amount, qty);
+                let full = pr.amount * i64::from(qty);
+                (Some((full, full - discounted)), pct)
+            }
+            (_, Some(pr)) => (Some((pr.amount, 0)), None),
+            (_, None) => (None, None),
+        };
         let plan_kind = match (sku, yearly) {
             (sku::TIER_0, true) => ReviewPlanKind::BasicYearly,
             (sku::TIER_0, false) => ReviewPlanKind::BasicMonthly,
@@ -6574,6 +6628,7 @@ impl Root {
         if let Some(p) = self.nitro.purchase.as_mut() {
             p.selected_payment_source_id = chosen_src_id;
             p.payment_error = None;
+            p.extra.purchase_uncertain = false;
             p.preview_subtotal = None;
             p.preview_tax = None;
             p.preview_total = None;
@@ -6588,7 +6643,10 @@ impl Root {
                     && !gift,
                 show_back: true,
                 plan_kind,
-                subtotal_cents: price.as_ref().map(|pr| pr.amount),
+                subtotal_cents: fallback_sub.map(|(full, _)| full),
+                discount_cents: fallback_sub.and_then(|(_, off)| (off > 0).then_some(off)),
+                gift_savings_percent: discount_pct,
+                quantity: qty,
                 non_usd_currency: !currency.eq_ignore_ascii_case("usd"),
                 can_edit_plan: true,
                 ..ReviewContext::default()
@@ -6600,6 +6658,7 @@ impl Root {
 
     pub(super) fn nitro_fetch_checkout_preview(&mut self, cx: &mut Context<Self>) {
         let active_sub = self.premium_subscription();
+        let qty = self.gift_quantity().unwrap_or(1);
         let Some(p) = self.nitro.purchase.as_mut() else {
             return;
         };
@@ -6618,7 +6677,7 @@ impl Root {
             .unwrap_or_else(|| "usd".to_owned());
         p.preview_loading = true;
         let req = if p.gift {
-            gift_sku_preview_request(p.sku, plan.id, src_id.as_deref(), &currency)
+            gift_sku_preview_request(p.sku, plan.id, src_id.as_deref(), &currency, qty)
         } else if let Some(sub) = active_sub {
             subscription_preview_request(&sub.id, plan.id, src_id.as_deref(), &currency, false, true)
         } else {
@@ -6635,10 +6694,11 @@ impl Root {
                 .filter(|s| !s.invalid)
                 .collect();
         let active_sub = self.premium_subscription();
+        let gift_qty = self.gift_quantity().unwrap_or(1);
         let (sku, yearly, gift, direct_gift, recipient_user, gift_style, sound, confetti, msg_ed, src_id, token, load_id, preview_total, preview_cur, review_sub) =
             match self.nitro.purchase.as_ref() {
                 Some(p) => {
-                    if p.submitting {
+                    if p.submitting || p.preview_loading || p.extra.purchase_uncertain {
                         return;
                     }
                     (
@@ -6685,8 +6745,16 @@ impl Root {
         };
         let fallback_price = plan.price(u32::from(gift), Some(&source.id));
         let expected_amount = preview_total
+            .or_else(|| {
+                fallback_price.as_ref().map(|pr| {
+                    if gift && gift_qty > 1 {
+                        super::gift_quantity::total(pr.amount, gift_qty).0
+                    } else {
+                        pr.amount
+                    }
+                })
+            })
             .or(review_sub)
-            .or_else(|| fallback_price.as_ref().map(|pr| pr.amount))
             .unwrap_or(0);
         let expected_currency = preview_cur
             .or_else(|| fallback_price.as_ref().map(|pr| pr.currency.clone()))
@@ -6730,6 +6798,9 @@ impl Root {
                 "gift_style": gift_style,
                 "gateway_checkout_context": null,
             });
+            if gift_qty > 1 {
+                body["quantity"] = serde_json::json!(gift_qty);
+            }
             if let Some(opts) = gift_info_options {
                 body["gift_info_options"] = opts;
             }
@@ -6865,6 +6936,7 @@ impl Root {
             if ok {
                 let is_gift = self.nitro.purchase.as_ref().is_some_and(|p| p.gift);
                 if is_gift {
+                    let gift_qty = self.gift_quantity().unwrap_or(1);
                     let (sku, yearly, recipient_uid, direct_gift) = self
                         .nitro
                         .purchase
@@ -6903,7 +6975,7 @@ impl Root {
                         code.clone(),
                         sku_name,
                         interval,
-                        1,
+                        u64::from(gift_qty),
                         recipient,
                         direct_gift && code.is_none(),
                     ));
@@ -6911,6 +6983,7 @@ impl Root {
                     if let Some(p) = self.nitro.purchase.as_mut() {
                         p.submitting = false;
                         p.payment_error = None;
+                        p.extra.purchase_uncertain = false;
                         p.step = Step::Confirm;
                         p.confirm.pending_payment = false;
                     }
@@ -6920,6 +6993,11 @@ impl Root {
                 }
                 cx.notify();
                 return;
+            }
+
+            let uncertain = status == 0 || status >= 500;
+            if uncertain && let Some(p) = self.nitro.purchase.as_mut() {
+                p.extra.purchase_uncertain = true;
             }
 
             let mut open_url: Option<String> = None;
@@ -7432,12 +7510,21 @@ mod tests {
             method: gift_method,
             route: gift_route,
             ..
-        } = super::gift_sku_preview_request(521847234246082599, 511651885459963904, Some("ps_1"), "usd")
+        } = super::gift_sku_preview_request(521847234246082599, 511651885459963904, Some("ps_1"), "usd", 1)
         else {
             panic!("expected Rest request");
         };
         assert_eq!(gift_method, reqwest::Method::GET);
         assert!(gift_route.contains("gift=true"));
         assert!(gift_route.contains("subscription_plan_id=511651885459963904"));
+        assert!(!gift_route.contains("quantity="));
+
+        let crate::net::Request::Rest {
+            route: bulk_route, ..
+        } = super::gift_sku_preview_request(521847234246082599, 511651885459963904, Some("ps_1"), "usd", 5)
+        else {
+            panic!("expected Rest request");
+        };
+        assert!(bulk_route.contains("quantity=5"));
     }
 }

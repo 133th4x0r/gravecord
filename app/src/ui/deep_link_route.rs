@@ -18,8 +18,6 @@ pub(crate) enum Outcome {
     Opened(&'static str),
     /// The link names something this account does not have (an unknown server or channel) or must not open by a link.
     Missing(&'static str),
-    /// A place of the web router the app has no screen for yet.
-    NotBuilt(&'static str),
 }
 
 impl Outcome {
@@ -27,7 +25,6 @@ impl Outcome {
         match self {
             Outcome::Opened(place) => format!("opened {place}"),
             Outcome::Missing(why) => format!("missing: {why}"),
-            Outcome::NotBuilt(place) => format!("not built: {place}"),
         }
     }
 }
@@ -383,7 +380,10 @@ impl Root {
                         self.open_boost_page(cx);
                         Outcome::Opened("server boosts")
                     }
-                    "shop" | "game-shop" => Outcome::NotBuilt("server page of the list"),
+                    "shop" | "game-shop" => {
+                        self.open_server_shop(guild, cx);
+                        Outcome::Opened("server shop")
+                    }
                     _ => Outcome::Opened("server"),
                 }
             }

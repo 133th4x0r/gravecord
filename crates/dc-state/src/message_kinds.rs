@@ -158,10 +158,12 @@ pub fn presentation(message: &Message) -> Presentation {
                 Presentation::Nothing
             }
         }
-        // Handlers that need data the model does not carry (gifting prompt, guild space data, referral trial offer,
-        // lobby application) return `null` without it.
-        GIFTING_PROMPT | GUILD_SPACE_MESSAGE | PREMIUM_REFERRAL | NITRO_NOTIFICATION
-        | PREMIUM_GROUP_INVITE => Presentation::Nothing,
+        // Handlers rendered directly by the app as DM promo/gift/notification cards.
+        NITRO_NOTIFICATION | PREMIUM_REFERRAL | GIFTING_PROMPT | PREMIUM_GROUP_INVITE => {
+            Presentation::System
+        }
+        // Handlers that need data the model does not carry (guild space data, lobby application) return `null` without it.
+        GUILD_SPACE_MESSAGE => Presentation::Nothing,
         RECIPIENT_ADD
         | RECIPIENT_REMOVE
         | CALL
@@ -973,6 +975,22 @@ mod tests {
     }
 
     #[test]
+    fn premium_dm_cards_present_as_system_messages() {
+        for kind in [
+            NITRO_NOTIFICATION,
+            PREMIUM_REFERRAL,
+            GIFTING_PROMPT,
+            PREMIUM_GROUP_INVITE,
+        ] {
+            assert_eq!(
+                presentation(&message(kind)),
+                Presentation::System,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
     fn table_entries_without_a_handler_draw_nothing() {
         for kind in [22, 40, 42, 43, 55, 56, 57, 63, 66, 70, 99] {
             assert_eq!(
@@ -1004,6 +1022,11 @@ mod tests {
                     USER_JOIN,
                     THREAD_CREATED,
                     FRIEND_REQUEST_ACCEPTED,
+                    // Cards drawn directly by the app rather than via system_line.
+                    NITRO_NOTIFICATION,
+                    PREMIUM_REFERRAL,
+                    GIFTING_PROMPT,
+                    PREMIUM_GROUP_INVITE,
                 ]
                 .contains(&kind)
             {
