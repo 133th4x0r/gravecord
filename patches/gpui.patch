@@ -1946,7 +1946,7 @@ index 3741851..b68f3d9 100644
                      element
                  });
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..8b5200a 100644
+index 4e2e1a7..471e433 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -3154,7 +3154,7 @@ index 4e2e1a7..8b5200a 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6095,49 @@ impl Window {
+@@ -5319,23 +6095,57 @@ impl Window {
              return Ok(());
          }
  
@@ -3162,7 +3162,15 @@ index 4e2e1a7..8b5200a 100644
 +        // scales an image down. The sampler has no mip levels: a picture shown much smaller skips source pixels and
 +        // looks jagged (an 80px avatar in a 32px circle), and one shown a little smaller (80px at 64) blurs, since
 +        // every pixel is a bilinear blend of its neighbours. Animated pictures get a copy of each frame as it shows.
-+        let fit = self.image_fit(&data, frame_index, image_bounds.size);
++        // The copy is made for the device pixels the picture covers: layout pixels times the scale factor (which
++        // includes the UI zoom). Sizing it in layout pixels made a 24px avatar at 200% zoom a 24-pixel copy
++        // stretched over 48.
++        let scale = self.scale_factor();
++        let shown = size(
++            image_bounds.size.width * scale,
++            image_bounds.size.height * scale,
++        );
++        let fit = self.image_fit(&data, frame_index, shown);
          let params = RenderImageParams {
              image_id: data.id,
              frame_index,
@@ -3211,7 +3219,7 @@ index 4e2e1a7..8b5200a 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6213,7 @@ impl Window {
+@@ -5411,7 +6221,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -3220,7 +3228,7 @@ index 4e2e1a7..8b5200a 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6223,75 @@ impl Window {
+@@ -5421,15 +6231,75 @@ impl Window {
          });
      }
  
@@ -3229,7 +3237,7 @@ index 4e2e1a7..8b5200a 100644
 +    /// How many scaled copies one picture may have.
 +    const MAX_IMAGE_FITS: usize = 8;
 +
-+    /// The size of the scaled-down copy `paint_image` draws for a picture shown in `shown` (already in device
++    /// The size of the scaled-down copy `paint_image` draws for a picture shown in `shown` (in device
 +    /// pixels), or `None` when the picture is drawn as it is: a large animation, a picture shown within a pixel of its
 +    /// size or larger, one at a size inside a scale transition with no copy yet, or one that already has
 +    /// [`Self::MAX_IMAGE_FITS`] copies. Inside a scale transition (a modal opening) a picture passes through as many
@@ -3296,7 +3304,7 @@ index 4e2e1a7..8b5200a 100644
          }
  
          Ok(())
-@@ -5444,6 +6306,7 @@ impl Window {
+@@ -5444,6 +6314,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -3304,7 +3312,7 @@ index 4e2e1a7..8b5200a 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6388,7 @@ impl Window {
+@@ -5525,6 +6396,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -3312,7 +3320,7 @@ index 4e2e1a7..8b5200a 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5864,6 +6728,7 @@ impl Window {
+@@ -5864,6 +6736,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -3320,7 +3328,7 @@ index 4e2e1a7..8b5200a 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6925,14 +7790,31 @@ impl Window {
+@@ -6925,14 +7798,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -3352,7 +3360,7 @@ index 4e2e1a7..8b5200a 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -10517,6 +11399,69 @@ mod tests {
+@@ -10517,6 +11407,69 @@ mod tests {
      }
  }
  
@@ -3422,7 +3430,7 @@ index 4e2e1a7..8b5200a 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +11622,121 @@ mod inspector_tests {
+@@ -10677,4 +11630,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
