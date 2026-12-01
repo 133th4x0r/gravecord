@@ -498,6 +498,14 @@ fn refresh_portable(dist: &Path, app_exe: &Path, assets: &Path) -> Result<Portab
     }
 }
 
+/// A nightly's version: the app's, a pre-release of it stamped with this minute.
+pub(crate) fn nightly_version(base: &str) -> Result<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("the clock is before 1970")?;
+    Ok(format!("{base}-nightly.{}", nightly_stamp(now.as_secs())))
+}
+
 /// `YYYYMMDDHHMM` in UTC: the nightly build number. Later builds sort higher as numbers, which is how the updater
 /// orders `0.0.0-nightly.N` versions.
 fn nightly_stamp(since_epoch: u64) -> String {
@@ -536,10 +544,7 @@ pub fn run(repo: &Path, nightly: bool, allow_dirty: bool, zip: bool) -> Result<(
     let mut dirty = verdict(&source, allow_dirty)? || skip_build;
     let base = app_version(repo)?;
     let version = if nightly {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .context("the clock is before 1970")?;
-        format!("{base}-nightly.{}", nightly_stamp(now.as_secs()))
+        nightly_version(&base)?
     } else {
         base
     };
