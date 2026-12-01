@@ -73,6 +73,21 @@ impl Shell {
             switched: false,
             _bounds: crate::window_state::watch(window, cx),
         };
+        // Closing the window hides it to the tray while a tray shows the icon and "Minimize Discord to System Tray" is
+        // on: from the desktop's close button and from gravecord's own. Wayland lets no app unmap its window, so it is
+        // minimized; the icon brings it back.
+        #[cfg(target_os = "linux")]
+        {
+            let hide = |window: &mut Window, _: &mut gpui::App| {
+                if crate::tray::hides_on_close() {
+                    window.minimize_window();
+                    return false;
+                }
+                true
+            };
+            window.on_window_should_close(cx, hide);
+            window.on_close_request(hide);
+        }
         match start {
             Start::Token(token) => this.start_session(token, cached, session, window, cx),
             Start::Login => this.show_login(false, window, cx),
@@ -125,6 +140,10 @@ impl Shell {
         if quits_from_any_screen(&update) {
             cx.quit();
             return false;
+        }
+        if matches!(update, Update::Tray(Action::Show)) {
+            window.activate_window();
+            return true;
         }
         // Whether the start cache's key (the account read from the login) is READY's account. Only the answer is
         // kept, never the id: a token of another shape would make every start a cold one without this saying so.

@@ -588,7 +588,8 @@ fn run() -> Result<()> {
                             ..Default::default()
                         }),
                         // No window and no flash when started to the tray; no focus theft when started by Windows.
-                        show: !hidden,
+                        // Wayland has no hidden toplevel: on Linux a window started to the tray opens minimized.
+                        show: !hidden || cfg!(target_os = "linux"),
                         focus: !hidden && !flags.inactive,
                         // An unfocused window still scrolls under the pointer and plays what is on screen: its frames
                         // come at the monitor's rate, as a focused one's do, not at gpui's 30 Hz for background
@@ -680,7 +681,9 @@ fn run() -> Result<()> {
                 .detach();
             }
             let shell = window.entity(cx).expect("the shell exists");
-            if hidden {
+            if hidden && cfg!(target_os = "linux") {
+                let _ = window.update(cx, |_, window, _| window.minimize_window());
+            } else if hidden {
                 let _ = window.update(cx, |_, window, _| autostart::place_hidden(window, bounds));
             } else if !flags.inactive {
                 cx.activate(true);
