@@ -7237,10 +7237,18 @@ impl Root {
         let (users, opacity) = motion::typing::row(channel, users)?;
         // TypingTweaks draws its line from the same people, the remembered ones while the row fades out.
         let tweaks = tweaks.map(|_| users.clone());
+        // The names the server shows (a nickname first), as the official line does; known members who are not in the
+        // user cache still count.
         let names: Vec<String> = users
             .iter()
-            .filter_map(|user| self.stores.users.get(user))
-            .map(|user| self.guild_display_name(user))
+            .filter_map(|id| {
+                self.stores.users.get(id).cloned().or_else(|| {
+                    self.guild
+                        .and_then(|guild| self.stores.members.get(guild, *id))
+                        .map(|member| member.user.clone())
+                })
+            })
+            .map(|user| self.guild_display_name(&user))
             .collect();
         // Module 620014 `X`: one, two and three names (`lJ9sZX`, `rB0CUa`, `StKThj`), else "Several people"
         // (`Q8lUnE`); the names in bold.
