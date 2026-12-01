@@ -93,8 +93,6 @@ zbus = { version = "5.19", default-features = false, features = ["async-io", "bl
 ksni = { version = "0.3.6", default-features = false, features = ["async-io", "blocking"] }
 # gpui's X11 and Wayland back ends (gpui_linux); without them only the headless platform is built.
 gpui_platform = { path = "../vendor/zed/crates/gpui_platform", features = ["x11", "wayland"] }
-# Desktop notifications over D-Bus (notifications/linux.rs), as gpui_linux sends its own.
-notify-rust = "4"
 
 [build-dependencies]
 embed-resource = "3"

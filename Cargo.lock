@@ -3834,7 +3834,6 @@ dependencies = [
  "image",
  "ksni",
  "md-5",
- "notify-rust",
  "openh264",
  "percent-encoding",
  "png 0.18.1",

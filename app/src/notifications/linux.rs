@@ -1,8 +1,10 @@
-//! Desktop notifications over the XDG notifications D-Bus interface (`org.freedesktop.Notifications`) through
-//! notify-rust, as gpui's own Linux notifications are sent. Activating one opens its channel and brings the window
-//! forward, like a clicked toast, with the activation token the server sends before the click (notification spec 1.2,
-//! `ActivationToken`) so a Wayland compositor gives the window focus; reading the channel closes its notifications, as
-//! Windows takes a channel's toasts out of the Action Center.
+//! Desktop notifications over the XDG notifications D-Bus interface (`org.freedesktop.Notifications`), all sent,
+//! closed and listened to on one session bus connection that lives as long as the app: the server keeps a
+//! notification's actions only while the connection that sent it is there, so one sent from a connection of its own
+//! (as notify-rust does) can no longer be clicked once its popup has gone to the history. Activating one opens its
+//! channel and brings the window forward, like a clicked toast, with the activation token the server sends before the
+//! click (notification spec 1.2, `ActivationToken`) so a Wayland compositor gives the window focus; reading the
+//! channel closes its notifications, as Windows takes a channel's toasts out of the Action Center.
 //! The taskbar badge and the window's flashing go out as the `com.canonical.Unity.LauncherEntry` signal, which KDE's
 //! task manager and most docks (Dash to Dock, Plank, Latte) read for gravecord.desktop: the count, and urgency while a
 //! mention waits. Capture runs never construct this worker.
@@ -52,44 +54,56 @@ impl Shown {
     }
 }
 
+const SERVICE: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+
 /// Closes notifications by the server's ids; one already dismissed is no error worth telling.
-fn close(ids: &[u32]) {
-    use std::sync::OnceLock;
-    static BUS: OnceLock<Option<zbus::blocking::Connection>> = OnceLock::new();
-    let Some(bus) = BUS
-        .get_or_init(|| zbus::blocking::Connection::session().ok())
-        .as_ref()
-    else {
-        return;
-    };
+fn close(bus: &zbus::blocking::Connection, ids: &[u32]) {
     for id in ids {
         let _ = bus.call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
+            Some(SERVICE),
+            PATH,
+            Some(SERVICE),
             "CloseNotification",
             &(*id,),
         );
     }
 }
 
-fn build(notice: &Notice, icon: Option<&std::path::Path>) -> notify_rust::Notification {
-    let mut builder = notify_rust::Notification::new();
-    builder
-        .appname("gravecord")
-        .summary(&notice.title)
-        .body(&notice.body)
-        .hint(notify_rust::Hint::Category("im.received".to_owned()))
-        .action(DEFAULT_ACTION, DEFAULT_ACTION);
-    if let Some(icon) = icon {
-        builder.icon(&icon.to_string_lossy());
-    }
-    builder.finalize()
-}
-
-fn show(notice: Notice, icon: Option<&std::path::Path>, shown: &Shown) {
-    match build(&notice, icon).show() {
-        Ok(handle) => shown.add(notice.channel, handle.id()),
+/// `Notify`: the notice with its body as the default action, under gravecord's desktop entry (which the server shows
+/// it as, and finds its icon and settings by), the author's avatar as its icon, and the server's own timeout.
+fn show(
+    bus: &zbus::blocking::Connection,
+    notice: Notice,
+    icon: Option<&std::path::Path>,
+    shown: &Shown,
+) {
+    use zbus::zvariant::Value;
+    let hints: HashMap<&str, Value> = HashMap::from([
+        ("category", Value::from("im.received")),
+        ("desktop-entry", Value::from("gravecord")),
+    ]);
+    let icon = icon
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let reply = bus.call_method(
+        Some(SERVICE),
+        PATH,
+        Some(SERVICE),
+        "Notify",
+        &(
+            "gravecord",
+            0u32,
+            icon.as_str(),
+            notice.title.as_str(),
+            notice.body.as_str(),
+            vec![DEFAULT_ACTION, DEFAULT_ACTION],
+            hints,
+            -1i32,
+        ),
+    );
+    match reply.and_then(|reply| reply.body().deserialize::<u32>()) {
+        Ok(id) => shown.add(notice.channel, id),
         Err(error) => tracing::warn!(%error, "desktop notification failed"),
     }
 }
@@ -129,15 +143,18 @@ fn signal(member: &str, body: &zbus::message::Body) -> Signal {
 
 /// Reads the server's signals on a connection of its own: a click on one of our notifications opens its channel,
 /// with the token the server sent for it. The server sends them to every client, so only our ids count.
-fn listen(updates: UnboundedSender<Update>, shown: Arc<Shown>) -> zbus::Result<()> {
-    let bus = zbus::blocking::Connection::session()?;
+fn listen(
+    bus: &zbus::blocking::Connection,
+    updates: UnboundedSender<Update>,
+    shown: Arc<Shown>,
+) -> zbus::Result<()> {
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .interface("org.freedesktop.Notifications")?
         .path("/org/freedesktop/Notifications")?
         .build();
     let mut tokens: HashMap<u32, String> = HashMap::new();
-    for message in zbus::blocking::MessageIterator::for_match_rule(rule, &bus, Some(64))? {
+    for message in zbus::blocking::MessageIterator::for_match_rule(rule, bus, Some(64))? {
         let Ok(message) = message else { continue };
         let header = message.header();
         let Some(member) = header.member() else {
@@ -209,23 +226,40 @@ fn update_launcher(launcher: Launcher) {
 
 pub(super) fn run(commands: Receiver<Command>, updates: UnboundedSender<Update>) {
     let shown = Arc::new(Shown::default());
-    let listener = (updates.clone(), shown.clone());
-    let started = std::thread::Builder::new()
-        .name("gravecord-notification-clicks".to_owned())
-        .spawn(move || {
-            if let Err(error) = listen(listener.0, listener.1) {
-                tracing::warn!(%error, "notification clicks unavailable");
-            }
-        });
-    if let Err(error) = started {
-        tracing::warn!(%error, "notification clicks unavailable");
+    let bus = match zbus::blocking::Connection::session() {
+        Ok(bus) => Some(bus),
+        Err(error) => {
+            tracing::warn!(%error, "no session bus: desktop notifications are off");
+            None
+        }
+    };
+    if let Some(bus) = bus.clone() {
+        let listener = (updates.clone(), shown.clone());
+        let started = std::thread::Builder::new()
+            .name("gravecord-notification-clicks".to_owned())
+            .spawn(move || {
+                if let Err(error) = listen(&bus, listener.0, listener.1) {
+                    tracing::warn!(%error, "notification clicks unavailable");
+                }
+            });
+        if let Err(error) = started {
+            tracing::warn!(%error, "notification clicks unavailable");
+        }
     }
     let mut launcher = Launcher::default();
     for command in commands {
         let before = launcher;
         match command {
-            Command::Show(notice, icon) => show(notice, icon.as_deref(), &shown),
-            Command::Clear(channel) => close(&shown.take(channel)),
+            Command::Show(notice, icon) => {
+                if let Some(bus) = &bus {
+                    show(bus, notice, icon.as_deref(), &shown);
+                }
+            }
+            Command::Clear(channel) => {
+                if let Some(bus) = &bus {
+                    close(bus, &shown.take(channel));
+                }
+            }
             Command::Badge(count, _) => launcher.count = count,
             Command::Flash(enabled) => launcher.urgent = enabled,
             Command::Window(_) | Command::TaskbarReady => {}
