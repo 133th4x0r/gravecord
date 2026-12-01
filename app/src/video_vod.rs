@@ -21,6 +21,9 @@ use tracing::{debug, warn};
 pub(crate) const KEY_PREFIX: &str = "video:";
 /// Bounded decoded frame queue (`4..=8` GPUI textures ahead of the playhead).
 pub(crate) const RING_CAPACITY: usize = 6;
+/// How far past the first picture a seek's target must be for that picture to show while the rest is decoded: a
+/// tenth of a second, so a seek near its keyframe shows only the exact picture.
+const PREVIEW_AHEAD_100NS: i64 = 1_000_000;
 /// Maximum downloadable VOD MP4 size (100 MiB).
 pub(crate) const MAX_VIDEO_BYTES: usize = 100 * 1024 * 1024;
 const DEFAULT_FRAME_SECS: f64 = 1.0 / 30.0;
@@ -1124,6 +1127,9 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             let mut lookahead: Vec<DecodedFrame> = Vec::with_capacity(RING_CAPACITY);
             let mut seek_done = false;
             let mut aborted = false;
+            // A target well past the first picture decoded shows that picture straight away, while the rest of the
+            // way is decoded: dragging the seek bar then moves the picture at once, and the exact one follows.
+            let mut previewed = false;
 
             while !seek_done && decode_idx <= samples.len() {
                 if let Ok(shared) = sync.shared.lock()
@@ -1161,6 +1167,24 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                             Some(transform.display_dimensions(picture.width, picture.height));
                     }
                     if pts_100ns < target_100ns && lookahead.is_empty() {
+                        if !previewed && target_100ns - pts_100ns > PREVIEW_AHEAD_100NS {
+                            previewed = true;
+                            if let Some(image) = picture_to_render_image(&picture, transform) {
+                                let frame = DecodedFrame {
+                                    pts_secs: (pts_100ns as f64) / 10_000_000.0,
+                                    duration_secs: lookup_duration(pts_100ns),
+                                    image,
+                                };
+                                if let Ok(mut shared) = sync.shared.lock() {
+                                    if shared.seek_generation == active_gen && !shared.shutdown {
+                                        shared.ring.push_back(frame);
+                                        shared.decoded_frames += 1;
+                                    } else {
+                                        shared.retired.push(frame.image);
+                                    }
+                                }
+                            }
+                        }
                         pre_target = Some((pts_100ns, picture));
                     } else {
                         let Some(image) = picture_to_render_image(&picture, transform) else {
