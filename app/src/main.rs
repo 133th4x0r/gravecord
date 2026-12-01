@@ -57,6 +57,7 @@ mod video_container;
 mod video_vod;
 mod webauthn;
 mod window_frame;
+mod window_state;
 #[cfg(feature = "capture")]
 mod webhook_demo;
 
@@ -64,7 +65,7 @@ use anyhow::{Context as _, Result};
 use dc_proto::identity::Identity;
 use dc_proto::secrets::Token;
 use gpui::{
-    App, AssetSource, Bounds, SharedString, TextRenderingMode, TitlebarOptions, WindowBounds,
+    App, AssetSource, Bounds, SharedString, TextRenderingMode, TitlebarOptions,
     WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
@@ -565,12 +566,20 @@ fn run() -> Result<()> {
             });
             let deferred_text_system = cx.text_system().clone();
             let deferred_handle = handle.clone();
-            let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
+            // Where the window was when it closed, when kept; else 1280 by 720, centred.
+            let min_size = size(px(940.), px(500.));
+            let (window_bounds, display_id) = window_state::bounds(
+                Bounds::centered(None, size(px(1280.), px(720.)), cx),
+                min_size,
+                cx,
+            );
+            let bounds = window_bounds.get_bounds();
             let window = cx
                 .open_window(
                     WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        window_min_size: Some(size(px(940.), px(500.))),
+                        window_bounds: Some(window_bounds),
+                        display_id,
+                        window_min_size: Some(min_size),
                         titlebar: Some(TitlebarOptions {
                             title: Some(
                         crate::ui::plugin_hooks::title::window_base_title("gravecord").into(),

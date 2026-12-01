@@ -25,6 +25,8 @@ pub(super) const LOCAL: &[(&str, bool)] = &[
     ("os_start_minimized", false),
     // Not in the pinned client: Linux's "Use your desktop's title bar" (`window_frame.rs`).
     (crate::window_frame::SYSTEM_TITLE_BAR, false),
+    // Not in the pinned client: Linux's "Remember the window's size and position" (`window_state.rs`).
+    (crate::window_state::REMEMBER, false),
     // `enableHardwareAcceleration` of the desktop settings. The window always renders on the GPU here, so the switch
     // is kept and applies to nothing.
     ("hardware_acceleration", false),

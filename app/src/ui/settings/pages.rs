@@ -2470,18 +2470,31 @@ macro_rules! system_general {
 #[cfg(not(target_os = "linux"))]
 const SYSTEM_GENERAL: &[Node] = system_general!();
 
-/// Not in the pinned client: the desktop's own title bar instead of gravecord's (`window_frame.rs`).
+/// Not in the pinned client: Linux's window rows, remembering the window (`window_state.rs`) and the desktop's own
+/// title bar instead of gravecord's (`window_frame.rs`).
 #[cfg(target_os = "linux")]
-const SYSTEM_GENERAL: &[Node] = system_general!(Node::Switch {
-    key: "linux_system_title_bar",
-    label: "Use your desktop's title bar",
-    badge: false,
-    description: &[(
-        "Shows your desktop's title bar and window buttons above gravecord instead of its own.",
-        false,
-    )],
-    on: false,
-});
+const SYSTEM_GENERAL: &[Node] = system_general!(
+    Node::Switch {
+        key: "linux_remember_window",
+        label: "Remember the window's size and position",
+        badge: false,
+        description: &[(
+            "Opens gravecord where you closed it. On Wayland your desktop chooses where windows go, so only the size and whether it was maximized come back.",
+            false,
+        )],
+        on: true,
+    },
+    Node::Switch {
+        key: "linux_system_title_bar",
+        label: "Use your desktop's title bar",
+        badge: false,
+        description: &[(
+            "Shows your desktop's title bar and window buttons above gravecord instead of its own.",
+            false,
+        )],
+        on: false,
+    }
+);
 
 const SYSTEM: &[Node] = &[
     Node::Category {

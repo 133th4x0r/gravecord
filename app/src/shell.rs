@@ -47,6 +47,8 @@ pub struct Shell {
     persist: bool,
     /// The next session replaces another account's: its main view announces the switch.
     switched: bool,
+    /// Keeps the window's size and place for the next start (`window_state.rs`).
+    _bounds: Subscription,
 }
 
 impl Shell {
@@ -69,6 +71,7 @@ impl Shell {
             _subscriptions: Vec::new(),
             persist: !cfg!(feature = "capture"),
             switched: false,
+            _bounds: crate::window_state::watch(window, cx),
         };
         match start {
             Start::Token(token) => this.start_session(token, cached, session, window, cx),
