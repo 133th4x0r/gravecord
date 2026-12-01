@@ -3848,6 +3848,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spellbook",
  "sys-locale",
  "tiny-skia 0.12.0",
  "tokio",
@@ -3858,6 +3859,7 @@ dependencies = [
  "tts",
  "unicode-bidi",
  "unicode-normalization",
+ "unicode-segmentation",
  "url",
  "uuid",
  "windows 0.62.2",
@@ -8802,6 +8804,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c3e8acdf2b1f4bb13f1813b40b52f3edf4cc94d8a55fe713a584f672a10388d"
 dependencies = [
  "bindgen 0.73.2",
+]
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
