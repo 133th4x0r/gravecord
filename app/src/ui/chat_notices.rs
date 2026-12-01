@@ -731,11 +731,12 @@ impl Root {
     pub(super) fn opt_in_channel_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (guild, channel) = (self.guild?, self.channel?);
         let server = self.stores.guild(guild)?;
-        let parent_id = server
-            .channels
-            .iter()
-            .find(|known| known.id == channel)?
-            .parent_id;
+        let channel_row = server.channels.iter().find(|known| known.id == channel)?;
+        // Server Guide resource channels are exempt (`IS_GUILD_RESOURCE_CHANNEL`, module 473529 / 746080).
+        if channel_row.flags & dc_state::IS_GUILD_RESOURCE_CHANNEL != 0 {
+            return None;
+        }
+        let parent_id = channel_row.parent_id;
         // `jN` of module 395504: opt-in counts only in a Community server, or for staff.
         let community = server.features.iter().any(|feature| feature == "COMMUNITY")
             || self
@@ -748,7 +749,6 @@ impl Root {
             id.and_then(|id| settings.channels.get(&id))
                 .is_some_and(|own| own.flags & OPT_IN_ENABLED != 0)
         };
-        // GAP: the Server Guide resource-channel exemption (`IS_GUILD_RESOURCE_CHANNEL` behind `473529 d`) is not read.
         if !opt_in_notice_shown(
             community && settings.flags & OPT_IN_CHANNELS_ON != 0,
             picked(Some(channel)),
@@ -2266,5 +2266,13 @@ mod tests {
         assert!(text.contains("Valorant"));
         assert!(!text.contains("**"));
         assert!(!dc_intl::t("/QvRak").is_empty());
+    }
+
+    #[test]
+    fn guild_resource_channel_flag_matches_opt_in_exemption() {
+        assert_eq!(dc_state::IS_GUILD_RESOURCE_CHANNEL, 128);
+        assert!(opt_in_notice_shown(true, false, false));
+        assert!(!opt_in_notice_shown(true, true, false));
+        assert!(!opt_in_notice_shown(true, false, true));
     }
 }

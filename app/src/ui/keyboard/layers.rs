@@ -586,6 +586,7 @@ impl Root {
 
     /// `ContextMenuStore` (module 712687): opening any context menu closes any other open context menu first.
     pub(in crate::ui) fn close_all_context_menus(&mut self) {
+        self.clear_transient_hovers();
         self.tip = None;
         self.tip_pending = None;
         self.menu = None;
@@ -676,6 +677,7 @@ impl Root {
 
     /// Window focus loss (`blur` / Alt-Tab): dismiss transient menus, tooltips, and dropdowns so none stay stuck open.
     pub(in crate::ui) fn dismiss_transient_on_blur(&mut self, cx: &mut Context<Self>) {
+        self.clear_transient_hovers();
         self.close_all_context_menus();
         self.guild_menu = false;
         self.profile_menu = None;

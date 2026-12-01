@@ -322,30 +322,6 @@ impl Root {
                 self.invite_accept_open(),
                 self.monetization_modal_open(),
                 self.command_permissions_open(),
-                self.billing_address_modal.is_some(),
-                self.nitro_upsell_modal.is_some(),
-                self.gift_ready_modal.is_some(),
-                self.boost_cancel_modal.is_some(),
-                self.channel_link_modal.is_some(),
-                self.hub_add_server_modal.is_some(),
-                self.role_subscription_modal.is_some(),
-                self.search_feedback_modal.is_some(),
-                self.payment_source_picker.is_some(),
-                self.notification_center_modal.is_some(),
-                self.shop_gift_cta_modal.is_some(),
-                self.soundmoji_popout.is_some(),
-                self.server_shop_modal.is_some(),
-                self.onboarding_flow_modal.is_some(),
-                self.nitro_referral_modal.is_some(),
-                self.shop_checkout_review_modal.is_some(),
-                self.join_request_modal.is_some(),
-                self.app_sub_cancel_modal.is_some(),
-                self.violation_detail_modal.is_some(),
-                self.purchase_waivers_modal.is_some(),
-                self.game_gift_redeem_modal.is_some(),
-                self.subscription_pause_modal.is_some(),
-                self.library.game_menu.is_some(),
-                self.library.hide_confirm.is_some(),
                 self.menu.is_some(),
                 self.context.open.is_some(),
                 self.plus_menu,
@@ -400,8 +376,6 @@ impl Root {
                 self.frames_announcement,
                 self.spotify_actions.premium_dialog,
                 self.polls.modal_open(),
-                // Send a Gift and Select Plan: the page behind is out of the tab order.
-                self.nitro.purchase.is_some(),
                 self.search_filters.is_some(),
                 self.lightbox.is_some(),
                 self.clips_modal_open(),
@@ -431,6 +405,7 @@ impl Root {
             .into_iter()
             .filter(|open| *open)
             .count()
+            + self.overlay_modal_count()
     }
 
     /// Everything that sits over the page and gives focus back when it closes: dialogs and menus plus popouts.

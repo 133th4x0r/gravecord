@@ -421,6 +421,8 @@ pub struct Channel {
     pub member_list_id: Option<String>,
 }
 
+/// `ChannelFlags.IS_GUILD_RESOURCE_CHANNEL` (module 746080, `1 << 7`).
+pub const IS_GUILD_RESOURCE_CHANNEL: u64 = 1 << 7;
 /// `ChannelFlags.IS_MODERATOR_REPORT_CHANNEL` (module 746080 `lx`, `1 << 19`).
 pub const IS_MODERATOR_REPORT_CHANNEL: u64 = 1 << 19;
 

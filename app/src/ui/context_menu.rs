@@ -12,7 +12,7 @@ use dc_state::permissions::{self, CREATE_INSTANT_INVITE, MANAGE_CHANNELS, MANAGE
 use dc_state::{Channel, ChannelKind, Id};
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, IntoElement, Pixels, Point, SharedString,
-    Window, anchored, deferred, div, prelude::*, px,
+    Window, anchored, deferred, div, img, prelude::*, px,
 };
 use serde_json::json;
 
@@ -1423,6 +1423,9 @@ pub(super) struct SubRow {
     pub caret: bool,
     /// A check box row (`MenuCheckboxItem`) without a role dot: a forum tag of Edit Tags.
     pub checkbox: bool,
+    /// Leading emoji on a forum tag row (`leftIcon`, module 565846).
+    pub emoji_id: Option<Id>,
+    pub emoji_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3070,6 +3073,8 @@ pub(super) fn edit_tag_rows(tags: &[&dc_state::ForumTag], applied: &[Id]) -> Vec
                 disabled: full && !on,
                 id: tag.id,
                 checkbox: true,
+                emoji_id: tag.emoji_id,
+                emoji_name: tag.emoji_name.clone(),
                 ..SubRow::default()
             }
         })
@@ -9792,6 +9797,8 @@ impl Root {
                         radio,
                         caret,
                         checkbox,
+                        emoji_id,
+                        emoji_name,
                         ..
                     } = sub;
                     // A role's row, or a forum tag's (Edit Tags): the check box at the end.
@@ -9912,8 +9919,57 @@ impl Root {
                                 )
                                 .into_any_element(),
                         ),
-                        // GAP: a forum tag's emoji (`leftIcon` of module 565846) is not drawn before its name.
-                        None if checkbox => None,
+                        None if checkbox => {
+                            if let Some(eid) = emoji_id {
+                                let key = format!("custom:{eid}");
+                                let url =
+                                    format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=48");
+                                let pic = self.images.get(&key).cloned();
+                                if pic.is_none() {
+                                    self.images.want(key, url);
+                                }
+                                pic.map(|picture| {
+                                    div()
+                                        .size(px(20.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(img(picture).size(px(16.)).rounded(px(2.)))
+                                        .into_any_element()
+                                })
+                            } else {
+                                emoji_name.filter(|em| !em.is_empty()).map(|em| {
+                                    let pic = dc_tokens::emoji_file(&em).and_then(|file| {
+                                        let key = format!("emoji:{em}");
+                                        let url = format!(
+                                            "{}/assets/{file}",
+                                            dc_proto::pin::WEBAPP_ORIGIN
+                                        );
+                                        let cached = self.images.get(&key).cloned();
+                                        if cached.is_none() {
+                                            self.images.want(key, url);
+                                        }
+                                        cached
+                                    });
+                                    div()
+                                        .size(px(20.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(match pic {
+                                            Some(picture) => {
+                                                img(picture).size(px(16.)).into_any_element()
+                                            }
+                                            None => div()
+                                                .text_size(px(14.))
+                                                .line_height(px(16.))
+                                                .child(em)
+                                                .into_any_element(),
+                                        })
+                                        .into_any_element()
+                                })
+                            }
+                        }
                         None => on
                             .then(|| icon("checkbox_check", 16., "--text-link").into_any_element()),
                     };
@@ -11793,6 +11849,16 @@ mod tests {
         assert!(rows[0].on && rows[0].checkbox && !rows[1].on && !rows[1].disabled);
         let full = edit_tag_rows(&tags, &[1, 4, 5, 6, 7]);
         assert!(!full[0].disabled && full[1].disabled);
+        let emoji_tag = dc_state::ForumTag {
+            id: 9,
+            name: "bug".into(),
+            moderated: false,
+            emoji_name: Some("🐛".into()),
+            emoji_id: Some(42),
+        };
+        let emoji_rows = edit_tag_rows(&[&emoji_tag], &[]);
+        assert_eq!(emoji_rows[0].emoji_id, Some(42));
+        assert_eq!(emoji_rows[0].emoji_name.as_deref(), Some("🐛"));
         assert_eq!(toggled_tags(&[1, 3], 1), Some(vec![3]));
         assert_eq!(toggled_tags(&[1], 3), Some(vec![1, 3]));
         assert_eq!(toggled_tags(&[1, 4, 5, 6, 7], 3), None);

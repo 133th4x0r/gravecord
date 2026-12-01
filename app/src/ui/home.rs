@@ -104,6 +104,7 @@ impl Root {
         self.guild = None;
         self.channel = channel;
         // A message menu and the delete question act on the channel that was open when they were asked.
+        self.clear_transient_hovers();
         self.menu = None;
         self.submenu = None;
         self.confirm_delete = None;

@@ -598,7 +598,7 @@ struct Motion {
     tweens: HashMap<u64, Tween>,
     springs: HashMap<u64, SpringSlot>,
     rn_springs: HashMap<u64, RnSlot>,
-    hovers: HashMap<u64, (bool, f64)>,
+    hovers: HashMap<u64, (bool, f64, u64)>,
     /// For keyframe animations that follow a two-state control: the last state and when it changed.
     toggles: HashMap<u64, (bool, f64)>,
     leaving: std::collections::HashSet<u64>,
@@ -747,6 +747,13 @@ pub fn begin_frame(reduced: bool) {
         motion.frame += 1;
         motion.active = false;
         let frame = motion.frame;
+        if !motion.hovers.is_empty() {
+            for hover in motion.hovers.values_mut() {
+                if hover.0 && hover.2 + 2 < frame {
+                    hover.0 = false;
+                }
+            }
+        }
         if motion.tweens.len() + motion.springs.len() > 256 && frame % 32 == 0 {
             motion
                 .tweens
@@ -1318,7 +1325,18 @@ impl<T: Styled + gpui::InteractiveElement + Sized> Popout for T {}
 pub fn set_hover(key: u64, hovered: bool) {
     with(|motion| {
         let now = motion.clock();
-        motion.hovers.insert(key, (hovered, now));
+        let frame = motion.frame;
+        motion.hovers.insert(key, (hovered, now, frame));
+    });
+}
+
+/// Marks a mounted hover probe as active in the current frame so it is not evicted as stale.
+pub fn touch_hover(key: u64) {
+    with(|motion| {
+        let frame = motion.frame;
+        if let Some(entry) = motion.hovers.get_mut(&key) {
+            entry.2 = frame;
+        }
     });
 }
 
@@ -1336,6 +1354,7 @@ pub fn hover_value(key: u64, css: Css) -> f32 {
 /// `relative` (or absolute). It does not take mouse input from what is below it.
 pub fn hover_probe(key: u64) -> AnyElement {
     use gpui::{InteractiveElement, StatefulInteractiveElement};
+    touch_hover(key);
     div()
         .id(gpui::ElementId::Integer(key))
         .absolute()

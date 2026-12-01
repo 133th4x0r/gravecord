@@ -4511,6 +4511,7 @@ impl Root {
         self.channel = channel;
         self.channel_notice_wanted();
         // A message menu and the delete question act on the channel that was open when they were asked.
+        self.clear_transient_hovers();
         self.menu = None;
         self.submenu = None;
         self.confirm_delete = None;
@@ -4540,6 +4541,448 @@ impl Root {
         }
         self.stop_lurking_elsewhere();
         self.rebuild_rows();
+    }
+
+    pub(in crate::ui) fn clear_transient_hovers(&mut self) {
+        self.hovered = None;
+        self.hovered_dm = None;
+        self.hovered_rail_dm = None;
+        self.hovered_nameplate = None;
+        self.group_header_hover = false;
+        self.hovered_welcome = false;
+    }
+
+    pub(in crate::ui) fn overlay_modal_count(&self) -> usize {
+        let count = [
+            self.billing_address_modal.is_some(),
+            self.clear_activity_history_modal.is_some(),
+            self.powerup_perk_modal.is_some(),
+            self.powerup_level_modal.is_some(),
+            self.powerup_multi_perk_modal.is_some(),
+            self.partner_reward_modal.is_some(),
+            self.claim_before_purchase_modal.is_some(),
+            self.nitro_upload_badge_upsell,
+            self.nitro_required_modal,
+            self.nitro.purchase.is_some(),
+            self.template_accept.is_some(),
+            self.distributor_menu.is_some(),
+            self.try_it_out_upsell,
+            self.activity_invite_modal.is_some(),
+            self.shop.wishlist_nux_sku.is_some(),
+            self.shop.coupon_complete.is_some(),
+            self.shop.game_shop_popover.is_some(),
+            self.friends_popout.open,
+            self.orb_wallet.delivered_modal.is_some(),
+            self.nitro_upsell_modal.is_some(),
+            self.gift_ready_modal.is_some(),
+            self.boost_cancel_modal.is_some(),
+            self.channel_link_modal.is_some(),
+            self.hub_add_server_modal.is_some(),
+            self.role_subscription_modal.is_some(),
+            self.search_feedback_modal.is_some(),
+            self.payment_source_picker.is_some(),
+            self.notification_center_modal.is_some(),
+            self.shop_gift_cta_modal.is_some(),
+            self.soundmoji_popout.is_some(),
+            self.server_shop_modal.is_some(),
+            self.onboarding_flow_modal.is_some(),
+            self.nitro_referral_modal.is_some(),
+            self.shop_checkout_review_modal.is_some(),
+            self.join_request_modal.is_some(),
+            self.app_sub_cancel_modal.is_some(),
+            self.violation_detail_modal.is_some(),
+            self.purchase_waivers_modal.is_some(),
+            self.game_gift_redeem_modal.is_some(),
+            self.subscription_pause_modal.is_some(),
+            self.violation_appeal_modal.is_some(),
+            self.suspended_safety_hub.is_some(),
+            self.nitro_trials_picker.is_some(),
+            self.user_activity_preview.is_some(),
+            self.premium_uncancel_modal.is_some(),
+            self.claim_account_modal.is_some(),
+            self.transfer_ownership_modal.is_some(),
+            self.nitro_mgmt_overlay.is_some(),
+            self.shop_collections_overlay.is_some(),
+            self.changelog_modal.is_some(),
+            self.quest_survey_modal.is_some(),
+            self.app_test_mode_modal.is_some(),
+            self.accept_invite_modal.is_some(),
+            self.schedule.upsell_open,
+            self.app_widget_state_overlay.is_some(),
+            self.forum_tag_editor.is_some(),
+            self.quest_call_sheet_overlay.is_some(),
+            self.game_leaderboard_overlay.is_some(),
+            self.icymi.open,
+            self.verify_email_modal.is_some(),
+            self.server_shop_purchase_success.is_some(),
+            self.single_share_trial_modal.is_some(),
+            self.security_actions_modal.is_some(),
+            self.nitro_resubscribe_modal.is_some(),
+            self.quest_reward_modal.is_some(),
+            self.member_quest_popout.is_some(),
+            self.boost_uncancel_modal.is_some(),
+            self.server_subscriptions_page.is_some(),
+            self.monetization_terms_modal.is_some(),
+            self.overlay_voice_switcher.open,
+            self.pick_guild_settings_modal.is_some(),
+            self.orb_wallet.open,
+            self.research_survey_modal.is_some(),
+            self.guild_theme_nux_modal.is_some(),
+            self.conjure_actions.is_some(),
+            self.conjure_secrets.is_some(),
+            self.game_not_found_modal,
+            self.clips.engine.ui.coachmark.is_some(),
+            self.nuf_complete_guild.is_some(),
+            self.e2ee_verify_modal.is_some(),
+            self.quest_connection_helper.is_some(),
+            self.role_icon_upload_modal.is_some(),
+            self.quest_activity_header.is_some(),
+            self.web_presence_modal.is_some(),
+            self.activity_invite_preview.is_some(),
+            self.grant_channel_access_modal.is_some(),
+            self.sensitive_media_modal.is_some(),
+            self.forum_post_perms_modal.is_some(),
+            self.monetization_team_onboarding_modal.is_some(),
+            self.monetization_onboarding_modal.is_some(),
+            self.sticker_upsell.is_some(),
+            self.guild_theme_editor.is_some(),
+            self.content_warning.is_some(),
+            self.guild_sub_selection_modal.is_some(),
+            self.quest_code_instructions_modal.is_some(),
+            self.orb_multiplier_modal.is_some(),
+            self.forum_default_reaction_modal.is_some(),
+            self.shop_product_embed_preview.is_some(),
+            self.evolving_tenure_modal.is_some(),
+            self.tenure_level_up.is_some(),
+            self.guild_space_nux.is_some(),
+            self.guild_space.is_some(),
+            self.age_verification_modal.is_some(),
+            self.premium_announcement_modal.is_some(),
+            self.checkpoint_2026.is_some(),
+            self.game_server_success_modal.is_some(),
+            self.library.launch_menu.is_some(),
+            self.vv.soundboard_nux_preview,
+            self.stream_privacy_code_modal.is_some(),
+            self.vv.invite_suggestions_open,
+            self.quest_bar_bounty.is_some(),
+            self.quests.activity_panel_card.is_some(),
+            self.quests.video_modal.is_some(),
+            self.quests.split_modal.is_some(),
+            self.quests.enrollment_blocked_modal.is_some(),
+            self.quests.access_suspended_modal,
+            self.lurker_popout.is_some(),
+            self.autocomplete.legacy_explanation_modal,
+            self.quests.promoted_preview_quest.is_some(),
+            self.quests.menus.menu.is_some(),
+            self.quests.menus.disclosure.is_some(),
+            self.quests.menus.alert.is_some(),
+            self.library.game_menu.is_some(),
+            self.library.hide_confirm.is_some(),
+            self.library.uninstall_confirm.is_some(),
+            self.family_center.request_connection.is_some(),
+            self.family_center.accept_link.is_some(),
+            self.family_center.disconnect_link.is_some(),
+            self.family_center.spending_cap.is_some(),
+            self.family_center.teen_qr_modal.is_some(),
+            self.family_center.downtime_schedule.is_some(),
+            self.incode_age_verify.is_some(),
+            self.age_verify_aux.is_some(),
+            self.favorites_thread_settings.is_some(),
+            self.favorites_limit_upsell.is_some(),
+            self.in_game_auth_check_modal,
+            self.conjure_agent_browser.is_some(),
+            self.conjure_aux_modal.is_some(),
+            self.payment_auth_modal.is_some(),
+            self.add_payment_method_modal.is_some(),
+            self.keyboard_dnd.is_some(),
+            self.voice_hover.avatar_list_popout.is_some(),
+            self.gift_coachmark.is_some(),
+            self.how_boosting_works.is_some(),
+            self.guild_room_selector.is_some(),
+            self.game_org_error_modal.is_some(),
+            self.app_channels.preview.is_some(),
+            self.join_request_reject_modal.is_some(),
+            self.guild_friends_modal.is_some(),
+            self.powerup_coachmark.is_some(),
+            self.safety_flows_modal.is_some(),
+            self.conjure_workspace.is_some(),
+        ]
+        .into_iter()
+        .filter(|open| *open)
+        .count();
+        #[cfg(feature = "capture")]
+        let count = count + usize::from(self.raid_alert_preview.is_some());
+        count
+    }
+
+    /// Closes only the topmost open overlay modal/popout on Escape instead of wiping every open modal at once.
+    fn close_top_overlay_modal(&mut self) -> bool {
+        if let Some(dnd) = self.keyboard_dnd.as_deref_mut() {
+            dnd.cancel_drag();
+            self.keyboard_dnd = None;
+            return true;
+        }
+        if self.quests.menus.alert.take().is_some()
+            || self.quests.menus.disclosure.take().is_some()
+            || self.quests.menus.menu.take().is_some()
+        {
+            return true;
+        }
+        if self.library.uninstall_confirm.take().is_some()
+            || self.library.hide_confirm.take().is_some()
+        {
+            return true;
+        }
+        if self.library.game_menu.is_some() {
+            self.close_library_game_menu();
+            return true;
+        }
+        if self.library.launch_menu.take().is_some() {
+            return true;
+        }
+        if self.orb_wallet.delivered_modal.take().is_some() {
+            return true;
+        }
+        if self.orb_wallet.open {
+            self.orb_wallet.open = false;
+            return true;
+        }
+        if self.friends_popout.open {
+            self.friends_popout.open = false;
+            return true;
+        }
+        if self.icymi.open {
+            self.icymi.open = false;
+            return true;
+        }
+        if self.voice_hover.avatar_list_popout.take().is_some()
+            || self.soundmoji_popout.is_some()
+        {
+            self.close_soundmoji_popout();
+            return true;
+        }
+        if self.shop.coupon_complete.take().is_some()
+            || self.shop.game_shop_popover.take().is_some()
+            || self.shop.wishlist_nux_sku.take().is_some()
+            || self.shop_product_embed_preview.take().is_some()
+            || self.shop_gift_cta_modal.take().is_some()
+        {
+            return true;
+        }
+        if self.shop_checkout_review_modal.is_some() {
+            self.close_shop_checkout_review();
+            return true;
+        }
+        if self.shop_collections_overlay.take().is_some()
+            || self.distributor_menu.take().is_some()
+            || self.billing_address_modal.take().is_some()
+            || self.payment_source_picker.take().is_some()
+            || self.payment_auth_modal.take().is_some()
+            || self.add_payment_method_modal.take().is_some()
+            || self.purchase_waivers_modal.is_some()
+            || self.claim_before_purchase_modal.take().is_some()
+        {
+            self.close_purchase_waivers();
+            return true;
+        }
+        if self.nitro.purchase.is_some() {
+            self.close_purchase();
+            return true;
+        }
+        if self.family_center.request_connection.is_some()
+            || self.family_center.accept_link.is_some()
+            || self.family_center.disconnect_link.is_some()
+            || self.family_center.spending_cap.is_some()
+            || self.family_center.teen_qr_modal.is_some()
+            || self.family_center.downtime_schedule.is_some()
+        {
+            self.close_family_center_modals();
+            return true;
+        }
+        if self.claim_account_modal.is_some() {
+            self.close_claim_account_if_allowed();
+            return true;
+        }
+        if self.age_verification_modal.is_some() {
+            self.close_age_verification_modal();
+            return true;
+        }
+        if self.onboarding_flow_modal.is_some() {
+            self.close_onboarding_flow();
+            return true;
+        }
+        if self.server_shop_modal.is_some() {
+            self.close_server_shop();
+            return true;
+        }
+        if self.nitro_referral_modal.is_some() {
+            self.close_nitro_referral();
+            return true;
+        }
+        if self.join_request_modal.is_some() {
+            self.close_join_request_modal();
+            return true;
+        }
+        if self.app_sub_cancel_modal.is_some() {
+            self.close_app_sub_cancel();
+            return true;
+        }
+        if self.violation_detail_modal.is_some() {
+            self.close_violation_detail();
+            return true;
+        }
+        if self.game_gift_redeem_modal.is_some() {
+            self.close_game_gift_redeem();
+            return true;
+        }
+        if self.subscription_pause_modal.is_some() {
+            self.close_subscription_pause();
+            return true;
+        }
+        if self.violation_appeal_modal.is_some() {
+            self.close_violation_appeal();
+            return true;
+        }
+        if self.suspended_safety_hub.is_some() {
+            self.close_suspended_safety_hub();
+            return true;
+        }
+        if self.nitro_trials_picker.is_some() {
+            self.close_nitro_trials_picker();
+            return true;
+        }
+        if self.user_activity_preview.is_some() {
+            self.close_user_activity_preview();
+            return true;
+        }
+        if self.premium_announcement_modal.is_some() {
+            self.close_premium_announcement_modal();
+            return true;
+        }
+        if self.guild_space.is_some() {
+            self.close_guild_space();
+            return true;
+        }
+        if self.checkpoint_2026.is_some() {
+            self.close_checkpoint_2026();
+            return true;
+        }
+        if self.game_server_success_modal.is_some() {
+            self.close_game_server_success_modal();
+            return true;
+        }
+        if self.changelog_modal.is_some() {
+            self.close_changelog_modal();
+            return true;
+        }
+        if self.quests.activity_panel_card.take().is_some()
+            || self.quests.video_modal.take().is_some()
+            || self.quests.split_modal.take().is_some()
+            || self.quests.enrollment_blocked_modal.take().is_some()
+            || self.quests.promoted_preview_quest.take().is_some()
+            || self.quest_survey_modal.take().is_some()
+            || self.quest_reward_modal.take().is_some()
+            || self.quest_connection_helper.take().is_some()
+            || self.quest_activity_header.take().is_some()
+            || self.quest_code_instructions_modal.take().is_some()
+            || self.quest_call_sheet_overlay.take().is_some()
+            || self.quest_bar_bounty.take().is_some()
+        {
+            return true;
+        }
+        if std::mem::take(&mut self.quests.access_suspended_modal)
+            || std::mem::take(&mut self.nitro_upload_badge_upsell)
+            || std::mem::take(&mut self.nitro_required_modal)
+            || std::mem::take(&mut self.try_it_out_upsell)
+            || std::mem::take(&mut self.schedule.upsell_open)
+            || std::mem::take(&mut self.overlay_voice_switcher.open)
+            || std::mem::take(&mut self.game_not_found_modal)
+            || std::mem::take(&mut self.vv.soundboard_nux_preview)
+            || std::mem::take(&mut self.vv.invite_suggestions_open)
+            || std::mem::take(&mut self.autocomplete.legacy_explanation_modal)
+            || std::mem::take(&mut self.in_game_auth_check_modal)
+        {
+            return true;
+        }
+        #[cfg(feature = "capture")]
+        if self.raid_alert_preview.take().is_some() {
+            return true;
+        }
+        self.clear_activity_history_modal.take().is_some()
+            || self.powerup_perk_modal.take().is_some()
+            || self.powerup_level_modal.take().is_some()
+            || self.powerup_multi_perk_modal.take().is_some()
+            || self.partner_reward_modal.take().is_some()
+            || self.template_accept.take().is_some()
+            || self.activity_invite_modal.take().is_some()
+            || self.nitro_upsell_modal.take().is_some()
+            || self.gift_ready_modal.take().is_some()
+            || self.boost_cancel_modal.take().is_some()
+            || self.channel_link_modal.take().is_some()
+            || self.hub_add_server_modal.take().is_some()
+            || self.role_subscription_modal.take().is_some()
+            || self.search_feedback_modal.take().is_some()
+            || self.notification_center_modal.take().is_some()
+            || self.incode_age_verify.take().is_some()
+            || self.age_verify_aux.take().is_some()
+            || self.favorites_thread_settings.take().is_some()
+            || self.favorites_limit_upsell.take().is_some()
+            || self.conjure_agent_browser.take().is_some()
+            || self.conjure_aux_modal.take().is_some()
+            || self.gift_coachmark.take().is_some()
+            || self.how_boosting_works.take().is_some()
+            || self.guild_room_selector.take().is_some()
+            || self.game_org_error_modal.take().is_some()
+            || self.app_channels.preview.take().is_some()
+            || self.join_request_reject_modal.take().is_some()
+            || self.guild_friends_modal.take().is_some()
+            || self.powerup_coachmark.take().is_some()
+            || self.safety_flows_modal.take().is_some()
+            || self.conjure_workspace.take().is_some()
+            || self.premium_uncancel_modal.take().is_some()
+            || self.transfer_ownership_modal.take().is_some()
+            || self.nitro_mgmt_overlay.take().is_some()
+            || self.app_test_mode_modal.take().is_some()
+            || self.accept_invite_modal.take().is_some()
+            || self.app_widget_state_overlay.take().is_some()
+            || self.forum_tag_editor.take().is_some()
+            || self.game_leaderboard_overlay.take().is_some()
+            || self.verify_email_modal.take().is_some()
+            || self.server_shop_purchase_success.take().is_some()
+            || self.single_share_trial_modal.take().is_some()
+            || self.security_actions_modal.take().is_some()
+            || self.nitro_resubscribe_modal.take().is_some()
+            || self.member_quest_popout.take().is_some()
+            || self.boost_uncancel_modal.take().is_some()
+            || self.server_subscriptions_page.take().is_some()
+            || self.monetization_terms_modal.take().is_some()
+            || self.pick_guild_settings_modal.take().is_some()
+            || self.research_survey_modal.take().is_some()
+            || self.guild_theme_nux_modal.take().is_some()
+            || self.conjure_actions.take().is_some()
+            || self.conjure_secrets.take().is_some()
+            || self.clips.engine.ui.coachmark.take().is_some()
+            || self.nuf_complete_guild.take().is_some()
+            || self.e2ee_verify_modal.take().is_some()
+            || self.role_icon_upload_modal.take().is_some()
+            || self.web_presence_modal.take().is_some()
+            || self.activity_invite_preview.take().is_some()
+            || self.grant_channel_access_modal.take().is_some()
+            || self.sensitive_media_modal.take().is_some()
+            || self.forum_post_perms_modal.take().is_some()
+            || self.monetization_team_onboarding_modal.take().is_some()
+            || self.monetization_onboarding_modal.take().is_some()
+            || self.sticker_upsell.take().is_some()
+            || self.guild_theme_editor.take().is_some()
+            || self.content_warning.take().is_some()
+            || self.guild_sub_selection_modal.take().is_some()
+            || self.orb_multiplier_modal.take().is_some()
+            || self.forum_default_reaction_modal.take().is_some()
+            || self.evolving_tenure_modal.take().is_some()
+            || self.tenure_level_up.take().is_some()
+            || self.guild_space_nux.take().is_some()
+            || self.stream_privacy_code_modal.take().is_some()
+            || self.lurker_popout.take().is_some()
     }
 
     fn request_image(&mut self, key: String, url: String) {
@@ -4983,36 +5426,38 @@ impl Root {
         self.guild_author_color_in(user, fallback, false)
     }
 
-    fn guild_author_color_in(&self, user: Id, fallback: &str, member_list: bool) -> Rgba {
+    fn guild_author_color_opt(&self, user: Id, member_list: bool) -> Option<Rgba> {
         let role_color = self.current_guild().and_then(|guild| {
             let member = self.stores.members.get(guild.id, user)?;
             guild.role_color(&member.roles)
         });
         if let Some(irc) = self.irc_color_for(user, role_color, member_list) {
-            return gpui::rgb(irc);
+            return Some(gpui::rgb(irc));
         }
         if let Some(custom) = plugin_hooks::custom_user_colors::chat_color_rgb(
             user,
             self.current_guild().is_some(),
         ) {
-            return gpui::rgb(custom);
+            return Some(gpui::rgb(custom));
         }
         // Not in the pinned client: BetterRoleDot's `bothStyles` (`plugin_hooks/better_role_dot.rs`).
         if !self.role_names_colored() {
-            return color(fallback);
+            return None;
         }
-        role_color.map_or_else(
-            || color(fallback),
-            |role| {
-                let colour = gpui::rgb(role);
-                // "Apply saturation setting to custom colors" (`desaturateUserColors`).
-                if self.pref_on("desaturate_custom_colors", false) && saturation() < 1. {
-                    desaturated(colour, saturation())
-                } else {
-                    colour
-                }
-            },
-        )
+        role_color.map(|role| {
+            let colour = gpui::rgb(role);
+            // "Apply saturation setting to custom colors" (`desaturateUserColors`).
+            if self.pref_on("desaturate_custom_colors", false) && saturation() < 1. {
+                desaturated(colour, saturation())
+            } else {
+                colour
+            }
+        })
+    }
+
+    fn guild_author_color_in(&self, user: Id, fallback: &str, member_list: bool) -> Rgba {
+        self.guild_author_color_opt(user, member_list)
+            .unwrap_or_else(|| color(fallback))
     }
 
     /// A message author's name with their display name style (315934): in a server the font alone; in a DM or group
@@ -5359,11 +5804,15 @@ impl Root {
                         cx,
                     );
                     let member_user = user.id;
+                    let member_row_group =
+                        SharedString::from(format!("member-row-grp-{member_user}"));
+                    let custom_member_color = self.guild_author_color_opt(user.id, true);
                     let item = plugin_hooks::dragify::wrap_user_drag(
                         div().id(SharedString::from(format!("member-item-{member_user}"))),
                         member_user,
                         name.clone(),
                     )
+                        .group(member_row_group.clone())
                         .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                             this.nameplate_hover(member_user, *inside, cx)
                         }))
@@ -5444,11 +5893,27 @@ impl Root {
                                                 .truncate()
                                                 .line_height(px(20.))
                                                 .font_weight(FontWeight(500.))
-                                                .text_color(self.guild_author_color_in(
-                                                    user.id,
-                                                    "--channels-default",
-                                                    true,
-                                                ))
+                                                .text_color(custom_member_color.unwrap_or_else(|| {
+                                                    color(if member_selected {
+                                                        "--interactive-text-active"
+                                                    } else {
+                                                        "--channels-default"
+                                                    })
+                                                }))
+                                                .when(
+                                                    custom_member_color.is_none()
+                                                        && !member_selected,
+                                                    |this| {
+                                                        this.group_hover(
+                                                            member_row_group,
+                                                            |style| {
+                                                                style.text_color(color(
+                                                                    "--interactive-text-hover",
+                                                                ))
+                                                            },
+                                                        )
+                                                    },
+                                                )
                                                 .child({
                                                     let allow_styles = !plugin_hooks::declutter::hides_display_name_styles();
                                                     match self
@@ -7740,6 +8205,8 @@ impl Root {
         let action_group = group.clone();
         let name_group = group.clone();
         let pill_group = group.clone();
+        let glyph_hover_group = group.clone();
+        let name_dim_group = group.clone();
         // `channelInfo_Wx6SnQ` (module 616740 `sg`): after the mention and NEW badges, the green timer of the channel's
         // call (`VoiceChannelStartTimeStore.getStartTime`, module 725613 through hook 475889; module 693879 `z`) for any
         // voice channel with one, in or out of it. It takes the action icons' place until the row is hovered.
@@ -7753,18 +8220,28 @@ impl Root {
                     .when(self.vv.row_focus && in_call, |this| this.opacity(0.))
                     .group_hover(group.clone(), |style| style.opacity(0.))
             });
+        let has_channel_info = mentions > 0 || self.is_new_channel(channel) || timer.is_some();
         let target = channel.id;
-        let glyph = div().when(dim, |this| this.opacity(0.5)).child(icon(
-            name,
-            20.,
-            if in_call || in_stage {
-                "--icon-voice-connected"
-            } else if dim {
-                "--icon-muted"
-            } else {
-                tint
-            },
-        ));
+        let glyph = div()
+            .when(dim, |this| {
+                this.opacity(0.5)
+                    .group_hover(glyph_hover_group, |style| style.opacity(1.))
+            })
+            .child(icon(
+                name,
+                20.,
+                if in_call || in_stage {
+                    "--icon-voice-connected"
+                } else if selected {
+                    "--icon-strong"
+                } else if dim {
+                    "--icon-muted"
+                } else if unread || mentions > 0 {
+                    "--icon-subtle"
+                } else {
+                    tint
+                },
+            ));
         let glyph = match channel_icon::label(&facts) {
             Some(label) => self
                 .with_tip(
@@ -7903,13 +8380,20 @@ impl Root {
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
-                                .when(dim, |this| this.opacity(0.5))
+                                .when(dim, |this| {
+                                    this.opacity(0.5)
+                                        .group_hover(name_dim_group, |style| style.opacity(1.))
+                                })
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color(tint))
                                 .group_hover(name_group, |style| {
-                                    style.text_color(color("--text-strong"))
+                                    style.text_color(color(if selected {
+                                        "--text-strong"
+                                    } else {
+                                        "--interactive-text-hover"
+                                    }))
                                 })
                                 .child(self.clean_channel_display_name(channel)),
                         )
@@ -7944,12 +8428,7 @@ impl Root {
                                 div()
                                     .absolute()
                                     .right(px(0.))
-                                    .when(!selected, |wrap| {
-                                        wrap.group_hover(pill_group.clone(), |style| {
-                                            style.opacity(0.)
-                                        })
-                                    })
-                                    .when(selected, |wrap| wrap.right(px(40.)))
+                                    .group_hover(pill_group.clone(), |style| style.opacity(0.))
                                     .child(badge)
                             }),
                         )
@@ -7975,7 +8454,7 @@ impl Root {
                             div()
                                 .flex()
                                 .gap(px(4.))
-                                .when(!selected || in_call || voice || in_stage, |this| {
+                                .when(!selected || has_channel_info || in_call || voice || in_stage, |this| {
                                     if (in_call && self.vv.row_focus) || in_stage {
                                         this
                                     } else {
@@ -8592,14 +9071,6 @@ impl Root {
                 })
                 .is_some_and(|channel| channel.kind == ChannelKind::Other(13))
         });
-        // Muted and deafened buttons turn red with their chevron: `redGlow_Y-8oZW`.
-        let tint = |muted: bool| {
-            if muted {
-                "--icon-voice-muted"
-            } else {
-                "--interactive-text-default"
-            }
-        };
         // `button_Y-8oZW.enabled:hover`: `--control-secondary-background-hover` and the hovered text colour, over
         // `background-color .2s ease` (718878).
         let button = |name: &str| {
@@ -8625,11 +9096,23 @@ impl Root {
         };
         // The mic and headphones buttons sit in an `audioButtonParent_gKpIZP`: while the pointer is anywhere over the
         // pair both take `--background-mod-muted`, the one under it `--interactive-background-selected` and the hovered
-        // text colour; when muted (`redGlow_Y-8oZW`) the hovered one is `--opacity-red-24` instead.
-        let audio_look = |this: gpui::Stateful<gpui::Div>, muted: bool, parent: &'static str| {
+        // text colour; when muted (`redGlow_Y-8oZW`) the hovered one is `--opacity-red-24` instead. Open audio
+        // popouts keep `.popoutOpen_gKpIZP` applied on both the pair and the chevron (993382 / 718878).
+        let audio_look = |this: gpui::Stateful<gpui::Div>,
+                          muted: bool,
+                          parent: &'static str,
+                          open: bool,
+                          is_chevron: bool| {
             if muted {
                 this.bg(color("--background-voice-muted"))
                     .hover(|style| style.bg(color("--opacity-red-24")))
+            } else if open {
+                this.bg(color(if is_chevron {
+                    "--interactive-background-selected"
+                } else {
+                    "--background-mod-muted"
+                }))
+                .hover(|style| style.bg(color("--interactive-background-selected")))
             } else {
                 this.group_hover(parent, |style| style.bg(color("--background-mod-muted")))
                     .hover(|style| style.bg(color("--interactive-background-selected")))
@@ -8647,60 +9130,74 @@ impl Root {
             .current_user
             .as_ref()
             .is_some_and(|me| self.speaking.contains(&me.id));
-        let toggle =
-            |anim: lottie_icon::Anim, state: &'static str, muted: bool, parent: &'static str| {
-                let lottie = format!("user-panel-{parent}");
-                let hovered = lottie_icon::hovered(&lottie);
-                audio_look(
-                    div().id(SharedString::from(format!("{parent}-button"))),
-                    muted,
-                    parent,
-                )
-                .size(px(32.))
-                .relative()
-                .rounded_l(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(lottie_icon::icon_with_panel_mask(
-                    &lottie,
-                    anim,
-                    Some(state),
-                    20.,
-                    color(match (muted, hovered) {
-                        (true, _) => "--icon-voice-muted",
-                        (false, true) => "--interactive-text-hover",
-                        (false, false) => "--interactive-text-default",
-                    }),
-                    anim == lottie_icon::Anim::Microphone && ptt_indicator,
-                ))
-                .when(
-                    anim == lottie_icon::Anim::Microphone && ptt_indicator,
-                    |button| {
-                        button.child(
-                            div()
-                                .parity("user-panel-ptt-indicator")
-                                .absolute()
-                                .bottom(px(7.))
-                                .right(px(7.))
-                                .size(px(8.))
-                                .rounded_full()
-                                .border_2()
-                                .border_color(color(if self_speaking {
-                                    "--status-positive"
-                                } else {
-                                    "--status-danger"
-                                })),
-                        )
-                    },
-                )
-            };
+        let toggle = |anim: lottie_icon::Anim,
+                      state: &'static str,
+                      muted: bool,
+                      parent: &'static str,
+                      open: bool| {
+            let lottie = format!("user-panel-{parent}");
+            let hovered = lottie_icon::hovered(&lottie);
+            audio_look(
+                div().id(SharedString::from(format!("{parent}-button"))),
+                muted,
+                parent,
+                open,
+                false,
+            )
+            .size(px(32.))
+            .relative()
+            .rounded_l(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(lottie_icon::icon_with_panel_mask(
+                &lottie,
+                anim,
+                Some(state),
+                20.,
+                color(match (muted, hovered) {
+                    (true, _) => "--icon-voice-muted",
+                    (false, true) => "--interactive-text-hover",
+                    (false, false) => "--icon-subtle",
+                }),
+                anim == lottie_icon::Anim::Microphone && ptt_indicator,
+            ))
+            .when(
+                anim == lottie_icon::Anim::Microphone && ptt_indicator,
+                |button| {
+                    button.child(
+                        div()
+                            .parity("user-panel-ptt-indicator")
+                            .absolute()
+                            .bottom(px(7.))
+                            .right(px(7.))
+                            .size(px(8.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(color(if self_speaking {
+                                "--status-positive"
+                            } else {
+                                "--status-danger"
+                            })),
+                    )
+                },
+            )
+        };
+        let audio_menu_side = self.audio_menu.as_ref().map(|m| m.side);
         let chevron = |muted: bool, side: audio_menu::Side| {
             let (probe, parent) = match side {
                 audio_menu::Side::Input => ("mic-chevron", "mic-pair"),
                 audio_menu::Side::Output => ("headphones-chevron", "headphones-pair"),
             };
-            audio_look(div().id(probe), muted, parent)
+            let open = audio_menu_side == Some(side);
+            let chevron_tint = if muted {
+                "--icon-voice-muted"
+            } else if open {
+                "--interactive-text-hover"
+            } else {
+                "--icon-subtle"
+            };
+            audio_look(div().id(probe), muted, parent, open, true)
                 .relative()
                 .cursor_pointer()
                 .child(self.anchor_probe(probe))
@@ -8712,7 +9209,15 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon("audio_chevron", 16., tint(muted)))
+                .child(icon(
+                    if open {
+                        "clips_chevron_up"
+                    } else {
+                        "audio_chevron"
+                    },
+                    12.,
+                    chevron_tint,
+                ))
         };
         let mic_muted = self.engine_mute();
         let show_audio_menus = !plugin_hooks::declutter::hides_audio_menus();
@@ -8724,6 +9229,7 @@ impl Root {
         let random_voice_btn = self.random_voice_button(cx);
         let extra = if game_toggle.is_some() { 40. } else { 0. }
             + if random_voice_btn.is_some() { 40. } else { 0. };
+        let account_hovered = motion::hovered(motion::key("panel-who-roll"));
         let row = div()
             .relative()
             .h(px(56.))
@@ -8743,6 +9249,10 @@ impl Root {
                     .h(px(42.))
                     .rounded(px(4.))
                     .hover(|style| style.bg(color("--background-mod-normal")))
+                    .transition(
+                        motion::Props::BACKGROUND,
+                        motion::css(200., motion::Ease::Ease),
+                    )
                     // Module 993382: the avatar wrapper's hover (`this.state.hovered`) forces the status line's roll.
                     .child(motion::hover_probe(motion::key("panel-who-roll"))),
             )
@@ -8846,7 +9356,11 @@ impl Root {
                                 "panel-name".to_owned(),
                                 user.display_name().to_owned(),
                                 self.name_styles(&user, None).as_ref(),
-                                name_styles::Display::StaticOnHover,
+                                if account_hovered {
+                                    name_styles::Display::Animated
+                                } else {
+                                    name_styles::Display::Static
+                                },
                             )),
                     )
                     .child({
@@ -8858,11 +9372,7 @@ impl Root {
                         } else {
                             motion::value(
                                 motion::key("panel-who-roll-value"),
-                                if motion::hovered(motion::key("panel-who-roll")) {
-                                    1.
-                                } else {
-                                    0.
-                                },
+                                if account_hovered { 1. } else { 0. },
                                 motion::css(220., motion::Ease::Ease),
                             )
                         };
@@ -8884,7 +9394,11 @@ impl Root {
                                     .text_size(px(12.))
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(500.))
-                                    .text_color(color("--interactive-text-default"))
+                                    .text_color(color(if account_hovered {
+                                        "--interactive-text-hover"
+                                    } else {
+                                        "--interactive-text-default"
+                                    }))
                                     .child(user.username.clone()),
                             )
                             .child(
@@ -8960,6 +9474,13 @@ impl Root {
                             .id("toggle-mute")
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_self_mute(cx)))
+                            .on_mouse_up(
+                                MouseButton::Right,
+                                cx.listener(|this, _, _, cx| {
+                                    this.toggle_audio_menu(audio_menu::Side::Input, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .child(
                                 self.with_tip(
                                     "mic",
@@ -8976,6 +9497,7 @@ impl Root {
                                         if mic_muted { "unmute" } else { "mute" },
                                         mic_muted,
                                         "mic-pair",
+                                        audio_menu_side == Some(audio_menu::Side::Input),
                                     )
                                     .on_hover(
                                         voice_view::lottie_hover(
@@ -9002,6 +9524,13 @@ impl Root {
                             .id("toggle-deafen")
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_self_deaf(cx)))
+                            .on_mouse_up(
+                                MouseButton::Right,
+                                cx.listener(|this, _, _, cx| {
+                                    this.toggle_audio_menu(audio_menu::Side::Output, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .child(
                                 self.with_tip(
                                     "deafen",
@@ -9018,6 +9547,7 @@ impl Root {
                                         if self.self_deaf { "undeafen" } else { "deafen" },
                                         self.self_deaf,
                                         "headphones-pair",
+                                        audio_menu_side == Some(audio_menu::Side::Output),
                                     )
                                     .on_hover(
                                         voice_view::lottie_hover(
@@ -15286,9 +15816,17 @@ impl Render for Root {
             // A scroll moves the content under a pointer that stays put; Chromium then sends the element a
             // mouseleave and its tooltip closes. gpui only rereads hover on a move, so the tooltip closes here.
             .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| {
+                let mut changed = false;
+                if this.hovered.is_some() && !this.message_hover_locked() {
+                    this.hovered = None;
+                    changed = true;
+                }
                 if this.tip.is_some() || this.tip_pending.is_some() {
                     this.tip = None;
                     this.tip_pending = None;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }))
@@ -15428,312 +15966,37 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                // 165862 closes the whole menu on Escape before any underlying overlay modal consumes it.
+                if keys.key == "escape" && this.context.open.is_some() {
+                    this.close_context_menu(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape" && (this.menu.is_some() || this.submenu.is_some()) {
+                    this.menu = None;
+                    this.submenu = None;
+                    this.hovered = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if keys.key == "escape"
-                    && (this.billing_address_modal.is_some()
-                        || this.clear_activity_history_modal.is_some()
-                        || this.powerup_perk_modal.is_some()
-                        || this.powerup_level_modal.is_some()
-                        || this.powerup_multi_perk_modal.is_some()
-                        || this.partner_reward_modal.is_some()
-                        || this.claim_before_purchase_modal.is_some()
-                        || this.nitro_upload_badge_upsell
-                        || this.nitro_required_modal
-                        || this.nitro.purchase.is_some()
-                        || this.template_accept.is_some()
-                        || this.distributor_menu.is_some()
-                        || this.try_it_out_upsell
-                        || this.activity_invite_modal.is_some()
-                        || this.shop.wishlist_nux_sku.is_some()
-                        || this.shop.coupon_complete.is_some()
-                        || this.shop.game_shop_popover.is_some()
-                        || this.friends_popout.open
-                        || this.orb_wallet.delivered_modal.is_some()
-                        || this.nitro_upsell_modal.is_some()
-                        || this.gift_ready_modal.is_some()
-                        || this.boost_cancel_modal.is_some()
-                        || this.channel_link_modal.is_some()
-                        || this.hub_add_server_modal.is_some()
-                        || this.role_subscription_modal.is_some()
-                        || this.search_feedback_modal.is_some()
-                        || this.payment_source_picker.is_some()
-                        || this.notification_center_modal.is_some()
-                        || this.shop_gift_cta_modal.is_some()
-                        || this.soundmoji_popout.is_some()
-                        || this.server_shop_modal.is_some()
-                        || this.onboarding_flow_modal.is_some()
-                        || this.nitro_referral_modal.is_some()
-                        || this.shop_checkout_review_modal.is_some()
-                        || this.join_request_modal.is_some()
-                        || this.app_sub_cancel_modal.is_some()
-                        || this.violation_detail_modal.is_some()
-                        || this.purchase_waivers_modal.is_some()
-                        || this.game_gift_redeem_modal.is_some()
-                        || this.subscription_pause_modal.is_some()
-                        || this.violation_appeal_modal.is_some()
-                        || this.suspended_safety_hub.is_some()
-                        || this.nitro_trials_picker.is_some()
-                        || this.user_activity_preview.is_some()
-                        || this.premium_uncancel_modal.is_some()
-                        || this.claim_account_modal.is_some()
-                        || this.transfer_ownership_modal.is_some()
-                        || this.nitro_mgmt_overlay.is_some()
-                        || this.shop_collections_overlay.is_some()
-                        || this.changelog_modal.is_some()
-                        || this.quest_survey_modal.is_some()
-                        || this.app_test_mode_modal.is_some()
-                        || this.accept_invite_modal.is_some()
-                        || this.schedule.upsell_open
-                        || this.app_widget_state_overlay.is_some()
-                        || this.forum_tag_editor.is_some()
-                        || this.quest_call_sheet_overlay.is_some()
-                        || this.game_leaderboard_overlay.is_some()
-                        || this.icymi.open
-                        || this.verify_email_modal.is_some()
-                        || this.server_shop_purchase_success.is_some()
-                        || this.single_share_trial_modal.is_some()
-                        || this.security_actions_modal.is_some()
-                        || this.nitro_resubscribe_modal.is_some()
-                        || this.quest_reward_modal.is_some()
-                        || this.member_quest_popout.is_some()
-                        || this.boost_uncancel_modal.is_some()
-                        || this.server_subscriptions_page.is_some()
-                        || this.monetization_terms_modal.is_some()
-                        || this.overlay_voice_switcher.open
-                        || this.pick_guild_settings_modal.is_some()
-                        || this.orb_wallet.open
-                        || this.research_survey_modal.is_some()
-                        || this.guild_theme_nux_modal.is_some()
-                        || this.conjure_actions.is_some()
-                        || this.conjure_secrets.is_some()
-                        || this.game_not_found_modal
-                        || this.clips.engine.ui.coachmark.is_some()
-                        || this.nuf_complete_guild.is_some()
-                        || this.e2ee_verify_modal.is_some()
-                        || this.quest_connection_helper.is_some()
-                        || this.role_icon_upload_modal.is_some()
-                        || this.quest_activity_header.is_some()
-                        || this.web_presence_modal.is_some()
-                        || this.activity_invite_preview.is_some()
-                        || this.grant_channel_access_modal.is_some()
-                        || this.sensitive_media_modal.is_some()
-                        || this.forum_post_perms_modal.is_some()
-                        || this.monetization_team_onboarding_modal.is_some()
-                        || this.monetization_onboarding_modal.is_some()
-                        || this.sticker_upsell.is_some()
-                        || this.guild_theme_editor.is_some()
-                        || this.content_warning.is_some()
-                        || this.guild_sub_selection_modal.is_some()
-                        || this.quest_code_instructions_modal.is_some()
-                        || this.orb_multiplier_modal.is_some()
-                        || this.forum_default_reaction_modal.is_some()
-                        || this.shop_product_embed_preview.is_some()
-                        || this.evolving_tenure_modal.is_some()
-                        || this.tenure_level_up.is_some()
-                        || this.guild_space_nux.is_some()
-                        || this.guild_space.is_some()
-                        || this.age_verification_modal.is_some()
-                        || this.premium_announcement_modal.is_some()
-                        || this.checkpoint_2026.is_some()
-                        || this.game_server_success_modal.is_some()
-                        || this.library.launch_menu.is_some()
-                        || this.vv.soundboard_nux_preview
-                        || this.stream_privacy_code_modal.is_some()
-                        || this.vv.invite_suggestions_open
-                        || this.quest_bar_bounty.is_some()
-                        || this.quests.activity_panel_card.is_some()
-                        || this.quests.video_modal.is_some()
-                        || this.quests.split_modal.is_some()
-                        || this.quests.enrollment_blocked_modal.is_some()
-                        || this.quests.access_suspended_modal
-                        || this.lurker_popout.is_some()
-                        || this.autocomplete.legacy_explanation_modal
-                        || this.quests.promoted_preview_quest.is_some()
-                        || this.quests.menus.menu.is_some()
-                        || this.quests.menus.disclosure.is_some()
-                        || this.quests.menus.alert.is_some()
-                        || this.library.game_menu.is_some()
-                        || this.library.hide_confirm.is_some()
-                        || this.library.uninstall_confirm.is_some()
-                        || this.family_center.request_connection.is_some()
-                        || this.family_center.accept_link.is_some()
-                        || this.family_center.disconnect_link.is_some()
-                        || this.family_center.spending_cap.is_some()
-                        || this.family_center.teen_qr_modal.is_some()
-                        || this.family_center.downtime_schedule.is_some()
-                        || this.incode_age_verify.is_some()
-                        || this.age_verify_aux.is_some()
-                        || this.favorites_thread_settings.is_some()
-                        || this.favorites_limit_upsell.is_some()
-                        || this.in_game_auth_check_modal
-                        || this.conjure_agent_browser.is_some()
-                        || this.conjure_aux_modal.is_some()
-                        || this.payment_auth_modal.is_some()
-                        || this.add_payment_method_modal.is_some()
-                        || this.keyboard_dnd.is_some()
-                        || this.voice_hover.avatar_list_popout.is_some()
-                        || this.gift_coachmark.is_some()
-                        || this.how_boosting_works.is_some()
-                        || this.guild_room_selector.is_some()
-                        || this.game_org_error_modal.is_some()
-                        || this.app_channels.preview.is_some()
-                        || this.join_request_reject_modal.is_some()
-                        || this.guild_friends_modal.is_some()
-                        || this.powerup_coachmark.is_some()
-                        || this.safety_flows_modal.is_some()
-                        || this.conjure_workspace.is_some())
+                    && (this.vv.tile_menu.is_some() || this.stage_tile_menu.is_some())
                 {
-                    this.billing_address_modal = None;
-                    this.clear_activity_history_modal = None;
-                    this.powerup_perk_modal = None;
-                    this.powerup_level_modal = None;
-                    this.powerup_multi_perk_modal = None;
-                    this.partner_reward_modal = None;
-                    this.claim_before_purchase_modal = None;
-                    this.nitro_upload_badge_upsell = false;
-                    this.nitro_required_modal = false;
-                    this.close_purchase();
-                    this.template_accept = None;
-                    this.distributor_menu = None;
-                    this.try_it_out_upsell = false;
-                    this.activity_invite_modal = None;
-                    this.shop.wishlist_nux_sku = None;
-                    this.shop.coupon_complete = None;
-                    this.shop.game_shop_popover = None;
-                    this.friends_popout.open = false;
-                    this.orb_wallet.delivered_modal = None;
-                    this.nitro_upsell_modal = None;
-                    this.gift_ready_modal = None;
-                    this.boost_cancel_modal = None;
-                    this.channel_link_modal = None;
-                    this.hub_add_server_modal = None;
-                    this.role_subscription_modal = None;
-                    this.search_feedback_modal = None;
-                    this.payment_source_picker = None;
-                    this.notification_center_modal = None;
-                    this.shop_gift_cta_modal = None;
-                    this.close_soundmoji_popout();
-                    this.close_server_shop();
-                    this.close_onboarding_flow();
-                    this.close_nitro_referral();
-                    this.close_shop_checkout_review();
-                    this.close_join_request_modal();
-                    this.close_app_sub_cancel();
-                    this.close_violation_detail();
-                    this.close_purchase_waivers();
-                    this.close_game_gift_redeem();
-                    this.close_subscription_pause();
-                    this.close_violation_appeal();
-                    this.close_suspended_safety_hub();
-                    this.close_nitro_trials_picker();
-                    this.close_user_activity_preview();
-                    this.close_age_verification_modal();
-                    this.incode_age_verify = None;
-                    this.age_verify_aux = None;
-                    this.favorites_thread_settings = None;
-                    this.favorites_limit_upsell = None;
-                    this.in_game_auth_check_modal = false;
-                    this.conjure_agent_browser = None;
-                    this.conjure_aux_modal = None;
-                    this.payment_auth_modal = None;
-                    this.add_payment_method_modal = None;
-                    if let Some(dnd) = this.keyboard_dnd.as_deref_mut() {
-                        dnd.cancel_drag();
-                    }
-                    this.keyboard_dnd = None;
-                    this.voice_hover.avatar_list_popout = None;
-                    this.gift_coachmark = None;
-                    this.how_boosting_works = None;
-                    this.guild_room_selector = None;
-                    this.game_org_error_modal = None;
-                    this.app_channels.preview = None;
-                    this.join_request_reject_modal = None;
-                    this.guild_friends_modal = None;
-                    this.powerup_coachmark = None;
-                    this.safety_flows_modal = None;
-                    this.conjure_workspace = None;
-                    this.close_premium_announcement_modal();
-                    this.close_guild_space();
-                    this.close_checkpoint_2026();
-                    this.close_game_server_success_modal();
-                    this.close_family_center_modals();
-                    this.library.launch_menu = None;
-                    this.vv.soundboard_nux_preview = false;
-                    this.premium_uncancel_modal = None;
-                    this.close_claim_account_if_allowed();
-                    this.transfer_ownership_modal = None;
-                    this.nitro_mgmt_overlay = None;
-                    this.shop_collections_overlay = None;
-                    this.close_changelog_modal();
-                    this.quest_survey_modal = None;
-                    this.app_test_mode_modal = None;
-                    this.accept_invite_modal = None;
-                    this.schedule.upsell_open = false;
-                    this.app_widget_state_overlay = None;
-                    this.forum_tag_editor = None;
-                    this.quest_call_sheet_overlay = None;
-                    this.game_leaderboard_overlay = None;
-                    this.icymi.open = false;
-                    this.verify_email_modal = None;
-                    this.server_shop_purchase_success = None;
-                    this.single_share_trial_modal = None;
-                    this.security_actions_modal = None;
-                    #[cfg(feature = "capture")]
-                    {
-                        this.raid_alert_preview = None;
-                    }
-                    this.nitro_resubscribe_modal = None;
-                    this.quest_reward_modal = None;
-                    this.member_quest_popout = None;
-                    this.boost_uncancel_modal = None;
-                    this.server_subscriptions_page = None;
-                    this.monetization_terms_modal = None;
-                    this.overlay_voice_switcher.open = false;
-                    this.pick_guild_settings_modal = None;
-                    this.orb_wallet.open = false;
-                    this.research_survey_modal = None;
-                    this.guild_theme_nux_modal = None;
-                    this.conjure_actions = None;
-                    this.conjure_secrets = None;
-                    this.game_not_found_modal = false;
-                    this.clips.engine.ui.coachmark = None;
-                    this.nuf_complete_guild = None;
-                    this.e2ee_verify_modal = None;
-                    this.quest_connection_helper = None;
-                    this.role_icon_upload_modal = None;
-                    this.quest_activity_header = None;
-                    this.web_presence_modal = None;
-                    this.activity_invite_preview = None;
-                    this.grant_channel_access_modal = None;
-                    this.sensitive_media_modal = None;
-                    this.forum_post_perms_modal = None;
-                    this.monetization_team_onboarding_modal = None;
-                    this.monetization_onboarding_modal = None;
-                    this.sticker_upsell = None;
-                    this.guild_theme_editor = None;
-                    this.content_warning = None;
-                    this.guild_sub_selection_modal = None;
-                    this.quest_code_instructions_modal = None;
-                    this.orb_multiplier_modal = None;
-                    this.forum_default_reaction_modal = None;
-                    this.shop_product_embed_preview = None;
-                    this.evolving_tenure_modal = None;
-                    this.tenure_level_up = None;
-                    this.guild_space_nux = None;
-                    this.stream_privacy_code_modal = None;
-                    this.vv.invite_suggestions_open = false;
-                    this.quest_bar_bounty = None;
-                    this.quests.activity_panel_card = None;
-                    this.quests.video_modal = None;
-                    this.quests.split_modal = None;
-                    this.quests.enrollment_blocked_modal = None;
-                    this.quests.access_suspended_modal = false;
-                    this.lurker_popout = None;
-                    this.autocomplete.legacy_explanation_modal = false;
-                    this.quests.promoted_preview_quest = None;
-                    this.quests.menus.menu = None;
-                    this.quests.menus.disclosure = None;
-                    this.quests.menus.alert = None;
-                    this.close_library_game_menu();
+                    this.vv.tile_menu = None;
+                    this.stage_tile_menu = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                // The server header dropdown is a menu like the others: Escape closes it.
+                if keys.key == "escape" && this.picker.is_none() && this.guild_menu {
+                    this.guild_menu = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape" && this.close_top_overlay_modal() {
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -15813,35 +16076,6 @@ impl Render for Root {
                     this.picker = None;
                     this.skin_menu = false;
                     window.focus(&this.focus, cx);
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                // 165862 closes the whole menu on Escape, before any underlying picker/field/popout consumes it.
-                if keys.key == "escape" && this.context.open.is_some() {
-                    this.close_context_menu(cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                if keys.key == "escape" && (this.menu.is_some() || this.submenu.is_some()) {
-                    this.menu = None;
-                    this.submenu = None;
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                if keys.key == "escape"
-                    && (this.vv.tile_menu.is_some() || this.stage_tile_menu.is_some())
-                {
-                    this.vv.tile_menu = None;
-                    this.stage_tile_menu = None;
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                // The server header dropdown is a menu like the others: Escape closes it.
-                if keys.key == "escape" && this.picker.is_none() && this.guild_menu {
-                    this.guild_menu = false;
                     cx.notify();
                     cx.stop_propagation();
                     return;

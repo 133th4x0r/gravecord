@@ -12,8 +12,8 @@ use super::{Root, color, icon};
 use crate::parity::Parity;
 use dc_state::{Channel, ChannelKind, Guild, Id, Message, permissions};
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Context, FontWeight, IntoElement, ObjectFit, Pixels,
-    SharedString, anchored, deferred, div, hsla, img, point, prelude::*, px, relative,
+    AnyElement, Bounds, BoxShadow, Context, FontWeight, IntoElement, MouseButton, ObjectFit,
+    Pixels, SharedString, anchored, deferred, div, hsla, img, point, prelude::*, px, relative,
 };
 use std::time::Duration;
 
@@ -962,12 +962,9 @@ impl Root {
 
     /// Module 342952's user list popout, under the "+N" (`position: "bottom"`, the default 8px away, moved 30px to the
     /// start by `popoutWrapper_NbMTpy`): 200px wide, `scroller_NbMTpy` (8px by 16px
-    /// in, `--radius-xs`, a 1px `--border-subtle` ring inside and `--shadow-high`) with a row for everyone (module
-    /// 538451: the 24px avatar 8px before the name, 4px by 8px in, `--background-mod-subtle` on hover), each opening the
-    /// person's profile to the left.
-    ///
-    /// GAP: a row's right click menu (module 668569) is not drawn, and the list is not held to 40% of the window
-    /// (`max-height: 40vh`).
+    /// in, `--radius-xs`, a 1px `--border-subtle` ring inside and `--shadow-high`, capped at `40vh`) with a row for
+    /// everyone (module 538451: the 24px avatar 8px before the name, 4px by 8px in, `--background-mod-subtle` on hover),
+    /// each opening the person's profile on click or user menu on right-click.
     fn voice_people_list(
         &self,
         guild: Id,
@@ -1027,6 +1024,21 @@ impl Root {
                             .text_color(color("--text-default"))
                             .child(SharedString::from(person.name.clone())),
                     )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                            this.context_voice_row();
+                            this.open_context_menu(
+                                super::context_menu::Target::User {
+                                    user,
+                                    guild: Some(guild),
+                                },
+                                event.position,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let bounds = this.tip_anchors.borrow().get(&probe).copied();
                         if let Some(bounds) = bounds {
@@ -1040,6 +1052,7 @@ impl Root {
             .id(SharedString::from(format!("voice-card-list-{channel}")))
             .parity("voice-badge-list")
             .w(px(200.))
+            .max_h(px((self.viewport.1 * 0.4).max(120.)))
             .overflow_y_scroll()
             .pt(px(16.))
             .pb(px(12.))

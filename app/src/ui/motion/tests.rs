@@ -864,3 +864,26 @@ fn the_gap_floor_follows_the_view_being_built() {
     leave_view();
     with(|motion| assert_eq!(motion.gap_floor(), 29));
 }
+
+#[test]
+fn unmounted_hover_probes_clear_after_two_frames() {
+    reset_for_tests();
+    freeze(Some(0.));
+    let k = key("ephemeral-hover");
+    begin_frame(false);
+    set_hover(k, true);
+    assert!(hovered(k));
+
+    // Keeping the probe touched preserves its hover across frames.
+    begin_frame(false);
+    touch_hover(k);
+    begin_frame(false);
+    touch_hover(k);
+    assert!(hovered(k));
+
+    // Once the probe unmounts and three frames advance without touching it, it clears.
+    begin_frame(false);
+    begin_frame(false);
+    begin_frame(false);
+    assert!(!hovered(k));
+}

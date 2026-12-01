@@ -1341,6 +1341,9 @@ impl Root {
                 "voice_krisp_off"
             },
         )
+        .when(noise_open, |this| {
+            this.bg(color("--interactive-background-selected"))
+        })
         .on_click(cx.listener(|this, _, _, cx| this.toggle_panel_popout(Popout::Noise, cx)));
         let noise: AnyElement = if noise_open {
             noise.into_any_element()
@@ -1879,8 +1882,11 @@ impl Root {
                     super::plugin_hooks::voice_buttons::ButtonPosition::Right,
                     cx,
                 );
+                let row_selected = self.profile.as_ref().is_some_and(|p| p.user == member);
+                let row_group = gpui::SharedString::from(format!("{prefix}-grp-{member}"));
                 div()
                     .id(gpui::SharedString::from(format!("{prefix}-{member}")))
+                    .group(row_group.clone())
                     .on_mouse_up(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
@@ -1921,6 +1927,9 @@ impl Root {
                     })
                     .cursor_pointer()
                     .rounded(px(6.))
+                    .when(row_selected, |style| {
+                        style.bg(color("--interactive-background-selected"))
+                    })
                     .hover(|style| style.bg(color("--interactive-background-hover")))
                     .relative()
                     .child({
@@ -1991,11 +2000,16 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(match role_look {
                                 Some(look) => gpui::rgb(look.color),
-                                None => color(if speaking {
+                                None => color(if speaking || row_selected {
                                     "--interactive-text-active"
                                 } else {
                                     "--channels-default"
                                 }),
+                            })
+                            .when(role_look.is_none() && !speaking && !row_selected, |this| {
+                                this.group_hover(row_group, |style| {
+                                    style.text_color(color("--interactive-text-hover"))
+                                })
                             })
                             .child({
                                 let voice_name = self

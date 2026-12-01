@@ -61,8 +61,6 @@ pub(in crate::ui) enum Display {
     AnimatedOnce,
     /// `PLAIN`, `ANIMATED` while the pointer is on the name.
     FontOnHover,
-    /// `STATIC` at rest, `ANIMATED` while the pointer is on the name (the account panel, 993382).
-    StaticOnHover,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -869,8 +867,6 @@ impl NameText {
             }
             Display::FontOnHover if hovered => animated,
             Display::FontOnHover => Shown::Plain,
-            Display::StaticOnHover if hovered => animated,
-            Display::StaticOnHover => Shown::Resting,
         }
     }
 }

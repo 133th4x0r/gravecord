@@ -11,6 +11,7 @@ pub(super) const HOME: Id = 0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
     Home,
+    Favorites,
     Guild(Id),
 }
 
@@ -18,35 +19,55 @@ pub(super) enum Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ServerTarget {
     Home,
+    Favorites,
     Guild(Id),
 }
 
-/// `E(e)` in 194482. The index starts at -2 for Home or a server that is not in the list, so one step forward from
-/// Home is the first server and one step back from Home is the last. The favorites pseudo-server (index -1) is
-/// skipped because the client has none.
-pub(super) fn server_step(guilds: &[Id], here: Place, delta: i32) -> ServerTarget {
+/// `E(e)` in 194482 (`-2` Home, `-1` Favorites when enabled, `0..` flattened guilds).
+pub(super) fn server_step_with_favorites(
+    guilds: &[Id],
+    favorites_enabled: bool,
+    here: Place,
+    delta: i32,
+) -> ServerTarget {
     let len = guilds.len() as i32;
     let start = match here {
         Place::Home => -2,
+        Place::Favorites => -1,
         Place::Guild(guild) => guilds
             .iter()
             .position(|known| *known == guild)
             .map_or(-2, |index| index as i32),
     };
     let mut at = start + delta;
-    if at == -1 {
+    if !favorites_enabled && at == -1 {
         at += delta;
     }
-    if at == -3 {
-        at = len - 1;
+    if at < -2 {
+        at = if len > 0 {
+            len - 1
+        } else if favorites_enabled {
+            -1
+        } else {
+            -2
+        };
     }
-    if at >= len || at == -2 {
-        return ServerTarget::Home;
+    if at >= len || at <= -2 {
+        ServerTarget::Home
+    } else if at == -1 {
+        ServerTarget::Favorites
+    } else {
+        ServerTarget::Guild(guilds[at as usize])
     }
-    ServerTarget::Guild(guilds[at as usize])
+}
+
+#[cfg(test)]
+pub(super) fn server_step(guilds: &[Id], here: Place, delta: i32) -> ServerTarget {
+    server_step_with_favorites(guilds, false, here, delta)
 }
 
 /// The channel one step from `current` in `list`, wrapping at both ends (`d[n<0?a-1:n>=a?0:n]` in 980372).
+#[cfg(test)]
 pub(super) fn channel_step(list: &[Id], current: Option<Id>, delta: i32) -> Option<Id> {
     if list.is_empty() {
         return None;
@@ -156,6 +177,34 @@ mod tests {
         assert_eq!(
             server_step(&GUILDS, Place::Guild(10), -1),
             ServerTarget::Home
+        );
+    }
+
+    #[test]
+    fn server_step_visits_favorites_after_home_when_enabled() {
+        assert_eq!(
+            server_step_with_favorites(&GUILDS, true, Place::Home, 1),
+            ServerTarget::Favorites
+        );
+        assert_eq!(
+            server_step_with_favorites(&GUILDS, true, Place::Favorites, 1),
+            ServerTarget::Guild(10)
+        );
+        assert_eq!(
+            server_step_with_favorites(&GUILDS, true, Place::Guild(10), -1),
+            ServerTarget::Favorites
+        );
+        assert_eq!(
+            server_step_with_favorites(&GUILDS, true, Place::Favorites, -1),
+            ServerTarget::Home
+        );
+        assert_eq!(
+            server_step_with_favorites(&GUILDS, true, Place::Home, -1),
+            ServerTarget::Guild(30)
+        );
+        assert_eq!(
+            server_step_with_favorites(&[], true, Place::Home, -1),
+            ServerTarget::Favorites
         );
     }
 
