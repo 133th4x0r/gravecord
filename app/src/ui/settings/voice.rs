@@ -2268,9 +2268,10 @@ impl Root {
                 "voice_select_headphones",
             ),
         };
-        // "default" first (named "Windows Default", the default device's name under it), then each device.
+        // "default" first ("Windows Default", or "Default" off Windows, the default device's name under it), then each
+        // device.
         let mut options: Vec<(String, Option<String>, Option<String>)> = vec![(
-            dc_intl::tr("Windows Default").to_owned(),
+            audio_menu::default_device_label(),
             default
                 .as_ref()
                 .map(|name| audio_menu::split_device(name).0),
