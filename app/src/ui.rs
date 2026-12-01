@@ -11300,11 +11300,21 @@ impl Root {
     fn span_label(&self, span: &Span) -> String {
         match &span.kind {
             Kind::User(id) => {
-                let user = self.stores.users.get(id).or(self
+                // A member known from the member list but not the user cache still has a name.
+                let user = self
                     .stores
-                    .current_user
-                    .as_ref()
-                    .filter(|user| user.id == *id));
+                    .users
+                    .get(id)
+                    .or(self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .filter(|user| user.id == *id))
+                    .or_else(|| {
+                        self.guild
+                            .and_then(|guild| self.stores.members.get(guild, *id))
+                            .map(|member| &member.user)
+                    });
                 let mut label = self.smyn_mention_label(user);
                 if plugin_hooks::mention_avatars::setting() == Some(false)
                     && let Some(stripped) = label.strip_prefix('@')
