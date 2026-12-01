@@ -7,13 +7,16 @@
 //!   makepkg: `gravecord-<version>-1-x86_64.pkg.tar.zst` beside the tarball.
 //! - `--appimage` also makes the self-updating AppImage with `packaging/appimage` (Anylinux: sharun and the uruntime),
 //!   in Anylinux's Arch container through podman or docker: `gravecord-<version>-x86_64.AppImage` and its `.zsync`,
-//!   which AppImageUpdate reads from the repository's GitHub release (`latest`, or `nightly` for `--channel nightly`).
+//!   which the app's updater reads from the repository's GitHub release (`latest`, or `nightly` for `--channel
+//!   nightly`), and `.manifest`, its update manifest signed with the release key as the Windows setup's is: the app
+//!   replaces itself only with an AppImage that manifest names. AppImage managers read the `.zsync` too.
 //!   `GRAVECORD_APPIMAGE_CONTAINER=none` runs the scripts here instead, for a CI job already in that container.
 //!
 //! The source checks are the Windows package's: a clean tree on `integration` or `main`, or `--allow-dirty` for a
 //! local test package, stamped dirty. `--channel nightly` stamps the version and channel as there and writes to
-//! `gravecord-dist/nightly/linux`. Nothing is signed: the Linux build has no updater of its own. `GRAVECORD_DIST_DIR`,
-//! `GRAVECORD_PACKAGE_SKIP_BUILD` and `GRAVECORD_UPDATE_REPOSITORY` work as they do there.
+//! `gravecord-dist/nightly/linux`. With `--appimage` the release key (`GRAVECORD_RELEASE_KEYS`, else
+//! `~/gravecord-release-keys`) must be the one `app/src/release_key.rs` holds, as for `cargo xtask package`.
+//! `GRAVECORD_DIST_DIR`, `GRAVECORD_PACKAGE_SKIP_BUILD` and `GRAVECORD_UPDATE_REPOSITORY` work as they do there.
 
 use crate::package;
 use anyhow::{Context, Result, bail};
@@ -177,17 +180,56 @@ fn arch_package(repo: &Path, dist: &Path, staged: &Path, version: &str) -> Resul
     }
 }
 
+/// The AppImage's update manifest, as the updater reads it (`updater::verify_appimage_manifest`): the format, version
+/// and channel of the Windows one, and the AppImage's name, size and SHA-256; with its Ed25519 signature, in hex.
+fn signed_manifest(
+    version: &str,
+    channel: &str,
+    name: &str,
+    image: &[u8],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    use sha2::{Digest, Sha256};
+    let manifest = serde_json::json!({
+        "format": 1,
+        "version": version,
+        "channel": channel,
+        "package": {
+            "name": name,
+            "size": image.len(),
+            "sha256": package::hex(&Sha256::digest(image)),
+        },
+    })
+    .to_string();
+    let signature = key.sign(manifest.as_bytes());
+    serde_json::to_vec(&serde_json::json!({
+        "manifest": manifest,
+        "signature": package::hex(&signature.to_bytes()),
+    }))
+    .expect("a manifest is valid JSON")
+}
+
 /// The container the AppImage is made in: Anylinux's Arch image, whose libraries the AppImage bundles.
 const APPIMAGE_IMAGE: &str = "ghcr.io/pkgforge-dev/archlinux:latest";
 
 /// The self-updating AppImage of the staged build, made by `packaging/appimage` in the container, into `dist`.
-fn appimage(repo: &Path, dist: &Path, staged: &Path, version: &str, nightly: bool) -> Result<()> {
+fn appimage(
+    repo: &Path,
+    dist: &Path,
+    staged: &Path,
+    version: &str,
+    nightly: bool,
+    key: &ed25519_dalek::SigningKey,
+) -> Result<()> {
     let name = format!("gravecord-{version}-x86_64.AppImage");
     // quick-sharun takes the output folder's AppImage as the one it made: an older one there would be taken instead.
     for entry in std::fs::read_dir(dist)?.flatten() {
         let file = entry.file_name().to_string_lossy().into_owned();
         if file.starts_with("gravecord-")
-            && (file.ends_with("-x86_64.AppImage") || file.ends_with("-x86_64.AppImage.zsync"))
+            && (file.ends_with("-x86_64.AppImage")
+                || file.ends_with("-x86_64.AppImage.zsync")
+                || file.ends_with("-x86_64.AppImage.manifest"))
         {
             std::fs::remove_file(entry.path())?;
         }
@@ -254,6 +296,12 @@ fn appimage(repo: &Path, dist: &Path, staged: &Path, version: &str, nightly: boo
     if !status.success() {
         bail!("making the AppImage failed");
     }
+    let image = std::fs::read(dist.join(&name)).context("the AppImage was not made")?;
+    let channel = if nightly { "nightly" } else { "stable" };
+    std::fs::write(
+        dist.join(format!("{name}.manifest")),
+        signed_manifest(version, channel, &name, &image, key),
+    )?;
     println!("appimage: {}", dist.join(&name).display());
     Ok(())
 }
@@ -287,7 +335,23 @@ pub fn run_args(repo: &Path, args: &[&str]) -> Result<()> {
     if skip_build && !allow_dirty {
         bail!("GRAVECORD_PACKAGE_SKIP_BUILD needs --allow-dirty");
     }
-    let dirty = package::verdict(&source, allow_dirty)? || skip_build;
+    let mut dirty = package::verdict(&source, allow_dirty)? || skip_build;
+    // The AppImage updates itself and checks its manifest against the key the app is built with.
+    let key = if make_appimage {
+        let key = package::signing_key(&package::keys_dir()?)?;
+        if package::ensure_key_source(repo, &key)? {
+            if !allow_dirty {
+                bail!(
+                    "{} was written: commit it, then package again",
+                    package::KEY_SOURCE
+                );
+            }
+            dirty = true;
+        }
+        Some(key)
+    } else {
+        None
+    };
     let base = package::app_version(repo)?;
     let version = if nightly {
         package::nightly_version(&base)?
@@ -338,8 +402,8 @@ pub fn run_args(repo: &Path, args: &[&str]) -> Result<()> {
     if arch {
         arch_package(repo, &dist, &staged, &version)?;
     }
-    if make_appimage {
-        appimage(repo, &dist, &staged, &version, nightly)?;
+    if let Some(key) = &key {
+        appimage(repo, &dist, &staged, &version, nightly, key)?;
     }
     Ok(())
 }
@@ -387,6 +451,45 @@ mod tests {
         assert!(out.join("install.sh").is_file());
         assert!(out.join("LICENSE").is_file());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_appimage_manifest_is_signed_over_its_name_size_and_digest() {
+        use ed25519_dalek::Verifier;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let signed = signed_manifest(
+            "0.3.3",
+            "stable",
+            "gravecord-0.3.3-x86_64.AppImage",
+            b"elf",
+            &key,
+        );
+        let outer: serde_json::Value = serde_json::from_slice(&signed).unwrap();
+        let manifest = outer["manifest"].as_str().unwrap();
+        let signature: Vec<u8> = (0..64)
+            .map(|index| {
+                u8::from_str_radix(
+                    &outer["signature"].as_str().unwrap()[index * 2..index * 2 + 2],
+                    16,
+                )
+                .unwrap()
+            })
+            .collect();
+        let signature = ed25519_dalek::Signature::from_slice(&signature).unwrap();
+        key.verifying_key()
+            .verify(manifest.as_bytes(), &signature)
+            .unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        assert_eq!(manifest["version"], "0.3.3");
+        assert_eq!(
+            manifest["package"]["name"],
+            "gravecord-0.3.3-x86_64.AppImage"
+        );
+        assert_eq!(manifest["package"]["size"], 3);
+        assert_eq!(
+            manifest["package"]["sha256"],
+            package::hex(&<sha2::Sha256 as sha2::Digest>::digest(b"elf"))
+        );
     }
 
     #[test]

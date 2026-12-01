@@ -322,17 +322,20 @@ fn write_replacing(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 const SEED_NAME: &str = "gravecord-release-ed25519.seed";
 const PUBLIC_NAME: &str = "gravecord-release-ed25519.pub";
-const KEY_SOURCE: &str = "app/src/release_key.rs";
+pub(crate) const KEY_SOURCE: &str = "app/src/release_key.rs";
 
-fn keys_dir() -> Result<PathBuf> {
+/// `GRAVECORD_RELEASE_KEYS`, else `gravecord-release-keys` in the user's folder (`%USERPROFILE%`, or `$HOME` on Linux).
+pub(crate) fn keys_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("GRAVECORD_RELEASE_KEYS") {
         return Ok(PathBuf::from(dir));
     }
-    let home = std::env::var_os("USERPROFILE").context("no USERPROFILE for the release keys")?;
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .context("no USERPROFILE or HOME for the release keys")?;
     Ok(PathBuf::from(home).join("gravecord-release-keys"))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -350,7 +353,7 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 
 /// The release signing key: read from `dir`, or made there once. An existing seed is never replaced, and the seed is
 /// never printed.
-fn signing_key(dir: &Path) -> Result<ed25519_dalek::SigningKey> {
+pub(crate) fn signing_key(dir: &Path) -> Result<ed25519_dalek::SigningKey> {
     let seed_path = dir.join(SEED_NAME);
     if seed_path.exists() {
         let seed = unhex(&std::fs::read_to_string(&seed_path)?)
@@ -388,7 +391,7 @@ fn key_source(public: &[u8; 32]) -> String {
 
 /// Makes sure the app is built with this key's public half: rewrites the key source when it differs (a first key).
 /// Whether it was written.
-fn ensure_key_source(repo: &Path, key: &ed25519_dalek::SigningKey) -> Result<bool> {
+pub(crate) fn ensure_key_source(repo: &Path, key: &ed25519_dalek::SigningKey) -> Result<bool> {
     let path = repo.join(KEY_SOURCE);
     let wanted = key_source(key.verifying_key().as_bytes());
     // Compared without line ending differences: a checkout may turn the file into CRLF.

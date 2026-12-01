@@ -172,8 +172,8 @@ impl State {
             ]);
         }
         items.push(None);
-        // Linux builds have no updater: their package manager updates them.
-        if cfg!(windows) {
+        // On Linux only the AppImage updates itself; the package manager updates the others.
+        if has_updater() {
             items.push(Some(MenuItem::action(
                 "Check For Updates...",
                 Action::CheckUpdates,
@@ -198,6 +198,19 @@ impl State {
             .into_iter()
             .flatten()
             .any(|item| item.enabled && item.action == Some(action))
+    }
+}
+
+/// Whether this copy updates itself: on Windows, and on Linux when it runs from the AppImage.
+fn has_updater() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static APPIMAGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *APPIMAGE.get_or_init(|| crate::updater::appimage_path().is_some())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(windows)
     }
 }
 
@@ -311,8 +324,8 @@ mod tests {
                 },
                 ..State::default()
             };
-            if !cfg!(windows) {
-                assert!(!state.allows(Action::CheckUpdates), "no updater off Windows");
+            if !has_updater() {
+                assert!(!state.allows(Action::CheckUpdates), "no updater here");
                 continue;
             }
             assert!(state.allows(Action::CheckUpdates));

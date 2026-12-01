@@ -89,6 +89,10 @@ windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Noti
 # The desktop's light or dark preference from the Settings portal (`ui/settings/controls.rs`), over the zbus gpui_linux
 # already links.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+# The AppImage updates itself from the blocks of the release's AppImage it lacks, by the zsync control file beside it
+# (`updater.rs`); ureq is the HTTP client zsync-rs takes, held to HTTPS here.
+zsync-rs = "0.3"
+ureq = "3.5"
 # Spell checking with the system's Hunspell dictionaries (`spellcheck.rs`).
 spellbook = "0.4"
 unicode-segmentation = "1.13"

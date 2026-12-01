@@ -10,7 +10,8 @@
 # STAGED   the release folder: the gravecord binary, app/assets, gravecord.desktop and gravecord.png
 # OUTPATH  where the AppImage and its .zsync go
 # OUTNAME  the AppImage's file name; the .zsync is named after it, so it must not be renamed afterwards
-# UPINFO   the update information embedded for AppImageUpdate (gh-releases-zsync|owner|repo|tag|pattern)
+# UPINFO   the update information embedded (gh-releases-zsync|owner|repo|tag|pattern): the app updates itself from the
+#          same release (app/src/updater.rs), and AppImage managers read it
 # DEVEL_RELEASE=1  a nightly: " Nightly" in the menu name
 
 set -eu
@@ -25,7 +26,6 @@ export ARCH OUTPATH OUTNAME UPINFO
 QUICK_SHARUN=${QUICK_SHARUN:-quick-sharun}
 
 export APPDIR="$OUTPATH"/gravecord.AppDir
-export ADD_HOOKS="self-updater.hook"
 export DESKTOP="$STAGED"/gravecord.desktop
 export ICON="$STAGED"/gravecord.png
 # gpui draws through Vulkan, which is loaded at run time.
