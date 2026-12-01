@@ -502,9 +502,27 @@ impl Render for Shell {
             Screen::Login(login) => login.clone().into_any_element(),
             Screen::Main(root) => root.clone().into_any_element(),
         };
-        let content = div().size_full().child(screen).into_any_element();
+        let content = div()
+            .size_full()
+            // Ctrl+Q quits on Linux, as the official client's application menu does there.
+            .capture_key_down(|event, _, cx| {
+                if cfg!(target_os = "linux") && quits(&event.keystroke) {
+                    cx.stop_propagation();
+                    cx.quit();
+                }
+            })
+            .child(screen)
+            .into_any_element();
         crate::window_frame::frame(content, window)
     }
+}
+
+/// Ctrl+Q alone, whatever the layout calls the key.
+fn quits(keystroke: &gpui::Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    keystroke.key.eq_ignore_ascii_case("q")
+        && modifiers.control
+        && !(modifiers.alt || modifiers.shift || modifiers.platform || modifiers.function)
 }
 
 /// Updates that end the app whatever screen is showing.
@@ -515,6 +533,15 @@ fn quits_from_any_screen(update: &Update) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_q_alone_quits() {
+        let key = |text: &'static str| gpui::Keystroke::parse(text).unwrap();
+        assert!(quits(&key("ctrl-q")));
+        assert!(!quits(&key("ctrl-shift-q")));
+        assert!(!quits(&key("q")));
+        assert!(!quits(&key("ctrl-w")));
+    }
 
     #[test]
     fn tray_quit_is_handled_before_the_screen_is_consulted() {
