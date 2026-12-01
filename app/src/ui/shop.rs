@@ -210,7 +210,7 @@ impl Root {
             && !self.quests_active()
     }
 
-    pub(super) fn open_shop(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_shop(&mut self, cx: &mut Context<Self>) {
         if self.shop_active() {
             return;
         }
@@ -271,7 +271,7 @@ impl Root {
         cx.notify();
     }
 
-    pub(super) fn shop_refresh_purchases(&mut self) {
+    pub(in crate::ui) fn shop_refresh_purchases(&mut self) {
         self.shop_forget("shop:purchases");
         self.shop_request(
             "shop:purchases",

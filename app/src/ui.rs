@@ -1179,6 +1179,7 @@ pub struct Root {
     payment_auth_modal: Option<Box<settings::payment_sources::PaymentAuthModalState>>,
     add_payment_method_modal: Option<Box<settings::payment_sources::AddPaymentMethodState>>,
     keyboard_dnd: Option<Box<channel_drag::KeyboardDndState>>,
+    gift_menu_open: bool,
     gift_coachmark: Option<GiftCoachmark>,
     how_boosting_works: Option<boost_page::HowBoostingWorksModal>,
     guild_room_selector: Option<guild_space::GuildRoomSelectorModal>,
@@ -1941,6 +1942,7 @@ impl Root {
             payment_auth_modal: None,
             add_payment_method_modal: None,
             keyboard_dnd: None,
+            gift_menu_open: false,
             gift_coachmark: None,
             how_boosting_works: None,
             guild_room_selector: None,
@@ -3463,6 +3465,21 @@ impl Root {
                     self.handle_claim_account_response(&body, cx);
                     return;
                 }
+                if key.starts_with(nitro_purchase::WISHLIST_USER_PREFIX) {
+                    self.fetched.insert(key, body);
+                    cx.notify();
+                    return;
+                }
+                if key == "store:resend-payment-verification" {
+                    self.handle_nitro_resend_verification(&body, cx);
+                    return;
+                }
+                if self.handle_gift_ready_response(&key, &body, cx) {
+                    return;
+                }
+                if self.handle_game_gift_redeem_response(&key, &body, cx) {
+                    return;
+                }
                 if key == billing_address::BILLING_INVOICE_KEY {
                     self.handle_billing_invoice_response(&body, cx);
                     return;
@@ -4592,6 +4609,7 @@ impl Root {
         self.channel_notice_wanted();
         // A message menu and the delete question act on the channel that was open when they were asked.
         self.clear_transient_hovers();
+        self.gift_menu_open = false;
         self.menu = None;
         self.submenu = None;
         self.confirm_delete = None;
@@ -5018,6 +5036,7 @@ impl Root {
             || self.favorites_limit_upsell.take().is_some()
             || self.conjure_agent_browser.take().is_some()
             || self.conjure_aux_modal.take().is_some()
+            || std::mem::take(&mut self.gift_menu_open)
             || self.gift_coachmark.take().is_some()
             || self.how_boosting_works.take().is_some()
             || self.guild_room_selector.take().is_some()
@@ -14974,23 +14993,143 @@ impl Root {
             .get("composer-box")
             .map(|bounds| f32::from(bounds.size.width) + 2.);
         let condensed = composer_buttons_condensed(bot_dm, measured);
-        // Module 307069 (`ChannelPremiumGiftButton`): gift button opens the gift purchase modal
-        // (`openGiftModal`, module 194509, location "gift-button"), with generic/Nitro tooltip
-        // (`TW4JV0` / `sWtWDX` / `Z1RnTk`) and mutually exclusive coachmark dismissal on click.
+        // Module 307069 (`ChannelPremiumGiftButton`) + Module 620301/990820 unified Gift options popover:
+        // Gift Nitro, Gift a Shop Item, and (in a 1:1 DM) the recipient's Wishlist.
         let is_generic_gift = self.guild.is_none();
         let gift_tip = dc_intl::t(if is_generic_gift { "TW4JV0" } else { "sWtWDX" });
         let gift_aria = dc_intl::t(if is_generic_gift { "TW4JV0" } else { "Z1RnTk" });
-        let gift_button = self.with_tip(
+        let dm_wishlist_peer = self
+            .current_dm()
+            .filter(|ch| ch.kind == 1)
+            .and_then(|ch| self.stores.dm_recipient(ch))
+            .filter(|u| !u.bot)
+            .and_then(|u| {
+                let has_wl = self
+                    .fetched
+                    .get(&format!("profile-wishlist:{}", u.id))
+                    .and_then(|v| v["wishlist_items"].as_array())
+                    .is_some_and(|arr| !arr.is_empty());
+                has_wl.then(|| (u.id, u.display_name().to_owned()))
+            });
+        let gift_menu_open = self.gift_menu_open;
+        let gift_icon_btn = self.with_tip(
             "composer-gift",
             tooltip::Tip::text(gift_tip, tooltip::Side::Top),
             tool("gift", cx)
                 .aria_label(gift_aria)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
                     this.gift_coachmark = None;
-                    this.open_purchase(true, cx);
+                    this.gift_menu_open = !this.gift_menu_open;
+                    cx.notify();
                 })),
             cx,
         );
+        let gift_button = div()
+            .id("composer-gift-wrap")
+            .relative()
+            .child(self.anchor_probe("composer-gift-wrap"))
+            .child(gift_icon_btn)
+            .when(gift_menu_open, |wrap| {
+                let menu_row = |id: &'static str, glyph: &'static str, label: String| {
+                    div()
+                        .id(id)
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color("--background-mod-subtle")))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon(glyph, 16., "--interactive-text-default"))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--text-strong"))
+                                .child(label),
+                        )
+                };
+                wrap.child(
+                    gpui::deferred(
+                        div()
+                            .id("composer-gift-menu")
+                            .occlude()
+                            .absolute()
+                            .right(px(0.))
+                            .bottom(px(38.))
+                            .w(px(210.))
+                            .p(px(6.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(color("--border-subtle"))
+                            .bg(color("--background-surface-highest"))
+                            .shadow(vec![shadow_high()])
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .on_mouse_down_out(cx.listener(
+                                |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    let on_trigger = this
+                                        .tip_anchors
+                                        .borrow()
+                                        .get("composer-gift-wrap")
+                                        .is_some_and(|field| field.contains(&event.position));
+                                    if !on_trigger && this.gift_menu_open {
+                                        this.gift_menu_open = false;
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(
+                                menu_row(
+                                    "composer-gift-nitro",
+                                    "nitro_wheel",
+                                    "Gift Nitro".to_owned(),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.gift_menu_open = false;
+                                    this.open_purchase(true, cx);
+                                })),
+                            )
+                            .child(
+                                menu_row(
+                                    "composer-gift-shop",
+                                    "shop",
+                                    "Gift a Shop Item".to_owned(),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.gift_menu_open = false;
+                                    this.open_shop(cx);
+                                })),
+                            )
+                            .when_some(dm_wishlist_peer, |col, (uid, name)| {
+                                col.child(
+                                    menu_row(
+                                        "composer-gift-wishlist",
+                                        "golive_heart",
+                                        format!("{name}'s Wishlist"),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.gift_menu_open = false;
+                                            this.open_full_profile_tab(
+                                                uid,
+                                                full_profile::Tab::Wishlist,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                            }),
+                    )
+                    .with_priority(95),
+                )
+            })
+            .into_any_element();
         // Not in the pinned client: PreviewMessage's eye, first in the bar (`plugin_hooks/preview_message.rs`).
         let preview_button = self.preview_message_shown(cx).then(|| {
             tool("clips_eye", cx).on_click(cx.listener(|this, _, _, cx| this.preview_message(cx)))

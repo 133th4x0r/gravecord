@@ -1178,7 +1178,7 @@ impl Root {
 }
 
 /// `medium` date of the ICU message format (en-US): "Nov 12, 2026", read from an ISO 8601 timestamp.
-fn medium_date(iso: &str) -> Option<String> {
+pub(in crate::ui) fn medium_date(iso: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];

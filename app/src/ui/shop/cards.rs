@@ -78,7 +78,7 @@ pub(super) fn shop_price_aria_label(
 }
 
 impl Root {
-    pub(super) fn shop_product(&self, sku: &str) -> Option<Product> {
+    pub(in crate::ui) fn shop_product(&self, sku: &str) -> Option<Product> {
         self.shop.products.get(sku).cloned().or_else(|| {
             self.shop.products.values().find_map(|parent| {
                 let idx = parent.variants.iter().position(|v| v.sku_id == sku)?;
@@ -153,7 +153,7 @@ impl Root {
     }
 
     /// Whether the account has Nitro (the Nitro price list applies).
-    pub(super) fn shop_has_nitro(&self) -> bool {
+    pub(in crate::ui) fn shop_has_nitro(&self) -> bool {
         self.premium_wire() == Some(2)
     }
 

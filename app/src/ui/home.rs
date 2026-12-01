@@ -65,6 +65,7 @@ pub(super) fn home_sidebar_scroll() -> gpui::ScrollHandle {
 impl Root {
     pub(super) fn select_home(&mut self, channel: Option<Id>) {
         let same_channel = channel == self.channel;
+        self.gift_menu_open = false;
         self.better_backreading_save_current();
         // `CHANNEL_SELECT` of module 578818: opening the system DM clears the urgent message flag.
         self.urgent_message_channel_selected(channel);
