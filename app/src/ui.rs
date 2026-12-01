@@ -1307,6 +1307,8 @@ pub struct Root {
     /// for that Stage channel.
     stage_leave_menu: bool,
     stage_end_confirm: Option<Id>,
+    stage_speakers_collapsed: bool,
+    stage_audience_collapsed: bool,
     /// The open voice, Stage or stream alert (`voice_alerts`), and the streams whose "Stream is Full" was shown.
     voice_alert: Option<voice_alerts::VoiceAlert>,
     stream_full_seen: std::collections::HashSet<String>,
@@ -2029,6 +2031,8 @@ impl Root {
             third_party_promos: third_party_promos::State::default(),
             stage_leave_menu: false,
             stage_end_confirm: None,
+            stage_speakers_collapsed: false,
+            stage_audience_collapsed: false,
             voice_alert: None,
             stream_full_seen: Default::default(),
             blocked_in_voice: Default::default(),
@@ -12804,7 +12808,7 @@ impl Root {
             Row::PostActions => self.forum_post_actions(cx),
             Row::Blocked { first, count, kind } => self.blocked_row(*first, *count, *kind, cx),
             Row::Welcome => if self.voice_view_open() {
-                self.voice_welcome()
+                self.voice_welcome(cx)
             } else if let Some(thread) = self.current_thread() {
                 Some(self.thread_welcome(&thread))
             } else if self.current_dm().is_none() {
@@ -16703,7 +16707,16 @@ impl Render for Root {
                         && bans.open.is_some()
                     {
                         bans.open = None;
+                    } else if this.server_settings_dirty(cx) {
+                        // Keep settings open while unsaved changes exist (including Onboarding Edit mode).
                     } else {
+                        if this
+                            .server_settings
+                            .as_ref()
+                            .is_some_and(|open| open.page == server_settings::Page::Onboarding)
+                        {
+                            this.onboarding_leave(cx);
+                        }
                         this.server_settings = None;
                     }
                     cx.notify();

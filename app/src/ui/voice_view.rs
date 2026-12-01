@@ -1341,7 +1341,9 @@ impl Root {
                 .any(|person| person.video)
                 || self.call.as_ref().is_some_and(|call| call.camera);
         }
-        let body = self.call_view(guild, channel, width, height, cx);
+        let body = self
+            .stage_fullscreen_body(guild, channel, width, cx)
+            .unwrap_or_else(|| self.call_view(guild, channel, width, height, cx));
         Some(
             gpui::deferred(
                 div()
@@ -5122,9 +5124,12 @@ impl Root {
         in_voice || in_stage
     }
 
-    pub(super) fn voice_welcome(&self) -> Option<AnyElement> {
+    pub(super) fn voice_welcome(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.current_channel()?;
+        let target = channel.id;
         let name = channel.name.clone();
+        let can_edit = self.can_in_channel(channel, dc_state::permissions::MANAGE_CHANNELS)
+            || self.can_in_channel(channel, dc_state::permissions::MANAGE_ROLES);
         Some(
             div()
                 .pt(px(12.))
@@ -5164,26 +5169,32 @@ impl Root {
                                 .text_color(color("--text-default"))
                                 .child(dc_intl::format("JHKUGB", &[("channelName", name.into())])),
                         )
-                        .child(
-                            div().mt(px(12.)).flex().child(
-                                div()
-                                    .id("voice-edit-channel")
-                                    .h(px(32.))
-                                    .px(px(11.))
-                                    .rounded(px(8.))
-                                    .bg(rgba(0x97979f1f))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .cursor_pointer()
-                                    .text_size(px(14.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--text-strong"))
-                                    .child(icon("settings_edit_pencil", 16., "--text-strong"))
-                                    .child("Edit Channel"),
-                            ),
-                        ),
+                        .when(can_edit, |col| {
+                            col.child(
+                                div().mt(px(12.)).flex().child(
+                                    div()
+                                        .id("voice-edit-channel")
+                                        .h(px(32.))
+                                        .px(px(11.))
+                                        .rounded(px(8.))
+                                        .bg(rgba(0x97979f1f))
+                                        .hover(|style| style.bg(color("--background-mod-normal")))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .cursor_pointer()
+                                        .text_size(px(14.))
+                                        .line_height(px(18.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--text-strong"))
+                                        .child(icon("settings_edit_pencil", 16., "--text-strong"))
+                                        .child(dc_intl::tr("Edit Channel"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_channel_settings(target, window, cx);
+                                        })),
+                                ),
+                            )
+                        }),
                 )
                 .into_any_element(),
         )
