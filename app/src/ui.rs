@@ -320,6 +320,7 @@ mod reorder_hint;
 mod coded_link_cards;
 mod reply_content;
 mod report;
+mod rest_captcha;
 mod route_mentions;
 mod report_issue;
 mod role_connection_verify;
@@ -1158,6 +1159,8 @@ pub struct Root {
     guild_sub_selection_modal: Option<app_storefront::GuildSubscriptionSelectionModal>,
     /// Quest reward code claim instructions sub-modal (module 639852).
     quest_code_instructions_modal: Option<quest_reward_modal::QuestCodeInstructionsModal>,
+    /// Interactive browser CAPTCHA retry prompt for authenticated REST calls.
+    rest_captcha: Option<rest_captcha::RestCaptchaState>,
     /// Quest Orbs Multiplier Info / Nitro Upsell modal (module 50292).
     orb_multiplier_modal: Option<orb_multiplier_modal::OrbMultiplierModal>,
     /// Forum "Choose a default reaction" modal (module 939940).
@@ -1899,6 +1902,7 @@ impl Root {
             raid_alert_preview: None,
             nitro_resubscribe_modal: None,
             quest_reward_modal: None,
+            rest_captcha: None,
             member_quest_popout: None,
             boost_uncancel_modal: None,
             server_subscriptions_page: None,
@@ -4778,6 +4782,7 @@ impl Root {
             self.security_actions_modal.is_some(),
             self.nitro_resubscribe_modal.is_some(),
             self.quest_reward_modal.is_some(),
+            self.rest_captcha.is_some(),
             self.member_quest_popout.is_some(),
             self.boost_uncancel_modal.is_some(),
             self.server_subscriptions_page.is_some(),
@@ -5043,6 +5048,9 @@ impl Root {
             return true;
         }
         if self.event_rsvp_picker.take().is_some() {
+            return true;
+        }
+        if self.cancel_rest_captcha_silent() {
             return true;
         }
         if self.quests.video_modal.is_some() {
@@ -18719,6 +18727,7 @@ impl Render for Root {
             .children(self.raid_alerts_layer(cx))
             .children(self.nitro_resubscribe_layer(cx))
             .children(self.quest_reward_and_member_popout_layer(cx))
+            .children(self.rest_captcha_layer(cx))
             .children(self.boost_uncancel_layer(cx))
             .children(self.server_subscriptions_layer(cx))
             .children(self.monetization_terms_layer(cx))

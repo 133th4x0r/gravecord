@@ -459,6 +459,7 @@ pub struct QuestConfig {
     pub rewards: Vec<QuestReward>,
     pub rewards_assignment_method: u64,
     pub rewards_expire_at: Option<String>,
+    pub reward_platforms: Vec<u64>,
     pub platforms: usize,
     pub features: Vec<u64>,
     pub cta_link: String,
@@ -505,6 +506,11 @@ impl QuestConfig {
             .unwrap_or_default();
         let assets = &value["assets"];
         let vm_assets = &value["video_metadata"]["assets"];
+        let reward_platforms: Vec<u64> = value["rewards_config"]["platforms"]
+            .as_array()
+            .map(|list| list.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default();
+        let platforms = reward_platforms.len();
         Self {
             starts_at: text(&value["starts_at"]),
             expires_at: text(&value["expires_at"]),
@@ -522,9 +528,8 @@ impl QuestConfig {
                 .as_u64()
                 .unwrap_or(1),
             rewards_expire_at: opt_text(&value["rewards_config"]["rewards_expire_at"]),
-            platforms: value["rewards_config"]["platforms"]
-                .as_array()
-                .map_or(0, Vec::len),
+            reward_platforms,
+            platforms,
             features: value["features"]
                 .as_array()
                 .map(|list| list.iter().filter_map(Value::as_u64).collect())
@@ -567,6 +572,18 @@ impl QuestConfig {
 
     pub fn has_feature(&self, flag: u64) -> bool {
         self.features.contains(&flag)
+    }
+
+    /// Reward platform code sent on `POST /quests/{id}/claim-reward`: Desktop (`0`) when
+    /// allowed, else Console (`4`) when allowed, else the first listed reward platform.
+    pub fn claim_platform(&self) -> u64 {
+        if self.reward_platforms.contains(&0) {
+            0
+        } else if self.reward_platforms.contains(&4) {
+            4
+        } else {
+            self.reward_platforms.first().copied().unwrap_or(0)
+        }
     }
 
     /// `nj` of module 417404: the collectible reward entry, if any.
@@ -720,6 +737,8 @@ pub struct Quest {
     pub id: String,
     pub preview: bool,
     pub targeted_content: Vec<u64>,
+    pub metadata_sealed: Option<String>,
+    pub traffic_metadata_sealed: Option<String>,
     pub config: QuestConfig,
     pub user_status: Option<UserStatus>,
 }
@@ -730,6 +749,11 @@ impl Quest {
         if value["config"]["config_version"].as_u64() != Some(2) {
             return None;
         }
+        let opt_str = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let metadata_sealed = opt_str(&value["metadata_sealed"])
+            .or_else(|| opt_str(&value["config"]["metadata_sealed"]));
+        let traffic_metadata_sealed = opt_str(&value["traffic_metadata_sealed"])
+            .or_else(|| opt_str(&value["config"]["traffic_metadata_sealed"]));
         Some(Quest {
             id: value["id"].as_str()?.to_owned(),
             preview: value["preview"].as_bool().unwrap_or(false),
@@ -737,6 +761,8 @@ impl Quest {
                 .as_array()
                 .map(|list| list.iter().filter_map(Value::as_u64).collect())
                 .unwrap_or_default(),
+            metadata_sealed,
+            traffic_metadata_sealed,
             config: QuestConfig::from_value(&value["config"]),
             user_status: value["user_status"]
                 .is_object()
@@ -1566,23 +1592,41 @@ pub struct QuestRequest {
 pub const QUEST_HOME_DESKTOP: u64 = 11;
 
 /// Enrol in a quest: `POST /quests/{id}/enroll` (`enrollInQuest`, module 343559). The body is the location, the
-/// ad-decision fields (`Kc` of module 710969, `{is_targeted: false}` without a decision) and the two sealed blobs,
-/// null here because this page has no ad decision.
+/// ad-decision fields (`Kc` of module 710969, `{is_targeted: false}` without a decision) and the two sealed blobs.
 pub fn enroll_request(quest_id: &str, location: u64) -> QuestRequest {
+    enroll_request_with_metadata(quest_id, location, None, None)
+}
+
+pub fn enroll_request_with_metadata(
+    quest_id: &str,
+    location: u64,
+    metadata_sealed: Option<&str>,
+    traffic_metadata_sealed: Option<&str>,
+) -> QuestRequest {
     QuestRequest {
         method: "POST",
         route: format!("/quests/{quest_id}/enroll"),
         body: Some(json!({
             "location": location,
             "is_targeted": false,
-            "metadata_sealed": null,
-            "traffic_metadata_sealed": null,
+            "metadata_sealed": metadata_sealed,
+            "traffic_metadata_sealed": traffic_metadata_sealed,
         })),
     }
 }
 
 /// Claim a reward: `POST /quests/{id}/claim-reward` (`claimQuestReward`), the same body plus the `platform`.
 pub fn claim_reward_request(quest_id: &str, platform: u64, location: u64) -> QuestRequest {
+    claim_reward_request_with_metadata(quest_id, platform, location, None, None)
+}
+
+pub fn claim_reward_request_with_metadata(
+    quest_id: &str,
+    platform: u64,
+    location: u64,
+    metadata_sealed: Option<&str>,
+    traffic_metadata_sealed: Option<&str>,
+) -> QuestRequest {
     QuestRequest {
         method: "POST",
         route: format!("/quests/{quest_id}/claim-reward"),
@@ -1590,8 +1634,8 @@ pub fn claim_reward_request(quest_id: &str, platform: u64, location: u64) -> Que
             "platform": platform,
             "location": location,
             "is_targeted": false,
-            "metadata_sealed": null,
-            "traffic_metadata_sealed": null,
+            "metadata_sealed": metadata_sealed,
+            "traffic_metadata_sealed": traffic_metadata_sealed,
         })),
     }
 }
@@ -1675,12 +1719,20 @@ pub fn video_progress_request(quest_id: &str, timestamp: f64) -> QuestRequest {
 
 /// Dismiss a quest surface (`343559.g5`): `POST /quests/{questId}/dismissible-content/{questContent}/dismiss`.
 pub fn dismiss_content_request(quest_id: &str, quest_content: u64) -> QuestRequest {
+    dismiss_content_request_with_metadata(quest_id, quest_content, None)
+}
+
+pub fn dismiss_content_request_with_metadata(
+    quest_id: &str,
+    quest_content: u64,
+    traffic_metadata_sealed: Option<&str>,
+) -> QuestRequest {
     QuestRequest {
         method: "POST",
         route: format!("/quests/{quest_id}/dismissible-content/{quest_content}/dismiss"),
         body: Some(json!({
             "is_targeted": false,
-            "traffic_metadata_sealed": null,
+            "traffic_metadata_sealed": traffic_metadata_sealed,
         })),
     }
 }
@@ -2134,6 +2186,69 @@ mod tests {
                 "executable_path": "game.exe",
                 "terminal": false,
             }))
+        );
+    }
+
+    #[test]
+    fn quest_preserves_reward_platforms_and_sealed_metadata() {
+        let with_platforms = |platforms: Value, meta: Value| -> Quest {
+            Quest::from_value(&json!({
+                "id": "99",
+                "metadata_sealed": meta["m"],
+                "traffic_metadata_sealed": meta["t"],
+                "config": {
+                    "config_version": 2,
+                    "starts_at": "2026-01-01T00:00:00Z",
+                    "expires_at": "2027-01-01T00:00:00Z",
+                    "rewards_config": {
+                        "rewards": [],
+                        "platforms": platforms
+                    }
+                }
+            }))
+            .unwrap()
+        };
+
+        assert_eq!(with_platforms(json!([0]), json!({})).config.claim_platform(), 0);
+        assert_eq!(with_platforms(json!([4]), json!({})).config.claim_platform(), 4);
+        assert_eq!(with_platforms(json!([1, 4]), json!({})).config.claim_platform(), 4);
+        assert_eq!(with_platforms(json!([2]), json!({})).config.claim_platform(), 2);
+        assert_eq!(with_platforms(json!([]), json!({})).config.claim_platform(), 0);
+
+        let sealed = with_platforms(
+            json!([4]),
+            json!({"m": "sealed-meta-blob", "t": "sealed-traffic-blob"}),
+        );
+        assert_eq!(sealed.metadata_sealed.as_deref(), Some("sealed-meta-blob"));
+        assert_eq!(
+            sealed.traffic_metadata_sealed.as_deref(),
+            Some("sealed-traffic-blob")
+        );
+
+        let enroll = enroll_request_with_metadata(
+            &sealed.id,
+            QUEST_HOME_DESKTOP,
+            sealed.metadata_sealed.as_deref(),
+            sealed.traffic_metadata_sealed.as_deref(),
+        );
+        assert_eq!(enroll.body.as_ref().unwrap()["metadata_sealed"], json!("sealed-meta-blob"));
+        assert_eq!(
+            enroll.body.as_ref().unwrap()["traffic_metadata_sealed"],
+            json!("sealed-traffic-blob")
+        );
+
+        let claim = claim_reward_request_with_metadata(
+            &sealed.id,
+            sealed.config.claim_platform(),
+            QUEST_HOME_DESKTOP,
+            sealed.metadata_sealed.as_deref(),
+            sealed.traffic_metadata_sealed.as_deref(),
+        );
+        assert_eq!(claim.body.as_ref().unwrap()["platform"], json!(4));
+        assert_eq!(claim.body.as_ref().unwrap()["metadata_sealed"], json!("sealed-meta-blob"));
+        assert_eq!(
+            claim.body.as_ref().unwrap()["traffic_metadata_sealed"],
+            json!("sealed-traffic-blob")
         );
     }
 

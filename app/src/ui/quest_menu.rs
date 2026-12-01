@@ -427,28 +427,38 @@ impl Root {
             cx.notify();
             return;
         }
-        let req = quests::claim_reward_request(quest_id, 0, QUEST_HOME_DESKTOP);
-        let _ = self
-            .requests
-            .send(to_net_request(format!("quests:claim:{quest_id}"), req));
-        // Open the Quest Completion / Reward modal (module 670092).
-        self.open_quest_reward_modal(quest_id, cx);
-        // Optimistically reflect claimed_at locally so the card updates cleanly in offline replay too.
-        if let Some(quest) = self
+        let (platform, metadata_sealed, traffic_metadata_sealed) = self
             .quests
             .store
             .quests
-            .iter_mut()
+            .iter()
             .find(|q| q.id == quest_id)
-        {
-            let status = quest
-                .user_status
-                .get_or_insert_with(|| dc_state::quests::UserStatus {
-                    quest_id: quest_id.to_owned(),
-                    ..Default::default()
-                });
-            status.claimed_at = Some(chrono::Utc::now().to_rfc3339());
-        }
+            .map(|q| {
+                (
+                    q.config.claim_platform(),
+                    q.metadata_sealed.clone(),
+                    q.traffic_metadata_sealed.clone(),
+                )
+            })
+            .unwrap_or((0, None, None));
+        let req = quests::claim_reward_request_with_metadata(
+            quest_id,
+            platform,
+            QUEST_HOME_DESKTOP,
+            metadata_sealed.as_deref(),
+            traffic_metadata_sealed.as_deref(),
+        );
+        self.quests
+            .pending_claims
+            .insert(quest_id.to_owned(), req.clone());
+        let _ = self
+            .requests
+            .send(to_net_request(format!("quests:claim:{quest_id}"), req));
+        // Show the Quest reward modal in Loading state until Discord confirms or challenges.
+        self.quest_reward_modal =
+            Some(super::quest_reward_modal::QuestRewardModalState::Loading {
+                quest_id: quest_id.to_owned(),
+            });
         cx.notify();
     }
 
@@ -459,7 +469,23 @@ impl Root {
         surface: QuestSurface,
         cx: &mut Context<Self>,
     ) {
-        let req = quests::enroll_request(quest_id, surface.wire_id());
+        let (metadata_sealed, traffic_metadata_sealed) = self
+            .quests
+            .store
+            .quests
+            .iter()
+            .find(|q| q.id == quest_id)
+            .map(|q| (q.metadata_sealed.clone(), q.traffic_metadata_sealed.clone()))
+            .unwrap_or((None, None));
+        let req = quests::enroll_request_with_metadata(
+            quest_id,
+            surface.wire_id(),
+            metadata_sealed.as_deref(),
+            traffic_metadata_sealed.as_deref(),
+        );
+        self.quests
+            .pending_enrolls
+            .insert(quest_id.to_owned(), req.clone());
         let _ = self
             .requests
             .send(to_net_request(format!("quests:enroll:{quest_id}"), req));
@@ -474,7 +500,18 @@ impl Root {
         surface: QuestSurface,
         cx: &mut Context<Self>,
     ) {
-        let req = quests::dismiss_content_request(quest_id, surface.wire_id());
+        let traffic_metadata_sealed = self
+            .quests
+            .store
+            .quests
+            .iter()
+            .find(|q| q.id == quest_id)
+            .and_then(|q| q.traffic_metadata_sealed.as_deref());
+        let req = quests::dismiss_content_request_with_metadata(
+            quest_id,
+            surface.wire_id(),
+            traffic_metadata_sealed,
+        );
         let _ = self
             .requests
             .send(to_net_request(format!("quests:dismiss:{quest_id}"), req));
