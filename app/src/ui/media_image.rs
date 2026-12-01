@@ -326,6 +326,43 @@ pub(super) fn set_pixel_ratio(ratio: f32) {
     }
 }
 
+/// The sizes the CDN serves (module 776231), smallest first.
+const CDN_SIZES: [u32; 31] = [
+    16, 20, 22, 24, 28, 32, 40, 44, 48, 56, 60, 64, 80, 96, 100, 128, 160, 240, 256, 300, 320, 480,
+    512, 600, 640, 1024, 1280, 1536, 2048, 3072, 4096,
+];
+
+/// The size a custom emoji's copy is asked for at: `getEmojiURL` (486020) asks for the drawn size times
+/// `devicePixelRatio`, the first CDN size that holds it. Every place shares one copy of an emoji (`custom:<id>`), so
+/// it is the picker's and a jumbo emoji's 48px, which also holds a message's 22px.
+const EMOJI_DRAWN: f32 = 48.;
+
+/// A custom emoji's CDN address with its `size` for the screen's pixel ratio, its other parameters kept; `None` for
+/// any other address.
+pub(super) fn emoji_url_at_ratio(url: &str, ratio: f32) -> Option<String> {
+    let mut parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.host_str() != Some("cdn.discordapp.com") || !parsed.path().starts_with("/emojis/") {
+        return None;
+    }
+    let wanted = EMOJI_DRAWN * ratio.max(1.);
+    let size = CDN_SIZES
+        .iter()
+        .copied()
+        .find(|size| wanted <= *size as f32)
+        .unwrap_or(4096);
+    let others: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(name, _)| name != "size")
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    parsed
+        .query_pairs_mut()
+        .clear()
+        .append_pair("size", &size.to_string())
+        .extend_pairs(others);
+    Some(parsed.to_string())
+}
+
 pub(super) fn pixel_ratio() -> f32 {
     f32::from_bits(PIXEL_RATIO.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -1568,6 +1605,35 @@ mod tests {
         );
         let cdn = "https://cdn.discordapp.com/attachments/1/2/a.png";
         assert_eq!(scaled_image_url_at(cdn, false, 400, 300, 2.0), cdn);
+    }
+
+    #[test]
+    fn custom_emoji_are_asked_for_at_the_screen_s_ratio_and_nothing_else_changes() {
+        let at = |url: &str, ratio| emoji_url_at_ratio(url, ratio);
+        assert_eq!(
+            at("https://cdn.discordapp.com/emojis/7.webp?size=48", 1.).as_deref(),
+            Some("https://cdn.discordapp.com/emojis/7.webp?size=48")
+        );
+        assert_eq!(
+            at(
+                "https://cdn.discordapp.com/emojis/7.webp?size=32&animated=true",
+                2.
+            )
+            .as_deref(),
+            Some("https://cdn.discordapp.com/emojis/7.webp?size=96&animated=true")
+        );
+        assert_eq!(
+            at("https://cdn.discordapp.com/emojis/7.gif?size=48", 1.25).as_deref(),
+            Some("https://cdn.discordapp.com/emojis/7.gif?size=60")
+        );
+        assert_eq!(
+            at("https://cdn.discordapp.com/avatars/1/a.webp?size=48", 2.),
+            None
+        );
+        assert_eq!(
+            at("https://media.discordapp.net/emojis/7.webp?size=48", 2.),
+            None
+        );
     }
 
     #[test]
