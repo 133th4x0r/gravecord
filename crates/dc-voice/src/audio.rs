@@ -203,8 +203,10 @@ impl Prefs {
 }
 
 /// A PulseAudio stream gets 20 ms buffers: the server's default ones add a second or more of latency, and put the
-/// echo canceller's reference out of step with what is heard (as Serein found). Other hosts keep theirs.
-fn pulse_buffer(host: &cpal::Host, config: cpal::StreamConfig) -> cpal::StreamConfig {
+/// echo canceller's reference out of step with what is heard (as Serein found). Every output stream takes them, not
+/// only the call's: a video's sound, a voice message and the app's sounds would otherwise start, pause and change
+/// volume a second or more late. Other hosts keep theirs.
+pub(crate) fn pulse_buffer(host: &cpal::Host, config: cpal::StreamConfig) -> cpal::StreamConfig {
     #[cfg(target_os = "linux")]
     if host.id() == cpal::HostId::PulseAudio {
         return cpal::StreamConfig {
@@ -250,7 +252,10 @@ pub fn default_input_device() -> Option<String> {
     with_listing_host(|host| host.default_input_device().map(|device| device.to_string()))
 }
 pub fn default_output_device() -> Option<String> {
-    with_listing_host(|host| host.default_output_device().map(|device| device.to_string()))
+    with_listing_host(|host| {
+        host.default_output_device()
+            .map(|device| device.to_string())
+    })
 }
 
 /// The chosen device, or the default when none is chosen or it is gone.
