@@ -496,13 +496,14 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let screen: AnyElement = match &self.screen {
             Screen::Empty => div().into_any_element(),
             Screen::Login(login) => login.clone().into_any_element(),
             Screen::Main(root) => root.clone().into_any_element(),
         };
-        div().size_full().child(screen)
+        let content = div().size_full().child(screen).into_any_element();
+        crate::window_frame::frame(content, window)
     }
 }
 

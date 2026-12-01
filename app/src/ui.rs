@@ -16236,7 +16236,11 @@ fn code_lines(language: Option<&str>, text: &str) -> Vec<AnyElement> {
 }
 
 /// Minimize, maximize and close. They sit in the official `systemBar`, above every layer and its scrim.
-fn window_controls() -> impl IntoElement {
+fn window_controls() -> AnyElement {
+    // Under the desktop's own title bar its buttons are the window's; gravecord's would only repeat them.
+    if !crate::window_frame::own_window_controls() {
+        return div().into_any_element();
+    }
     let control = |id: &'static str, name: &str, area: WindowControlArea| {
         let close = id == "close";
         let hover_background = if close {
@@ -16285,6 +16289,7 @@ fn window_controls() -> impl IntoElement {
         .child(control("min", "minimize", WindowControlArea::Min))
         .child(control("max", "maximize", WindowControlArea::Max))
         .child(control("close", "close", WindowControlArea::Close))
+        .into_any_element()
 }
 
 /// How a downloaded picture is decoded: by its key for the vector kinds, else by its first bytes.

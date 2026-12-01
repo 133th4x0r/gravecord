@@ -56,6 +56,7 @@ mod video_clip;
 mod video_container;
 mod video_vod;
 mod webauthn;
+mod window_frame;
 #[cfg(feature = "capture")]
 mod webhook_demo;
 
@@ -586,6 +587,7 @@ fn run() -> Result<()> {
                         inactive_frame_interval: None,
                         // Wayland matches the window to gravecord.desktop by it, the name dc_hotkey gives the portal.
                         app_id: Some("gravecord".into()),
+                        window_decorations: Some(window_frame::wanted()),
                         ..Default::default()
                     },
                     move |window, cx| {
