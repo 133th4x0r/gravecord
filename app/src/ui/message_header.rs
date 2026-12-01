@@ -1583,6 +1583,13 @@ mod tests {
     }
 
     #[test]
+    fn boost_gem_tooltip_formats_date() {
+        let label = dc_intl::format("IWkAq7", &[("date", "Jan 5, 2025".into())]);
+        assert!(!label.is_empty());
+        assert!(label.contains("Jan 5, 2025"));
+    }
+
+    #[test]
     fn the_role_icon_needs_the_feature_or_a_subscription_and_the_highest_role_wins() {
         let (icons, info) = maps(&[(1, false, 5)]);
         assert!(pick_icon_role(false, &icons, &info, &[1]).is_none());

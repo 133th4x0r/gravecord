@@ -265,6 +265,7 @@ mod tests {
             timeout_until: None,
             unusual_dm_activity_until: None,
             flags: 0,
+            premium_since: None,
         };
 
         assert!(summarize_member_in(&State::default(), &guild, Some(&member)).is_none());

@@ -18,6 +18,7 @@ pub enum Row {
         /// Their role ids; the audit log's user filter reads them.
         roles: Vec<Id>,
         status: String,
+        premium_since: Option<Box<str>>,
     },
     /// A slot inside the list that the server has not sent yet.
     Unknown,
@@ -89,6 +90,7 @@ impl Row {
                 .as_str()
                 .unwrap_or("offline")
                 .to_owned(),
+            premium_since: member["premium_since"].as_str().map(Box::from),
         }
     }
 }
@@ -186,6 +188,7 @@ impl MemberList {
                 user: listed,
                 nick,
                 roles,
+                premium_since,
                 ..
             } = row
                 && listed.id == user
@@ -195,6 +198,9 @@ impl MemberList {
                 }
                 if let Some(new) = data["roles"].as_array() {
                     *roles = new.iter().filter_map(id_of).collect();
+                }
+                if data.get("premium_since").is_some() {
+                    *premium_since = data["premium_since"].as_str().map(Box::from);
                 }
             }
         }
@@ -415,15 +421,22 @@ mod tests {
     fn member_updates_retain_visible_tags_and_bot_identity() {
         let mut item = member("1", "online");
         item["member"]["user"]["bot"] = json!(true);
+        item["member"]["premium_since"] = json!("2025-01-05T00:00:00Z");
         item["member"]["user"]["primary_guild"] = json!({
             "identity_enabled": true, "identity_guild_id": "42", "tag": "TEST", "badge": "badge-hash"
         });
         let mut list = MemberList::default();
         list.apply(&json!({"ops":[{"op":"SYNC", "range":[0,0], "items":[item.clone()]}]}));
-        let Row::Member { user, .. } = &list.rows[0] else {
+        let Row::Member {
+            user,
+            premium_since,
+            ..
+        } = &list.rows[0]
+        else {
             panic!("member expected")
         };
         assert!(user.bot);
+        assert_eq!(premium_since.as_deref(), Some("2025-01-05T00:00:00Z"));
         assert_eq!(
             user.tag
                 .as_ref()

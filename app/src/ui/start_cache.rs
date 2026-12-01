@@ -1442,6 +1442,7 @@ impl Root {
                     nick,
                     roles,
                     status,
+                    premium_since,
                 } => {
                     let mut member = self
                         .stores
@@ -1452,6 +1453,9 @@ impl Root {
                     member["user"] = user.to_cache_value();
                     member["nick"] = json!(nick);
                     member["roles"] = roles.iter().map(|role| json!(role.to_string())).collect();
+                    if let Some(since) = premium_since.as_deref() {
+                        member["premium_since"] = json!(since);
+                    }
                     let presence = self.stores.presence.get(user.id, Some(guild));
                     member["presence"] = json!({
                         "user": {"id": user.id.to_string()},

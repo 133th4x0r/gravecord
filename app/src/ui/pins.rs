@@ -3,7 +3,7 @@
 //! with Jump and Unpin on hover; none shows the empty illustration and the protip. Unpinning asks first ("Unpin
 //! Message", module 145530) unless shift is held. Measured in `design/dom/popouts/pins*-darker-cozy.json`.
 
-use super::{Root, avatar_source, color, header_time, icon};
+use super::{Root, color, header_time, icon};
 use crate::net::Request;
 use crate::parity::Parity;
 use dc_state::{Id, Message};
@@ -16,6 +16,42 @@ const EMPTY_IMAGE: &str = "https://discordapp.com/assets/1772d54cb566d95b.svg";
 
 fn pins_key(channel: Id) -> String {
     format!("pins:{channel}")
+}
+
+fn merge_pins_page(existing: &mut serde_json::Value, page: serde_json::Value) -> Vec<Message> {
+    let mut appended = Vec::new();
+    let new_has_more = page["has_more"].as_bool().unwrap_or(false);
+    let new_items = page
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let Some(obj) = existing.as_object_mut() else {
+        return appended;
+    };
+    obj.insert("has_more".to_owned(), serde_json::Value::Bool(new_has_more));
+    let items = obj
+        .entry("items")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(existing_items) = items.as_array_mut() else {
+        return appended;
+    };
+    let mut seen: std::collections::HashSet<String> = existing_items
+        .iter()
+        .filter_map(|item| item["message"]["id"].as_str().map(str::to_owned))
+        .collect();
+    for item in new_items {
+        if let Some(id) = item["message"]["id"].as_str().map(str::to_owned)
+            && !seen.insert(id)
+        {
+            continue;
+        }
+        if let Some(message) = Message::from_value(&item["message"]) {
+            appended.push(message);
+        }
+        existing_items.push(item);
+    }
+    appended
 }
 
 impl Root {
@@ -74,8 +110,44 @@ impl Root {
         }
     }
 
+    fn prefetch_pin_assets(&mut self, messages: &[Message]) {
+        let animate_gifs = self.pref_on("animate_gifs", true) && !super::motion::reduced();
+        let animate_emoji = self.pref_on("animate_emojis", true);
+        for message in messages {
+            let (avatar_key, avatar_url) = self.guild_avatar_source(&message.author);
+            self.request_image(avatar_key, avatar_url);
+            for (key, url) in super::media_image::wanted(message, animate_gifs, animate_emoji) {
+                self.request_image(key, url);
+            }
+        }
+    }
+
     /// Pins can be outside the loaded history window, so fetch their own avatars and media.
     pub(super) fn pins_fetched(&mut self, key: &str) {
+        self.pins_loading_more = false;
+        if let Some(rest) = key.strip_prefix("pins-more:") {
+            let Some(channel) = rest.split(':').next().and_then(|s| s.parse::<Id>().ok()) else {
+                self.fetched.remove(key);
+                return;
+            };
+            let Some(page_body) = self.fetched.remove(key) else {
+                return;
+            };
+            let messages = if let Some(existing) = self.fetched.get_mut(&pins_key(channel)) {
+                merge_pins_page(existing, page_body)
+            } else {
+                let list: Vec<Message> = page_body["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| Message::from_value(&item["message"]))
+                    .collect();
+                self.fetched.insert(pins_key(channel), page_body);
+                list
+            };
+            self.prefetch_pin_assets(&messages);
+            return;
+        }
         let messages: Vec<Message> = self
             .fetched
             .get(key)
@@ -84,18 +156,11 @@ impl Root {
             .flatten()
             .filter_map(|item| Message::from_value(&item["message"]))
             .collect();
-        let animate_gifs = self.pref_on("animate_gifs", true) && !super::motion::reduced();
-        let animate_emoji = self.pref_on("animate_emojis", true);
-        for message in messages {
-            let (avatar_key, avatar_url) = avatar_source(&message.author);
-            self.request_image(avatar_key, avatar_url);
-            for (key, url) in super::media_image::wanted(&message, animate_gifs, animate_emoji) {
-                self.request_image(key, url);
-            }
-        }
+        self.prefetch_pin_assets(&messages);
     }
 
     pub(super) fn toggle_pins(&mut self, anchor: &'static str, cx: &mut Context<Self>) {
+        self.pins_loading_more = false;
         if self.pins_open.take().is_some() {
             cx.notify();
             return;
@@ -111,6 +176,68 @@ impl Root {
             route: format!("/channels/{channel}/messages/pins?limit=25"),
         });
         self.request_image("pins-empty".to_owned(), EMPTY_IMAGE.to_owned());
+        cx.notify();
+    }
+
+    fn can_unpin(&self) -> bool {
+        if self.current_dm().is_some() {
+            return true;
+        }
+        let Some(guild) = self.current_guild() else {
+            return false;
+        };
+        let Some(channel_id) = self.channel else {
+            return false;
+        };
+        let target = guild
+            .channels
+            .iter()
+            .find(|known| known.id == channel_id)
+            .or_else(|| {
+                guild
+                    .threads
+                    .iter()
+                    .find(|thread| thread.id == channel_id)
+                    .and_then(|thread| guild.channels.iter().find(|c| c.id == thread.parent_id))
+            });
+        self.my_permission(guild.id, target, super::hover_bar::PIN_MESSAGES)
+    }
+
+    fn pins_has_more(&self, channel: Id) -> bool {
+        self.fetched
+            .get(&pins_key(channel))
+            .and_then(|body| body["has_more"].as_bool())
+            .unwrap_or(false)
+    }
+
+    fn pins_last_cursor(&self, channel: Id) -> Option<String> {
+        self.fetched
+            .get(&pins_key(channel))
+            .and_then(|body| body["items"].as_array())
+            .and_then(|items| items.last())
+            .and_then(|item| item["pinned_at"].as_str())
+            .map(str::to_owned)
+    }
+
+    fn load_more_pins(&mut self, cx: &mut Context<Self>) {
+        if self.pins_loading_more {
+            return;
+        }
+        let Some(channel) = self.channel else {
+            return;
+        };
+        if !self.pins_has_more(channel) {
+            return;
+        }
+        let Some(before) = self.pins_last_cursor(channel) else {
+            return;
+        };
+        self.pins_loading_more = true;
+        let encoded = super::reactions_modal::encode(&before);
+        let _ = self.requests.send(Request::Fetch {
+            key: format!("pins-more:{channel}:{before}"),
+            route: format!("/channels/{channel}/messages/pins?limit=25&before={encoded}"),
+        });
         cx.notify();
     }
 
@@ -162,7 +289,11 @@ impl Root {
     }
 
     fn pinned_card(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
-        let avatar = self.images.get(&avatar_source(&message.author).0).cloned();
+        let avatar = self
+            .images
+            .get(&self.guild_avatar_source(&message.author).0)
+            .cloned();
+        let can_unpin = self.can_unpin();
         let group = SharedString::from(format!("pinned-{}", message.id));
         let jump = message.clone();
         let unpin = message.clone();
@@ -205,8 +336,11 @@ impl Root {
                                 div()
                                     .line_height(px(22.))
                                     .font_weight(FontWeight(500.))
-                                    .text_color(color("--text-strong"))
-                                    .child(message.author.display_name().to_owned()),
+                                    .text_color(self.guild_author_color(
+                                        message.author.id,
+                                        "--text-strong",
+                                    ))
+                                    .child(self.guild_display_name(&message.author)),
                             )
                             .child(
                                 div()
@@ -251,33 +385,44 @@ impl Root {
                             .text_color(color("--control-secondary-text-default"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pins_open = None;
+                                this.pins_loading_more = false;
                                 this.jump_to_message(&jump, cx);
                             }))
                             .child(dc_intl::tr("Jump")),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("pinned-unpin-{}", message.id)))
-                            .size(px(32.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(color("--control-secondary-border-default"))
-                            .bg(color("--control-secondary-background-default"))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                // Not in the pinned client: BypassPinPrompt unpins without the question.
-                                if event.modifiers().shift || crate::plugin_on!("BypassPinPrompt") {
-                                    this.unpin(&unpin, cx);
-                                } else {
-                                    this.confirm_unpin = Some(unpin.clone());
-                                    cx.notify();
-                                }
-                            }))
-                            .child(icon("modal_close", 16., "--control-secondary-text-default")),
-                    ),
+                    .when(can_unpin, |this| {
+                        this.child(
+                            div()
+                                .id(SharedString::from(format!("pinned-unpin-{}", message.id)))
+                                .size(px(32.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(color("--control-secondary-border-default"))
+                                .bg(color("--control-secondary-background-default"))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        // Not in the pinned client: BypassPinPrompt unpins without the question.
+                                        if event.modifiers().shift
+                                            || crate::plugin_on!("BypassPinPrompt")
+                                        {
+                                            this.unpin(&unpin, cx);
+                                        } else {
+                                            this.confirm_unpin = Some(unpin.clone());
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .child(icon(
+                                    "modal_close",
+                                    16.,
+                                    "--control-secondary-text-default",
+                                )),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -389,6 +534,42 @@ impl Root {
                 // `scrollbarGutterStable`: the thin scrollbar's 8px are kept whether or not it shows.
                 .pr(px(8.))
                 .children(pins.iter().map(|message| self.pinned_card(message, cx)))
+                .when(self.pins_has_more(channel), |list| {
+                    let loading = self.pins_loading_more;
+                    list.child(
+                        div()
+                            .id("pins-load-more")
+                            .mt(px(4.))
+                            .mb(px(8.))
+                            .mr(px(4.))
+                            .h(px(36.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(color("--control-secondary-border-default"))
+                            .bg(color("--control-secondary-background-default"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--control-secondary-text-default"))
+                            .when(loading, |this| this.opacity(0.6))
+                            .when(!loading, |this| {
+                                this.cursor_pointer()
+                                    .hover(|style| {
+                                        style.bg(color("--control-secondary-background-hover"))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.load_more_pins(cx);
+                                    }))
+                            })
+                            .child(if loading {
+                                crate::ui::login::wandering_cubes().into_any_element()
+                            } else {
+                                dc_intl::t("XBlaiC").into_any_element()
+                            }),
+                    )
+                })
                 .into_any_element()
         };
         Some(
@@ -519,5 +700,42 @@ mod height_tests {
         assert_eq!(super::list_max_height(720.), 519.);
         assert_eq!(super::list_max_height(1080.), 807.);
         assert_eq!(super::list_max_height(100.), 100.);
+    }
+
+    #[test]
+    fn pagination_merges_unique_pins_and_updates_has_more() {
+        let mut existing = serde_json::json!({
+            "has_more": true,
+            "items": [
+                {
+                    "pinned_at": "2026-01-03T00:00:00Z",
+                    "message": { "id": "10", "channel_id": "1", "content": "newest", "timestamp": "2026-01-03T00:00:00Z", "author": { "id": "5", "username": "u" } }
+                },
+                {
+                    "pinned_at": "2026-01-02T00:00:00Z",
+                    "message": { "id": "9", "channel_id": "1", "content": "overlap", "timestamp": "2026-01-02T00:00:00Z", "author": { "id": "5", "username": "u" } }
+                }
+            ]
+        });
+        let page = serde_json::json!({
+            "has_more": false,
+            "items": [
+                {
+                    "pinned_at": "2026-01-02T00:00:00Z",
+                    "message": { "id": "9", "channel_id": "1", "content": "overlap", "timestamp": "2026-01-02T00:00:00Z", "author": { "id": "5", "username": "u" } }
+                },
+                {
+                    "pinned_at": "2026-01-01T00:00:00Z",
+                    "message": { "id": "8", "channel_id": "1", "content": "oldest", "timestamp": "2026-01-01T00:00:00Z", "author": { "id": "5", "username": "u" } }
+                }
+            ]
+        });
+        let appended = super::merge_pins_page(&mut existing, page);
+        assert_eq!(appended.len(), 1);
+        assert_eq!(appended[0].id, 8);
+        assert_eq!(existing["has_more"], false);
+        let items = existing["items"].as_array().expect("items array");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items.last().unwrap()["pinned_at"], "2026-01-01T00:00:00Z");
     }
 }

@@ -483,7 +483,7 @@ mod web_presence;
 use motion::Transitions as _;
 use tooltip::{Body, Side, Tip};
 
-type ContentMark = (String, Option<chrono::DateTime<chrono::Utc>>);
+type ContentMark = (String, Option<chrono::DateTime<chrono::Utc>>, bool);
 
 const SANS: &str = "gg sans";
 /// The CSS family is `gg mono`; the font file calls itself `gg sans mono`.
@@ -1390,6 +1390,7 @@ pub struct Root {
     notify_submenu: Option<Bounds<Pixels>>,
     /// The open Pinned Messages popout, by the anchor key of the button that opened it.
     pins_open: Option<&'static str>,
+    pins_loading_more: bool,
     confirm_unpin: Option<Message>,
     forward: Option<forward::Forward>,
     profile_menu: Option<profile_menu::ProfileMenu>,
@@ -2081,6 +2082,7 @@ impl Root {
             notify_open: false,
             notify_submenu: None,
             pins_open: None,
+            pins_loading_more: false,
             confirm_unpin: None,
             forward: None,
             profile_menu: None,
@@ -4038,7 +4040,7 @@ impl Root {
                 if gif_answer {
                     self.request_gif_images(&key);
                 }
-                if key.starts_with("pins:") {
+                if key.starts_with("pins:") || key.starts_with("pins-more:") {
                     self.pins_fetched(&key);
                 }
                 if key == stickers::PACKS_KEY {
@@ -4509,6 +4511,9 @@ impl Root {
         self.voice_record_stop_leaving(channel);
         self.guild = Some(guild);
         self.channel = channel;
+        if !same_channel {
+            self.pins_loading_more = false;
+        }
         self.channel_notice_wanted();
         // A message menu and the delete question act on the channel that was open when they were asked.
         self.clear_transient_hovers();
@@ -5575,7 +5580,16 @@ impl Root {
         let list = self
             .guild
             .and_then(|guild| self.stores.member_lists.get(&guild));
-        let owner = self.current_guild().and_then(|guild| guild.owner_id);
+        let owner = self.current_guild().and_then(|guild| {
+            let has_hoisted_admin = guild.role_info.iter().any(|(role_id, info)| {
+                info.hoist
+                    && guild
+                        .role_permissions
+                        .get(role_id)
+                        .is_some_and(|bits| bits & dc_state::permissions::ADMINISTRATOR != 0)
+            });
+            (!has_hoisted_admin).then_some(guild.owner_id).flatten()
+        });
         let roles = self.current_guild().map(|guild| &guild.roles);
         let first_activity = list.and_then(|list| {
             list.rows.iter().find_map(|row| match row {
@@ -5754,7 +5768,11 @@ impl Root {
                     )
                     .into_any_element(),
                 MemberRow::Member {
-                    user, nick, status, ..
+                    user,
+                    nick,
+                    status,
+                    premium_since,
+                    ..
                 } => {
                     let status = self
                         .stores
@@ -5807,6 +5825,7 @@ impl Root {
                     let member_row_group =
                         SharedString::from(format!("member-row-grp-{member_user}"));
                     let custom_member_color = self.guild_author_color_opt(user.id, true);
+                    let offline = status == "offline";
                     let item = plugin_hooks::dragify::wrap_user_drag(
                         div().id(SharedString::from(format!("member-item-{member_user}"))),
                         member_user,
@@ -5824,6 +5843,9 @@ impl Root {
                         .rounded(px(8.))
                         .flex()
                         .items_center()
+                        .when(offline && !member_selected, |this| {
+                            this.opacity(0.3).hover(|style| style.opacity(1.0))
+                        })
                         .hover(|style| style.bg(color("--interactive-background-hover")))
                         // `.clickable_J1Adu_:active .childContainer_J1Adu_` (56606): the pressed row.
                         .active(|style| style.bg(color("--interactive-background-active")))
@@ -5977,12 +5999,82 @@ impl Root {
                                         .children(user.tag.as_ref().map(|tag| {
                                             self.server_tag_chip(tag).ml(px(4.)).flex_none()
                                         }))
+                                        .children({
+                                            let kind = if user.system {
+                                                Some(message_header::AppTag::Official)
+                                            } else if user.bot
+                                                && !plugin_hooks::more_user_tags_hides_bot_tag()
+                                            {
+                                                Some(message_header::AppTag::App {
+                                                    verified: user.verified_bot(),
+                                                })
+                                            } else {
+                                                None
+                                            };
+                                            kind.map(|kind| {
+                                                self.app_tag_px(
+                                                    kind,
+                                                    format!("member-verified-{member_user}"),
+                                                    cx,
+                                                )
+                                                .ml(px(4.))
+                                            })
+                                        })
                                         .when(owner == Some(user.id), |this| {
-                                            this.child(div().ml(px(4.)).child(icon(
-                                                "owner_crown",
-                                                14.,
-                                                "--status-warning",
-                                            )))
+                                            this.child(self.with_tip(
+                                                format!("member-owner-{member_user}"),
+                                                Tip::text(dc_intl::t("pclUFJ"), Side::Top),
+                                                div().ml(px(4.)).flex_none().child(icon(
+                                                    "owner_crown",
+                                                    14.,
+                                                    "--text-feedback-warning",
+                                                )),
+                                                cx,
+                                            ))
+                                        })
+                                        .children({
+                                            let boost_since =
+                                                premium_since.as_deref().or_else(|| {
+                                                    self.guild
+                                                        .and_then(|g| {
+                                                            self.stores.members.get(g, user.id)
+                                                        })
+                                                        .and_then(|m| m.premium_since.as_deref())
+                                                });
+                                            boost_since.map(|since| {
+                                                let date_label =
+                                                    chrono::DateTime::parse_from_rfc3339(since)
+                                                        .map(|dt| {
+                                                            let local =
+                                                                dt.with_timezone(&chrono::Local);
+                                                            format!(
+                                                                "{} {}, {}",
+                                                                local.format("%b"),
+                                                                local.day(),
+                                                                local.year()
+                                                            )
+                                                        })
+                                                        .unwrap_or_else(|_| since.to_owned());
+                                                self.with_tip(
+                                                    format!("member-boost-{member_user}"),
+                                                    Tip::body(
+                                                        Body::Text(
+                                                            dc_intl::format(
+                                                                "IWkAq7",
+                                                                &[("date", date_label.into())],
+                                                            )
+                                                            .into(),
+                                                        ),
+                                                        Side::Top,
+                                                    ),
+                                                    div().ml(px(4.)).flex_none().child(icon(
+                                                        "boost_gem",
+                                                        14.,
+                                                        "--guild-boosting-pink",
+                                                    )),
+                                                    cx,
+                                                )
+                                            })
                                         })
                                         // Not in the pinned client: MoreUserTags
                                         // (`plugin_hooks/more_user_tags.rs`).
@@ -6800,15 +6892,14 @@ impl Root {
         let channel = self.channel?;
         // Not in the pinned client: TypingTweaks' list and line (`plugin_hooks/typing_tweaks.rs`).
         let tweaks = self.typing_tweaks_users(channel);
-        let users = tweaks
+        let mut users = tweaks
             .clone()
             .unwrap_or_else(|| self.stores.typing_users(channel, Instant::now()));
         // Not in the pinned client: SilentTyping's `hideChatBoxTypingIndicators` leaves the line empty.
-        let users = if plugin_hooks::silent_typing_hides_chat_bar() {
-            Default::default()
-        } else {
-            users
-        };
+        if plugin_hooks::silent_typing_hides_chat_bar() {
+            users.clear();
+        }
+        users.retain(|uid| !self.is_blocked(*uid) && !self.stores.is_ignored(*uid));
         // Not in the pinned client: the row fades in and out (`motion/typing.rs`), keeping its names while it goes.
         let (users, opacity) = motion::typing::row(channel, users)?;
         // TypingTweaks draws its line from the same people, the remembered ones while the row fades out.
@@ -6816,7 +6907,7 @@ impl Root {
         let names: Vec<String> = users
             .iter()
             .filter_map(|user| self.stores.users.get(user))
-            .map(|user| user.display_name().to_owned())
+            .map(|user| self.guild_display_name(user))
             .collect();
         // Module 620014 `X`: one, two and three names (`lJ9sZX`, `rB0CUa`, `StKThj`), else "Several people"
         // (`Q8lUnE`); the names in bold.
@@ -10952,19 +11043,67 @@ impl Root {
         }
     }
 
-    fn spans(&self, spans: &[Span], text_color: Hsla, key: (u64, u32)) -> Inline {
-        self.spans_edited(spans, text_color, key, &[])
+    /// A message's last paragraph ends in `(edited)` when the message was edited: `edited_2i8Bfm`, 10px in
+    fn append_content_marks(
+        &self,
+        pieces: &mut Vec<Piece>,
+        extra_hovers: &mut Vec<Option<Tip>>,
+        marks: &[ContentMark],
+        font_size: f32,
+        emoji_size: f32,
+    ) -> Vec<usize> {
+        let mut edited_marks = Vec::new();
+        for (text, at, is_edited) in marks {
+            let plain = Span {
+                text: " ".to_owned(),
+                style: dc_markdown::Style::default(),
+                kind: Kind::Text,
+            };
+            if !pieces.is_empty() {
+                pieces.push(self.piece(&plain, hsla("--chat-text-muted"), font_size, 400., emoji_size));
+                extra_hovers.push(None);
+            }
+            let idx = pieces.len();
+            let mut label = self.piece(&plain, hsla("--chat-text-muted"), 10., 400., emoji_size);
+            label.text = text.clone();
+            pieces.push(label);
+            extra_hovers.push(at.and_then(message_tips::edited_tip));
+            if *is_edited {
+                edited_marks.push(idx);
+            }
+        }
+        edited_marks
     }
 
-    /// A message's last paragraph ends in `(edited)` when the message was edited: `edited_2i8Bfm`, 10px in
+    fn wire_edited_mark_clicks(
+        &self,
+        element: Inline,
+        edited_marks: Vec<usize>,
+        message: Id,
+    ) -> Inline {
+        if edited_marks.is_empty() || !plugin_hooks::message_logger_on() {
+            return element;
+        }
+        let root = self.weak.clone();
+        element.also_on_piece_click(move |piece, _, cx| {
+            if edited_marks.contains(&piece) {
+                let _ = root.update(cx, |this, cx| {
+                    this.message_logger_open_history(message);
+                    cx.notify();
+                });
+            }
+        })
+    }
+
     /// `--chat-text-muted`, after a space in the message's own size. A blocked edit adds `(reverted)` the same way
-    /// (module 469759: the edited timestamp of the message's own time). Each mark is its text and its tooltip's time.
+    /// (module 469759: the edited timestamp of the message's own time). Each mark is its text, tooltip time, and
+    /// whether it represents an `(edited)` marker.
     fn spans_edited(
         &self,
         spans: &[Span],
         text_color: Hsla,
         key: (u64, u32),
-        marks: &[(String, Option<chrono::DateTime<chrono::Utc>>)],
+        marks: &[ContentMark],
     ) -> Inline {
         let (spans, plugin_decor) = plugin_hooks::message_colors::decorate_spans(spans);
         let spans: &[Span] = &spans;
@@ -11006,19 +11145,13 @@ impl Root {
             })
             .collect();
         let mut extra_hovers = Vec::new();
-        for (text, at) in marks {
-            let plain = Span {
-                text: " ".to_owned(),
-                style: dc_markdown::Style::default(),
-                kind: Kind::Text,
-            };
-            pieces.push(self.piece(&plain, text_color, font_size, 400., emoji_size));
-            let mut label = self.piece(&plain, hsla("--chat-text-muted"), 10., 400., emoji_size);
-            label.text = text.clone();
-            pieces.push(label);
-            extra_hovers.push(None);
-            extra_hovers.push(at.and_then(message_tips::edited_tip));
-        }
+        let edited_marks = self.append_content_marks(
+            &mut pieces,
+            &mut extra_hovers,
+            marks,
+            font_size,
+            emoji_size,
+        );
         let line = if jumbo {
             px(48.)
         } else {
@@ -11037,25 +11170,7 @@ impl Root {
         );
         // Not in the pinned client: MessageLogger's edit marker opens the edit history (`EditMarker`,
         // `plugin_hooks/message_logger.rs`).
-        let edited_marks: Vec<usize> = marks
-            .iter()
-            .enumerate()
-            .filter(|(_, (text, _))| text == "(edited)")
-            .map(|(index, _)| spans.len() + index * 2 + 1)
-            .collect();
-        if edited_marks.is_empty() || !plugin_hooks::message_logger_on() {
-            return element;
-        }
-        let root = self.weak.clone();
-        let message = key.0;
-        element.also_on_piece_click(move |piece, _, cx| {
-            if edited_marks.contains(&piece) {
-                let _ = root.update(cx, |this, cx| {
-                    this.message_logger_open_history(message);
-                    cx.notify();
-                });
-            }
-        })
+        self.wire_edited_mark_clicks(element, edited_marks, key.0)
     }
 
     fn spoiler_run_starts(spans: &[Span]) -> Vec<Option<usize>> {
@@ -11443,7 +11558,7 @@ impl Root {
     }
 
     /// `h1`, `h2` and `h3` from the capture: size and line height per level, all bold.
-    fn heading(&self, spans: &[Span], level: u8, key: (u64, u32)) -> Inline {
+    fn heading(&self, spans: &[Span], level: u8, key: (u64, u32), marks: &[ContentMark]) -> Inline {
         let (size, line) = match level {
             1 => (24., 33.),
             2 => (20., 27.5),
@@ -11455,7 +11570,7 @@ impl Root {
             .get()
             .map_or_else(|| hsla("--text-strong"), Hsla::from);
         let spoilers = Self::spoiler_run_starts(spans);
-        let pieces = spans
+        let mut pieces: Vec<Piece> = spans
             .iter()
             .zip(&spoilers)
             .map(|(span, start)| {
@@ -11465,30 +11580,38 @@ impl Root {
                 piece
             })
             .collect();
+        let mut extra_hovers = Vec::new();
+        let edited_marks =
+            self.append_content_marks(&mut pieces, &mut extra_hovers, marks, size, size * 1.375);
         let element = inline(pieces, px(line))
             .selectable(key, self.selection.clone(), hsla_from(SELECTION))
             .direction(Direction::AutoLeft);
-        self.wire_inline_spans(element, spans, &spoilers, key, &[], &[])
+        let element = self.wire_inline_spans(element, spans, &spoilers, key, &extra_hovers, &[]);
+        self.wire_edited_mark_clicks(element, edited_marks, key.0)
     }
 
-    fn subtext(&self, spans: &[Span], key: (u64, u32)) -> Inline {
+    fn subtext(&self, spans: &[Span], key: (u64, u32), marks: &[ContentMark]) -> Inline {
         // And its `small` subtext.
         let muted = self
             .official_text
             .get()
             .map_or_else(|| hsla("--interactive-text-default"), Hsla::from);
         let spoilers = Self::spoiler_run_starts(spans);
-        let pieces = spans
+        let mut pieces: Vec<Piece> = spans
             .iter()
             .zip(&spoilers)
             .map(|(span, start)| {
                 self.piece_with_spoiler(span, *start, key, muted, (14., 400., 19.))
             })
             .collect();
+        let mut extra_hovers = Vec::new();
+        let edited_marks =
+            self.append_content_marks(&mut pieces, &mut extra_hovers, marks, 14., 19.);
         let element = inline(pieces, px(19.25))
             .selectable(key, self.selection.clone(), hsla_from(SELECTION))
             .direction(Direction::AutoLeft);
-        self.wire_inline_spans(element, spans, &spoilers, key, &[], &[])
+        let element = self.wire_inline_spans(element, spans, &spoilers, key, &extra_hovers, &[]);
+        self.wire_edited_mark_clicks(element, edited_marks, key.0)
     }
 
     /// The official pills: 30px tall, a 20px emoji, the count 6px after it, 4px between pills.
@@ -11591,7 +11714,10 @@ impl Root {
                 );
                 let tip = Tip::body(
                     Body::Reaction {
-                        emoji: format!("emoji:{}", reaction.name),
+                        emoji: match reaction.emoji_id {
+                            Some(id) => format!("emoji-id:{id}"),
+                            None => format!("emoji:{}", reaction.name),
+                        },
                         fetch_key: fetch_key.clone(),
                         label: reaction_tip::emoji_label(
                             &reaction.name,
@@ -12341,15 +12467,42 @@ impl Root {
         self.content_colored(message, hsla(token))
     }
 
+    fn edited_after_accessories(&self, message: &Message, compact: bool) -> Option<AnyElement> {
+        if !(message.edited
+            && !compact
+            && !self.command_replaces_content(message)
+            && message.kind != dc_state::message_kinds::CUSTOM_GIFT
+            && (message.content.trim().is_empty() || self.hides_inline_media_content(message)))
+        {
+            return None;
+        }
+        let mark = (format!("({})", dc_intl::t("C8sXIM")), message.edited_at, true);
+        Some(
+            div()
+                .child(self.spans_edited(
+                    &[],
+                    self.content_text_color(message),
+                    (message.id, u32::MAX),
+                    &[mark],
+                ))
+                .into_any_element(),
+        )
+    }
+
     fn content_marks(&self, message: &Message) -> (Vec<ContentMark>, Option<ContentMark>) {
         let mut marks = Vec::new();
         if message.edited {
-            marks.push(("(edited)".to_owned(), message.edited_at));
+            marks.push((
+                format!("({})", dc_intl::t("C8sXIM")),
+                message.edited_at,
+                true,
+            ));
         }
         let reverted = self.automod_blocked_edit(message.id).then(|| {
             (
                 format!("({})", dc_intl::t("Z7eEx9")),
                 Some(message.timestamp),
+                false,
             )
         });
         marks.extend(reverted.clone());
@@ -12420,8 +12573,8 @@ impl Root {
         marker_color: gpui::Rgba,
         blocks: Vec<Block>,
         block_offset: u32,
-        marks: &[(String, Option<chrono::DateTime<chrono::Utc>>)],
-        reverted: Option<(String, Option<chrono::DateTime<chrono::Utc>>)>,
+        marks: &[ContentMark],
+        reverted: Option<ContentMark>,
         apply_compact_lead: bool,
     ) -> (Vec<AnyElement>, f32, Option<gpui::Div>) {
         let gaps = block_gaps(&blocks);
@@ -12432,32 +12585,48 @@ impl Root {
             0.
         };
         let last = blocks.len().saturating_sub(1);
-        // Module 469759 puts " (reverted)" after the content: a message whose content does not end in text (only
-        // attachments, a code block) gets it on a line of its own.
-        let reverted_alone = reverted
-            .filter(|_| !matches!(blocks.last(), Some(Block::Paragraph(_))))
-            .map(|mark| {
-                div().child(self.spans_edited(
+        let trailing_alone = if matches!(blocks.last(), Some(Block::Code { .. })) {
+            (!marks.is_empty()).then(|| {
+                div().mt(px(4.)).child(self.spans_edited(
                     &[],
                     text,
                     (message.id, block_offset + blocks.len() as u32),
-                    &[mark],
+                    marks,
                 ))
-            });
+            })
+        } else if blocks.is_empty() {
+            if self.compact_messages() {
+                (!marks.is_empty()).then(|| {
+                    div().child(self.spans_edited(
+                        &[],
+                        text,
+                        (message.id, block_offset),
+                        marks,
+                    ))
+                })
+            } else {
+                reverted.map(|mark| {
+                    div().child(self.spans_edited(
+                        &[],
+                        text,
+                        (message.id, block_offset),
+                        &[mark],
+                    ))
+                })
+            }
+        } else {
+            None
+        };
         let elements = blocks
             .into_iter()
             .zip(gaps)
             .enumerate()
             .map(|(index, (block, gap))| {
                 let key = (message.id, block_offset + index as u32);
+                let tail_marks: &[ContentMark] = if index == last { marks } else { &[] };
                 match block {
                     Block::Paragraph(spans) => {
-                        let mut line = self.spans_edited(
-                            &spans,
-                            text,
-                            key,
-                            if index == last { marks } else { &[] },
-                        );
+                        let mut line = self.spans_edited(&spans, text, key, tail_marks);
                         // A compact message's header ends its first line (`compact_header`).
                         if apply_compact_lead
                             && index == 0
@@ -12474,11 +12643,11 @@ impl Root {
                     }
                     Block::Heading { level, spans } => div()
                         .mt(px(gap))
-                        .child(self.heading(&spans, level, key))
+                        .child(self.heading(&spans, level, key, tail_marks))
                         .into_any_element(),
                     Block::Subtext(spans) => div()
                         .mt(px(gap))
-                        .child(self.subtext(&spans, key))
+                        .child(self.subtext(&spans, key, tail_marks))
                         .into_any_element(),
                     Block::ListItem {
                         depth,
@@ -12523,7 +12692,7 @@ impl Root {
                             .when(!plugin_hooks::equi_tweaks::no_bullet_points(), |d| {
                                 d.child(marker)
                             })
-                            .child(self.spans(&spans, text, key))
+                            .child(self.spans_edited(&spans, text, key, tail_marks))
                             .into_any_element()
                     }
                     Block::Quote(spans) => div()
@@ -12543,7 +12712,7 @@ impl Root {
                                 .max_w(gpui::relative(0.9))
                                 .pl(px(12.))
                                 .pr(px(8.))
-                                .child(self.spans(&spans, hsla("--text-subtle"), key)),
+                                .child(self.spans_edited(&spans, hsla("--text-subtle"), key, tail_marks)),
                         )
                         .into_any_element(),
                     Block::Code { language, text } => {
@@ -12559,7 +12728,7 @@ impl Root {
                 }
             })
             .collect();
-        (elements, trailing, reverted_alone)
+        (elements, trailing, trailing_alone)
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -12894,6 +13063,7 @@ impl Root {
                         .children(self.command_status(message))
                         .children(self.forwarded_block(message, cx))
                         .children(self.accessories(message, cx))
+                        .children(self.edited_after_accessories(message, compact))
                         .children((!is_starter).then(|| self.reactions(message, cx)).flatten())
                         .children(self.ephemeral_notice(message, cx))
                         // Module 679636: the thread the message started, after its reactions and notices.
@@ -14237,6 +14407,9 @@ impl Root {
                 .current_user
                 .as_ref()
                 .is_some_and(|me| me.id == message.author.id);
+            let author_name = self.guild_display_name(&message.author);
+            let author_color = self.guild_author_color(message.author.id, "--text-default");
+            let jump_target = message.clone();
             div()
                 .h(px(36.))
                 .rounded_t(px(8.))
@@ -14247,26 +14420,43 @@ impl Root {
                 .text_size(px(14.))
                 .line_height(px(18.))
                 .text_color(color("--text-default"))
-                // Module 989161: "Replying to {userHook}" (`8E4GxS`), the hook the name in semibold.
-                .children(
-                    dc_intl::format_runs(
-                        "8E4GxS",
-                        &[("userHook", message.author.display_name().into())],
-                    )
-                    .into_iter()
-                    .map(|(text, tag)| {
-                        div()
-                            .whitespace_nowrap()
-                            .when(tag.is_some(), |this| this.font_weight(FontWeight(600.)))
-                            .child(text)
-                    }),
+                // Module 989161: "Replying to {userHook}" (`8E4GxS`), the hook the name in semibold and colored, jumping on click.
+                .child(
+                    div()
+                        .id("reply-bar-jump")
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.jump_to_message(&jump_target, cx);
+                        }))
+                        .children(
+                            dc_intl::format_runs(
+                                "8E4GxS",
+                                &[("userHook", author_name.as_str().into())],
+                            )
+                            .into_iter()
+                            .map(|(text, tag)| {
+                                div()
+                                    .whitespace_nowrap()
+                                    .when(tag.is_some(), |this| {
+                                        this.font_weight(FontWeight(600.)).text_color(author_color)
+                                    })
+                                    .child(text)
+                            }),
+                        ),
                 )
                 .child(div().flex_1())
                 .children((!own).then(|| {
                     div()
                         .flex()
                         .items_center()
-                        .child(
+                        .child(self.with_tip(
+                            "reply-ping-tip",
+                            Tip::text(
+                                dc_intl::t(if ping { "DH2o6R" } else { "utGGIY" }),
+                                Side::Top,
+                            ),
                             div()
                                 .id("reply-ping")
                                 .px(px(12.))
@@ -14299,7 +14489,8 @@ impl Root {
                                     this.reply_ping = !this.reply_ping;
                                     cx.notify();
                                 })),
-                        )
+                            cx,
+                        ))
                         .child(div().w(px(1.)).h(px(20.)).bg(color("--border-subtle")))
                 }))
                 .child(

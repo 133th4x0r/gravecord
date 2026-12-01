@@ -197,6 +197,7 @@ impl Root {
     pub(super) fn reply_facts(&self, message: &Message) -> ReplyFacts {
         let (blocked, ignored) = self.hidden_for_message(message);
         let snapshot = message.forwarded.as_deref();
+        let content = snapshot.map_or(message.content.as_str(), |forward| forward.content.as_str());
         let flags = snapshot.map_or(message.flags, |forward| forward.flags);
         let files = snapshot.map_or(
             !message.attachments.is_empty() || !message.embeds.is_empty(),
@@ -205,14 +206,15 @@ impl Root {
         ReplyFacts {
             // The content is rendered with `hideSimpleEmbedContent` on (module 891522 `nH`), so a lone link to its
             // own picture renders empty.
-            empty: message.content.is_empty() || self.hides_inline_media_content(message),
+            empty: content.is_empty() || (snapshot.is_none() && self.hides_inline_media_content(message)),
             forwarded: snapshot.is_some(),
             blocked,
             ignored,
             kind: message.kind,
             poll: message.extra.poll.is_some(),
-            // The merge of module 387408 takes the snapshot's stickers, which a forward does not carry here.
-            sticker: snapshot.is_none() && !message.sticker_items.is_empty(),
+            sticker: snapshot.map_or(!message.sticker_items.is_empty(), |forward| {
+                !forward.sticker_items.is_empty()
+            }),
             command: message.extra.interaction.is_some(),
             voice: flags & dc_state::VOICE_MESSAGE_FLAG != 0,
             components_v2: flags & dc_state::components::FLAG_IS_COMPONENTS_V2 != 0,
@@ -264,14 +266,20 @@ impl Root {
                     }))
                     .into_any_element()
             }
-            None => self
-                // `allowLinks` is off for a reply line (module 234957) unless the message came from a webhook
-                // (module 354777 `m`).
-                .preview_text(
-                    &dc_markdown::inline_reply(&message.content, message.webhook_id.is_some()),
-                    strong,
-                )
-                .into_any_element(),
+            None => {
+                let content = message
+                    .forwarded
+                    .as_deref()
+                    .map_or(message.content.as_str(), |forward| forward.content.as_str());
+                self
+                    // `allowLinks` is off for a reply line (module 234957) unless the message came from a webhook
+                    // (module 354777 `m`).
+                    .preview_text(
+                        &dc_markdown::inline_reply(content, message.webhook_id.is_some()),
+                        strong,
+                    )
+                    .into_any_element()
+            }
             Some(Placeholder::PollQuestion) => div()
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -486,5 +494,24 @@ mod tests {
         });
         assert!(line.forwarded);
         assert_eq!(line.placeholder, Some(Placeholder::Attachment));
+
+        let text_forward = reply_line(ReplyFacts {
+            forwarded: true,
+            empty: false,
+            files: false,
+            ..facts()
+        });
+        assert!(text_forward.forwarded);
+        assert_eq!(text_forward.placeholder, None);
+
+        let sticker_forward = reply_line(ReplyFacts {
+            forwarded: true,
+            empty: true,
+            sticker: true,
+            ..facts()
+        });
+        assert!(sticker_forward.forwarded);
+        assert_eq!(sticker_forward.placeholder, Some(Placeholder::Sticker));
+        assert_eq!(sticker_forward.trailing, Some(Trailing::Sticker));
     }
 }

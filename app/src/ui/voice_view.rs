@@ -539,6 +539,7 @@ struct Participant {
     /// The mute and deafen marks of the person's voice state (module 175203 reads them for its name pill).
     marks: super::voice_marks::Marks,
     speaking: bool,
+    playing_soundboard: bool,
     tile: Candidate,
     /// Our own stream with Show My Screen Share off: `HIDDEN_STREAM` (module 568598), drawn as module 256195.
     hidden: bool,
@@ -851,6 +852,13 @@ impl Root {
         ))
     }
 
+    fn call_member_name(&self, guild: Option<Id>, user: &User) -> String {
+        guild
+            .and_then(|g| self.stores.members.get(g, user.id))
+            .and_then(|member| member.nick.clone())
+            .unwrap_or_else(|| user.display_name().to_owned())
+    }
+
     /// The candidates of the grid before the filter: a user tile for everyone in the channel, and a stream tile for
     /// everyone going live (`self_stream`) or whose stream this client sends or watches.
     fn participants(&self, guild: Id, channel: Id) -> Vec<Participant> {
@@ -870,12 +878,12 @@ impl Root {
                 .get(&state.user_id)
                 .is_some_and(|mix| mix.1);
             let marks = super::voice_marks::Marks::of(state, local_mute);
-            let speaking = self.speaking.contains(&state.user_id)
-                || self.soundboard.user_playing(state.user_id);
+            let speaking = self.speaking.contains(&state.user_id);
+            let playing_soundboard = self.soundboard.user_playing(state.user_id);
             let tile = Candidate {
                 user: state.user_id,
                 kind: TileKind::User,
-                name: user.display_name().to_owned(),
+                name: self.call_member_name(Some(guild), &user),
                 video,
                 going_live,
                 // Show My Own Camera off, or Disable Video of the person's menu (`isLocalVideoDisabled`).
@@ -891,6 +899,7 @@ impl Root {
                     user: user.clone(),
                     marks,
                     speaking: false,
+                    playing_soundboard: false,
                     tile: Candidate {
                         kind: TileKind::Stream,
                         connected: stream.is_some(),
@@ -904,6 +913,7 @@ impl Root {
                 user,
                 marks,
                 speaking,
+                playing_soundboard,
                 tile,
                 hidden: false,
                 ended: false,
@@ -934,6 +944,7 @@ impl Root {
                 user: owner.user.clone(),
                 marks: owner.marks,
                 speaking: false,
+                playing_soundboard: false,
                 tile: Candidate {
                     kind: TileKind::Stream,
                     going_live: true,
@@ -1030,7 +1041,7 @@ impl Root {
 
     /// The header crumb of a focused tile: the name with Screen for a stream, the name for a camera.
     fn focus_crumb(&self, person: &Participant) -> FocusCrumb {
-        let name = person.user.display_name().to_owned();
+        let name = person.tile.name.clone();
         let stream = person.tile.kind == TileKind::Stream;
         FocusCrumb {
             title: if stream {
@@ -1923,7 +1934,7 @@ impl Root {
                     // while idle too.
                     .children(mark.map(|mark| icon(mark, 16., "--white")))
                     .when(!idle, |this| {
-                        this.child(person.user.display_name().to_owned())
+                        this.child(person.tile.name.clone())
                     }),
             );
         let options = div()
@@ -2293,16 +2304,34 @@ impl Root {
                         this.child(options)
                     }),
             )
-            .when(person.speaking && !stream_tile, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(8.))
-                        .border_2()
-                        .border_color(color("--status-positive")),
-                )
-            })
+            .when(
+                (person.speaking || person.playing_soundboard)
+                    && !stream_tile
+                    && !is_focus
+                    && !outside,
+                |this| {
+                    let ring = if person.playing_soundboard {
+                        mid("--brand-500")
+                    } else {
+                        mid("--status-speaking")
+                    };
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(8.))
+                            .border_2()
+                            .border_color(ring)
+                            .child(
+                                div()
+                                    .size_full()
+                                    .rounded(px(6.))
+                                    .border_2()
+                                    .border_color(mid("--background-base-lower")),
+                            ),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -2724,7 +2753,7 @@ impl Root {
             .when(self.in_a_stream(), |this| {
                 this.gap(px(8.)).child(
                     self.with_tip(
-                        "vstream-watch-multiple-tip",
+                        format!("vstream-watch-multiple-tip-{owner}"),
                         Tip::text(dc_intl::tr("Start watching multiple streams"), Side::Top),
                         div()
                             .id(SharedString::from(format!(
@@ -4646,7 +4675,7 @@ impl Root {
             .map(|uid| {
                 let user = self.stores.users.get(&uid);
                 let name = user
-                    .map(|u| u.display_name().to_owned())
+                    .map(|u| self.call_member_name(Some(guild), u))
                     .unwrap_or_else(|| format!("User {uid}"));
                 let avatar =
                     user.and_then(|u| self.images.get(&super::avatar_source(u).0).cloned());

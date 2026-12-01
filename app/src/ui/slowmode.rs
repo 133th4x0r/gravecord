@@ -99,16 +99,32 @@ impl Root {
     pub(super) fn slowmode_channel(&self, channel: Id) -> Option<(u64, bool)> {
         let me = self.stores.me()?;
         self.stores.guilds.iter().find_map(|guild| {
-            let target = guild.channels.iter().find(|known| known.id == channel)?;
-            Some((
-                target.rate_limit_per_user,
-                dc_state::permissions::can_in_channel(
+            if let Some(target) = guild.channels.iter().find(|known| known.id == channel) {
+                return Some((
+                    target.rate_limit_per_user,
+                    dc_state::permissions::can_in_channel(
+                        guild,
+                        target,
+                        me,
+                        dc_state::permissions::BYPASS_SLOWMODE,
+                    ),
+                ));
+            }
+            let thread = guild.threads.iter().find(|known| known.id == channel)?;
+            let bypass = match guild.channels.iter().find(|known| known.id == thread.parent_id) {
+                Some(parent) => dc_state::permissions::can_in_channel(
                     guild,
-                    target,
+                    parent,
                     me,
                     dc_state::permissions::BYPASS_SLOWMODE,
                 ),
-            ))
+                None => dc_state::permissions::can_in_guild(
+                    guild,
+                    me,
+                    dc_state::permissions::BYPASS_SLOWMODE,
+                ),
+            };
+            Some((thread.rate_limit_per_user, bypass))
         })
     }
 
@@ -244,24 +260,14 @@ impl Root {
     }
 
     pub(super) fn slowmode_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let channel = self.current_channel()?;
-        if channel.rate_limit_per_user == 0 {
+        let channel_id = self.channel?;
+        let (rate, bypass) = self.slowmode_channel(channel_id)?;
+        if rate == 0 {
             return None;
         }
-        let bypass = self
-            .current_guild()
-            .zip(self.stores.me())
-            .is_some_and(|(guild, me)| {
-                dc_state::permissions::can_in_channel(
-                    guild,
-                    channel,
-                    me,
-                    dc_state::permissions::BYPASS_SLOWMODE,
-                )
-            });
         let label = cooldown_label(
             self.slowmode
-                .get_slowmode_cooldown_guess(channel.id, Kind::SendMessage),
+                .get_slowmode_cooldown_guess(channel_id, Kind::SendMessage),
             bypass,
         );
         let foreground = if self
@@ -304,7 +310,7 @@ impl Root {
                 .child(self.with_tip(
                     "slowmode",
                     tooltip::Tip::body(
-                        tooltip::Body::Text(interval_text(channel.rate_limit_per_user).into()),
+                        tooltip::Body::Text(interval_text(rate).into()),
                         tooltip::Side::Top,
                     ),
                     notice,

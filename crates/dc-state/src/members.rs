@@ -25,6 +25,7 @@ pub struct Member {
     pub unusual_dm_activity_until: Option<String>,
     /// Member flags (`flags`); bit 2 is `BYPASSES_VERIFICATION`, which Verify Member sets (module 340837).
     pub flags: u64,
+    pub premium_since: Option<String>,
 }
 
 impl Member {
@@ -52,6 +53,7 @@ impl Member {
             timeout_until: text(&member["communication_disabled_until"]),
             unusual_dm_activity_until: text(&member["unusual_dm_activity_until"]),
             flags: member["flags"].as_u64().unwrap_or(0),
+            premium_since: text(&member["premium_since"]),
         })
     }
 
@@ -68,6 +70,7 @@ impl Member {
             "pending": self.pending,
             "communication_disabled_until": self.timeout_until,
             "flags": self.flags,
+            "premium_since": self.premium_since,
         })
     }
 
@@ -122,6 +125,11 @@ impl GuildMembers {
                 member.avatar_decoration = self
                     .get(guild, member.user.id)
                     .and_then(|known| known.avatar_decoration.clone());
+            }
+            if value.get("premium_since").is_none() {
+                member.premium_since = self
+                    .get(guild, member.user.id)
+                    .and_then(|known| known.premium_since.clone());
             }
             self.upsert(guild, member);
         }
@@ -461,5 +469,32 @@ mod tests {
         assert_eq!(store.get(9, 2).unwrap().user.id, 2);
         store.drop_guild(9);
         assert!(store.get(9, 1).is_none());
+    }
+
+    #[test]
+    fn member_parses_and_preserves_premium_since() {
+        let mut store = GuildMembers::default();
+        let user = json!({"id": "77", "username": "booster"});
+        store.apply_member(
+            9,
+            &json!({"roles": [], "premium_since": "2025-01-05T12:00:00Z"}),
+            Some(&user),
+        );
+        assert_eq!(
+            store.get(9, 77).unwrap().premium_since.as_deref(),
+            Some("2025-01-05T12:00:00Z")
+        );
+        // Omitting `premium_since` preserves the existing timestamp; explicit null clears it.
+        store.apply_member(9, &json!({"roles": ["1"], "nick": "Boosted"}), Some(&user));
+        assert_eq!(
+            store.get(9, 77).unwrap().premium_since.as_deref(),
+            Some("2025-01-05T12:00:00Z")
+        );
+        store.apply_member(
+            9,
+            &json!({"roles": ["1"], "premium_since": serde_json::Value::Null}),
+            Some(&user),
+        );
+        assert!(store.get(9, 77).unwrap().premium_since.is_none());
     }
 }
