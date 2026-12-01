@@ -30,3 +30,7 @@ async-io = "2"
 futures-lite = "2"
 anyhow.workspace = true
 tracing.workspace = true
+# ext-idle-notify-v1, how long ago the user gave input on a Wayland compositor without a D-Bus idle service (KDE,
+# wlroots, COSMIC); both already in the tree through gpui_linux.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }

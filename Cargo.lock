@@ -1956,6 +1956,8 @@ dependencies = [
  "async-io",
  "futures-lite",
  "tracing",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.61.2",
  "x11rb",
  "zbus",
