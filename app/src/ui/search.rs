@@ -20,6 +20,15 @@ pub(super) const RESULTS_KEY: &str = "search-results";
 /// `rgba(253, 184, 51, 0.3)` behind matched words in the capture.
 const HIGHLIGHT: u32 = 0xfdb8334d;
 
+/// Module 252715 / `BBH`: search result sort modes (`sort-by-option-*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SortMode {
+    #[default]
+    Newest,
+    Oldest,
+    MostRelevant,
+}
+
 pub(crate) struct Search {
     pub field: Entity<Editor>,
     _events: Subscription,
@@ -32,7 +41,8 @@ pub(crate) struct Search {
     pub shown: Option<String>,
     /// Last shown query retained while the search panel plays its close animation.
     pub last_shown: Option<String>,
-    pub oldest_first: bool,
+    pub sort: SortMode,
+    pub sort_open: bool,
     /// The method and route of the last search request, for the harness.
     pub last_route: Option<String>,
     /// The offset of the page shown (`getSearchResultsOffset`): 25 times the page index.
@@ -46,6 +56,30 @@ pub(crate) struct Search {
     pub scroll: gpui::ScrollHandle,
     /// SearchQueryStore `showBlockedResults`: the results of blocked and ignored people are shown too.
     pub show_blocked: bool,
+}
+
+/// Builds the `sort_by`, `sort_order`, and `offset` query parameters for the selected [`SortMode`].
+pub(super) fn sort_query_params(sort: SortMode, offset: u64) -> Vec<String> {
+    match sort {
+        SortMode::MostRelevant => vec![
+            "sort_by=relevance".to_owned(),
+            "sort_order=desc".to_owned(),
+            format!("offset={offset}"),
+        ],
+        SortMode::Newest | SortMode::Oldest => {
+            // Not in the pinned client: SearchFix past offset 5000 (`plugin_hooks/search_fix.rs`).
+            let (sent_oldest_first, sent_offset) =
+                super::plugin_hooks::search_fix(sort == SortMode::Oldest, offset);
+            vec![
+                "sort_by=timestamp".to_owned(),
+                format!(
+                    "sort_order={}",
+                    if sent_oldest_first { "asc" } else { "desc" }
+                ),
+                format!("offset={sent_offset}"),
+            ]
+        }
+    }
 }
 
 /// The line under the results that hides or shows those of blocked and ignored people (module 36544): what is hidden
@@ -347,7 +381,8 @@ impl Root {
             focused: false,
             shown: None,
             last_shown: None,
-            oldest_first: false,
+            sort: SortMode::default(),
+            sort_open: false,
             last_route: None,
             offset: 0,
             carried_total: None,
@@ -421,6 +456,7 @@ impl Root {
             search.field.update(cx, |editor, _| editor.set_text(""));
             search.shown = None;
             search.focused = false;
+            search.sort_open = false;
             // `cleanUpSearchState`: the choice to show blocked results goes with the search.
             search.show_blocked = false;
         }
@@ -503,19 +539,11 @@ impl Root {
                 _ => params.push(format!("has={}", encode(&lower))),
             }
         }
-        let oldest_first = self
+        let sort_mode = self
             .search
             .as_ref()
-            .is_some_and(|search| search.oldest_first);
-        // Not in the pinned client: SearchFix past offset 5000 (`plugin_hooks/search_fix.rs`).
-        let (sent_oldest_first, sent_offset) =
-            super::plugin_hooks::search_fix(oldest_first, offset);
-        params.push("sort_by=timestamp".to_owned());
-        params.push(format!(
-            "sort_order={}",
-            if sent_oldest_first { "asc" } else { "desc" }
-        ));
-        params.push(format!("offset={sent_offset}"));
+            .map_or(SortMode::Newest, |search| search.sort);
+        params.extend(sort_query_params(sort_mode, offset));
         self.fetched.remove(RESULTS_KEY);
         let all_dms = self.search_all_dms()
             && !(channels.len() == 1 && self.channel == channels.first().copied());
@@ -976,30 +1004,48 @@ impl Root {
             })
             .collect();
         let guild = self.current_guild();
-        let channel_name = |id: Id| -> (String, bool, String) {
+        let guild_id = guild.map(|g| g.id);
+        enum GroupKind {
+            GuildChannel,
+            Thread,
+            Dm,
+            GroupDm,
+        }
+        let channel_name = |id: Id| -> (String, GroupKind, String) {
             if let Some((_, name, parent)) = threads.iter().find(|(thread, _, _)| *thread == id) {
                 let parent_name = guild
                     .and_then(|guild| guild.channels.iter().find(|channel| channel.id == *parent))
                     .map(|channel| channel.name.clone())
                     .unwrap_or_default();
-                return (name.clone(), true, parent_name);
+                return (name.clone(), GroupKind::Thread, parent_name);
             }
-            let channel =
-                guild.and_then(|guild| guild.channels.iter().find(|channel| channel.id == id));
-            let category = channel
-                .and_then(|channel| channel.parent_id)
-                .and_then(|parent| {
-                    guild.and_then(|guild| guild.channels.iter().find(|known| known.id == parent))
-                })
-                .map(|category| category.name.clone())
-                .unwrap_or_default();
-            (
-                channel
-                    .map(|channel| channel.name.clone())
-                    .unwrap_or_default(),
-                false,
-                category,
-            )
+            if let Some(channel) =
+                guild.and_then(|guild| guild.channels.iter().find(|channel| channel.id == id))
+            {
+                let category = channel
+                    .parent_id
+                    .and_then(|parent| {
+                        guild.and_then(|guild| guild.channels.iter().find(|known| known.id == parent))
+                    })
+                    .map(|category| category.name.clone())
+                    .unwrap_or_default();
+                return (channel.name.clone(), GroupKind::GuildChannel, category);
+            }
+            if let Some(dm) = self
+                .stores
+                .private_channels
+                .iter()
+                .find(|dm| dm.id == id)
+            {
+                let name = self.private_channel_name(dm);
+                let kind = if dm.kind == 3 {
+                    GroupKind::GroupDm
+                } else {
+                    GroupKind::Dm
+                };
+                return (name, kind, String::new());
+            }
+            (String::new(), GroupKind::GuildChannel, String::new())
         };
         let mut groups: Vec<AnyElement> = Vec::new();
         let mut index = 0;
@@ -1009,22 +1055,36 @@ impl Root {
             while end < results.len() && results[end].channel_id == channel {
                 end += 1;
             }
-            let (name, thread, parent) = channel_name(channel);
+            let (name, kind, parent) = channel_name(channel);
+            let is_thread = matches!(kind, GroupKind::Thread);
+            let (lead_icon, is_dm) = match kind {
+                GroupKind::Thread => ("search_thread", false),
+                GroupKind::GuildChannel => ("text_channel", false),
+                GroupKind::Dm => ("inbox_at", true),
+                GroupKind::GroupDm => ("roles_group", true),
+            };
             groups.push(
                 div()
                     .mb(px(24.))
                     .child(
                         div()
+                            .id(SharedString::from(format!("search-group-{channel}-{index}")))
                             .mb(px(8.))
                             .h(px(20.))
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if is_dm {
+                                    this.select_home(Some(channel));
+                                } else if let Some(gid) = guild_id {
+                                    this.select(gid, Some(channel));
+                                }
+                                cx.notify();
+                            }))
                             .flex()
                             .items_center()
                             .child(div().pr(px(4.)).child(icon(
-                                if thread {
-                                    "search_thread"
-                                } else {
-                                    "text_channel"
-                                },
+                                lead_icon,
                                 16.,
                                 "--text-strong",
                             )))
@@ -1034,28 +1094,30 @@ impl Root {
                                     .min_w(px(0.))
                                     .child(self.highlighted(&name, &words, 16., 500.)),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .child(div().ml(px(4.)).pr(px(4.)).child(icon(
-                                        if thread {
-                                            "text_channel"
-                                        } else {
-                                            "search_category"
-                                        },
-                                        12.,
-                                        "--text-default",
-                                    )))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
-                                            .font_weight(FontWeight(500.))
-                                            .text_color(color("--text-default"))
-                                            .child(parent),
-                                    ),
-                            ),
+                            .when(!parent.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .child(div().ml(px(4.)).pr(px(4.)).child(icon(
+                                            if is_thread {
+                                                "text_channel"
+                                            } else {
+                                                "search_category"
+                                            },
+                                            12.,
+                                            "--text-default",
+                                        )))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .line_height(px(16.))
+                                                .font_weight(FontWeight(500.))
+                                                .text_color(color("--text-default"))
+                                                .child(parent),
+                                        ),
+                                )
+                            }),
                     )
                     .children(
                         results[index..end]
@@ -1066,7 +1128,6 @@ impl Root {
             );
             index = end;
         }
-        let oldest_first = search.oldest_first;
         // Module 477654: the count the pager pages and whether page 400's warning stands.
         let pager_total = self.search_pager_total(total);
         let page_warning =
@@ -1092,6 +1153,8 @@ impl Root {
                 .child(label)
         };
         let shown = query.clone();
+        let empty = total == Some(0) && groups.is_empty() && blocked == 0 && ignored == 0;
+        let sort_popout = self.search_sort_popout(shown, search, cx);
         Some(
             div()
                 .flex_none()
@@ -1155,19 +1218,17 @@ impl Root {
                                         }),
                                     ),
                                 )
-                                // Sort flips between newest and oldest first and searches again.
                                 .child(
                                     button("search-sort", "search_sort", dc_intl::tr("Sort"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(search) = this.search.as_mut() {
-                                            search.oldest_first = !oldest_first;
-                                            // Another sort is another pagination key: no count is carried.
-                                            search.carried_total = None;
-                                        }
-                                        this.fetched.remove(RESULTS_KEY);
-                                        this.run_search(shown.clone(), cx);
-                                    }),
-                                )),
+                                        .relative()
+                                        .child(self.anchor_probe("search-sort"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(search) = this.search.as_mut() {
+                                                search.sort_open = !search.sort_open;
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
                 .child(
@@ -1187,6 +1248,26 @@ impl Root {
                                 .pt(px(16.))
                                 // `w && !s.isSearching`: the 400-page warning over the results.
                                 .when(page_warning, |this| this.child(self.search_page_warning()))
+                                .when(empty, |this| {
+                                    this.child(
+                                        div()
+                                            .py(px(64.))
+                                            .px(px(16.))
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(px(12.))
+                                            .child(icon("search", 36., "--text-muted"))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.))
+                                                    .line_height(px(20.))
+                                                    .text_color(color("--text-muted"))
+                                                    .text_center()
+                                                    .child(dc_intl::t("V6nAfF")),
+                                            ),
+                                    )
+                                })
                                 .children(groups)
                                 .children((blocked > 0 || ignored > 0).then(|| {
                                     self.blocked_results_line(
@@ -1200,7 +1281,87 @@ impl Root {
                         .child(super::scrollbar::thin_vertical_fade(search.scroll.clone())),
                 )
                 .children(self.search_pager(pager_total, search.offset, cx))
+                .children(sort_popout)
                 .into_any_element(),
+        )
+    }
+
+    fn search_sort_popout(
+        &self,
+        shown: String,
+        search: &Search,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !search.sort_open {
+            return None;
+        }
+        let anchor = self.tip_anchors.borrow().get("search-sort").copied()?;
+        let options = [
+            (SortMode::Newest, dc_intl::t("CbaapP")),
+            (SortMode::Oldest, dc_intl::t("OukXZj")),
+            (SortMode::MostRelevant, dc_intl::t("q8gB52")),
+        ];
+        let menu = div()
+            .id("search-sort-menu")
+            .occlude()
+            .w(px(188.))
+            .p(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .bg(color("--background-surface-high"))
+            .shadow(vec![super::shadow_high()])
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if let Some(search) = this.search.as_mut() {
+                    search.sort_open = false;
+                }
+                cx.notify();
+            }))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(options.into_iter().map(|(mode, label)| {
+                let selected = search.sort == mode;
+                let shown = shown.clone();
+                div()
+                    .id(SharedString::from(format!("sort-by-{mode:?}")))
+                    .h(px(34.))
+                    .px(px(8.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color("--interactive-background-hover")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(search) = this.search.as_mut() {
+                            search.sort = mode;
+                            search.sort_open = false;
+                            search.carried_total = None;
+                        }
+                        this.fetched.remove(RESULTS_KEY);
+                        this.run_search(shown.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--text-default"))
+                            .child(label),
+                    )
+                    .child(super::settings::radio_dot(selected))
+            }));
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .anchor(gpui::Anchor::TopRight)
+                    .position(gpui::point(anchor.right(), anchor.bottom() + px(8.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(3)
+            .into_any_element(),
         )
     }
 }
@@ -1335,5 +1496,18 @@ mod tests {
         assert_eq!(found.len(), 3);
         assert_eq!(found[1], ("in", "general".to_owned()));
         assert_eq!(plain_words("from:x Fixture"), vec!["fixture".to_owned()]);
+    }
+
+    #[test]
+    fn most_relevant_sort_emits_relevance_and_preserves_tabs_payload() {
+        let params = super::sort_query_params(super::SortMode::MostRelevant, 25);
+        assert_eq!(
+            params,
+            vec!["sort_by=relevance", "sort_order=desc", "offset=25"]
+        );
+        let payload = tabs_payload(&params);
+        assert_eq!(payload["tabs"]["messages"]["sort_by"], "relevance");
+        assert_eq!(payload["tabs"]["messages"]["sort_order"], "desc");
+        assert_eq!(payload["tabs"]["messages"]["offset"], 25);
     }
 }

@@ -578,7 +578,8 @@ impl Root {
         cx.notify();
     }
 
-    /// Whether a custom emoji in the picker is locked for message insertion (pack emojis require Tier 2).
+    /// Whether a custom emoji in the picker is locked for the active target (pack emojis require Tier 2;
+    /// status emojis require Nitro `EmojisEverywhere` even for current-guild emojis).
     pub(super) fn picker_item_locked(&self, id: Id, animated: bool) -> bool {
         if self.nitro_packs_active() {
             let store = self.resolved_emoji_packs();
@@ -586,6 +587,15 @@ impl Root {
             if store.pack_for_emoji(&id_str).is_some() {
                 return self.premium() != PremiumType::Nitro;
             }
+        }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| matches!(picker.target, super::Target::StatusEmoji))
+        {
+            let tier = self.premium();
+            return !tier.has(dc_state::premium::Feature::EmojisEverywhere)
+                || (animated && !tier.has(dc_state::premium::Feature::AnimatedEmojis));
         }
         self.custom_emoji_locked(id, animated)
     }

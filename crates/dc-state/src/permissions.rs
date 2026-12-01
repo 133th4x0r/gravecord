@@ -22,6 +22,8 @@ pub const EMBED_LINKS: u64 = 1 << 14;
 /// `ATTACH_FILES` (module constants `xBc`, 32768).
 pub const ATTACH_FILES: u64 = 1 << 15;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
+/// `USE_EXTERNAL_EMOJIS` (module 818348, bit 18).
+pub const USE_EXTERNAL_EMOJIS: u64 = 1 << 18;
 /// `USE_EXTERNAL_STICKERS` (module 818348, bit 37).
 pub const USE_EXTERNAL_STICKERS: u64 = 1 << 37;
 /// `ADD_REACTIONS` (module constants `xBc`, 64).

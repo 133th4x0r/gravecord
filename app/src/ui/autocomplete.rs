@@ -184,6 +184,9 @@ impl Root {
         if self.slash_convert(&text, cx) {
             return;
         }
+        if self.slash.pending.is_some() {
+            self.request_slash_autocomplete(cx);
+        }
         if self.autocomplete.hidden.as_ref() != Some(&text) {
             self.autocomplete.hidden = None;
         }
@@ -247,7 +250,7 @@ impl Root {
     }
 
     /// The channel `@` and `#` are about: the current one, or a thread's parent.
-    fn autocomplete_channel(&self) -> Option<Channel> {
+    pub(super) fn autocomplete_channel(&self) -> Option<Channel> {
         if let Some(channel) = self.current_channel() {
             return Some(channel.clone());
         }
@@ -423,7 +426,8 @@ impl Root {
     fn reaction_entries(&self, query: &str) -> Vec<Entry> {
         let allowed = self.guild.is_none()
             || self
-                .current_channel()
+                .autocomplete_channel()
+                .as_ref()
                 .is_some_and(|channel| self.can_in_channel(channel, permissions::ADD_REACTIONS));
         if !allowed || query.is_empty() {
             return Vec::new();
@@ -467,11 +471,18 @@ impl Root {
                 },
             ));
         }
-        // Custom emoji: this server's, and every other server's with Nitro.
-        let premium = dc_state::premium::PremiumType::from_wire(self.premium_wire())
-            .has(dc_state::premium::Feature::EmojisEverywhere);
+        // Custom emoji: this server's, and every other server's with Nitro + USE_EXTERNAL_EMOJIS.
+        let tier = dc_state::premium::PremiumType::from_wire(self.premium_wire());
+        let channel_allows_external = self.guild.is_none()
+            || self
+                .autocomplete_channel()
+                .as_ref()
+                .is_none_or(|ch| self.can_in_channel(ch, permissions::USE_EXTERNAL_EMOJIS));
+        let can_external =
+            tier.has(dc_state::premium::Feature::EmojisEverywhere) && channel_allows_external;
+        let can_animated = tier.has(dc_state::premium::Feature::AnimatedEmojis);
         for guild in &self.stores.guilds {
-            if Some(guild.id) != self.guild && !premium {
+            if Some(guild.id) != self.guild && !can_external {
                 continue;
             }
             // Not in the pinned client: NoServerEmojis' `shouldSkip` (`plugin_hooks.rs`).
@@ -479,6 +490,9 @@ impl Root {
                 continue;
             }
             for emoji in guild.emojis.iter().filter(|emoji| emoji.available) {
+                if emoji.animated && !can_animated {
+                    continue;
+                }
                 if !ac::emoji_matches(&emoji.name, query) {
                     continue;
                 }

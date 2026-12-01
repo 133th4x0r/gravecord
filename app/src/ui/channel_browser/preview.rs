@@ -252,6 +252,7 @@ impl Root {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.tip = None;
                             this.notify_open = !this.notify_open;
+                            this.notify_anchor = this.notify_open.then_some("notifications");
                             this.notify_submenu = None;
                             cx.notify();
                         })),

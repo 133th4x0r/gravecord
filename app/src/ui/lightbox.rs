@@ -217,7 +217,89 @@ pub(super) fn items_of(message: &Message) -> Vec<Item> {
             });
         }
     }
+    for component in &message.extra.components {
+        collect_component_items(message.id, component, &mut items);
+    }
     items
+}
+
+fn component_media_item(key: String, media: &dc_state::components::Media) -> Item {
+    let proxy = media.source().to_owned();
+    let is_video = super::components::is_video_media(media);
+    let url = if media.url.is_empty() {
+        proxy.clone()
+    } else {
+        media.url.clone()
+    };
+    let name = filename_of(&url);
+    let filename = if name.is_empty() || name == "image" {
+        if is_video {
+            "video.mp4".to_owned()
+        } else {
+            "image.png".to_owned()
+        }
+    } else {
+        name
+    };
+    let animated = filename.to_ascii_lowercase().ends_with(".gif")
+        || url.contains("animated=true")
+        || proxy.contains("animated=true");
+    Item {
+        key,
+        url,
+        proxy,
+        width: media.width.max(1),
+        height: media.height.max(1),
+        filename,
+        animated,
+        is_video,
+        video_src: is_video.then(|| media.source().to_owned()),
+        gifv_src: None,
+        favorite: None,
+        details: None,
+    }
+}
+
+fn collect_component_items(
+    message_id: dc_state::Id,
+    component: &dc_state::components::Component,
+    items: &mut Vec<Item>,
+) {
+    use dc_state::components::Component;
+    match component {
+        Component::ActionRow { components, .. } | Component::Container { components, .. } => {
+            for inner in components {
+                collect_component_items(message_id, inner, items);
+            }
+        }
+        Component::Section {
+            components,
+            accessory,
+            ..
+        } => {
+            for inner in components {
+                collect_component_items(message_id, inner, items);
+            }
+            collect_component_items(message_id, accessory, items);
+        }
+        Component::Thumbnail { id, media, .. } => {
+            items.push(component_media_item(
+                super::components::media_key(message_id, id, 0),
+                media,
+            ));
+        }
+        Component::MediaGallery {
+            id, items: gallery, ..
+        } => {
+            for (index, item) in gallery.iter().enumerate() {
+                items.push(component_media_item(
+                    super::components::media_key(message_id, id, index),
+                    &item.media,
+                ));
+            }
+        }
+        _ => {}
+    }
 }
 
 fn attachment_item(attachment: &Attachment) -> Item {
@@ -1815,5 +1897,46 @@ mod tests {
             lightbox_fetch_target(&small, false, false, false, (1280., 720.), 1.0).unwrap();
         assert_eq!(small_key, "lightbox:original:attachment:1");
         assert!(small_url.contains("width=400&height=300"));
+    }
+
+    #[test]
+    fn components_v2_thumbnails_and_gallery_items_open_in_lightbox() {
+        let message = Message::from_value(&serde_json::json!({
+            "id": "900",
+            "channel_id": "200",
+            "content": "",
+            "flags": dc_state::components::FLAG_IS_COMPONENTS_V2,
+            "timestamp": "2026-11-20T12:00:00+00:00",
+            "author": {"id": "1", "username": "bot"},
+            "components": [
+                {
+                    "type": 17,
+                    "components": [
+                        {
+                            "type": 9,
+                            "components": [{"type": 10, "content": "hi"}],
+                            "accessory": {
+                                "type": 11,
+                                "media": {"url": "https://cdn.example/thumb.png", "width": 128, "height": 128}
+                            }
+                        },
+                        {
+                            "type": 12,
+                            "items": [
+                                {"media": {"url": "https://cdn.example/clip.mp4", "content_type": "video/mp4", "width": 640, "height": 360}},
+                                {"media": {"url": "https://cdn.example/photo.png", "width": 800, "height": 600}}
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+        let items = items_of(&message);
+        assert_eq!(items.len(), 3);
+        assert!(!items[0].is_video);
+        assert!(items[1].is_video);
+        assert_eq!(items[1].video_src.as_deref(), Some("https://cdn.example/clip.mp4"));
+        assert!(!items[2].is_video);
     }
 }

@@ -275,10 +275,10 @@ impl Root {
             .unwrap_or_default()
     }
 
-    /// Module 361670 `W$`'s inputs for the channel the composer sends to.
+    /// Module 361670 `W$`'s inputs for the channel (or thread parent) the composer sends to.
     fn sticker_context(&self) -> SendContext {
-        let channel = self.current_channel();
-        let external = channel.is_some_and(|channel| {
+        let channel = self.autocomplete_channel();
+        let external = channel.as_ref().is_some_and(|channel| {
             self.guild.is_none()
                 || self.can_in_channel(channel, dc_state::stickers::USE_EXTERNAL_STICKERS)
         });
@@ -329,9 +329,9 @@ impl Root {
                 dc_state::permissions::CREATE_GUILD_EXPRESSIONS,
             )
         });
-        let can_use_external = self.current_channel().is_none_or(|channel| {
+        let can_use_external = self.autocomplete_channel().as_ref().is_none_or(|channel| {
             self.guild.is_none()
-                || self.can_in_channel(channel, dc_state::stickers::USE_EXTERNAL_EMOJIS)
+                || self.can_in_channel(channel, dc_state::stickers::USE_EXTERNAL_STICKERS)
         });
         let favorites = self.favorite_sticker_ids();
         let now = super::picker::now_ms();

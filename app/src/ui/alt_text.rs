@@ -4,36 +4,35 @@
 //! classes of CSS module 959760.
 
 use super::{Root, color};
-use dc_state::Id;
 use gpui::{
     AnyElement, BoxShadow, Context, FontWeight, IntoElement, MouseButton, SharedString, div, point,
     prelude::*, px,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 thread_local! {
-    /// The attachment whose description popout is open.
-    static OPEN: Cell<Option<Id>> = const { Cell::new(None) };
+    /// The media item whose description popout is open.
+    static OPEN: RefCell<Option<String>> = const { RefCell::new(None) };
     /// When a press outside the popout last closed it. The same press may land on the ALT button, whose handler
     /// would then reopen what the press just closed.
     static CLOSED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-pub(super) fn open() -> Option<Id> {
-    OPEN.with(Cell::get)
+fn is_open(key: &str) -> bool {
+    OPEN.with(|open| open.borrow().as_deref() == Some(key))
 }
 
 /// Closes the popout. True when one was open.
 pub(super) fn close() -> bool {
-    OPEN.with(|open| open.replace(None)).is_some()
+    OPEN.with(|open| open.borrow_mut().take()).is_some()
 }
 
 fn popout_width(text: &str) -> f32 {
     (text.chars().count() as f32 * 8. + 26.).clamp(200., 360.)
 }
 
-fn toggle(id: Id) {
+fn toggle(key: &str) {
     let just_closed = CLOSED_AT
         .with(Cell::get)
         .is_some_and(|at| at.elapsed() < Duration::from_millis(100));
@@ -41,11 +40,12 @@ fn toggle(id: Id) {
         return;
     }
     OPEN.with(|open| {
-        open.set(if open.get() == Some(id) {
+        let mut slot = open.borrow_mut();
+        *slot = if slot.as_deref() == Some(key) {
             None
         } else {
-            Some(id)
-        })
+            Some(key.to_owned())
+        };
     });
 }
 
@@ -57,13 +57,28 @@ impl Root {
         attachment: &dc_state::Attachment,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let text = attachment.description.as_deref()?;
+        self.alt_text_overlay_for(
+            format!("att-{}", attachment.id),
+            attachment.description.as_deref(),
+            cx,
+        )
+    }
+
+    /// Renders an `"ALT"` description pill and its floating popout for any media item with alt text.
+    pub(super) fn alt_text_overlay_for(
+        &self,
+        key: String,
+        text: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let text = text.filter(|t| !t.is_empty())?;
         if !self.pref_on("chat_inline_media_image_descriptions", false) {
             return None;
         }
-        let id = attachment.id;
+        let toggle_key = key.clone();
+        let shown = is_open(&key);
         let button = div()
-            .id(SharedString::from(format!("alt-{id}")))
+            .id(SharedString::from(format!("alt-{key}")))
             .px(px(8.))
             .py(px(7.))
             .rounded(px(4.))
@@ -78,16 +93,16 @@ impl Root {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, _, _, cx| {
-                    toggle(id);
+                    toggle(&toggle_key);
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child("ALT");
-        let popout = (open() == Some(id)).then(|| {
+        let popout = shown.then(|| {
             div()
-                .id(SharedString::from(format!("alt-popout-{id}")))
+                .id(SharedString::from(format!("alt-popout-{key}")))
                 .absolute()
                 .left(px(0.))
                 .bottom(px(36.))

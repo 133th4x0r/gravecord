@@ -315,7 +315,7 @@ enum PictureMenu {
     StandaloneImage,
 }
 
-fn is_video_media(media: &dc_state::components::Media) -> bool {
+pub(super) fn is_video_media(media: &dc_state::components::Media) -> bool {
     if media
         .content_type
         .as_deref()
@@ -515,7 +515,7 @@ impl Root {
             Component::Thumbnail {
                 id,
                 media,
-                description: _,
+                description,
                 spoiler,
             } => {
                 // `nZ` of module 232430: a spoiler thumbnail sits in the attachment ObscureWrapper.
@@ -526,7 +526,11 @@ impl Root {
                     (0, Some(&media.url)),
                     (THUMBNAIL as f32, THUMBNAIL as f32),
                     [8.; 4],
+                    description.as_deref(),
+                    is_video_media(media),
+                    hidden,
                     PictureMenu::StandaloneImage,
+                    cx,
                 );
                 self.spoiler_wrapped(message.id, id, hidden, (true, true), picture, cx)
             }
@@ -731,6 +735,7 @@ impl Root {
         div().flex().flex_col().children(parts).into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn picture_with_kind(
         &self,
         message: &Message,
@@ -738,11 +743,19 @@ impl Root {
         (index, url): (usize, Option<&str>),
         (width, height): (f32, f32),
         corners: [f32; 4],
+        description: Option<&str>,
+        video: bool,
+        obscured: bool,
         menu_kind: PictureMenu,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = media_key(message.id, id, index);
         let shown = self.images.get(&key).cloned();
         let [tl, tr, br, bl] = corners.map(px);
+        let interactive = !obscured && !self.components.inert.get() && url.is_some();
+        let alt = interactive
+            .then(|| self.alt_text_overlay_for(format!("comp-alt-{key}"), description, cx))
+            .flatten();
         // A right press on a gallery tile opens the message's menu with this media item (module 232430 `nP` calls
         // `getOnMediaItemContextMenu`, built by `VL` of module 21299 for any message but an ephemeral one); module
         // 761304 then adds the image/video and link groups.
@@ -754,7 +767,21 @@ impl Root {
             PictureMenu::StandaloneImage => url.filter(|u| !u.is_empty()).map(str::to_owned),
         };
         let weak = self.weak.clone();
+        let clicked = message.clone();
+        let open_key = key.clone();
         div()
+            .id(SharedString::from(format!("comp-media-{key}")))
+            .relative()
+            .overflow_hidden()
+            .when(interactive, |this| {
+                let probe = self.anchor_probe(super::lightbox::source_key(&key));
+                this.cursor_pointer()
+                    .child(probe)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_lightbox(&clicked, &open_key, cx);
+                        cx.stop_propagation();
+                    }))
+            })
             .when_some(menu, |this, url| {
                 this.on_mouse_up(
                     gpui::MouseButton::Right,
@@ -806,6 +833,27 @@ impl Root {
                         .object_fit(gpui::ObjectFit::Cover),
                 )
             })
+            .when(video && !obscured, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(44.))
+                                .rounded_full()
+                                .bg(gpui::rgba(0x0000_0099))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("clips_play", 20., "--white")),
+                        ),
+                )
+            })
+            .children(alt)
             .into_any_element()
     }
 
@@ -952,18 +1000,22 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let item = &items[index];
+        let key = spoiler_key(id, Some(index));
+        let hidden = item.spoiler && self.component_spoiler_hidden(message.id, &key);
+        let video = is_video_media(&item.media);
         let tile = self.picture_with_kind(
             message,
             id,
             (index, Some(&item.media.url)),
             (w, h),
             corners,
-            PictureMenu::MessageMedia {
-                video: is_video_media(&item.media),
-            },
+            item.description.as_deref(),
+            video,
+            hidden,
+            PictureMenu::MessageMedia { video },
+            cx,
         );
-        let key = spoiler_key(id, Some(index));
-        if !item.spoiler || !self.component_spoiler_hidden(message.id, &key) {
+        if !hidden {
             return tile;
         }
         let [tl, tr, br, bl] = corners.map(px);

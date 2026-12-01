@@ -1387,6 +1387,7 @@ pub struct Root {
     activity_shelf: Option<activity_shelf::ActivityShelf>,
     activities: activity_launch::Activities,
     notify_open: bool,
+    notify_anchor: Option<&'static str>,
     /// The Mute Channel row while its durations show.
     notify_submenu: Option<Bounds<Pixels>>,
     /// The open Pinned Messages popout, by the anchor key of the button that opened it.
@@ -2082,6 +2083,7 @@ impl Root {
             activity_shelf: None,
             activities: Default::default(),
             notify_open: false,
+            notify_anchor: None,
             notify_submenu: None,
             pins_open: None,
             pins_loading_more: false,
@@ -3002,6 +3004,7 @@ impl Root {
                         .as_str()
                         .and_then(|id| id.parse::<Id>().ok())
                 {
+                    self.inbox_read.remove(&cid);
                     self.ghosted_on_message(cid);
                     self.animalese_on_message(cid, &data);
                     self.moyai_on_message(cid, &data, self.notification_focused);
@@ -10475,8 +10478,15 @@ impl Root {
                                     // Module 187360: a shift-click mutes or unmutes at once, without the menu.
                                     if event.modifiers().shift {
                                         this.toggle_channel_mute_now();
+                                    } else if this.notify_open
+                                        && this.notify_anchor != Some("notifications")
+                                    {
+                                        this.notify_anchor = Some("notifications");
+                                        this.notify_submenu = None;
                                     } else {
                                         this.notify_open = !this.notify_open;
+                                        this.notify_anchor =
+                                            this.notify_open.then_some("notifications");
                                         this.notify_submenu = None;
                                     }
                                     cx.notify();

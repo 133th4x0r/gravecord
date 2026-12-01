@@ -321,6 +321,7 @@ pub(in crate::ui) enum Effect {
     ToggleVoiceMode,
     ToggleStreamerMode,
     ToggleVoiceChat,
+    ToggleCamera,
     /// `PUSH_TO_TALK` and its priority form: the microphone is open while held.
     Talk(bool),
     /// `PUSH_TO_MUTE`: the microphone is closed while held.
@@ -345,6 +346,7 @@ pub(in crate::ui) fn effect(action: &str, down: bool, push_to_talk: bool) -> Opt
         "TOGGLE_VOICE_MODE" => down.then_some(Effect::ToggleVoiceMode),
         "TOGGLE_STREAMER_MODE" => down.then_some(Effect::ToggleStreamerMode),
         "TOGGLE_VOICE_CHANNEL_CHAT" => down.then_some(Effect::ToggleVoiceChat),
+        "TOGGLE_CAMERA" => down.then_some(Effect::ToggleCamera),
         "PUSH_TO_TALK" | "PUSH_TO_TALK_PRIORITY" => push_to_talk.then_some(Effect::Talk(down)),
         "PUSH_TO_MUTE" => (!push_to_talk).then_some(Effect::PushToMute(down)),
         OVERLAY_LOCK => (!down).then_some(Effect::ToggleOverlayLock),
@@ -644,6 +646,11 @@ impl Root {
                     && !self.vv.chat_open.remove(&channel)
                 {
                     self.vv.chat_open.insert(channel);
+                }
+            }
+            Effect::ToggleCamera => {
+                if self.call.is_some() {
+                    self.voice_camera_clicked(cx);
                 }
             }
             Effect::Talk(held) => {
@@ -1460,6 +1467,8 @@ mod tests {
             Some(Effect::PushToMute(true))
         );
         assert_eq!(effect("PUSH_TO_MUTE", true, true), None);
+        assert_eq!(effect("TOGGLE_CAMERA", true, false), Some(Effect::ToggleCamera));
+        assert_eq!(effect("TOGGLE_CAMERA", false, false), None);
         assert_eq!(effect("UNASSIGNED", true, false), None);
     }
 

@@ -88,13 +88,66 @@ pub(crate) enum FriendsTab {
     Add,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FriendRequestError {
+    Generic,
+    IncomingDisabled(String),
+    TooManyFriends,
+    AlreadyFriends,
+    LimitedAccess,
+    TooManyBlocked,
+    TooManyPending,
+    InvalidNote,
+}
+
+/// Maps `/users/@me/relationships` failures to official Discord error strings (modules 395422 & 237309).
+fn friend_request_error(
+    code: Option<u64>,
+    note_error: bool,
+    username: String,
+) -> FriendRequestError {
+    if note_error {
+        return FriendRequestError::InvalidNote;
+    }
+    match code {
+        Some(80000) => FriendRequestError::IncomingDisabled(username),
+        Some(30002) => FriendRequestError::TooManyFriends,
+        Some(80007) => FriendRequestError::AlreadyFriends,
+        Some(40068 | 340007) => FriendRequestError::LimitedAccess,
+        Some(30059) => FriendRequestError::TooManyBlocked,
+        Some(30078) => FriendRequestError::TooManyPending,
+        _ => FriendRequestError::Generic,
+    }
+}
+
+/// Normalizes an Add Friend target (`@handle` -> `handle` unless legacy `#1234` tag) and note (237309.js).
+fn normalize_friend_request(raw: &str, note: &str) -> (String, Option<u64>, String) {
+    let trimmed = raw.trim();
+    let cleaned = if !trimmed.contains('#') {
+        trimmed.strip_prefix('@').unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let (name, discriminator) = match cleaned.split_once('#') {
+        Some((name, tag)) => (name.to_owned(), tag.parse::<u64>().ok()),
+        None => (cleaned.to_owned(), None),
+    };
+    let clean_note: String = note
+        .replace('\n', " ")
+        .trim()
+        .chars()
+        .take(NOTE_LIMIT)
+        .collect();
+    (name, discriminator, clean_note)
+}
+
 /// Add Friend's two fields and what the last request answered.
 pub(crate) struct AddFriend {
     pub name: Entity<Editor>,
     pub note: Entity<Editor>,
     _events: [Subscription; 2],
-    /// `Ok(username)` after a sent request, `Err(())` after a refused one.
-    pub result: Option<Result<String, ()>>,
+    /// `Ok(username)` after a sent request, `Err(reason)` after a refused one.
+    pub result: Option<Result<String, FriendRequestError>>,
 }
 
 /// The people column's search field.
@@ -241,28 +294,25 @@ impl Root {
         let Some(form) = self.add_friend.as_ref() else {
             return;
         };
-        let username = form.name.read(cx).text().trim().to_owned();
-        if username.is_empty() {
+        let raw = form.name.read(cx).text().to_owned();
+        if raw.trim().is_empty() {
             return;
         }
-        let note: String = form
-            .note
-            .read(cx)
-            .text()
-            .trim()
-            .chars()
-            .take(NOTE_LIMIT)
-            .collect();
-        let (name, discriminator) = match username.split_once('#') {
-            Some((name, tag)) => (name.to_owned(), tag.parse::<u64>().ok()),
-            None => (username.clone(), None),
+        let raw_note = form.note.read(cx).text().to_owned();
+        let (name, discriminator, note) = normalize_friend_request(&raw, &raw_note);
+        if name.is_empty() {
+            return;
+        }
+        let shown = match discriminator {
+            Some(tag) => format!("{name}#{tag:04}"),
+            None => name.clone(),
         };
         let mut body = json!({"username": name, "discriminator": discriminator});
         if !note.is_empty() {
             body["note"] = json!(note);
         }
         let _ = self.requests.send(Request::Rest {
-            key: Some(format!("{FRIEND_REQUEST_KEY}{username}")),
+            key: Some(format!("{FRIEND_REQUEST_KEY}{shown}")),
             method: reqwest::Method::POST,
             route: "/users/@me/relationships".to_owned(),
             body: Some(body),
@@ -284,7 +334,14 @@ impl Root {
                 report["status"],
                 report["body"]["code"]
             );
-            self.friend_request_answered(username.to_owned(), ok, cx);
+            let outcome = if ok {
+                Ok(username.to_owned())
+            } else {
+                let note_error = !report["body"]["note"].is_null();
+                let code = report["body"]["code"].as_u64();
+                Err(friend_request_error(code, note_error, username.to_owned()))
+            };
+            self.friend_request_answered(outcome, cx);
             return true;
         }
         if key == OPEN_DM_KEY {
@@ -325,19 +382,18 @@ impl Root {
     /// The answer to a friend request from the network side.
     pub(super) fn friend_request_answered(
         &mut self,
-        username: String,
-        sent: bool,
+        outcome: Result<String, FriendRequestError>,
         cx: &mut Context<Self>,
     ) {
         if let Some(form) = self.add_friend.as_ref()
-            && sent
+            && outcome.is_ok()
         {
             // Cleared first: clearing reports an edit, which drops the last result.
             form.name.update(cx, |editor, _| editor.set_text(""));
             form.note.update(cx, |editor, _| editor.set_text(""));
         }
         if let Some(form) = self.add_friend.as_mut() {
-            form.result = Some(if sent { Ok(username) } else { Err(()) });
+            form.result = Some(outcome);
         }
         cx.notify();
     }
@@ -1005,7 +1061,7 @@ impl Root {
         };
         let typed = !form.name.read(cx).text().trim().is_empty();
         let note_length = form.note.read(cx).text().chars().count();
-        let failed = matches!(form.result, Some(Err(())));
+        let failed = matches!(form.result, Some(Err(_)));
         let wumpus = self.images.get("friends-wumpus").cloned();
         let line = |tint: &'static str| {
             div()
@@ -1023,11 +1079,24 @@ impl Root {
                     FontWeight(600.),
                 ))
                 .into_any_element(),
-            Some(Err(())) => line("--text-feedback-critical")
-                .child(dc_intl::tr(
-                    "Hm, didn\u{2019}t work. Double check that the username is correct.",
-                ))
-                .into_any_element(),
+            Some(Err(err)) => {
+                let row = line("--text-feedback-critical");
+                match err {
+                    FriendRequestError::IncomingDisabled(tag) => row.child(super::bold_message(
+                        "Oxe6Ur",
+                        &[("discordTag", tag.into())],
+                        FontWeight(600.),
+                    )),
+                    FriendRequestError::TooManyFriends => row.child(dc_intl::t("tnBalD")),
+                    FriendRequestError::AlreadyFriends => row.child(dc_intl::t("VNLneq")),
+                    FriendRequestError::LimitedAccess => row.child(dc_intl::t("EouHwv")),
+                    FriendRequestError::TooManyBlocked => row.child(dc_intl::t("sIGo1i")),
+                    FriendRequestError::TooManyPending => row.child(dc_intl::t("k1K15p")),
+                    FriendRequestError::InvalidNote => row.child(dc_intl::t("ckHwck")),
+                    FriendRequestError::Generic => row.child(dc_intl::t("paDJBM")),
+                }
+                .into_any_element()
+            }
             None => line("--text-subtle")
                 .child(dc_intl::tr(
                     "What you write here will also show up in your DM if you become friends.",
@@ -1191,7 +1260,9 @@ impl Root {
                         .hover(|style| style.bg(color("--background-mod-subtle")))
                         .flex()
                         .items_center()
-                        .on_click(|_, _, cx| cx.open_url("https://discord.com/discovery"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_discover(super::discover::Place::Servers, cx);
+                        }))
                         .child(
                             div()
                                 .ml(px(8.))
@@ -1779,5 +1850,53 @@ mod pending_tests {
         assert_eq!(pending_section_counts(&list), (2, 1));
         assert_eq!(pending_section_counts(&list[2..]), (0, 1));
         assert_eq!(dc_intl::t!("g+3FIa", count = "2"), "Received \u{2014} 2");
+    }
+
+    #[test]
+    fn add_friend_strips_at_prefix_and_maps_api_error_codes() {
+        assert_eq!(
+            super::normalize_friend_request("  @alice  ", "hello\nworld"),
+            ("alice".to_owned(), None, "hello world".to_owned())
+        );
+        assert_eq!(
+            super::normalize_friend_request("bob#0123", ""),
+            ("bob".to_owned(), Some(123), String::new())
+        );
+        assert_eq!(
+            super::friend_request_error(Some(80000), false, "alice".to_owned()),
+            super::FriendRequestError::IncomingDisabled("alice".to_owned())
+        );
+        assert_eq!(
+            super::friend_request_error(Some(30002), false, "alice".to_owned()),
+            super::FriendRequestError::TooManyFriends
+        );
+        assert_eq!(
+            super::friend_request_error(Some(80007), false, "alice".to_owned()),
+            super::FriendRequestError::AlreadyFriends
+        );
+        assert_eq!(
+            super::friend_request_error(Some(40068), false, "alice".to_owned()),
+            super::FriendRequestError::LimitedAccess
+        );
+        assert_eq!(
+            super::friend_request_error(Some(340007), false, "alice".to_owned()),
+            super::FriendRequestError::LimitedAccess
+        );
+        assert_eq!(
+            super::friend_request_error(Some(30059), false, "alice".to_owned()),
+            super::FriendRequestError::TooManyBlocked
+        );
+        assert_eq!(
+            super::friend_request_error(Some(30078), false, "alice".to_owned()),
+            super::FriendRequestError::TooManyPending
+        );
+        assert_eq!(
+            super::friend_request_error(None, true, "alice".to_owned()),
+            super::FriendRequestError::InvalidNote
+        );
+        assert_eq!(
+            super::friend_request_error(Some(80004), false, "alice".to_owned()),
+            super::FriendRequestError::Generic
+        );
     }
 }

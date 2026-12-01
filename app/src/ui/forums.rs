@@ -1090,7 +1090,8 @@ impl Root {
                 })
             })
             .flatten();
-        let thumbnail_obscured = first_att.is_some_and(|a| a.filename.starts_with("SPOILER_"));
+        let thumbnail_obscured =
+            first_att.is_some_and(|a| attachment_obscured(a, channel.nsfw));
         let thumbnail_video = first_att.is_some_and(|a| {
             a.content_type
                 .as_deref()
@@ -1606,7 +1607,26 @@ impl Root {
         };
         let first_hidden = message
             .is_some_and(|m| self.is_blocked(m.author.id) || self.stores.is_ignored(m.author.id));
-        let thumbnail = (!first_hidden)
+        let first_att = (!first_hidden)
+            .then(|| {
+                message.and_then(|m| {
+                    m.attachments.iter().find(|a| {
+                        a.is_image()
+                            || a.content_type
+                                .as_deref()
+                                .is_some_and(|t| t.starts_with("video/"))
+                    })
+                })
+            })
+            .flatten();
+        let thumbnail_obscured =
+            first_att.is_some_and(|a| attachment_obscured(a, channel.nsfw));
+        let thumbnail_video = first_att.is_some_and(|a| {
+            a.content_type
+                .as_deref()
+                .is_some_and(|t| t.starts_with("video/"))
+        });
+        let thumbnail = (!first_hidden && !thumbnail_obscured)
             .then(|| {
                 message
                     .and_then(|m| m.attachments.iter().find(|a| a.is_image()))
@@ -1745,11 +1765,46 @@ impl Root {
                     .border_color(color("--border-subtle"))
                     .overflow_hidden()
                     .relative()
-                    .child(if let Some(picture) = thumbnail {
+                    .child(if thumbnail_obscured {
+                        div()
+                            .id(format!("forum-gallery-obscured-{id}"))
+                            .aria_label(dc_intl::t("hqwnc2"))
+                            .size_full()
+                            .bg(color("--background-base-lowest"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px(px(10.))
+                                    .py(px(4.))
+                                    .rounded_full()
+                                    .bg(color("--background-mod-strong"))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(color("--text-strong"))
+                                    .child("SPOILER"),
+                            )
+                            .into_any_element()
+                    } else if let Some(picture) = thumbnail {
                         img(picture)
                             .w_full()
                             .h_full()
                             .object_fit(gpui::ObjectFit::Cover)
+                            .into_any_element()
+                    } else if thumbnail_video {
+                        div()
+                            .id(format!("forum-gallery-video-{id}"))
+                            .aria_label(dc_intl::t("FlNoSV"))
+                            .size_full()
+                            .bg(color("--background-base-lowest"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-muted"))
+                            .child(dc_intl::t("FlNoSV"))
                             .into_any_element()
                     } else {
                         div()
@@ -2179,10 +2234,12 @@ impl Root {
 
     /// The forum's own header while its post is open (`title_z_gUBg` with `threadSidebarOpen`): the icon and name, the
     /// notification and member buttons and the collapsed 64px search box.
-    fn forum_column_header(&self, channel: &Channel) -> impl IntoElement {
-        let glyph = |name: &'static str| {
+    fn forum_column_header(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement {
+        let glyph = |id: &'static str, name: &'static str, active: bool| {
             div()
+                .id(id)
                 .size(px(32.))
+                .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2191,13 +2248,20 @@ impl Root {
                         .path(format!("icons/{name}.svg"))
                         .size(px(20.))
                         .flex_none()
-                        .text_color(color("--text-muted")),
+                        .text_color(color(if active {
+                            "--interactive-text-active"
+                        } else {
+                            "--text-muted"
+                        }))
+                        .hover(|s| s.text_color(color("--interactive-text-default"))),
                 )
         };
         let facts = super::channel_icon::Facts {
             locked: false,
             ..self.channel_icon_facts(channel, false)
         };
+        let bell_active =
+            self.notify_open && self.notify_anchor == Some("forum-col-notifications");
         div()
             .flex_none()
             .h(px(49.))
@@ -2228,16 +2292,70 @@ impl Root {
                     .flex()
                     .gap(px(8.))
                     // Module 187360: slashed while the forum is muted or its level is not All Messages.
-                    .child(glyph(if self.channel_bell_slashed() {
-                        "bell_muted"
-                    } else {
-                        "bell"
-                    }))
-                    .child(glyph("members"))
+                    .child(
+                        self.with_tip(
+                            "forum-col-notifications",
+                            super::tooltip::Tip::text(
+                                dc_intl::tr("Notification Settings"),
+                                super::tooltip::Side::Bottom,
+                            ),
+                            glyph(
+                                "forum-col-notifications-btn",
+                                if self.channel_bell_slashed() {
+                                    "bell_muted"
+                                } else {
+                                    "bell"
+                                },
+                                bell_active,
+                            ),
+                            cx,
+                        )
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            this.tip = None;
+                            if event.modifiers().shift {
+                                this.toggle_channel_mute_now();
+                            } else if this.notify_open
+                                && this.notify_anchor != Some("forum-col-notifications")
+                            {
+                                this.notify_anchor = Some("forum-col-notifications");
+                                this.notify_submenu = None;
+                            } else {
+                                this.notify_open = !this.notify_open;
+                                this.notify_anchor =
+                                    this.notify_open.then_some("forum-col-notifications");
+                                this.notify_submenu = None;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        self.with_tip(
+                            "forum-col-members",
+                            super::tooltip::Tip::text(
+                                if self.show_members {
+                                    dc_intl::t("Axvx8c")
+                                } else {
+                                    dc_intl::t("gxChDx")
+                                },
+                                super::tooltip::Side::Bottom,
+                            ),
+                            glyph("forum-col-members-btn", "members", self.show_members),
+                            cx,
+                        )
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.tip = None;
+                            this.show_members = !this.show_members;
+                            this.sections_toggled();
+                            cx.notify();
+                        })),
+                    )
                     .child(
                         div()
                             // `searchBar_i16Ad0` in `pt-forum-post-open`: 64px at x 687, 12px after the member button,
                             // 8px radius, 1px border.
+                            .id("forum-col-search")
                             .ml(px(4.))
                             .w(px(64.))
                             .flex_none()
@@ -2250,6 +2368,10 @@ impl Root {
                             .flex()
                             .items_center()
                             .overflow_hidden()
+                            .cursor_text()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.focus_search(window, cx);
+                            }))
                             .child(
                                 div()
                                     // `.searchBar_jDHkVJ` in a 64px collapsed box: the placeholder ellipsizes to "S…".
@@ -2797,7 +2919,7 @@ impl Root {
             .pt(px(1.))
             .bg(color("--background-base-lower"))
             .child(if split.is_some() {
-                self.forum_column_header(&channel).into_any_element()
+                self.forum_column_header(&channel, cx).into_any_element()
             } else {
                 self.header(cx).into_any_element()
             })
@@ -3134,6 +3256,19 @@ impl Root {
     }
 }
 
+/// Whether a forum/media post's thumbnail must be obscured by spoiler/sensitive-content rules (`745431.js`).
+fn attachment_obscured(att: &dc_state::Attachment, nsfw_channel: bool) -> bool {
+    att.filename.starts_with("SPOILER_")
+        || (att.flags & super::media_image::ATTACHMENT_FLAG_SPOILER) != 0
+        || (att.flags
+            & if nsfw_channel {
+                super::media_image::ATTACHMENT_HARM_FLAGS_NSFW
+            } else {
+                super::media_image::ATTACHMENT_HARM_FLAGS_ALL
+            })
+            != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3369,5 +3504,40 @@ mod tests {
                 .collect::<Vec<_>>(),
             [10]
         );
+    }
+
+    #[test]
+    fn forum_spoilers_obscure_filename_flag_and_harm_flags() {
+        let plain = dc_state::Attachment::from_value(&json!({
+            "id": "1",
+            "filename": "photo.png",
+            "url": "https://cdn.discordapp.com/attachments/1/1/photo.png",
+            "proxy_url": "https://media.discordapp.net/attachments/1/1/photo.png",
+            "size": 100
+        }))
+        .unwrap();
+        assert!(!attachment_obscured(&plain, false));
+        let by_flag = dc_state::Attachment::from_value(&json!({
+            "id": "2",
+            "filename": "photo.png",
+            "flags": crate::ui::media_image::ATTACHMENT_FLAG_SPOILER,
+            "url": "https://cdn.discordapp.com/attachments/1/2/photo.png",
+            "proxy_url": "https://media.discordapp.net/attachments/1/2/photo.png",
+            "size": 100
+        }))
+        .unwrap();
+        assert!(attachment_obscured(&by_flag, false));
+        assert!(attachment_obscured(&by_flag, true));
+        let explicit = dc_state::Attachment::from_value(&json!({
+            "id": "3",
+            "filename": "photo.png",
+            "flags": crate::ui::media_image::ATTACHMENT_FLAG_EXPLICIT,
+            "url": "https://cdn.discordapp.com/attachments/1/3/photo.png",
+            "proxy_url": "https://media.discordapp.net/attachments/1/3/photo.png",
+            "size": 100
+        }))
+        .unwrap();
+        assert!(attachment_obscured(&explicit, false));
+        assert!(!attachment_obscured(&explicit, true));
     }
 }

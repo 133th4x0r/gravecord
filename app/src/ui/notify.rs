@@ -217,6 +217,15 @@ impl Root {
             .into_any_element()
     }
 
+    fn notify_button_anchor(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let anchors = self.tip_anchors.borrow();
+        let key = self.notify_anchor.unwrap_or("notifications");
+        anchors
+            .get(key)
+            .or_else(|| anchors.get("notifications"))
+            .copied()
+    }
+
     pub(super) fn notify_menu(
         &self,
         window: &Window,
@@ -239,7 +248,7 @@ impl Root {
             return self.thread_notify_menu(&thread, window, cx);
         }
         let (guild, channel, category) = self.channel_settings_target()?;
-        let button = self.tip_anchors.borrow().get("notifications").copied()?;
+        let button = self.notify_button_anchor()?;
         let own = self.stores.guild_settings.channel(guild, channel);
         let muted = self
             .stores
@@ -401,7 +410,7 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let button = self.tip_anchors.borrow().get("notifications").copied()?;
+        let button = self.notify_button_anchor()?;
         let guild = self.current_guild()?;
         let selected =
             dc_state::notifications::thread_level(&self.stores, guild, thread, chrono::Utc::now());

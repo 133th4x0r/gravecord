@@ -2361,7 +2361,14 @@ impl Root {
             .guild
             .and_then(|current| self.stores.guilds.iter().find(|guild| guild.id == current))
             .is_some_and(|guild| guild.emojis.iter().any(|emoji| id == emoji.id));
-        (!own && !tier.has(premium::Feature::EmojisEverywhere))
+        let channel_allows_external = self.guild.is_none()
+            || self
+                .autocomplete_channel()
+                .as_ref()
+                .is_none_or(|ch| {
+                    self.can_in_channel(ch, dc_state::permissions::USE_EXTERNAL_EMOJIS)
+                });
+        (!own && (!tier.has(premium::Feature::EmojisEverywhere) || !channel_allows_external))
             || (animated && !tier.has(premium::Feature::AnimatedEmojis))
     }
 

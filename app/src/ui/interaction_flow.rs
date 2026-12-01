@@ -244,6 +244,9 @@ impl Root {
                 self.open_interaction_modal(cx);
                 cx.notify();
             }
+            "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE" => {
+                self.slash_autocomplete_response(data, cx);
+            }
             _ => {}
         }
     }

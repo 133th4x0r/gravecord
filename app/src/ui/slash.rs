@@ -62,6 +62,8 @@ pub(super) struct Opt {
     pub kind: u64,
     pub required: bool,
     pub choices: Vec<(String, Value)>,
+    pub channel_types: Vec<u64>,
+    pub autocomplete: bool,
     pub max_length: Option<usize>,
     pub options: Vec<Opt>,
 }
@@ -74,6 +76,8 @@ impl Opt {
             kind,
             required,
             choices: Vec::new(),
+            channel_types: Vec::new(),
+            autocomplete: false,
             max_length: None,
             options: Vec::new(),
         }
@@ -96,6 +100,13 @@ impl Opt {
                     )
                 })
                 .collect(),
+            channel_types: value["channel_types"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .collect(),
+            autocomplete: value["autocomplete"].as_bool().unwrap_or(false),
             max_length: value["max_length"].as_u64().map(|n| n as usize),
             options: value["options"]
                 .as_array()
@@ -482,6 +493,8 @@ pub(super) fn current_option(cmd: &Cmd, filled: &[Filled]) -> Option<Opt> {
                 .iter()
                 .map(|option| (option.name.clone(), json!(option.name)))
                 .collect(),
+            channel_types: Vec::new(),
+            autocomplete: false,
             max_length: None,
             options: Vec::new(),
         });
@@ -527,6 +540,93 @@ pub(super) fn nested_options(filled: &[Filled]) -> Vec<Value> {
         out
     }
     build(filled)
+}
+
+/// `options` of an autocomplete request (type 4): nests the focused option inside any chosen sub-command.
+pub(super) fn autocomplete_options(filled: &[Filled], focused: &Opt, query: &str) -> Vec<Value> {
+    fn build(filled: &[Filled], focused: &Opt, query: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (index, step) in filled.iter().enumerate() {
+            if matches!(step.opt.kind, SUB_COMMAND | SUB_COMMAND_GROUP) {
+                out.push(json!({
+                    "type": step.opt.kind,
+                    "name": step.opt.name,
+                    "options": build(&filled[index + 1..], focused, query),
+                }));
+                return out;
+            }
+            if !step.value.is_null() {
+                out.push(json!({"type": step.opt.kind, "name": step.opt.name, "value": step.value}));
+            }
+        }
+        out.push(json!({
+            "type": focused.kind,
+            "name": focused.name,
+            "value": query,
+            "focused": true,
+        }));
+        out
+    }
+    build(filled, focused, query)
+}
+
+/// Converts raw `APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE` `choices` array into [`Choice`] entries.
+pub(super) fn parse_autocomplete_choices(choices: &[Value], option_kind: u64) -> Vec<Choice> {
+    choices
+        .iter()
+        .filter_map(|choice| {
+            let label = choice["name_localized"]
+                .as_str()
+                .or_else(|| choice["name"].as_str())?
+                .to_owned();
+            let raw_val = &choice["value"];
+            let value = if option_kind == INTEGER
+                && let Some(n) = raw_val.as_str().and_then(|s| s.parse::<i64>().ok())
+            {
+                json!(n)
+            } else {
+                raw_val.clone()
+            };
+            Some(Choice { label, value })
+        })
+        .take(25)
+        .collect()
+}
+
+/// Filters a guild's channels for an application command `CHANNEL` option by `channel_types`, `VIEW_CHANNEL`,
+/// and query substring, ordered by channel position.
+pub(super) fn filter_channel_choices(
+    guild: &dc_state::Guild,
+    me: Option<permissions::Me>,
+    opt: &Opt,
+    query: &str,
+) -> Vec<Choice> {
+    let query = query.trim().to_lowercase();
+    let keep = |label: &str| query.is_empty() || label.to_lowercase().contains(&query);
+    let mut channels: Vec<&Channel> = guild
+        .channels
+        .iter()
+        .filter(|channel| {
+            if opt.channel_types.is_empty() {
+                channel.kind != ChannelKind::Category
+            } else {
+                opt.channel_types.contains(&channel.kind.as_u64())
+            }
+        })
+        .filter(|channel| {
+            me.is_none_or(|me| permissions::can_in_channel(guild, channel, me, permissions::VIEW_CHANNEL))
+        })
+        .filter(|channel| keep(&channel.name))
+        .collect();
+    channels.sort_by_key(|channel| channel.position);
+    channels
+        .into_iter()
+        .take(25)
+        .map(|channel| Choice {
+            label: channel.name.clone(),
+            value: json!(channel.id.to_string()),
+        })
+        .collect()
 }
 
 /// The body of `POST /interactions` for a chat-input command (module 12115's `runCommand` path).
@@ -638,6 +738,14 @@ pub(super) struct State {
     pub notice: Option<String>,
     /// `/gif` ran: the key handler opens the picker on its GIF tab, which needs the window.
     pub open_gif: bool,
+    pub autocomplete_nonce: Option<String>,
+    pub autocomplete_key: Option<(String, String, String)>,
+    pub autocomplete_choices: Vec<Choice>,
+}
+
+/// Whether leaving an empty composer should skip `opt` (true only for non-required options).
+pub(super) fn should_skip_optional(opt: &Opt, text: &str) -> bool {
+    text.trim().is_empty() && !opt.required
 }
 
 impl Root {
@@ -747,6 +855,7 @@ impl Root {
     pub(super) fn begin_command(&mut self, cmd: Cmd, text: &str, cx: &mut Context<Self>) {
         self.slash.list = None;
         self.slash.notice = None;
+        self.clear_slash_autocomplete();
         self.slash.pending = Some(Pending {
             cmd,
             filled: Vec::new(),
@@ -756,11 +865,114 @@ impl Root {
         let text = text.to_owned();
         self.composer
             .update(cx, |composer, _| composer.set_text(&text));
+        self.request_slash_autocomplete(cx);
+        cx.notify();
+    }
+
+    fn clear_slash_autocomplete(&mut self) {
+        self.slash.autocomplete_nonce = None;
+        self.slash.autocomplete_key = None;
+        self.slash.autocomplete_choices.clear();
+    }
+
+    /// Queries Discord (`POST /interactions` type 4, modules 721768 & 166862) when the active command option
+    /// supports dynamic autocomplete.
+    pub(super) fn request_slash_autocomplete(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = &self.slash.pending else {
+            self.clear_slash_autocomplete();
+            return;
+        };
+        if pending.cmd.built_in.is_some() {
+            self.clear_slash_autocomplete();
+            return;
+        }
+        let Some(opt) = current_option(&pending.cmd, &pending.filled) else {
+            self.clear_slash_autocomplete();
+            return;
+        };
+        if !opt.autocomplete {
+            self.clear_slash_autocomplete();
+            return;
+        }
+        let query = self.composer.read(cx).text().to_owned();
+        let key = (pending.cmd.id.clone(), opt.name.clone(), query.clone());
+        if self.slash.autocomplete_key.as_ref() == Some(&key) {
+            return;
+        }
+        if self
+            .slash
+            .autocomplete_key
+            .as_ref()
+            .is_some_and(|(cid, oname, _)| cid != &pending.cmd.id || oname != &opt.name)
+        {
+            self.slash.autocomplete_choices.clear();
+        }
+        self.slash.autocomplete_key = Some(key);
+        let Some(channel) = self.channel else {
+            return;
+        };
+        let session = self.stores.session_id.clone().unwrap_or_default();
+        let options = autocomplete_options(&pending.filled, &opt, &query);
+        let nonce = crate::net::nonce();
+        self.slash.autocomplete_nonce = Some(nonce.clone());
+        let body = json!({
+            "type": 4,
+            "application_id": pending.cmd.app_id,
+            "guild_id": self.guild.map(|g| g.to_string()),
+            "channel_id": channel.to_string(),
+            "session_id": session,
+            "nonce": nonce,
+            "data": {
+                "version": pending.cmd.raw["version"],
+                "id": pending.cmd.id,
+                "name": pending.cmd.name,
+                "type": 1,
+                "options": options,
+            },
+        });
+        let _ = self.requests.send(Request::Rest {
+            key: None,
+            method: reqwest::Method::POST,
+            route: "/interactions".to_owned(),
+            body: Some(body),
+        });
+    }
+
+    pub(super) fn slash_autocomplete_response(&mut self, data: &Value, cx: &mut Context<Self>) {
+        let Some(nonce) = data["nonce"].as_str() else {
+            return;
+        };
+        if self.slash.autocomplete_nonce.as_deref() != Some(nonce) {
+            return;
+        }
+        let option_kind = self
+            .slash
+            .pending
+            .as_ref()
+            .and_then(|p| current_option(&p.cmd, &p.filled))
+            .map_or(STRING, |opt| opt.kind);
+        let choices = data["choices"]
+            .as_array()
+            .map(|list| parse_autocomplete_choices(list, option_kind))
+            .unwrap_or_default();
+        self.slash.autocomplete_choices = choices;
+        if let Some(pending) = self.slash.pending.as_mut() {
+            pending.selected = 0;
+        }
         cx.notify();
     }
 
     /// The people, channels, roles and fixed answers the current option can take, filtered by what is typed.
     pub(super) fn option_choices(&self, opt: &Opt, query: &str) -> Vec<Choice> {
+        if opt.autocomplete {
+            return self
+                .slash
+                .autocomplete_choices
+                .iter()
+                .take(25)
+                .cloned()
+                .collect();
+        }
         let query = query.trim().to_lowercase();
         let keep = |label: &str| query.is_empty() || label.to_lowercase().contains(&query);
         let mut out: Vec<Choice> = Vec::new();
@@ -801,17 +1013,12 @@ impl Root {
             ROLE => out.extend(self.role_choices(&query)),
             CHANNEL => {
                 if let Some(guild) = self.current_guild() {
-                    let mut channels: Vec<&Channel> = guild
-                        .channels
-                        .iter()
-                        .filter(|channel| channel.kind != ChannelKind::Category)
-                        .filter(|channel| keep(&channel.name))
-                        .collect();
-                    channels.sort_by_key(|channel| channel.position);
-                    out.extend(channels.into_iter().take(25).map(|channel| Choice {
-                        label: channel.name.clone(),
-                        value: json!(channel.id.to_string()),
-                    }));
+                    out.extend(filter_channel_choices(
+                        guild,
+                        self.stores.me(),
+                        opt,
+                        &query,
+                    ));
                 }
             }
             _ => {}
@@ -880,6 +1087,8 @@ impl Root {
             && missing_required(&pending.cmd, &pending.filled).is_none()
         {
             self.run_pending(cx);
+        } else {
+            self.request_slash_autocomplete(cx);
         }
         cx.notify();
     }
@@ -897,6 +1106,24 @@ impl Root {
             }
             return;
         };
+        if should_skip_optional(&opt, &text) {
+            // An optional option left empty is skipped before auto-selecting fixed/entity choices.
+            if let Some(pending) = self.slash.pending.as_mut() {
+                pending.filled.push(Filled {
+                    opt,
+                    value: Value::Null,
+                    shown: String::new(),
+                });
+                pending.selected = 0;
+            }
+            if run {
+                self.finish_if_ready(cx);
+            } else {
+                self.request_slash_autocomplete(cx);
+            }
+            cx.notify();
+            return;
+        }
         let needs_pick = matches!(
             opt.kind,
             SUB_COMMAND | USER | CHANNEL | ROLE | MENTIONABLE | BOOLEAN
@@ -913,20 +1140,16 @@ impl Root {
             }
             return;
         }
-        if text.trim().is_empty() && !opt.required {
-            // An optional option left empty is skipped.
-            if let Some(pending) = self.slash.pending.as_mut() {
-                pending.filled.push(Filled {
-                    opt,
-                    value: Value::Null,
-                    shown: String::new(),
-                });
+        if opt.autocomplete {
+            let choices = self.option_choices(&opt, &text);
+            if !choices.is_empty() {
+                let at = pending.selected.min(choices.len() - 1);
+                if let Some(choice) = choices.get(at) {
+                    let (value, shown) = (choice.value.clone(), choice.label.clone());
+                    self.fill_option(value, shown, run, cx);
+                    return;
+                }
             }
-            if run {
-                self.finish_if_ready(cx);
-            }
-            cx.notify();
-            return;
         }
         match parse_value(&opt, &text) {
             Ok((value, shown)) => self.fill_option(value, shown, run, cx),
@@ -970,12 +1193,14 @@ impl Root {
             None => self.slash.pending = None,
         }
         self.slash.notice = None;
+        self.request_slash_autocomplete(cx);
         cx.notify();
     }
 
     pub(super) fn cancel_pending(&mut self, cx: &mut Context<Self>) {
         self.slash.pending = None;
         self.slash.notice = None;
+        self.clear_slash_autocomplete();
         self.composer
             .update(cx, |composer, _| composer.set_text(""));
         cx.notify();
@@ -986,6 +1211,7 @@ impl Root {
         let Some(pending) = self.slash.pending.take() else {
             return;
         };
+        self.clear_slash_autocomplete();
         let filled: Vec<Filled> = pending
             .filled
             .iter()
@@ -2216,5 +2442,102 @@ mod tests {
         assert_eq!(body["data"]["options"], json!([]));
         assert_eq!(body["data"]["application_command"]["name"], "wordle");
         assert_eq!(body["analytics_location"], "slash_ui");
+    }
+
+    #[test]
+    fn optional_choice_or_entity_option_skips_when_empty_and_from_value_reads_extras() {
+        let opt = Opt::from_value(&json!({
+            "name": "target",
+            "description": "pick",
+            "type": CHANNEL,
+            "required": false,
+            "channel_types": [0, 5],
+            "autocomplete": true,
+            "choices": [{"name": "First", "value": "1"}]
+        }));
+        assert_eq!(opt.channel_types, vec![0, 5]);
+        assert!(opt.autocomplete);
+        assert!(should_skip_optional(&opt, ""));
+        assert!(should_skip_optional(&opt, "   "));
+        assert!(!should_skip_optional(&opt, "general"));
+        let required = Opt::new("req", BOOLEAN, "", true);
+        assert!(!should_skip_optional(&required, ""));
+    }
+
+    #[test]
+    fn channel_choices_respect_channel_types_and_view_permission() {
+        let mut stores = dc_state::Stores::default();
+        stores.dispatch(
+            "READY",
+            &json!({
+                "user": {"id": "10", "username": "me"},
+                "guilds": [{
+                    "id": "1",
+                    "name": "g",
+                    "owner_id": "99",
+                    "roles": [{"id": "1", "name": "@everyone", "permissions": (permissions::VIEW_CHANNEL).to_string()}],
+                    "members": [{"user": {"id": "10", "username": "me"}, "roles": []}],
+                    "channels": [
+                        {"id": "100", "name": "general", "type": 0, "position": 1},
+                        {"id": "101", "name": "voice-chat", "type": 2, "position": 2},
+                        {"id": "102", "name": "hidden", "type": 0, "position": 3, "permission_overwrites": [
+                            {"id": "1", "type": 0, "allow": "0", "deny": (permissions::VIEW_CHANNEL).to_string()}
+                        ]},
+                        {"id": "103", "name": "group-cat", "type": 4, "position": 0}
+                    ]
+                }]
+            }),
+        );
+        let guild = stores.guild(1).unwrap();
+        let mut opt_any = Opt::new("ch", CHANNEL, "", false);
+        let list_any = filter_channel_choices(guild, stores.me(), &opt_any, "");
+        assert_eq!(
+            list_any.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            vec!["general", "voice-chat"]
+        );
+        opt_any.channel_types = vec![2];
+        let list_voice = filter_channel_choices(guild, stores.me(), &opt_any, "");
+        assert_eq!(
+            list_voice.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            vec!["voice-chat"]
+        );
+    }
+
+    #[test]
+    fn autocomplete_payload_and_response_parse_correctly() {
+        let sub = Opt::new("sub", SUB_COMMAND, "", true);
+        let filled = vec![
+            Filled {
+                opt: sub,
+                value: json!("sub"),
+                shown: "sub".to_owned(),
+            },
+            Filled {
+                opt: Opt::new("mode", STRING, "", false),
+                value: Value::Null,
+                shown: String::new(),
+            },
+        ];
+        let focused = Opt::new("query", STRING, "", true);
+        assert_eq!(
+            autocomplete_options(&filled, &focused, "hel"),
+            vec![json!({
+                "type": SUB_COMMAND,
+                "name": "sub",
+                "options": [{"type": STRING, "name": "query", "value": "hel", "focused": true}]
+            })]
+        );
+        let parsed = parse_autocomplete_choices(
+            &[
+                json!({"name": "raw", "name_localized": "Localized", "value": "42"}),
+                json!({"name": "two", "value": "7"}),
+            ],
+            INTEGER,
+        );
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].label, "Localized");
+        assert_eq!(parsed[0].value, json!(42));
+        assert_eq!(parsed[1].label, "two");
+        assert_eq!(parsed[1].value, json!(7));
     }
 }

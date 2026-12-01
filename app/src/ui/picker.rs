@@ -1045,13 +1045,19 @@ impl Root {
         // inline bottom-anchored Nitro pink-gradient overlay inside the picker instead of closing it.
         if matches!(
             target,
-            Target::Composer | Target::ForwardNote | Target::Field | Target::InventoryReply(_)
+            Target::Composer
+                | Target::ForwardNote
+                | Target::Field
+                | Target::InventoryReply(_)
+                | Target::Reaction { .. }
+                | Target::StatusEmoji
         ) && let Item::Custom { id, animated, .. } = &item
             && self.picker_item_locked(*id, *animated)
         {
+            let is_reaction = matches!(target, Target::Reaction { .. });
             if let Some(p) = self.picker.as_mut() {
                 p.inline_nitro_upsell =
-                    Some(classify_emoji_picker_upsell(false, true, false, false));
+                    Some(classify_emoji_picker_upsell(is_reaction, true, false, false));
             }
             cx.notify();
             return;
@@ -1353,8 +1359,24 @@ impl Root {
                         let chosen = item.clone();
                         let menu_item = item.clone();
                         let fav_key = drag_favorites.then(|| item_favorite_key(item));
+                        let lock_target = matches!(
+                            picker.target,
+                            Target::Composer
+                                | Target::ForwardNote
+                                | Target::Field
+                                | Target::InventoryReply(_)
+                                | Target::Reaction { .. }
+                                | Target::StatusEmoji
+                        );
+                        let locked = lock_target
+                            && matches!(
+                                item,
+                                Item::Custom { id, animated, .. }
+                                    if self.picker_item_locked(*id, *animated)
+                            );
                         div()
                             .id(SharedString::from(format!("picker-cell-{index}-{offset}")))
+                            .relative()
                             .size(px(CELL))
                             .p(px(4.))
                             .rounded(px(4.))
@@ -1412,7 +1434,9 @@ impl Root {
                                 }),
                             )
                             .children(picture.map(|picture| {
-                                let art = img(picture).size(px(40.));
+                                let art = img(picture)
+                                    .size(px(40.))
+                                    .when(locked, |img| img.opacity(0.45));
                                 // An animated emoji plays under the pointer only (module 565645: hover or
                                 // interaction); the renderer advances the frames of an identified image.
                                 if selected {
@@ -1424,6 +1448,26 @@ impl Root {
                                     art.into_any_element()
                                 }
                             }))
+                            .when(locked, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .right(px(2.))
+                                        .bottom(px(2.))
+                                        .size(px(16.))
+                                        .rounded_full()
+                                        .bg(color("--background-base-lowest"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            svg()
+                                                .path("icons/sticker_tier_lock.svg")
+                                                .size(px(10.))
+                                                .text_color(color("--text-muted")),
+                                        ),
+                                )
+                            })
                     }))
                     .into_any_element()
             }

@@ -638,7 +638,7 @@ impl Root {
 
     /// The camera button of the panel and the bar: turns our camera on with the chosen device (`audio.video_device`,
     /// else the first one; an empty id lets the call pick the default), or off.
-    pub(super) fn voice_camera_clicked(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn voice_camera_clicked(&mut self, cx: &mut Context<Self>) {
         let turning_on = self
             .call
             .as_ref()

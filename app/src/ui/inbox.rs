@@ -123,38 +123,89 @@ pub(super) fn saved_entries(body: &Value) -> Vec<(Message, Option<String>)> {
         .collect()
 }
 
-impl Root {
-    /// Unread, unmuted text channels in rail order, as the Unreads tab lists them.
-    pub(super) fn unread_channels(&self) -> Vec<(Id, Id)> {
-        let now = chrono::Utc::now();
-        self.stores
-            .guilds
-            .iter()
-            .flat_map(|guild| {
-                // In the guild's own order: categories by position, channels by position inside them.
-                let place = |channel: &dc_state::Channel| {
-                    let parent = channel
-                        .parent_id
-                        .and_then(|parent| guild.channels.iter().find(|known| known.id == parent))
-                        .map_or(-1, |parent| parent.position);
-                    (parent, channel.position)
-                };
-                let mut channels: Vec<&dc_state::Channel> = guild.channels.iter().collect();
-                channels.sort_by_key(|channel| place(channel));
-                channels
-                    .into_iter()
-                    .filter(|channel| channel.kind == dc_state::ChannelKind::Text)
-                    .filter(move |channel| {
-                        !self
-                            .stores
-                            .guild_settings
-                            .channel_muted(guild.id, channel.id, now)
+/// Module 713024 unreads selection: unmuted text and announcement channels, joined active threads with
+/// `READ_MESSAGE_HISTORY`, and mentioned unmuted DMs.
+pub(super) fn collect_unread_channels(
+    stores: &dc_state::Stores,
+    inbox_read: &std::collections::HashSet<Id>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<(Option<Id>, Id)> {
+    let me = stores.me();
+    let required =
+        dc_state::permissions::VIEW_CHANNEL | dc_state::permissions::READ_MESSAGE_HISTORY;
+    let mut out: Vec<(Option<Id>, Id)> = stores
+        .guilds
+        .iter()
+        .filter(|guild| !stores.guild_settings.is_guild_muted(guild.id, now))
+        .flat_map(|guild| {
+            let place = |channel: &dc_state::Channel| {
+                let parent = channel
+                    .parent_id
+                    .and_then(|parent| guild.channels.iter().find(|known| known.id == parent))
+                    .map_or(-1, |parent| parent.position);
+                (parent, channel.position)
+            };
+            let channel_ok = |channel: &dc_state::Channel| -> bool {
+                let cat_muted = channel.parent_id.is_some_and(|parent| {
+                    stores.guild_settings.channel_muted(guild.id, parent, now)
+                });
+                !cat_muted
+                    && !stores
+                        .guild_settings
+                        .channel_muted(guild.id, channel.id, now)
+                    && me.is_none_or(|me| {
+                        dc_state::permissions::can_in_channel(guild, channel, me, required)
                     })
-                    .filter(|channel| self.stores.is_unread(channel.id))
-                    .map(move |channel| (guild.id, channel.id))
-            })
-            .filter(|(_, channel)| !self.inbox_read.contains(channel))
-            .collect()
+            };
+            let mut channels: Vec<&dc_state::Channel> = guild.channels.iter().collect();
+            channels.sort_by_key(|channel| place(channel));
+            let guild_channels = channels
+                .into_iter()
+                .filter(|channel| {
+                    matches!(
+                        channel.kind,
+                        dc_state::ChannelKind::Text | dc_state::ChannelKind::Other(5)
+                    )
+                })
+                .filter(move |channel| channel_ok(channel))
+                .filter(|channel| stores.is_unread(channel.id))
+                .map(move |channel| (Some(guild.id), channel.id));
+            let guild_threads = guild
+                .threads
+                .iter()
+                .filter(|thread| thread.joined && !thread.archived)
+                .filter(move |thread| {
+                    let thread_muted = (thread.muted
+                        && thread.mute_end.is_none_or(|end| end > now))
+                        || stores.guild_settings.channel_muted(guild.id, thread.id, now);
+                    let parent_ok = guild
+                        .channels
+                        .iter()
+                        .find(|ch| ch.id == thread.parent_id)
+                        .is_some_and(channel_ok);
+                    !thread_muted && parent_ok && stores.is_unread(thread.id)
+                })
+                .map(move |thread| (Some(guild.id), thread.id));
+            guild_channels.chain(guild_threads).collect::<Vec<_>>()
+        })
+        .collect();
+    for dm in &stores.private_channels {
+        if !dm.is_request()
+            && !stores.guild_settings.channel_muted(0, dm.id, now)
+            && stores.read_states.mentions(dm.id) > 0
+            && stores.is_unread(dm.id)
+        {
+            out.push((None, dm.id));
+        }
+    }
+    out.retain(|(_, channel)| !inbox_read.contains(channel));
+    out
+}
+
+impl Root {
+    /// Unread, unmuted channels, joined threads, and mentioned DMs, as module 713024 lists them.
+    pub(super) fn unread_channels(&self) -> Vec<(Option<Id>, Id)> {
+        collect_unread_channels(&self.stores, &self.inbox_read, chrono::Utc::now())
     }
 
     fn request_unreads(&mut self) {
@@ -171,6 +222,7 @@ impl Root {
             self.close_competing_popouts(super::keyboard::Layer::Inbox);
             // `onOpen` of the inbox button (module 113367 `Vc`): the overdue reminders' notice stops.
             self.mark_inbox_opened();
+            self.inbox_read.clear();
             self.inbox = Some(InboxTab::default());
             self.request_unreads();
             self.request_image("inbox:join".to_owned(), JOIN_ARROW.to_owned());
@@ -415,6 +467,10 @@ impl Root {
                 .channels
                 .iter()
                 .any(|channel| channel.id == message.channel_id)
+                || guild
+                    .threads
+                    .iter()
+                    .any(|thread| thread.id == message.channel_id)
         });
         let channel = guild.and_then(|guild| {
             guild
@@ -422,25 +478,66 @@ impl Root {
                 .iter()
                 .find(|channel| channel.id == message.channel_id)
         });
-        let category = guild.zip(channel).and_then(|(guild, channel)| {
-            let parent = channel.parent_id?;
-            guild
-                .channels
-                .iter()
-                .find(|known| known.id == parent)
-                .map(|known| known.name.clone())
-        });
-        let place = match (guild, category) {
+        let thread = guild
+            .filter(|_| channel.is_none())
+            .and_then(|guild| {
+                guild
+                    .threads
+                    .iter()
+                    .find(|thread| thread.id == message.channel_id)
+            });
+        let parent_place = if let Some(channel) = channel {
+            guild.and_then(|guild| {
+                let parent = channel.parent_id?;
+                guild
+                    .channels
+                    .iter()
+                    .find(|known| known.id == parent)
+                    .map(|known| known.name.clone())
+            })
+        } else if let Some(thread) = thread {
+            guild.and_then(|guild| {
+                guild
+                    .channels
+                    .iter()
+                    .find(|known| known.id == thread.parent_id)
+                    .map(|known| format!("#{}", known.name))
+            })
+        } else {
+            None
+        };
+        let place = match (guild, parent_place) {
             (Some(guild), Some(category)) => format!("{} \u{203a} {category}", guild.name),
             (Some(guild), None) => guild.name.clone(),
             _ => String::new(),
         };
+        let dm_channel = guild.is_none().then(|| {
+            self.stores
+                .private_channels
+                .iter()
+                .find(|known| known.id == message.channel_id)
+        }).flatten();
         let name = channel
             .map(|channel| channel.name.clone())
+            .or_else(|| thread.map(|thread| thread.name.clone()))
             .unwrap_or_else(|| self.dm_name(message.channel_id));
         let guild_icon =
             guild.and_then(|guild| self.images.get(&format!("guild:{}", guild.id)).cloned());
+        let dm_avatar = dm_channel
+            .and_then(|dm| self.stores.dm_recipient(dm))
+            .and_then(|user| self.images.get(&avatar_source(user).0).cloned());
         let acronym = guild.map(Guild::acronym).unwrap_or_default();
+        let lead_icon = if thread.is_some() {
+            "search_thread"
+        } else if let Some(dm) = dm_channel {
+            if dm.kind == 3 {
+                "roles_group"
+            } else {
+                "inbox_at"
+            }
+        } else {
+            "inbox_channel"
+        };
         div()
             .p(px(12.))
             .bg(color("--background-surface-higher"))
@@ -453,7 +550,7 @@ impl Root {
                 div()
                     .size(px(32.))
                     .flex_none()
-                    .rounded(px(8.))
+                    .rounded(px(if guild.is_some() { 8. } else { 16. }))
                     .overflow_hidden()
                     .bg(color("--background-surface-high"))
                     .flex()
@@ -461,11 +558,14 @@ impl Root {
                     .justify_center()
                     .text_size(px(12.))
                     .text_color(color("--text-default"))
-                    .when_some(guild_icon, |this, image| {
+                    .when_some(guild_icon.or(dm_avatar), |this, image| {
                         this.child(img(image).size(px(32.)))
                     })
                     .when(guild.is_some_and(|guild| guild.icon.is_none()), |this| {
                         this.child(acronym)
+                    })
+                    .when(guild.is_none() && dm_channel.is_some_and(|dm| self.stores.dm_recipient(dm).is_none()), |this| {
+                        this.child(icon("roles_group", 16., "--channels-default"))
                     }),
             )
             .child(icon("inbox_chevron", 12., "--interactive-text-default"))
@@ -480,7 +580,7 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(4.))
-                            .child(icon("inbox_channel", 12., "--channels-default"))
+                            .child(icon(lead_icon, 12., "--channels-default"))
                             .child(
                                 div()
                                     .line_height(px(20.))
@@ -489,13 +589,15 @@ impl Root {
                                     .child(name),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(color("--text-default"))
-                            .child(place),
-                    ),
+                    .when(!place.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(color("--text-default"))
+                                .child(place),
+                        )
+                    }),
             )
             .child(div().flex().gap(px(8.)).children(buttons))
             .into_any_element()
@@ -506,8 +608,7 @@ impl Root {
             .private_channels
             .iter()
             .find(|known| known.id == channel)
-            .and_then(|known| self.stores.dm_recipient(known))
-            .map(|user| user.display_name().to_owned())
+            .map(|known| self.private_channel_name(known))
             .unwrap_or_default()
     }
 
@@ -1256,8 +1357,15 @@ impl Root {
 
     /// One unread channel: the header with Notification Settings, Mark As Read and Collapse, then its new messages
     /// under their date line.
-    fn unread_card(&self, guild: Id, channel: Id, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let joined = self.stores.guild(guild).map_or(0, Guild::joined_snowflake);
+    fn unread_card(
+        &self,
+        guild: Option<Id>,
+        channel: Id,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let joined = guild
+            .and_then(|id| self.stores.guild(id))
+            .map_or(0, Guild::joined_snowflake);
         let acked = self.stores.read_states.acked(channel, joined);
         let mut messages: Vec<Message> = self
             .fetched
@@ -1275,25 +1383,29 @@ impl Root {
             .map(|message| message.id)
             .unwrap_or(first.id);
         let collapsed = self.inbox_collapsed.contains(&channel);
-        let buttons = vec![
-            self.inbox_button(
+        let mut buttons = Vec::new();
+        if let Some(guild) = guild {
+            buttons.push(self.inbox_button(
                 format!("unread-bell-{channel}"),
                 "inbox_bell",
                 cx,
                 move |this, _| {
                     this.inbox = None;
                     this.select(guild, Some(channel));
+                    this.notify_anchor = Some("notifications");
                     this.notify_open = true;
                 },
-            ),
-            self.inbox_button(
-                format!("unread-read-{channel}"),
-                "inbox_mark_read",
-                cx,
-                move |this, _| {
-                    this.ack_channel(channel, last);
-                },
-            ),
+            ));
+        }
+        buttons.push(self.inbox_button(
+            format!("unread-read-{channel}"),
+            "inbox_mark_read",
+            cx,
+            move |this, _| {
+                this.ack_channel(channel, last);
+            },
+        ));
+        buttons.push(
             div()
                 .id(SharedString::from(format!("unread-collapse-{channel}")))
                 .size(px(24.))
@@ -1323,7 +1435,7 @@ impl Root {
                         )),
                 )
                 .into_any_element(),
-        ];
+        );
         let date = first.local_time().format("%B %-d, %Y").to_string();
         Some(
             div()
@@ -1674,11 +1786,17 @@ impl Root {
                 if crate::storage::get(TUTORIAL_SEEN).is_none() {
                     list.push(self.unreads_tutorial(cx));
                 }
-                list.extend(
-                    self.unread_channels()
-                        .into_iter()
-                        .filter_map(|(guild, channel)| self.unread_card(guild, channel, cx)),
-                );
+                let unread_list = self.unread_channels();
+                let cards: Vec<AnyElement> = unread_list
+                    .iter()
+                    .copied()
+                    .filter_map(|(guild, channel)| self.unread_card(guild, channel, cx))
+                    .collect();
+                if cards.is_empty() && unread_list.is_empty() {
+                    list.push(self.inbox_empty(dc_intl::t("6XMM+D"), dc_intl::t("BiUJC6")));
+                } else {
+                    list.extend(cards);
+                }
                 list
             }
         }
@@ -2076,5 +2194,49 @@ mod tests {
         assert!(!has_overdue_reminder_at(&bookmarks_and_future, now));
         let past_due = [None, Some("2026-11-14T01:59:59+00:00".to_owned())];
         assert!(has_overdue_reminder_at(&past_due, now));
+    }
+
+    #[test]
+    fn unread_channels_include_announcements_joined_threads_and_dm_mentions_with_history_gate() {
+        let mut stores = dc_state::Stores::default();
+        let perms = dc_state::permissions::VIEW_CHANNEL
+            | dc_state::permissions::READ_MESSAGE_HISTORY;
+        stores.dispatch(
+            "READY",
+            &json!({
+                "user": {"id": "10", "username": "me"},
+                "guilds": [{
+                    "id": "1",
+                    "name": "g",
+                    "owner_id": "99",
+                    "roles": [{"id": "1", "name": "@everyone", "permissions": perms.to_string()}],
+                    "members": [{"user": {"id": "10", "username": "me"}, "roles": []}],
+                    "channels": [
+                        {"id": "100", "name": "news", "type": 5, "position": 0, "last_message_id": "500"},
+                        {"id": "101", "name": "no-history", "type": 0, "position": 1, "last_message_id": "500", "permission_overwrites": [
+                            {"id": "1", "type": 0, "allow": "0", "deny": dc_state::permissions::READ_MESSAGE_HISTORY.to_string()}
+                        ]}
+                    ],
+                    "threads": [
+                        {"id": "200", "parent_id": "100", "name": "joined", "type": 11, "last_message_id": "600", "member": {"flags": 2}},
+                        {"id": "201", "parent_id": "100", "name": "not-joined", "type": 11, "last_message_id": "600"}
+                    ]
+                }],
+                "private_channels": [
+                    {"id": "300", "type": 1, "last_message_id": "700"},
+                    {"id": "301", "type": 1, "last_message_id": "700"}
+                ],
+                "read_state": {"entries": [
+                    {"id": "100", "last_message_id": "1"},
+                    {"id": "101", "last_message_id": "1"},
+                    {"id": "200", "last_message_id": "1"},
+                    {"id": "201", "last_message_id": "1"},
+                    {"id": "300", "last_message_id": "1", "mention_count": 1},
+                    {"id": "301", "last_message_id": "1", "mention_count": 0}
+                ]}
+            }),
+        );
+        let found = collect_unread_channels(&stores, &Default::default(), chrono::Utc::now());
+        assert_eq!(found, vec![(Some(1), 100), (Some(1), 200), (None, 300)]);
     }
 }
