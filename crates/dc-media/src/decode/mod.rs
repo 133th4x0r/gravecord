@@ -575,6 +575,16 @@ impl VodDecoder {
     pub fn new(config: VodConfig) -> Result<Self> {
         match config.codec {
             VideoCodec::H264 => {
+                // Linux: FFmpeg's decoder through GStreamer when gst-libav is there, openh264 otherwise.
+                #[cfg(target_os = "linux")]
+                match CodecDecoder::open(&config) {
+                    Ok(dec) => {
+                        let backend = dec.backend();
+                        let name = dec.backend_name();
+                        return Ok(Self::wrap(VodInner::MfCodec(dec), config, backend, name));
+                    }
+                    Err(error) => tracing::debug!("H.264 through GStreamer unavailable: {error}"),
+                }
                 // Microsoft's H.264 Media Foundation MFT rejects dimensions smaller than 48x48;
                 // open openh264 directly for tiny clips/thumbnails.
                 let below_mf_min =

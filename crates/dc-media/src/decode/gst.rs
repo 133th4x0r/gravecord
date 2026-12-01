@@ -1,7 +1,10 @@
-//! HEVC, VP8 and VP9 video files on Linux, through GStreamer: `decodebin` picks the highest-ranked decoder, which is
-//! VA-API or NVDEC when its plugin is installed and FFmpeg's or libvpx's otherwise. Access units go in through an
-//! appsrc stamped with their times; NV12 pictures come out of an appsink with the same times, in presentation order.
-//! After Serein's `platform/src/video/live_gst.rs` (MIT OR Apache-2.0).
+//! H.264, HEVC, VP8 and VP9 video files on Linux, through GStreamer. H.264 goes to FFmpeg's decoder (`avdec_h264`,
+//! gst-libav), which decodes on several threads: about twice openh264's pace on a 1080p60 clip, which is what a seek
+//! waits for between the keyframe and its target. (VA-API was slower there: each picture must come back from the GPU
+//! to be drawn.) The other codecs go to `decodebin`, which picks the highest-ranked decoder: VA-API or NVDEC when its
+//! plugin is installed, FFmpeg's or libvpx's otherwise. Access units go in through an appsrc stamped with their times;
+//! NV12 pictures come out of an appsink with the same times, in presentation order. After Serein's
+//! `platform/src/video/live_gst.rs` (MIT OR Apache-2.0).
 
 use super::{Backend, VideoCodec, VodConfig};
 use crate::{Error, Layout, Picture, Result, picture::pack_plane};
@@ -11,9 +14,6 @@ use gstreamer_app as app;
 use gstreamer_video::{self as video, VideoFrameExt as _};
 use std::time::Duration;
 
-/// How long a decode waits for a picture once its input is in: a decoder holding pictures back for reordering
-/// answers on a later input.
-const OUTPUT_WAIT: Duration = Duration::from_millis(5);
 /// How long the end of a file may take to drain.
 const DRAIN_WAIT: Duration = Duration::from_secs(2);
 /// The largest picture taken: 8K.
@@ -34,12 +34,15 @@ impl Drop for GstDecoder {
 
 fn caps(config: &VodConfig) -> Option<gst::Caps> {
     let mut caps = match config.codec {
+        VideoCodec::H264 => gst::Caps::builder("video/x-h264")
+            .field("stream-format", "byte-stream")
+            .field("alignment", "au"),
         VideoCodec::Hevc => gst::Caps::builder("video/x-h265")
             .field("stream-format", "byte-stream")
             .field("alignment", "au"),
         VideoCodec::Vp8 => gst::Caps::builder("video/x-vp8"),
         VideoCodec::Vp9 => gst::Caps::builder("video/x-vp9"),
-        VideoCodec::H264 | VideoCodec::Av1 => return None,
+        VideoCodec::Av1 => return None,
     };
     if let (Some(width), Some(height)) = (config.width, config.height) {
         caps = caps
@@ -51,10 +54,13 @@ fn caps(config: &VodConfig) -> Option<gst::Caps> {
 
 impl GstDecoder {
     pub(super) fn open(config: &VodConfig) -> Result<Self> {
-        if matches!(config.codec, VideoCodec::H264 | VideoCodec::Av1) {
+        if config.codec == VideoCodec::Av1 {
             return Err(Error::Unsupported("this codec through GStreamer"));
         }
         gst::init().map_err(|_| Error::unavailable("GStreamer is unavailable"))?;
+        if config.codec == VideoCodec::H264 && gst::ElementFactory::find("avdec_h264").is_none() {
+            return Err(Error::unavailable("H.264: no avdec_h264 (gst-libav)"));
+        }
         let caps = caps(config).ok_or(Error::Unsupported("this codec through GStreamer"))?;
         let unavailable =
             |what: &str| Error::unavailable(format!("{}: {what}", config.codec.label()));
@@ -65,9 +71,14 @@ impl GstDecoder {
         // The caller feeds at its own pace; a full queue blocks it briefly rather than dropping a reference picture.
         source.set_property("max-buffers", 8u64);
         source.set_property("block", true);
-        let decode = gst::ElementFactory::make("decodebin")
-            .build()
-            .map_err(|_| unavailable("no decodebin"))?;
+        let decode = match config.codec {
+            VideoCodec::H264 => gst::ElementFactory::make("avdec_h264")
+                .build()
+                .map_err(|_| unavailable("no avdec_h264"))?,
+            _ => gst::ElementFactory::make("decodebin")
+                .build()
+                .map_err(|_| unavailable("no decodebin"))?,
+        };
         let convert = gst::ElementFactory::make("videoconvert")
             .build()
             .map_err(|_| unavailable("no videoconvert"))?;
@@ -87,19 +98,26 @@ impl GstDecoder {
             .map_err(|_| unavailable("pipeline"))?;
         source
             .link(&decode)
-            .map_err(|_| unavailable("decodebin refused it"))?;
+            .map_err(|_| unavailable("the decoder refused it"))?;
         convert
             .link(&sink)
             .map_err(|_| unavailable("no NV12 conversion"))?;
-        let target = convert.downgrade();
-        decode.connect_pad_added(move |_, pad| {
-            if let Some(convert) = target.upgrade()
-                && let Some(sink) = convert.static_pad("sink")
-                && !sink.is_linked()
-            {
-                let _ = pad.link(&sink);
-            }
-        });
+        if config.codec == VideoCodec::H264 {
+            decode
+                .link(&convert)
+                .map_err(|_| unavailable("no conversion from the decoder"))?;
+        } else {
+            // decodebin adds its output pad once it knows the stream.
+            let target = convert.downgrade();
+            decode.connect_pad_added(move |_, pad| {
+                if let Some(convert) = target.upgrade()
+                    && let Some(sink) = convert.static_pad("sink")
+                    && !sink.is_linked()
+                {
+                    let _ = pad.link(&sink);
+                }
+            });
+        }
         pipeline
             .set_state(gst::State::Playing)
             .map_err(|_| unavailable("did not start"))?;
@@ -135,10 +153,11 @@ impl GstDecoder {
 
     pub(super) fn backend_name(&self) -> &'static str {
         match self.codec {
+            VideoCodec::H264 => "GStreamer H.264 (FFmpeg)",
             VideoCodec::Hevc => "GStreamer HEVC",
             VideoCodec::Vp8 => "GStreamer VP8",
             VideoCodec::Vp9 => "GStreamer VP9",
-            VideoCodec::H264 | VideoCodec::Av1 => "GStreamer",
+            VideoCodec::Av1 => "GStreamer",
         }
     }
 
@@ -180,11 +199,12 @@ impl GstDecoder {
         self.source
             .push_buffer(buffer)
             .map_err(|_| Error::failed(format!("{}: refused a picture", self.codec.label())))?;
+        // The pictures decoded so far, without waiting for this one: a decoder on several threads gives a picture a few
+        // inputs after it went in, so waiting on each would hold the caller to one thread's pace. Those held back come
+        // out on later inputs, or when the stream is drained.
         let mut out = Vec::new();
-        let mut wait = OUTPUT_WAIT;
-        while let Some(picture) = self.pull(wait)? {
+        while let Some(picture) = self.pull(Duration::ZERO)? {
             out.push(picture);
-            wait = Duration::ZERO;
         }
         Ok(out)
     }
