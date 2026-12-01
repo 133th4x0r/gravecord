@@ -71,11 +71,18 @@ fn block_feedback_dismissed(now: chrono::DateTime<chrono::Utc>) -> bool {
         .is_some_and(|until| until > now)
 }
 
+/// `streamer_mode_notice_shown`: enabled and not dismissed by the user's X click.
+pub(super) fn streamer_mode_notice_shown(enabled: bool, dismissed: bool) -> bool {
+    enabled && !dismissed
+}
+
 /// The notice types this client shows, in the order of the table in module 596339 (`H.kqX`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Notice {
     /// `VOICE_DISABLED`: the voice call was taken over by another session of this account; (guild, channel).
     VoiceDisabled(Id, Id),
+    /// `STREAMER_MODE` (module 596339): purple banner while Streamer Mode is enabled with "Disable" and dismiss.
+    StreamerMode,
     /// `PREMIUM_UNCANCEL`: a canceled Nitro subscription ending within 7 days (modules 596339 & 174705).
     PremiumUncancel(i64, dc_state::premium::PremiumType),
     /// `GIFT_PROMOTION_REMINDER` (module 823901): gradient nagbar with 20px gift icon, promo body,
@@ -90,6 +97,8 @@ pub(super) enum Notice {
 pub(super) struct State {
     /// The voice channel (and its guild, 0 for a DM) that another session took the call from.
     pub remote_disconnect: Option<(Id, Id)>,
+    /// User clicked the X button on the `STREAMER_MODE` notice banner until Streamer Mode changes again.
+    pub streamer_dismissed: bool,
     /// Capture/demo override for `PREMIUM_UNCANCEL` (days_left, premium_type).
     pub uncancel_demo: Option<(i64, dc_state::premium::PremiumType)>,
     /// Active Gift Promotion Reminder nagbar body (module 823901), cleared when dismissed.
@@ -120,6 +129,10 @@ impl Root {
     pub(super) fn shown_notice(&self) -> Option<Notice> {
         if let Some(notice) = self.vv.notices.shown() {
             return Some(notice);
+        }
+        if streamer_mode_notice_shown(self.streamer_mode_enabled(), self.vv.notices.streamer_dismissed)
+        {
+            return Some(Notice::StreamerMode);
         }
         if let Some((days_left, tier)) = self.vv.notices.uncancel_demo {
             return Some(Notice::PremiumUncancel(days_left, tier));
@@ -193,6 +206,7 @@ impl Root {
         }
         let (guild, channel) = match self.shown_notice()? {
             Notice::VoiceDisabled(guild, channel) => (guild, channel),
+            Notice::StreamerMode => return Some(self.streamer_mode_bar(cx)),
             Notice::PremiumUncancel(days_left, tier) => {
                 return Some(self.premium_uncancel_bar(days_left, tier, cx));
             }
@@ -267,6 +281,67 @@ impl Root {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn streamer_mode_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("streamer-mode-notice")
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(36.))
+            .pl(px(4.))
+            .pr(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color("--platform-twitch"))
+            .border_t_1()
+            .border_l_1()
+            .border_color(color("--app-frame-border"))
+            .rounded_tl(px(8.))
+            .text_size(px(14.))
+            .line_height(px(36.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--white"))
+            .child(dc_intl::t("iEgBXp"))
+            .child(
+                div()
+                    .id("streamer-mode-disable")
+                    .ml(px(10.))
+                    .h(px(24.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .border_1()
+                    .border_color(color("--white"))
+                    .rounded(px(3.))
+                    .line_height(px(22.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(gpui::rgba(0xffffff1a)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.disable_streamer_mode(cx);
+                    }))
+                    .child(dc_intl::t("R9GHya")),
+            )
+            .child(
+                div()
+                    .id("streamer-mode-close")
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.vv.notices.streamer_dismissed = true;
+                        cx.notify();
+                    }))
+                    .child(icon("mod_close", 18., "--white")),
+            )
+            .into_any_element()
     }
 
     /// `PREMIUM_UNCANCEL` bar (`colorPremiumTier*_Q02kKo`, modules 596339 & 174705): gradient behind white text,
@@ -560,5 +635,14 @@ mod tests {
     fn gift_promotion_reminder_823901_keys_resolve() {
         assert_eq!(dc_intl::t("RzWDqY"), "Check it out");
         assert!(!dc_intl::t("WAI6xu").is_empty());
+    }
+
+    #[test]
+    fn streamer_mode_notice_predicate_and_intl() {
+        assert!(streamer_mode_notice_shown(true, false));
+        assert!(!streamer_mode_notice_shown(true, true));
+        assert!(!streamer_mode_notice_shown(false, false));
+        assert!(!dc_intl::t("iEgBXp").is_empty());
+        assert_eq!(dc_intl::t("R9GHya"), "Disable");
     }
 }

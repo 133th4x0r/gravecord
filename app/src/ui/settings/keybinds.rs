@@ -640,6 +640,7 @@ impl Root {
                 let key = "streaming_enable_streamer_mode";
                 let on = crate::notifications::switch_value(key, user).unwrap_or(false);
                 crate::notifications::set_switch(key, !on, user);
+                self.vv.notices.streamer_dismissed = false;
             }
             Effect::ToggleVoiceChat => {
                 if let Some(channel) = self.call.as_ref().map(|call| call.channel)

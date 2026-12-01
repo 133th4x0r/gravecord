@@ -1005,6 +1005,9 @@ impl Root {
             on,
             self.stores.current_user.as_ref().map(|user| user.id),
         ) {
+            if key == "streaming_enable_streamer_mode" {
+                self.vv.notices.streamer_dismissed = false;
+            }
             // NotificationSettingsStore feeds the badge and tray at once (596339 `Ni`, `NV`).
             self.refresh_notification_badge();
             return;

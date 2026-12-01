@@ -36,6 +36,26 @@ fn active(until: Option<&String>) -> bool {
         .is_some_and(|until| until.timestamp_millis() > chrono::Utc::now().timestamp_millis())
 }
 
+/// Module 336541 / 495273: toggles `@everyone` visibility bits, clearing conflicting `allow`/`deny` bits first
+/// so Discord never rejects the overwrite with HTTP 400.
+pub(super) fn private_channel_overwrites(
+    allow: u64,
+    deny: u64,
+    make_private: bool,
+    vocal: bool,
+) -> (u64, u64) {
+    let access = if vocal {
+        VIEW_CHANNEL | permissions::CONNECT
+    } else {
+        VIEW_CHANNEL
+    };
+    if make_private {
+        (allow & !access, deny | access)
+    } else {
+        (allow, deny & !access)
+    }
+}
+
 /// Save of module 671576: `(T || D) && !L && !z`, a pause was on when the dialog opened and none is now.
 pub(super) fn lifts_lockdown(was: (u64, bool, bool), invites: bool, dms: bool) -> bool {
     (was.1 || was.2) && !invites && !dms
@@ -405,7 +425,8 @@ impl Root {
             .guilds
             .iter()
             .find(|guild| guild.channels.iter().any(|known| known.id == channel.id));
-        let everyone = guild.map(|guild| guild.id);
+        let guild_id_resolved = guild.map(|g| g.id);
+        let everyone = guild_id_resolved;
         let parent = channel.parent_id.and_then(|parent| {
             guild.and_then(|guild| guild.channels.iter().find(|known| known.id == parent))
         });
@@ -416,16 +437,36 @@ impl Root {
             theirs.sort_by_key(|entry| entry.id);
             ours == theirs
         });
-        let private = channel
-            .overwrites
-            .iter()
-            .any(|entry| Some(entry.id) == everyone && entry.deny & VIEW_CHANNEL != 0);
+        let vocal = matches!(
+            channel.kind,
+            dc_state::ChannelKind::Voice | dc_state::ChannelKind::Other(13)
+        );
+        let private = guild.map_or_else(
+            || {
+                channel
+                    .overwrites
+                    .iter()
+                    .any(|entry| Some(entry.id) == everyone && entry.deny & VIEW_CHANNEL != 0)
+            },
+            |g| permissions::is_private(g, channel),
+        );
         let id = channel.id;
         let current: Option<Overwrite> = channel
             .overwrites
             .iter()
             .find(|entry| Some(entry.id) == everyone)
             .cloned();
+        let me_id = self.stores.me().map(|u| u.id);
+        let me_overwrite: Option<Overwrite> = me_id.and_then(|uid| {
+            channel
+                .overwrites
+                .iter()
+                .find(|entry| entry.kind == 1 && entry.id == uid)
+                .cloned()
+        });
+        let is_admin = guild_id_resolved.is_some_and(|gid| {
+            self.my_permission(gid, None, permissions::ADMINISTRATOR)
+        });
         let card = |child: AnyElement| {
             div()
                 .p(px(16.))
@@ -540,7 +581,13 @@ impl Root {
                                         let (allow, deny) = current
                                             .as_ref()
                                             .map_or((0, 0), |entry| (entry.allow, entry.deny));
-                                        let deny = if private { deny & !VIEW_CHANNEL } else { deny | VIEW_CHANNEL };
+                                        let make_private = !private;
+                                        let (allow, deny) = private_channel_overwrites(
+                                            allow,
+                                            deny,
+                                            make_private,
+                                            vocal,
+                                        );
                                         let _ = this.requests.send(Request::Rest {
                                             key: None,
                                             method: reqwest::Method::PUT,
@@ -552,6 +599,30 @@ impl Root {
                                                 "deny": deny.to_string(),
                                             })),
                                         });
+                                        if make_private
+                                            && !is_admin
+                                            && let Some(uid) = me_id
+                                        {
+                                            let access = if vocal {
+                                                VIEW_CHANNEL | permissions::CONNECT
+                                            } else {
+                                                VIEW_CHANNEL
+                                            };
+                                            let (m_allow, m_deny) = me_overwrite
+                                                .as_ref()
+                                                .map_or((0, 0), |entry| (entry.allow, entry.deny));
+                                            let _ = this.requests.send(Request::Rest {
+                                                key: None,
+                                                method: reqwest::Method::PUT,
+                                                route: format!("/channels/{id}/permissions/{uid}"),
+                                                body: Some(serde_json::json!({
+                                                    "id": uid.to_string(),
+                                                    "type": 1,
+                                                    "allow": (m_allow | access).to_string(),
+                                                    "deny": (m_deny & !access).to_string(),
+                                                })),
+                                            });
+                                        }
                                         cx.notify();
                                     })),
                             ),
@@ -564,7 +635,7 @@ impl Root {
                             .child("By making a channel private, only select members and roles will be able to view this channel."),
                     )
                     .when(private, |box_div| {
-                        let guild_id = self.guild.unwrap_or(1);
+                        let guild_id = guild_id_resolved.or(self.guild).unwrap_or(1);
                         box_div.child(
                             div()
                                 .id("channel-settings-add-members-roles")
@@ -866,11 +937,21 @@ impl Root {
         channel: Id,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let webhooks = self
+        let all_webhooks: &[serde_json::Value] = self
             .fetched
             .get(&format!("channel-webhooks:{channel}"))
-            .and_then(|body| body.as_array().map(Vec::len))
-            .unwrap_or(0);
+            .and_then(|body| body.as_array().map(Vec::as_slice))
+            .unwrap_or(&[]);
+        let incoming: Vec<&serde_json::Value> = all_webhooks
+            .iter()
+            .filter(|w| w["type"].as_u64() != Some(2))
+            .collect();
+        let followers: Vec<&serde_json::Value> = all_webhooks
+            .iter()
+            .filter(|w| w["type"].as_u64() == Some(2))
+            .collect();
+        let webhooks = incoming.len();
+        let followed = followers.len();
         let card = |glyph: &'static str, title: &'static str, count: String, button: AnyElement| {
             div()
                 .h(px(88.))
@@ -988,7 +1069,7 @@ impl Root {
             .child(card(
                 "integrations_followed",
                 "Channels Followed",
-                count(0, "channel", "channels"),
+                count(followed, "channel", "channels"),
                 button("channel-followed-learn", "Learn More")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.follow_link(
@@ -1000,6 +1081,150 @@ impl Root {
                     }))
                     .into_any_element(),
             ))
+            .children(incoming.into_iter().filter_map(|w| {
+                let wid = w["id"].as_str()?.to_owned();
+                let name = w["name"].as_str().unwrap_or("Webhook").to_owned();
+                let token = w["token"].as_str().map(str::to_owned);
+                let del_id = wid.clone();
+                Some(
+                    div()
+                        .mt(px(8.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .bg(color("--background-mod-subtle"))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(icon("integrations_webhook", 18., "--icon-subtle"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--text-strong"))
+                                .child(name),
+                        )
+                        .when_some(token, |row, tok| {
+                            let copy_id = wid.clone();
+                            let url = format!("https://discord.com/api/webhooks/{wid}/{tok}");
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("channel-webhook-copy-{copy_id}")))
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(color("--control-secondary-border-default"))
+                                    .bg(color("--control-secondary-background-default"))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight(500.))
+                                    .text_color(color("--control-secondary-text-default"))
+                                    .child("Copy Webhook URL")
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            url.clone(),
+                                        ));
+                                    }),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("channel-webhook-del-{wid}")))
+                                .h(px(28.))
+                                .px(px(10.))
+                                .rounded(px(6.))
+                                .bg(color("--control-critical-primary-background-default"))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--white"))
+                                .child("Delete")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.requests.send(Request::Rest {
+                                        key: Some(format!("channel-webhook-deleted:{channel}")),
+                                        method: reqwest::Method::DELETE,
+                                        route: format!("/webhooks/{del_id}"),
+                                        body: None,
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            }))
+            .children(followers.into_iter().filter_map(|w| {
+                let wid = w["id"].as_str()?.to_owned();
+                let source_guild = w["source_guild"]["name"]
+                    .as_str()
+                    .or_else(|| w["name"].as_str())
+                    .unwrap_or("Followed Channel")
+                    .to_owned();
+                let source_channel = w["source_channel"]["name"]
+                    .as_str()
+                    .map(|c| format!("#{c}"));
+                let label = match source_channel {
+                    Some(c) => format!("{source_guild} ({c})"),
+                    None => source_guild,
+                };
+                let del_id = wid.clone();
+                Some(
+                    div()
+                        .mt(px(8.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .bg(color("--background-mod-subtle"))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(icon("integrations_followed", 18., "--icon-subtle"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--text-strong"))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("channel-followed-del-{wid}")))
+                                .h(px(28.))
+                                .px(px(10.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(color("--control-secondary-border-default"))
+                                .bg(color("--control-secondary-background-default"))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--control-secondary-text-default"))
+                                .child("Unfollow")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.requests.send(Request::Rest {
+                                        key: Some(format!("channel-webhook-deleted:{channel}")),
+                                        method: reqwest::Method::DELETE,
+                                        route: format!("/webhooks/{del_id}"),
+                                        body: None,
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            }))
             .into_any_element()
     }
 }
@@ -1757,7 +1982,10 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::{expires_in, incident_body, lifts_lockdown};
+    use super::{
+        VIEW_CHANNEL, expires_in, incident_body, lifts_lockdown, permissions,
+        private_channel_overwrites,
+    };
 
     /// Module 671576: the feedback of module 336496 follows only a save that lifts every pause that was on.
     #[test]
@@ -1819,5 +2047,28 @@ mod tests {
         assert_eq!(expires_in(created, 86_400, 3_600_000 + 1_000), "22:59:59");
         assert_eq!(expires_in(created, 30 * 86_400, 0), "30:00:00:00");
         assert_eq!(expires_in(created, 0, 0), "\u{221e}");
+    }
+
+    #[test]
+    fn private_channel_clears_conflicting_bits_and_tracks_connect() {
+        // Turning private ON clears allow bits first so both aren't set simultaneously.
+        assert_eq!(
+            private_channel_overwrites(VIEW_CHANNEL | 1, 0, true, false),
+            (1, VIEW_CHANNEL)
+        );
+        // Vocal channels include CONNECT alongside VIEW_CHANNEL.
+        let (allow, deny) = private_channel_overwrites(
+            VIEW_CHANNEL | permissions::CONNECT,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(allow, 0);
+        assert_eq!(deny, VIEW_CHANNEL | permissions::CONNECT);
+        // Turning private OFF clears both from deny.
+        assert_eq!(
+            private_channel_overwrites(0, VIEW_CHANNEL | permissions::CONNECT | 4, false, true),
+            (0, 4)
+        );
     }
 }

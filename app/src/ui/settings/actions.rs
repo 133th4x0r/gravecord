@@ -161,6 +161,8 @@ pub(in crate::ui) struct State {
     pub(in crate::ui) gift: super::gift_redeem::State,
     /// Module 700210 (`361328.iU`): optional prefilled search filter for Authorized Apps.
     pub(in crate::ui) authorized_apps_query: String,
+    pub(in crate::ui) authorized_apps_search: Option<gpui::Entity<crate::editor::Editor>>,
+    pub(in crate::ui) authorized_apps_search_sub: Option<gpui::Subscription>,
 }
 
 impl State {
@@ -494,6 +496,7 @@ impl Root {
             }
             super::connections::TOKENS_KEY => {
                 self.settings_extra.tokens = body.as_array().cloned();
+                self.request_authorized_app_icons();
                 true
             }
             super::billing::CANCEL_KEY => {

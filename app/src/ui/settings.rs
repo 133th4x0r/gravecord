@@ -1169,6 +1169,7 @@ impl Root {
         self.profile = None;
         self.settings = Some(Open::new(Page::Account));
         self.guild_search_ready(cx);
+        self.authorized_apps_search_ready(cx);
         self.settings_search_ready(cx);
         self.plugin_search_ready(cx);
         self.gift_field_ready(cx);
@@ -1249,6 +1250,9 @@ impl Root {
     /// `motion::driver`.
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
+        self.settings_extra.authorized_apps_query.clear();
+        self.settings_extra.authorized_apps_search = None;
+        self.settings_extra.authorized_apps_search_sub = None;
         appearance::clear_app_icon_preview();
         crate::sounds::stop_preview();
         cx.notify();

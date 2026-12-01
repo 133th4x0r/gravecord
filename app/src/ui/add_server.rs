@@ -42,7 +42,8 @@ pub(crate) struct AddServer {
     pub invite: Entity<Editor>,
     pub topic: Entity<Editor>,
     pub created_guild_id: Option<dc_state::Id>,
-    pub error: Option<&'static str>,
+    pub error: Option<String>,
+    pub submitting: bool,
     /// The picked icon: its data URL (`icon` of the create body) and the decoded picture.
     pub icon: Option<(String, Arc<gpui::Image>)>,
     scroll: ScrollHandle,
@@ -448,6 +449,7 @@ impl Root {
             topic,
             created_guild_id: None,
             error: None,
+            submitting: false,
             icon: None,
             scroll: ScrollHandle::new(),
             _events: events,
@@ -465,6 +467,7 @@ impl Root {
         if let Some(add) = self.add_server.as_mut() {
             add.step = step;
             add.error = None;
+            add.submitting = false;
             let target = match step {
                 Step::Customize => Some(add.name.clone()),
                 Step::Join => Some(add.invite.clone()),
@@ -496,19 +499,30 @@ impl Root {
         };
         match add.step {
             Step::Customize => {
+                if add.submitting {
+                    return;
+                }
                 let name = add.name.read(cx).text().trim().to_owned();
                 if name.is_empty() {
+                    if let Some(add) = self.add_server.as_mut() {
+                        add.error = Some("Server name is required.".to_owned());
+                    }
+                    cx.notify();
                     return;
                 }
                 let icon = add.icon.as_ref().map(|(uri, _)| uri.as_str());
                 let body = create_body(&TEMPLATES[add.template], &name, icon);
+                if let Some(add) = self.add_server.as_mut() {
+                    add.submitting = true;
+                    add.error = None;
+                }
                 let _ = self.requests.send(Request::Rest {
-                    key: None,
+                    key: Some(CREATE_GUILD_KEY.to_owned()),
                     method: reqwest::Method::POST,
                     route: "/guilds".to_owned(),
                     body: Some(body),
                 });
-                self.add_server = None;
+                cx.notify();
             }
             Step::Join => {
                 let text = add.invite.read(cx).text().to_owned();
@@ -519,7 +533,8 @@ impl Root {
                     }
                     None => {
                         if let Some(add) = self.add_server.as_mut() {
-                            add.error = Some("Please enter a valid invite link or invite code.");
+                            add.error =
+                                Some("Please enter a valid invite link or invite code.".to_owned());
                         }
                     }
                 }
@@ -730,7 +745,9 @@ impl Root {
     pub(super) fn add_server_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let add = self.add_server.as_ref()?;
         let (name, invite, topic) = (add.name.clone(), add.invite.clone(), add.topic.clone());
+        let name_ready = !name.read(cx).text().trim().is_empty() && !add.submitting;
         let topic_nonempty = !topic.read(cx).text().trim().is_empty();
+        let error = add.error.clone();
         let step = add.step;
         if step == Step::AgeGate {
             return Some(self.add_server_age_gate_layer(cx));
@@ -870,17 +887,38 @@ impl Root {
                                 ),
                         )
                         .child(div().mt(px(8.)).child(self.field(name)))
+                        .children(error.clone().map(|message| {
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(color("--text-feedback-critical"))
+                                .child(message)
+                        }))
                         .child(
                             div()
                                 .mt(px(12.))
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(color("--text-muted"))
                                 .child("By creating a server, you agree to Discord's ")
                                 .child(
                                     div()
+                                        .id("add-server-guidelines")
+                                        .cursor_pointer()
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--text-link"))
+                                        .hover(|s| s.underline())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.follow_link(
+                                                "https://discord.com/guidelines",
+                                                "Community Guidelines",
+                                                cx,
+                                            );
+                                        }))
                                         .child("Community Guidelines"),
                                 )
                                 .child("."),
@@ -925,9 +963,9 @@ impl Root {
                             ),
                     )
                     .child(div().mt(px(8.)).child(self.field(invite)))
-                    .children(add.error.map(|message| {
+                    .children(error.clone().map(|message| {
                         div().mt(px(8.)).child(super::motion::messages::status_message(
-                            message,
+                            "add-server-join-error",
                             div()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
@@ -996,8 +1034,7 @@ impl Root {
                             .child(img(template_icon("add_server_arrow")).size(px(20.)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.add_server = None;
-                                cx.open_url("https://discord.com/discovery");
-                                cx.notify();
+                                this.open_discover(super::discover::Place::Servers, cx);
                             })),
                     )
                     .into_any_element()
@@ -1029,7 +1066,7 @@ impl Root {
                         .items_center()
                         .child(topic),
                 )
-                .children(add.error.map(|err| {
+                .children(error.clone().map(|err| {
                     div()
                         .text_size(px(12.))
                         .text_color(color("--text-feedback-critical"))
@@ -1151,13 +1188,34 @@ impl Root {
                     cx,
                     |this, window, cx| this.add_server_step(Step::Purpose, window, cx),
                 ))
-                .child(Self::add_primary(
-                    "add-server-create",
-                    "Create",
-                    100.,
-                    cx,
-                    |this, window, cx| this.add_server_submit(window, cx),
-                ))
+                .child(if name_ready {
+                    Self::add_primary(
+                        "add-server-create",
+                        "Create",
+                        100.,
+                        cx,
+                        |this, window, cx| this.add_server_submit(window, cx),
+                    )
+                } else {
+                    div()
+                        .id("add-server-create")
+                        .w(px(100.))
+                        .h(px(40.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgba(0xffffff14))
+                        .bg(color("--control-primary-background-default"))
+                        .opacity(0.5)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--white"))
+                        .child("Create")
+                        .into_any_element()
+                })
                 .into_any_element(),
             Step::Join => div()
                 .flex_none()
@@ -1594,27 +1652,60 @@ impl Root {
         let Some(code) = key.strip_prefix(TEMPLATE_CREATE_PREFIX) else {
             return;
         };
-        let Some(modal) = self.template_accept.as_mut() else {
-            return;
-        };
-        if modal.code != code {
+        if self.template_accept.as_ref().is_none_or(|m| m.code != code) {
             return;
         }
-        modal.submitting = false;
-        if let Some(gid) = body["id"]
-            .as_str()
-            .and_then(|s| s.parse::<dc_state::Id>().ok())
+        let (ok, payload) = super::accept_invite::unwrap_rest_envelope(body);
+        if ok
+            && let Some(gid) = payload["id"]
+                .as_str()
+                .and_then(|s| s.parse::<dc_state::Id>().ok())
         {
             self.template_accept = None;
-            self.select(gid, None);
-        } else {
+            if self.stores.guilds.iter().any(|g| g.id == gid) {
+                self.select(gid, None);
+            } else {
+                self.pending_join = Some(gid);
+            }
+        } else if let Some(modal) = self.template_accept.as_mut() {
+            modal.submitting = false;
             modal.error = Some(
-                body["message"]
+                payload["message"]
                     .as_str()
+                    .filter(|s| !s.is_empty())
                     .unwrap_or("Could not create server from template.")
                     .to_owned(),
             );
         }
+    }
+
+    pub(super) fn add_server_created(&mut self, body: &Value, cx: &mut Context<Self>) {
+        if self.add_server.is_none() {
+            return;
+        }
+        let (ok, payload) = super::accept_invite::unwrap_rest_envelope(body);
+        if ok
+            && let Some(gid) = payload["id"]
+                .as_str()
+                .and_then(|s| s.parse::<dc_state::Id>().ok())
+        {
+            self.add_server = None;
+            if self.stores.guilds.iter().any(|g| g.id == gid) {
+                self.select(gid, None);
+            } else {
+                self.pending_join = Some(gid);
+            }
+        } else if let Some(add) = self.add_server.as_mut() {
+            add.submitting = false;
+            add.error = Some(
+                payload["message"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Unable to create server.")
+                    .to_owned(),
+            );
+        }
+        cx.notify();
     }
 
     fn submit_template_accept(&mut self, cx: &mut Context<Self>) {
@@ -2136,6 +2227,7 @@ impl Root {
     }
 }
 
+pub(super) const CREATE_GUILD_KEY: &str = "add-server:create-guild";
 pub(crate) const TEMPLATE_FETCH_PREFIX: &str = "guild-template:";
 pub(crate) const TEMPLATE_CREATE_PREFIX: &str = "guild-template-create:";
 
@@ -2419,5 +2511,29 @@ mod tests {
         );
         assert_eq!(builtin_template_meta("customCode").1, None);
         assert_eq!(builtin_template_meta("customCode").0, dc_intl::t("xr59t7"));
+    }
+
+    #[test]
+    fn unwraps_rest_envelopes_for_template_and_guild_creation() {
+        let created = json!({
+            "ok": true,
+            "status": 201,
+            "body": { "id": "9876543210", "name": "My New Server" }
+        });
+        let (ok, payload) = super::super::accept_invite::unwrap_rest_envelope(&created);
+        assert!(ok);
+        assert_eq!(payload["id"].as_str(), Some("9876543210"));
+
+        let err = json!({
+            "ok": false,
+            "status": 400,
+            "body": { "code": 30001, "message": "Maximum number of guilds reached (100)" }
+        });
+        let (ok, payload) = super::super::accept_invite::unwrap_rest_envelope(&err);
+        assert!(!ok);
+        assert_eq!(
+            payload["message"].as_str(),
+            Some("Maximum number of guilds reached (100)")
+        );
     }
 }

@@ -271,12 +271,47 @@ pub(super) fn account_removal(account: &Account) -> Request {
     }
 }
 
-/// An authorized app: the token to revoke, the app's name and what it may do.
+/// An authorized app: the token to revoke, app metadata, and requested OAuth2 scopes.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(in crate::ui) struct App {
     pub token: String,
+    pub app_id: String,
+    pub icon: Option<String>,
     pub name: String,
     pub scopes: Vec<String>,
+}
+
+/// Maps Discord OAuth2 scopes to human-readable permission descriptions (`X.rY` in module 361328).
+pub(super) fn scope_description(scope: &str) -> String {
+    match scope {
+        "identify" => "Access your username, avatar, and banner".to_owned(),
+        "email" => "Access your email address".to_owned(),
+        "connections" => "Access third-party connections".to_owned(),
+        "guilds" => "Know what servers you're in".to_owned(),
+        "guilds.join" => "Join servers for you".to_owned(),
+        "guilds.members.read" => "Read your server member info".to_owned(),
+        "gdm.join" => "Add you to a group DM".to_owned(),
+        "bot" => "Add a bot to a server".to_owned(),
+        "webhook.incoming" => "Create a webhook in a server".to_owned(),
+        "applications.commands" => "Create commands in a server".to_owned(),
+        "applications.commands.permissions.update" => {
+            "Update command permissions in servers".to_owned()
+        }
+        "messages.read" => "Read messages in local client channels".to_owned(),
+        "relationships.read" => "Know who your friends are".to_owned(),
+        "activities.read" => "Access your activity data".to_owned(),
+        "activities.write" => "Update your activity status".to_owned(),
+        "voice" => "See voice channel activity".to_owned(),
+        "rpc" => "Control your Discord client".to_owned(),
+        "rpc.notifications.read" => "Read Discord notifications".to_owned(),
+        "rpc.voice.read" => "Read your voice settings".to_owned(),
+        "rpc.voice.write" => "Change your voice settings".to_owned(),
+        "rpc.activities.write" => "Update your Rich Presence".to_owned(),
+        "role_connections.write" => "Update your Linked Roles connection metadata".to_owned(),
+        "dm_channels.read" => "Access your direct messages list".to_owned(),
+        "openid" => "Verify your identity using OpenID Connect".to_owned(),
+        _ => scope.to_owned(),
+    }
 }
 
 pub(super) fn apps_of(list: &[Value]) -> Vec<App> {
@@ -286,8 +321,18 @@ pub(super) fn apps_of(list: &[Value]) -> Vec<App> {
         else {
             continue;
         };
+        let app_id = item["application"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let icon = item["application"]["icon"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         apps.push(App {
             token: token.to_owned(),
+            app_id,
+            icon,
             name: name.to_owned(),
             scopes: item["scopes"]
                 .as_array()
@@ -673,6 +718,54 @@ impl Root {
             .into_any_element()
     }
 
+    /// Fetches icons for authorized third-party apps (`GET /oauth2/tokens`).
+    pub(super) fn request_authorized_app_icons(&mut self) {
+        let Some(list) = self.settings_extra.tokens.as_deref() else {
+            return;
+        };
+        for app in apps_of(list) {
+            if !app.app_id.is_empty()
+                && let Some(hash) = app.icon
+            {
+                self.request_image(
+                    app_icon_key(&app.app_id),
+                    format!(
+                        "https://cdn.discordapp.com/app-icons/{}/{hash}.png?size=64",
+                        app.app_id
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Initializes or syncs the Authorized Apps filter box (`361328`).
+    pub(super) fn authorized_apps_search_ready(&mut self, cx: &mut Context<Self>) {
+        let query = self.settings_extra.authorized_apps_query.clone();
+        if let Some(existing) = self.settings_extra.authorized_apps_search.as_ref() {
+            existing.update(cx, |ed, _| ed.set_text(&query));
+            return;
+        }
+        let editor = cx.new(|cx| {
+            let mut editor = crate::editor::Editor::new(crate::ui::editor_style(), cx);
+            editor.set_single_line(true);
+            editor.set_placeholder(dc_intl::t("5prvKe").to_owned());
+            if !query.is_empty() {
+                editor.set_text(&query);
+            }
+            editor
+        });
+        self.settings_extra.authorized_apps_search_sub = Some(cx.subscribe(
+            &editor,
+            |this, ed, event: &crate::editor::EditorEvent, cx| {
+                if matches!(event, crate::editor::EditorEvent::Edited) {
+                    this.settings_extra.authorized_apps_query = ed.read(cx).text().to_owned();
+                    cx.notify();
+                }
+            },
+        ));
+        self.settings_extra.authorized_apps_search = Some(editor);
+    }
+
     pub(super) fn authorized_apps(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(list) = self.settings_extra.tokens.as_ref() else {
             return div().h(px(216.)).into_any_element();
@@ -682,64 +775,176 @@ impl Root {
             .authorized_apps_query
             .trim()
             .to_lowercase();
+        let search_bar = self
+            .settings_extra
+            .authorized_apps_search
+            .clone()
+            .map(|editor| {
+                let click_ed = editor.clone();
+                div()
+                    .id("authorized-apps-search-box")
+                    .h(px(40.))
+                    .pl(px(4.))
+                    .pr(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(color("--input-border-default"))
+                    .bg(color("--input-background-default"))
+                    .cursor_text()
+                    .on_click(move |_, window, cx| {
+                        let handle = gpui::Focusable::focus_handle(click_ed.read(cx), cx);
+                        window.focus(&handle, cx);
+                    })
+                    .child(
+                        div()
+                            .size(px(30.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(super::mask_icon("settings_search", 16., "--icon-default")),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).child(editor))
+                    .when(!query.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .id("authorized-apps-search-clear")
+                                .size(px(24.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(color("--background-mod-subtle")))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings_extra.authorized_apps_query.clear();
+                                    if let Some(ed) =
+                                        this.settings_extra.authorized_apps_search.as_ref()
+                                    {
+                                        ed.update(cx, |ed, _| ed.set_text(""));
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(crate::ui::icon("mod_close", 14., "--icon-subtle")),
+                        )
+                    })
+            });
         let apps: Vec<App> = apps_of(list)
             .into_iter()
             .filter(|app| query.is_empty() || app.name.to_lowercase().contains(&query))
             .collect();
-        if apps.is_empty() {
-            return empty_state(
+        let body: AnyElement = if apps.is_empty() {
+            empty_state(
                 dc_intl::tr("No Authorized Apps"),
                 dc_intl::tr(
                     "Enhance your Discord experience by authorizing and integrating third-party services",
                 ),
-            );
-        }
-        let rows: Vec<AnyElement> = apps
-            .into_iter()
-            .map(|app| {
-                let shown = app.clone();
-                card(SharedString::from(format!("app-{}", app.token)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--text-strong"))
-                                    .child(app.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .text_color(color("--text-subtle"))
-                                    .child(app.scopes.join(", ")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("deauthorize-{}", app.token)))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings_extra.dialog =
-                                    Some(Dialog::Deauthorize(shown.clone()));
-                                cx.notify();
-                            }))
-                            .child(button(
-                                SharedString::from(format!("deauthorize-button-{}", app.token)),
-                                dc_intl::tr("Deauthorize"),
-                                super::model::ButtonKind::CriticalSecondary,
-                            )),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+            )
+        } else {
+            let rows: Vec<AnyElement> = apps
+                .into_iter()
+                .map(|app| {
+                    let shown = app.clone();
+                    let app_icon = (!app.app_id.is_empty())
+                        .then(|| self.images.get(&app_icon_key(&app.app_id)).cloned())
+                        .flatten();
+                    let initial = app
+                        .name
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "A".to_owned());
+                    let avatar = div()
+                        .size(px(36.))
+                        .flex_none()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(color("--background-mod-subtle"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight(700.))
+                        .text_color(color("--text-strong"))
+                        .child(match app_icon {
+                            Some(picture) => img(picture)
+                                .size(px(36.))
+                                .rounded_full()
+                                .into_any_element(),
+                            None => SharedString::from(initial).into_any_element(),
+                        });
+                    let permissions = if app.scopes.is_empty() {
+                        vec!["\u{2022} No permissions requested".to_owned()]
+                    } else {
+                        app.scopes
+                            .iter()
+                            .map(|s| format!("\u{2022} {}", scope_description(s)))
+                            .collect()
+                    };
+                    card(SharedString::from(format!("app-{}", app.token)))
+                        .items_start()
+                        .child(avatar)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--text-strong"))
+                                        .child(app.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .children(permissions.into_iter().map(|perm| {
+                                            div()
+                                                .text_size(px(13.))
+                                                .line_height(px(17.))
+                                                .text_color(color("--text-subtle"))
+                                                .child(perm)
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("deauthorize-{}", app.token)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.settings_extra.dialog =
+                                        Some(Dialog::Deauthorize(shown.clone()));
+                                    cx.notify();
+                                }))
+                                .child(button(
+                                    SharedString::from(format!("deauthorize-button-{}", app.token)),
+                                    dc_intl::tr("Deauthorize"),
+                                    super::model::ButtonKind::CriticalSecondary,
+                                )),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(rows)
+                .into_any_element()
+        };
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .children(rows)
+            .gap(px(12.))
+            .children(search_bar)
+            .child(body)
             .into_any_element()
     }
 
@@ -817,12 +1022,19 @@ mod tests {
     fn authorized_apps_carry_their_token_and_scopes() {
         let list = vec![json!({
             "id": "99",
-            "application": {"name": "Some Bot"},
-            "scopes": ["identify", "guilds"]
+            "application": {"id": "777", "icon": "abc", "name": "Some Bot"},
+            "scopes": ["identify", "guilds", "custom.scope"]
         })];
         let apps = apps_of(&list);
         assert_eq!(apps[0].token, "99");
-        assert_eq!(apps[0].scopes, vec!["identify", "guilds"]);
+        assert_eq!(apps[0].app_id, "777");
+        assert_eq!(apps[0].icon.as_deref(), Some("abc"));
+        assert_eq!(apps[0].scopes, vec!["identify", "guilds", "custom.scope"]);
+        assert_eq!(
+            scope_description("identify"),
+            "Access your username, avatar, and banner"
+        );
+        assert_eq!(scope_description("custom.scope"), "custom.scope");
         let Request::Rest { route, .. } = app_removal(&apps[0]) else {
             panic!("a rest request");
         };

@@ -397,6 +397,9 @@ pub struct Channel {
     pub overwrites: Vec<permissions::Overwrite>,
     /// `user_limit`: 0 is no limit.
     pub user_limit: u64,
+    pub bitrate: u64,
+    pub video_quality_mode: u64,
+    pub rtc_region: Option<String>,
     pub topic: Option<String>,
     /// Slowmode in seconds (`rate_limit_per_user`).
     pub rate_limit_per_user: u64,
@@ -502,6 +505,9 @@ impl Channel {
             last_message_id: id(&value["last_message_id"]),
             overwrites: permissions::Overwrite::list(&value["permission_overwrites"]),
             user_limit: value["user_limit"].as_u64().unwrap_or(0),
+            bitrate: value["bitrate"].as_u64().unwrap_or(64_000),
+            video_quality_mode: value["video_quality_mode"].as_u64().unwrap_or(1),
+            rtc_region: text(&value["rtc_region"]),
             topic: text(&value["topic"]),
             rate_limit_per_user: value["rate_limit_per_user"].as_u64().unwrap_or(0),
             flags: value["flags"].as_u64().unwrap_or(0),

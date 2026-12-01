@@ -359,12 +359,6 @@ impl Root {
             super::plugin_hooks::invite_defaults().unwrap_or((MAX_AGE, 0, false));
         let mut body = generate_body_for_target(max_age, max_uses, temporary, 0, &[], &target);
         body["validate"] = json!(previous);
-        let _ = self.requests.send(Request::Rest {
-            key: Some(CREATE_KEY.to_owned()),
-            method: reqwest::Method::POST,
-            route: format!("/channels/{channel}/invites"),
-            body: Some(body),
-        });
         self.invite = Some(Invite {
             channel,
             target,
@@ -387,6 +381,14 @@ impl Root {
             #[cfg(feature = "capture")]
             force_no_suggestions: false,
         });
+        if self.invite_can_create() {
+            let _ = self.requests.send(Request::Rest {
+                key: Some(CREATE_KEY.to_owned()),
+                method: reqwest::Method::POST,
+                route: format!("/channels/{channel}/invites"),
+                body: Some(body),
+            });
+        }
         cx.notify();
     }
 
@@ -465,6 +467,15 @@ impl Root {
                 .is_some_and(|code| !code.is_empty())
     }
 
+    /// Module 137811 `getInviteKey`: returns `vanityURLCode` when showing vanity, else generated `code` (or vanity).
+    fn invite_active_code(&self) -> Option<String> {
+        let code = self.invite.as_ref().and_then(|invite| invite.code.as_deref());
+        let vanity = self
+            .invite_guild()
+            .and_then(|guild| guild.vanity_url_code.as_deref());
+        resolve_invite_code(code, vanity, self.invite_shows_vanity())
+    }
+
     /// `eG` of module 137811: a manual-approval server hides Grant temporary membership (the guest voice invite
     /// experiment, the other cause, defaults off).
     fn invite_hides_temporary(&self) -> bool {
@@ -527,14 +538,17 @@ impl Root {
 
     /// Invite on a row: open (or create) the DM and send the link.
     fn send_invite(&mut self, user: Id, cx: &mut Context<Self>) {
-        let Some(invite) = self.invite.as_mut() else {
+        let Some(target) = self.invite.as_ref().map(|invite| invite.target.clone()) else {
             return;
         };
-        let Some(code) = invite.code.clone() else {
+        let Some(code) = self.invite_active_code() else {
             return;
         };
-        invite.sent.insert(user);
-        self.send_link_to_dm(user, format!("https://discord.gg/{code}"));
+        if let Some(invite) = self.invite.as_mut() {
+            invite.sent.insert(user);
+        }
+        let link = invite_url_for_target(&code, &target);
+        self.send_link_to_dm(user, link);
         cx.notify();
     }
 
@@ -551,7 +565,7 @@ impl Root {
                 self.start_local_text(channel, link);
             }
             None => {
-                self.pending_invite_link = Some(link);
+                self.pending_invite_links.insert(user, link);
                 let _ = self.requests.send(Request::Rest {
                     key: Some(format!("{}{user}", super::invite::DM_KEY)),
                     method: reqwest::Method::POST,
@@ -562,7 +576,7 @@ impl Root {
         }
     }
 
-    pub(super) fn invite_dm_opened(&mut self, report: &Value) {
+    pub(super) fn invite_dm_opened(&mut self, user: Option<Id>, report: &Value) {
         let Some(channel) = report["body"]["id"]
             .as_str()
             .and_then(|id| id.parse::<Id>().ok())
@@ -570,7 +584,14 @@ impl Root {
             return;
         };
         self.stores.add_private_channel(&report["body"]);
-        if let Some(content) = self.pending_invite_link.take() {
+        let key_user = user.or_else(|| {
+            report["body"]["recipients"][0]["id"]
+                .as_str()
+                .and_then(|id| id.parse::<Id>().ok())
+        });
+        if let Some(uid) = key_user
+            && let Some(content) = self.pending_invite_links.remove(&uid)
+        {
             self.start_local_text(channel, content);
         }
         if std::mem::take(&mut self.open_dm_after_send) {
@@ -662,9 +683,13 @@ impl Root {
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(color("--text-feedback-critical"));
-        let manage = self.guild.is_some_and(|guild| {
-            self.my_permission(guild, None, dc_state::permissions::MANAGE_GUILD)
-        });
+        let manage = self
+            .invite_guild()
+            .map(|g| g.id)
+            .or(self.guild)
+            .is_some_and(|guild| {
+                self.my_permission(guild, None, dc_state::permissions::MANAGE_GUILD)
+            });
         match error {
             InviteError::Message(message) => line.child(message).into_any_element(),
             InviteError::TooMany if !manage => line.child(dc_intl::t("/FxH6G")).into_any_element(),
@@ -1269,11 +1294,11 @@ impl Root {
             return self.invite_settings_modal(cx);
         }
         let guild_name = self
-            .current_guild()
+            .invite_guild()
             .map(|guild| guild.name.clone())
             .unwrap_or_default();
         let channel_name = self
-            .current_guild()
+            .invite_guild()
             .and_then(|guild| {
                 guild
                     .channels
@@ -1319,10 +1344,9 @@ impl Root {
             .iter()
             .map(|user| self.invite_row(user, cx))
             .collect();
-        let link = invite
-            .code
-            .as_ref()
-            .map(|code| invite_url_for_target(code, &invite.target))
+        let link = self
+            .invite_active_code()
+            .map(|code| invite_url_for_target(&code, &invite.target))
             .unwrap_or_default();
         let (modal_title, link_header) = invite_target_copy(&invite.target, &guild_name);
         let copy_link = link.clone();
@@ -1803,6 +1827,19 @@ impl Root {
 
 pub(super) const DM_KEY: &str = "invite-dm:";
 
+pub(super) fn resolve_invite_code(
+    code: Option<&str>,
+    vanity: Option<&str>,
+    shows_vanity: bool,
+) -> Option<String> {
+    let vanity = vanity.filter(|v| !v.is_empty()).map(str::to_owned);
+    if shows_vanity {
+        vanity
+    } else {
+        code.map(str::to_owned).or(vanity)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1994,5 +2031,29 @@ mod tests {
         ] {
             assert!(dc_intl::has_key(key), "missing key {key} in 520006/137811");
         }
+    }
+
+    #[test]
+    fn vanity_fallback_and_event_query_work_for_invite_links() {
+        assert_eq!(
+            resolve_invite_code(None, Some("my-guild"), true).as_deref(),
+            Some("my-guild")
+        );
+        assert_eq!(
+            resolve_invite_code(Some("tempCode"), Some("my-guild"), true).as_deref(),
+            Some("my-guild")
+        );
+        assert_eq!(
+            resolve_invite_code(None, Some("my-guild"), false).as_deref(),
+            Some("my-guild")
+        );
+        assert_eq!(
+            resolve_invite_code(Some("tempCode"), Some("my-guild"), false).as_deref(),
+            Some("tempCode")
+        );
+        assert_eq!(
+            invite_url_for_target("my-guild", &InviteTarget::Event { event_id: 42 }),
+            "https://discord.gg/my-guild?event=42"
+        );
     }
 }

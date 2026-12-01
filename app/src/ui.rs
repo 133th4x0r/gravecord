@@ -1058,6 +1058,7 @@ pub struct Root {
     app_test_mode_active: app_test_mode::TestModeActive,
     /// Accept Invite modal (modules 654000 + 700156 + 4274, `accept_invite`).
     accept_invite_modal: Option<accept_invite::AcceptInviteModal>,
+    pending_invite_joins: HashMap<String, invite_accept::PendingInviteJoin>,
     /// The coded links of messages: pending clicks and what was asked (`coded_link_cards.rs`).
     coded_links: coded_link_cards::State,
     /// Game Stats Application Widget sync/connect/reconnect overlay (module 591410, `app_widget`).
@@ -1273,7 +1274,7 @@ pub struct Root {
     stream_zoom: stream_zoom::State,
     invite: Option<invite::Invite>,
     invite_codes: HashMap<Id, String>,
-    pending_invite_link: Option<String>,
+    pending_invite_links: HashMap<Id, String>,
     guild_notifications: Option<Id>,
     raid_alerts_off: HashSet<(Id, u8)>,
     create_channel: Option<create_channel::CreateChannel>,
@@ -1869,6 +1870,7 @@ impl Root {
             app_test_mode_modal: None,
             app_test_mode_active: Default::default(),
             accept_invite_modal: None,
+            pending_invite_joins: HashMap::new(),
             coded_links: coded_link_cards::State::default(),
             app_widget_state_overlay: None,
             forum_tag_editor: None,
@@ -2005,7 +2007,7 @@ impl Root {
             stream_zoom: stream_zoom::State::default(),
             invite: None,
             invite_codes: HashMap::new(),
-            pending_invite_link: None,
+            pending_invite_links: HashMap::new(),
             guild_notifications: None,
             raid_alerts_off: HashSet::new(),
             create_channel: None,
@@ -3558,6 +3560,10 @@ impl Root {
                     cx.notify();
                     return;
                 }
+                if key == add_server::CREATE_GUILD_KEY {
+                    self.add_server_created(&body, cx);
+                    return;
+                }
                 if key == channel_status::STATUS_KEY {
                     self.voice_status_answered(&body, cx);
                     return;
@@ -3994,6 +4000,7 @@ impl Root {
                 }
                 if let Some(channel) = key
                     .strip_prefix("channel-webhook-created:")
+                    .or_else(|| key.strip_prefix("channel-webhook-deleted:"))
                     .and_then(|channel| channel.parse::<Id>().ok())
                 {
                     self.request_channel_settings_page(channel, false);
@@ -4010,8 +4017,8 @@ impl Root {
                     self.invite_created(&body, cx);
                     return;
                 }
-                if key.starts_with(invite::DM_KEY) {
-                    self.invite_dm_opened(&body);
+                if let Some(rest) = key.strip_prefix(invite::DM_KEY) {
+                    self.invite_dm_opened(rest.parse::<Id>().ok(), &body);
                     return;
                 }
                 if key == threads::CREATE_KEY {
@@ -16711,7 +16718,7 @@ impl Render for Root {
                         && settings.confirm_delete_open()
                     {
                         settings.close_delete();
-                    } else {
+                    } else if !this.channel_settings_dirty(cx) {
                         this.channel_settings = None;
                     }
                     cx.notify();

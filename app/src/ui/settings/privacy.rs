@@ -217,6 +217,27 @@ impl Root {
         self.send_proto_patch(patch);
     }
 
+    /// Updates per-guild DM and activity restrictions after accepting a guild invite (`960736`).
+    pub(in crate::ui) fn apply_guild_join_privacy(
+        &mut self,
+        guild: u64,
+        allow_dms: bool,
+        show_activity: bool,
+    ) {
+        let dm_restricted = !allow_dms;
+        let dm_list = self.stores.proto_ids(&DM_RESTRICTED_GUILDS);
+        if dm_list.contains(&guild) != dm_restricted {
+            let next = with_guild(&dm_list, guild, dm_restricted);
+            self.set_ids(&DM_RESTRICTED_GUILDS, &next);
+        }
+        let act_restricted = !show_activity;
+        let act_list = self.stores.proto_ids(&ACTIVITY_RESTRICTED_GUILDS);
+        if act_list.contains(&guild) != act_restricted {
+            let next = with_guild(&act_list, guild, act_restricted);
+            self.set_ids(&ACTIVITY_RESTRICTED_GUILDS, &next);
+        }
+    }
+
     /// A `BoolValue` of the `privacy` message that is not a page row.
     fn privacy_flag(&self, pref: &ProtoPref) -> bool {
         self.stores.proto_varint(pref.path, pref.field).unwrap_or(0) != 0

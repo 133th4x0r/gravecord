@@ -14,14 +14,28 @@
 //!   40069, 20024, 20086, 400002, 700000).
 
 use super::{Root, color, icon};
+use crate::editor::Editor;
 use crate::net::Request;
 use dc_intl::Arg;
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, img, prelude::*, px, rgb, rgba};
+use gpui::{
+    AnyElement, Context, Entity, Focusable as _, FontWeight, SharedString, div, img, prelude::*,
+    px, rgb, rgba,
+};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
 pub(super) const RESOLVE_KEY_PREFIX: &str = "accept-invite:resolve:";
 pub(super) const ACCEPT_KEY_PREFIX: &str = "accept-invite:accept:";
+
+/// Unwraps `Request::Rest` (`{"ok": bool, "status": u16, "body": <payload>}`) or bare test JSON.
+pub(super) fn unwrap_rest_envelope(body: &Value) -> (bool, &Value) {
+    if let Some(ok) = body.get("ok").and_then(Value::as_bool) {
+        (ok, &body["body"])
+    } else {
+        let ok = !body.is_null() && body["code"].as_u64().is_none();
+        (ok, body)
+    }
+}
 
 /// Resolved invite data (`GET /invites/{code}`).
 #[derive(Clone, Debug)]
@@ -30,6 +44,7 @@ pub struct ResolvedInvite {
     #[allow(dead_code)]
     pub guild_id: Option<String>,
     pub guild_name: Option<String>,
+    pub guild_icon: Option<String>,
     pub guild_splash: Option<String>,
     pub channel_name: Option<String>,
     pub is_group_dm: bool,
@@ -95,6 +110,7 @@ pub(super) struct AcceptInviteModal {
     pub code: String,
     pub phase: AcceptInvitePhase,
     pub settings_open: bool,
+    pub nickname: Entity<Editor>,
     pub allow_dms: bool,
     pub show_activity: bool,
     pub at_server_limit: bool,
@@ -139,6 +155,10 @@ pub fn parse_resolved_invite(code: &str, body: &Value) -> Option<ResolvedInvite>
         return None;
     }
     let guild_id = guild.and_then(|g| g["id"].as_str()).map(str::to_owned);
+    let guild_icon = guild
+        .and_then(|g| g["icon"].as_str())
+        .zip(guild_id.as_deref())
+        .map(|(hash, gid)| format!("https://cdn.discordapp.com/icons/{gid}/{hash}.webp?size=128"));
     let guild_splash = guild
         .and_then(|g| g["splash"].as_str())
         .zip(guild_id.as_deref())
@@ -149,6 +169,7 @@ pub fn parse_resolved_invite(code: &str, body: &Value) -> Option<ResolvedInvite>
         code: body["code"].as_str().unwrap_or(code).to_owned(),
         guild_id,
         guild_name: guild.and_then(|g| g["name"].as_str()).map(str::to_owned),
+        guild_icon,
         guild_splash,
         channel_name: channel.and_then(|c| c["name"].as_str()).map(str::to_owned),
         is_group_dm: channel.and_then(|c| c["type"].as_u64()) == Some(3),
@@ -195,6 +216,16 @@ pub fn invite_eyebrow(inv: &ResolvedInvite) -> String {
 }
 
 impl Root {
+    fn make_accept_nickname_editor(cx: &mut Context<Self>) -> Entity<Editor> {
+        cx.new(|cx| {
+            let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_single_line(true);
+            editor.set_placeholder(dc_intl::t("09Q8yp").to_owned());
+            editor.set_max_utf16(32);
+            editor
+        })
+    }
+
     /// Opens the Accept Invite modal (module `654000`) and resolves `GET /invites/{code}`. `code` may be an invite
     /// key (`code?event=...`, module 21599): the modal shows and joins with its base code, the resolve sends its query.
     pub(super) fn open_accept_invite_modal(&mut self, code: &str, cx: &mut Context<Self>) {
@@ -206,10 +237,12 @@ impl Root {
             100
         };
         let at_limit = self.stores.guilds.len() >= guild_cap;
+        let nickname = Self::make_accept_nickname_editor(cx);
         self.accept_invite_modal = Some(AcceptInviteModal {
             code: cleaned.clone(),
             phase: AcceptInvitePhase::Loading,
             settings_open: false,
+            nickname,
             allow_dms: true,
             show_activity: true,
             at_server_limit: at_limit,
@@ -235,12 +268,18 @@ impl Root {
                 return;
             }
             let parsed = parse_resolved_invite(code, body);
-            if let Some(inv) = parsed.as_ref()
-                && let Some(splash) = inv.guild_splash.clone()
-            {
-                self.request_image(format!("invite-splash:{}", inv.code), splash);
+            if let Some(inv) = parsed.as_ref() {
+                if let Some(splash) = inv.guild_splash.clone() {
+                    self.request_image(format!("invite-splash:{}", inv.code), splash);
+                }
+                if let Some(icon_url) = inv.guild_icon.clone() {
+                    self.request_image(format!("invite-icon:{}", inv.code), icon_url);
+                }
             }
             if let Some(modal) = self.accept_invite_modal.as_mut() {
+                if let Some(inv) = parsed.as_ref() {
+                    modal.show_activity = inv.member_count.is_none_or(|n| n <= 200);
+                }
                 modal.phase = match parsed {
                     Some(inv) => AcceptInvitePhase::Ready(Box::new(inv)),
                     None => AcceptInvitePhase::Invalid {
@@ -253,27 +292,49 @@ impl Root {
             return;
         }
         if key.starts_with(ACCEPT_KEY_PREFIX) {
-            let Some(modal) = self.accept_invite_modal.as_mut() else {
+            if self.accept_invite_modal.is_none() {
                 return;
-            };
-            modal.busy = false;
-            let err_code = body["code"].as_u64();
-            if err_code.is_some() || body.is_null() {
+            }
+            let (ok, payload) = unwrap_rest_envelope(body);
+            if !ok {
+                let err_code = payload["code"].as_u64();
                 let cap = if self.stores.account.premium_type == Some(2) {
                     200
                 } else {
                     100
                 };
-                modal.error = Some(accept_error_message(err_code, cap));
+                if let Some(modal) = self.accept_invite_modal.as_mut() {
+                    modal.busy = false;
+                    modal.error = Some(accept_error_message(err_code, cap));
+                }
             } else {
-                let joined_guild = body["guild"]["id"]
+                let joined_guild = payload["guild"]["id"]
                     .as_str()
                     .and_then(|s| s.parse::<u64>().ok());
-                let joined_channel = body["channel"]["id"]
+                let joined_channel = payload["channel"]["id"]
                     .as_str()
                     .and_then(|s| s.parse::<u64>().ok());
-                self.accept_invite_modal = None;
+                let (nick, allow_dms, show_activity) = self
+                    .accept_invite_modal
+                    .take()
+                    .map(|m| {
+                        (
+                            m.nickname.read(cx).text().trim().to_owned(),
+                            m.allow_dms,
+                            m.show_activity,
+                        )
+                    })
+                    .unwrap_or_else(|| (String::new(), true, true));
                 if let Some(g) = joined_guild {
+                    if !nick.is_empty() {
+                        let _ = self.requests.send(Request::Rest {
+                            key: None,
+                            method: reqwest::Method::PATCH,
+                            route: format!("/guilds/{g}/members/@me"),
+                            body: Some(json!({ "nick": nick })),
+                        });
+                    }
+                    self.apply_guild_join_privacy(g, allow_dms, show_activity);
                     if self.stores.guilds.iter().any(|known| known.id == g) {
                         self.select(g, joined_channel);
                     } else {
@@ -407,10 +468,15 @@ impl Root {
                     .images
                     .get(&format!("invite-splash:{}", inv.code))
                     .cloned();
+                let icon_img = self
+                    .images
+                    .get(&format!("invite-icon:{}", inv.code))
+                    .cloned();
                 let code_for_post = inv.code.clone();
                 let is_busy = modal.busy;
                 let at_limit = modal.at_server_limit;
                 let settings_open = modal.settings_open;
+                let nickname_editor = modal.nickname.clone();
                 let allow_dms = modal.allow_dms;
                 let show_activity = modal.show_activity;
 
@@ -427,6 +493,7 @@ impl Root {
                         div()
                             .size(px(64.))
                             .rounded(px(16.))
+                            .overflow_hidden()
                             .bg(rgb(0x5865f2))
                             .flex()
                             .items_center()
@@ -434,13 +501,20 @@ impl Root {
                             .text_size(px(24.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--white"))
-                            .child(SharedString::from(
-                                title
-                                    .chars()
-                                    .next()
-                                    .map(|c| c.to_uppercase().to_string())
-                                    .unwrap_or_else(|| "D".into()),
-                            )),
+                            .child(match icon_img {
+                                Some(pic) => img(pic)
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Cover)
+                                    .into_any_element(),
+                                None => SharedString::from(
+                                    title
+                                        .chars()
+                                        .next()
+                                        .map(|c| c.to_uppercase().to_string())
+                                        .unwrap_or_else(|| "D".into()),
+                                )
+                                .into_any_element(),
+                            }),
                     )
                     // Eyebrow (`700156`)
                     .child(
@@ -609,17 +683,30 @@ impl Root {
                                                 )
                                                 .child(
                                                     div()
+                                                        .id("accept-invite-nickname-box")
                                                         .h(px(32.))
                                                         .px(px(10.))
                                                         .rounded(px(6.))
                                                         .bg(color("--background-base-lowest"))
                                                         .border_1()
                                                         .border_color(color("--border-subtle"))
+                                                        .cursor_text()
                                                         .flex()
                                                         .items_center()
-                                                        .text_size(px(12.))
-                                                        .text_color(color("--text-muted"))
-                                                        .child(dc_intl::t("09Q8yp")),
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            if let Some(m) =
+                                                                this.accept_invite_modal.as_ref()
+                                                            {
+                                                                let handle = m.nickname.read(cx).focus_handle(cx);
+                                                                window.focus(&handle, cx);
+                                                            }
+                                                        }))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .child(nickname_editor),
+                                                        ),
                                                 ),
                                         )
                                         .child(
@@ -929,6 +1016,7 @@ impl Root {
             code: "gravecord".into(),
             guild_id: Some("100".into()),
             guild_name: Some("gravecord community".into()),
+            guild_icon: None,
             guild_splash: None,
             channel_name: Some("general".into()),
             is_group_dm: false,
@@ -965,6 +1053,7 @@ impl Root {
                     code: "gravecord".into(),
                     phase: AcceptInvitePhase::Loading,
                     settings_open: false,
+                    nickname: Self::make_accept_nickname_editor(cx),
                     allow_dms: true,
                     show_activity: true,
                     at_server_limit: false,
@@ -982,6 +1071,7 @@ impl Root {
                         body: dc_intl::t("FWkU6P").to_owned(),
                     },
                     settings_open: false,
+                    nickname: Self::make_accept_nickname_editor(cx),
                     allow_dms: true,
                     show_activity: true,
                     at_server_limit: false,
@@ -996,6 +1086,7 @@ impl Root {
                     code: "gravecord".into(),
                     phase: AcceptInvitePhase::Ready(Box::new(base_inv)),
                     settings_open: false,
+                    nickname: Self::make_accept_nickname_editor(cx),
                     allow_dms: true,
                     show_activity: true,
                     at_server_limit: true,
@@ -1012,6 +1103,7 @@ impl Root {
                     code: "gravecord".into(),
                     phase: AcceptInvitePhase::Ready(Box::new(inv)),
                     settings_open: false,
+                    nickname: Self::make_accept_nickname_editor(cx),
                     allow_dms: true,
                     show_activity: true,
                     at_server_limit: false,
@@ -1031,6 +1123,7 @@ impl Root {
                     code: "gravecord".into(),
                     phase: AcceptInvitePhase::Ready(Box::new(base_inv)),
                     settings_open: true,
+                    nickname: Self::make_accept_nickname_editor(cx),
                     allow_dms: true,
                     show_activity: true,
                     at_server_limit: false,
@@ -1054,6 +1147,32 @@ mod tests {
         assert_eq!(accept_error_message(Some(30019), 100), dc_intl::t("M6unNJ"));
         assert_eq!(accept_error_message(Some(50096), 100), dc_intl::t("mY2R+F"));
         assert_eq!(accept_error_message(None, 100), dc_intl::t("dDZRdy"));
+    }
+
+    #[test]
+    fn unwraps_rest_envelopes_for_accept_invite() {
+        let err = json!({
+            "ok": false,
+            "status": 400,
+            "body": { "code": 30001, "message": "Maximum number of guilds reached (100)" }
+        });
+        let (ok, payload) = unwrap_rest_envelope(&err);
+        assert!(!ok);
+        assert_eq!(payload["code"].as_u64(), Some(30001));
+
+        let succ = json!({
+            "ok": true,
+            "status": 200,
+            "body": {
+                "code": "gravecord",
+                "guild": { "id": "123", "name": "Test" },
+                "channel": { "id": "456", "name": "general" }
+            }
+        });
+        let (ok, payload) = unwrap_rest_envelope(&succ);
+        assert!(ok);
+        assert_eq!(payload["guild"]["id"].as_str(), Some("123"));
+        assert_eq!(payload["channel"]["id"].as_str(), Some("456"));
     }
 
     #[test]

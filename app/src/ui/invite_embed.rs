@@ -148,9 +148,10 @@ impl Root {
         report: &serde_json::Value,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !key.starts_with(ACCEPT_KEY) {
+        let Some(code) = key.strip_prefix(ACCEPT_KEY) else {
             return false;
-        }
+        };
+        let pending = self.pending_invite_joins.remove(code);
         if report["ok"].as_bool() != Some(true) {
             self.pending_join = None;
             let experiment = self.stores.experiments.variant(AGE_ERRORS_EXPERIMENT) == Some(1);
@@ -158,6 +159,22 @@ impl Root {
                 self.chat_extra.alert = Some(age_restricted_alert(group, None));
             }
             cx.notify();
+            return true;
+        }
+        if let Some(settings) = pending
+            && let Some(gid) = report["body"]["guild"]["id"]
+                .as_str()
+                .and_then(|s| s.parse::<Id>().ok())
+        {
+            if !settings.nick.is_empty() {
+                let _ = self.requests.send(Request::Rest {
+                    key: None,
+                    method: reqwest::Method::PATCH,
+                    route: format!("/guilds/{gid}/members/@me"),
+                    body: Some(serde_json::json!({ "nick": settings.nick })),
+                });
+            }
+            self.apply_guild_join_privacy(gid, settings.allow_dms, settings.show_activity);
         }
         true
     }

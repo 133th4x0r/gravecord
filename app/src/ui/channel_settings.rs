@@ -28,6 +28,30 @@ const ARCHIVE: [(u64, &str); 4] = [
     (4320, "3 Days"),
     (10080, "1 Week"),
 ];
+/// Voice/Stage bitrate choices in bps (module 336541).
+const BITRATE: [u64; 8] = [8_000, 16_000, 32_000, 64_000, 96_000, 128_000, 256_000, 384_000];
+/// Video quality choices (module 336541: 1 = Auto, 2 = 720p).
+const VIDEO_QUALITY: [(u64, &str); 2] = [(1, "Auto"), (2, "720p")];
+/// Voice/Stage user limit presets.
+const USER_LIMIT: [u64; 11] = [0, 1, 2, 3, 4, 5, 10, 15, 25, 50, 99];
+/// RTC region overrides (`Ms8bX+`).
+const RTC_REGIONS: [(&str, &str); 13] = [
+    ("", "Automatic"),
+    ("brazil", "Brazil"),
+    ("hongkong", "Hong Kong"),
+    ("india", "India"),
+    ("japan", "Japan"),
+    ("rotterdam", "Rotterdam"),
+    ("singapore", "Singapore"),
+    ("southafrica", "South Africa"),
+    ("sydney", "Sydney"),
+    ("us-central", "US Central"),
+    ("us-east", "US East"),
+    ("us-south", "US South"),
+    ("us-west", "US West"),
+];
+/// Forum default sort order choices.
+const FORUM_SORT: [(u64, &str); 2] = [(0, "Recent Activity"), (1, "Creation Time")];
 /// The Overview's illustration (`/assets/b00bbf36ff21d401.svg`), 280 by 165.
 const OVERVIEW_ART: &str = "https://discordapp.com/assets/b00bbf36ff21d401.svg";
 pub(super) const SAVE_KEY: &str = "channel-settings-save";
@@ -44,6 +68,12 @@ pub(super) enum Section {
 pub(super) enum Select {
     Slowmode,
     Archive,
+    Bitrate,
+    VideoQuality,
+    UserLimit,
+    RtcRegion,
+    ForumLayout,
+    ForumSort,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,17 +82,32 @@ struct Values {
     topic: String,
     slowmode: u64,
     spoiler: bool,
+    nsfw: bool,
     archive: u64,
+    bitrate: u64,
+    video_quality_mode: u64,
+    user_limit: u64,
+    rtc_region: Option<String>,
+    default_forum_layout: u64,
+    default_sort_order: u64,
 }
 
 pub(crate) struct ChannelSettings {
     pub channel: Id,
+    pub kind: ChannelKind,
     pub section: Section,
     pub(super) name: Entity<Editor>,
     pub(super) topic: Entity<Editor>,
     slowmode: u64,
     spoiler: bool,
+    nsfw: bool,
     archive: u64,
+    bitrate: u64,
+    video_quality_mode: u64,
+    user_limit: u64,
+    rtc_region: Option<String>,
+    default_forum_layout: u64,
+    default_sort_order: u64,
     saved: Values,
     pub(super) open_select: Option<Select>,
     pub(super) scroll: gpui::ScrollHandle,
@@ -75,6 +120,85 @@ pub(crate) struct ChannelSettings {
     /// The "+" popout's search field while it is open (`createOverwritePopout_4T6RB7`).
     pub(super) add_target: Option<(Entity<Editor>, Subscription)>,
     _events: [Subscription; 2],
+}
+
+/// Thread channel types (`PUBLIC_THREAD` / `PRIVATE_THREAD` / `ANNOUNCEMENT_THREAD`: 10..=12).
+fn is_thread_kind(kind: ChannelKind) -> bool {
+    matches!(kind, ChannelKind::Other(10..=12))
+}
+
+/// Only text-like channel types (`LIMITED_CHANNEL_NAME`, modules 336541 & 965805) slug names to lowercase-dashes.
+pub(super) fn should_slug_channel_name(kind: ChannelKind) -> bool {
+    matches!(kind, ChannelKind::Text | ChannelKind::Other(5 | 15 | 16))
+}
+
+fn rtc_region_label(region: Option<&str>) -> String {
+    let code = region.unwrap_or("");
+    if code.is_empty() {
+        return "Automatic".to_owned();
+    }
+    RTC_REGIONS
+        .iter()
+        .find(|(k, _)| *k == code)
+        .map_or_else(|| code.to_owned(), |(_, label)| (*label).to_owned())
+}
+
+fn channel_settings_patch_body(
+    kind: ChannelKind,
+    values: &Values,
+    base_flags: u64,
+) -> (String, serde_json::Value) {
+    let name = if should_slug_channel_name(kind) {
+        super::create_channel::channel_slug(&values.name)
+    } else {
+        values.name.trim().to_owned()
+    };
+    let flags = if values.spoiler {
+        base_flags | IS_SPOILER_CHANNEL
+    } else {
+        base_flags & !IS_SPOILER_CHANNEL
+    };
+    let body = match kind {
+        ChannelKind::Category => serde_json::json!({ "name": name }),
+        ChannelKind::Voice => serde_json::json!({
+            "name": name,
+            "rate_limit_per_user": values.slowmode,
+            "nsfw": values.nsfw,
+            "bitrate": values.bitrate,
+            "video_quality_mode": values.video_quality_mode,
+            "user_limit": values.user_limit,
+            "rtc_region": values.rtc_region,
+        }),
+        ChannelKind::Other(13) => serde_json::json!({
+            "name": name,
+            "topic": values.topic,
+            "rate_limit_per_user": values.slowmode,
+            "nsfw": values.nsfw,
+            "bitrate": values.bitrate,
+            "video_quality_mode": values.video_quality_mode,
+            "user_limit": values.user_limit,
+            "rtc_region": values.rtc_region,
+        }),
+        ChannelKind::Other(15 | 16) => serde_json::json!({
+            "name": name,
+            "topic": values.topic,
+            "rate_limit_per_user": values.slowmode,
+            "flags": flags,
+            "nsfw": values.nsfw,
+            "default_auto_archive_duration": values.archive,
+            "default_forum_layout": values.default_forum_layout,
+            "default_sort_order": values.default_sort_order,
+        }),
+        _ => serde_json::json!({
+            "name": name,
+            "topic": values.topic,
+            "rate_limit_per_user": values.slowmode,
+            "flags": flags,
+            "nsfw": values.nsfw,
+            "default_auto_archive_duration": values.archive,
+        }),
+    };
+    (name, body)
 }
 
 /// Module 879631 `$(seconds, false)`: "Off", "N seconds", "N minutes", "N hours", "N days".
@@ -114,12 +238,25 @@ impl ChannelSettings {
             topic: self.topic.read(cx).text().to_owned(),
             slowmode: self.slowmode,
             spoiler: self.spoiler,
+            nsfw: self.nsfw,
             archive: self.archive,
+            bitrate: self.bitrate,
+            video_quality_mode: self.video_quality_mode,
+            user_limit: self.user_limit,
+            rtc_region: self.rtc_region.clone(),
+            default_forum_layout: self.default_forum_layout,
+            default_sort_order: self.default_sort_order,
         }
     }
 }
 
 impl Root {
+    pub(super) fn channel_settings_dirty(&self, cx: &Context<Self>) -> bool {
+        self.channel_settings
+            .as_ref()
+            .is_some_and(|open| open.values(cx) != open.saved || !open.perm_edits.is_empty())
+    }
+
     pub(super) fn open_channel_settings(
         &mut self,
         channel: Id,
@@ -141,7 +278,14 @@ impl Root {
             topic: known.topic.clone().unwrap_or_default(),
             slowmode: known.rate_limit_per_user,
             spoiler: known.flags & IS_SPOILER_CHANNEL != 0,
+            nsfw: known.nsfw,
             archive: known.default_auto_archive_duration.unwrap_or(4320),
+            bitrate: known.bitrate,
+            video_quality_mode: known.video_quality_mode,
+            user_limit: known.user_limit,
+            rtc_region: known.rtc_region.clone(),
+            default_forum_layout: known.default_forum_layout,
+            default_sort_order: known.default_sort_order.unwrap_or(0),
         };
         let name = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
@@ -154,11 +298,11 @@ impl Root {
             editor.set_text(&saved.topic);
             editor
         });
-        let voice = known.kind == ChannelKind::Voice;
+        let slug_live = should_slug_channel_name(known.kind);
         let name_events = cx.subscribe(&name, move |this, editor, event: &EditorEvent, cx| {
             match event {
-                // Text channel names are slugged as they are typed: lower case, dashes for spaces.
-                EditorEvent::Edited if !voice => {
+                // Text-like channel names are slugged as they are typed: lower case, dashes for spaces.
+                EditorEvent::Edited if slug_live => {
                     let text = editor.read(cx).text().to_owned();
                     let slug = super::create_channel::channel_slug_live(&text);
                     if slug != text {
@@ -169,7 +313,11 @@ impl Root {
                     let text = text.clone();
                     editor.update(cx, |editor, _| editor.set_text(&text));
                 }
-                EditorEvent::Cancel => this.channel_settings = None,
+                EditorEvent::Cancel => {
+                    if !this.channel_settings_dirty(cx) {
+                        this.channel_settings = None;
+                    }
+                }
                 EditorEvent::Edited => {}
             }
             cx.notify();
@@ -180,19 +328,31 @@ impl Root {
                     let text = text.clone();
                     editor.update(cx, |editor, _| editor.set_text(&text));
                 }
-                EditorEvent::Cancel => this.channel_settings = None,
+                EditorEvent::Cancel => {
+                    if !this.channel_settings_dirty(cx) {
+                        this.channel_settings = None;
+                    }
+                }
                 EditorEvent::Edited => {}
             }
             cx.notify();
         });
         self.channel_settings = Some(ChannelSettings {
             channel,
+            kind: known.kind,
             section: Section::Overview,
             name,
             topic,
             slowmode: saved.slowmode,
             spoiler: saved.spoiler,
+            nsfw: saved.nsfw,
             archive: saved.archive,
+            bitrate: saved.bitrate,
+            video_quality_mode: saved.video_quality_mode,
+            user_limit: saved.user_limit,
+            rtc_region: saved.rtc_region.clone(),
+            default_forum_layout: saved.default_forum_layout,
+            default_sort_order: saved.default_sort_order,
             saved,
             open_select: None,
             scroll: gpui::ScrollHandle::new(),
@@ -221,7 +381,14 @@ impl Root {
             .update(cx, |editor, _| editor.set_text(&saved.topic));
         open.slowmode = saved.slowmode;
         open.spoiler = saved.spoiler;
+        open.nsfw = saved.nsfw;
         open.archive = saved.archive;
+        open.bitrate = saved.bitrate;
+        open.video_quality_mode = saved.video_quality_mode;
+        open.user_limit = saved.user_limit;
+        open.rtc_region = saved.rtc_region.clone();
+        open.default_forum_layout = saved.default_forum_layout;
+        open.default_sort_order = saved.default_sort_order;
         open.perm_edits.clear();
         cx.notify();
     }
@@ -233,34 +400,29 @@ impl Root {
         };
         let values = open.values(cx);
         let channel = open.channel;
+        let kind = open.kind;
         // Advanced permissions: one PUT per changed overwrite.
-        for (target, (allow, deny, kind)) in &open.perm_edits {
+        for (target, (allow, deny, overwrite_kind)) in &open.perm_edits {
             let _ = self.requests.send(Request::Rest {
                 key: None,
                 method: reqwest::Method::PUT,
                 route: format!("/channels/{channel}/permissions/{target}"),
                 body: Some(serde_json::json!({
                     "id": target.to_string(),
-                    "type": kind,
+                    "type": overwrite_kind,
                     "allow": allow.to_string(),
                     "deny": deny.to_string(),
                 })),
             });
         }
         let overview_dirty = values != open.saved;
-        let flags = self
+        let base_flags = self
             .stores
             .guilds
             .iter()
             .flat_map(|guild| &guild.channels)
             .find(|known| known.id == channel)
             .map_or(0, |known| known.flags);
-        let flags = if values.spoiler {
-            flags | IS_SPOILER_CHANNEL
-        } else {
-            flags & !IS_SPOILER_CHANNEL
-        };
-        let name = super::create_channel::channel_slug(&values.name);
         if let Some(open) = self.channel_settings.as_mut() {
             open.perm_edits.clear();
         }
@@ -268,17 +430,12 @@ impl Root {
             cx.notify();
             return;
         }
+        let (name, body) = channel_settings_patch_body(kind, &values, base_flags);
         let _ = self.requests.send(Request::Rest {
             key: Some(SAVE_KEY.to_owned()),
             method: reqwest::Method::PATCH,
             route: format!("/channels/{channel}"),
-            body: Some(serde_json::json!({
-                "name": name,
-                "topic": values.topic,
-                "rate_limit_per_user": values.slowmode,
-                "flags": flags,
-                "default_auto_archive_duration": values.archive,
-            })),
+            body: Some(body),
         });
         if let Some(open) = self.channel_settings.as_mut() {
             open.saved = Values { name, ..values };
@@ -373,6 +530,19 @@ impl Root {
             .child(text)
     }
 
+    fn select_key(which: Select) -> &'static str {
+        match which {
+            Select::Slowmode => "channel-settings-slowmode",
+            Select::Archive => "channel-settings-archive",
+            Select::Bitrate => "channel-settings-bitrate",
+            Select::VideoQuality => "channel-settings-video-quality",
+            Select::UserLimit => "channel-settings-user-limit",
+            Select::RtcRegion => "channel-settings-rtc-region",
+            Select::ForumLayout => "channel-settings-forum-layout",
+            Select::ForumSort => "channel-settings-forum-sort",
+        }
+    }
+
     /// `selectField_vWC4bk`: the chosen label and the chevron; a click opens the list.
     fn select_field(
         &self,
@@ -381,10 +551,7 @@ impl Root {
         open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let key = match which {
-            Select::Slowmode => "channel-settings-slowmode",
-            Select::Archive => "channel-settings-archive",
-        };
+        let key = Self::select_key(which);
         div()
             .id(key)
             .relative()
@@ -437,21 +604,75 @@ impl Root {
             .into_any_element()
     }
 
-    fn overview(&self, open: &ChannelSettings, cx: &mut Context<Self>) -> AnyElement {
+    fn overview(
+        &self,
+        open: &ChannelSettings,
+        channel: &dc_state::Channel,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind = open.kind;
+        let is_category = kind == ChannelKind::Category;
+        let is_voice = kind == ChannelKind::Voice;
+        let is_stage = kind == ChannelKind::Other(13);
+        let is_forum = matches!(kind, ChannelKind::Other(15 | 16));
+        let has_topic = !is_category && !is_voice;
+        let has_slowmode = !is_category;
+        let has_visibility = !is_category;
+        let has_spoiler = !is_category && !is_voice && !is_stage;
+        let has_archive = !is_category && !is_voice && !is_stage;
         let topic_length = open.topic.read(cx).text().chars().count();
-        let toolbar_button = |glyph: &'static str| {
+        let topic_ed = open.topic.clone();
+        let name_ed = open.name.clone();
+        let toolbar_button = |id: &'static str, glyph: &'static str, wrap: &'static str| {
+            let ed = topic_ed.clone();
             div()
+                .id(id)
                 .size(px(32.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color("--background-mod-subtle")))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(icon(glyph, 20., "--icon-subtle"))
+                .on_click(move |_, window, cx| {
+                    let wrapped = {
+                        let text = ed.read(cx);
+                        let sel = text.selected_text();
+                        if sel.is_empty() {
+                            format!("{wrap}{wrap}")
+                        } else {
+                            format!("{wrap}{sel}{wrap}")
+                        }
+                    };
+                    let handle = gpui::Focusable::focus_handle(ed.read(cx), cx);
+                    window.focus(&handle, cx);
+                    ed.update(cx, |editor, cx| editor.insert(&wrapped, cx));
+                })
         };
-        let emoji = |size: f32| {
-            self.images
-                .get("emoji_button")
-                .cloned()
-                .map(move |picture| img(picture).size(px(size)).grayscale(true))
+        let emoji_button = |id: &'static str, editor: Entity<Editor>, size: f32| {
+            self.images.get("emoji_button").cloned().map(|picture| {
+                div()
+                    .id(id)
+                    .size(px(26.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color("--background-mod-subtle")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        let at = event.position();
+                        this.picker_field = Some(editor.clone());
+                        this.open_picker(
+                            super::picker::Target::Field,
+                            gpui::point(at.x, at.y - px(24.)),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(img(picture).size(px(size)).grayscale(true))
+            })
         };
         let name_field = div()
             .flex()
@@ -481,89 +702,104 @@ impl Root {
                             .pl(px(12.))
                             .child(open.name.clone()),
                     )
-                    .child(div().w(px(32.)).pr(px(12.)).children(emoji(18.))),
-            );
-        let topic_field = div()
-            .flex()
-            .flex_col()
-            .child(Self::field_label("Channel Topic"))
-            .child(
-                // `staticToolbar_hPmUPu` keeps -4px under it, which the control's 4px gap cancels.
-                div()
-                    .h(px(32.))
-                    .rounded_t(px(4.))
-                    .bg(gpui::rgba(0x97979f29))
-                    .flex()
-                    .items_center()
-                    .child(toolbar_button("topic_bold"))
-                    .child(toolbar_button("topic_italic"))
-                    .child(toolbar_button("topic_underline"))
-                    .child(toolbar_button("topic_strike"))
                     .child(
                         div()
-                            .mx(px(6.))
-                            .w(px(1.))
-                            .h(px(20.))
-                            .bg(color("--border-subtle")),
-                    )
-                    .child(toolbar_button("topic_spoiler"))
-                    .child(div().flex_1())
-                    .child(div().pr(px(8.)).children(emoji(18.))),
-            )
-            .child(
-                div()
-                    .id("channel-settings-topic-box")
-                    .cursor_text()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(settings) = this.channel_settings.as_ref() {
-                            let handle = gpui::Focusable::focus_handle(settings.topic.read(cx), cx);
-                            window.focus(&handle, cx);
-                        }
-                    }))
-                    .relative()
-                    .h(px(202.))
-                    .rounded_b(px(8.))
-                    .border_1()
-                    .border_color(color("--border-subtle"))
-                    .bg(color("--input-background-default"))
-                    .child(
-                        div()
-                            .pl(px(15.))
-                            .pr(px(12.))
-                            .pt(px(17.))
-                            .child(open.topic.clone()),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(15.))
-                            .bottom(px(4.))
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight(600.))
-                            .text_color(color("--text-default"))
-                            .child(1024usize.saturating_sub(topic_length).to_string()),
+                            .pr(px(8.))
+                            .children(emoji_button("channel-settings-name-emoji", name_ed, 18.)),
                     ),
             );
-        let slowmode = div()
-            .mb(px(8.))
-            .flex()
-            .flex_col()
-            .child(Self::field_label("Slowmode"))
-            .child(self.select_field(
-                Select::Slowmode,
-                slowmode_label(open.slowmode),
-                open.open_select == Some(Select::Slowmode),
-                cx,
-            ))
-            .child(Self::helper(
-                "Members will be restricted to sending one message and creating one thread per this interval, unless they have the Bypass Slowmode permission.",
-            ));
+        let topic_emoji_ed = open.topic.clone();
+        let topic_field = has_topic.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .child(Self::field_label("Channel Topic"))
+                .child(
+                    // `staticToolbar_hPmUPu` keeps -4px under it, which the control's 4px gap cancels.
+                    div()
+                        .h(px(32.))
+                        .rounded_t(px(4.))
+                        .bg(gpui::rgba(0x97979f29))
+                        .flex()
+                        .items_center()
+                        .child(toolbar_button("topic-bold", "topic_bold", "**"))
+                        .child(toolbar_button("topic-italic", "topic_italic", "*"))
+                        .child(toolbar_button("topic-underline", "topic_underline", "__"))
+                        .child(toolbar_button("topic-strike", "topic_strike", "~~"))
+                        .child(
+                            div()
+                                .mx(px(6.))
+                                .w(px(1.))
+                                .h(px(20.))
+                                .bg(color("--border-subtle")),
+                        )
+                        .child(toolbar_button("topic-spoiler", "topic_spoiler", "||"))
+                        .child(div().flex_1())
+                        .child(div().pr(px(6.)).children(emoji_button(
+                            "channel-settings-topic-emoji",
+                            topic_emoji_ed,
+                            18.,
+                        ))),
+                )
+                .child(
+                    div()
+                        .id("channel-settings-topic-box")
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(settings) = this.channel_settings.as_ref() {
+                                let handle =
+                                    gpui::Focusable::focus_handle(settings.topic.read(cx), cx);
+                                window.focus(&handle, cx);
+                            }
+                        }))
+                        .relative()
+                        .h(px(202.))
+                        .rounded_b(px(8.))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .bg(color("--input-background-default"))
+                        .child(
+                            div()
+                                .pl(px(15.))
+                                .pr(px(12.))
+                                .pt(px(17.))
+                                .child(open.topic.clone()),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(15.))
+                                .bottom(px(4.))
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(color("--text-default"))
+                                .child(1024usize.saturating_sub(topic_length).to_string()),
+                        ),
+                )
+        });
+        let slowmode = has_slowmode.then(|| {
+            div()
+                .mb(px(8.))
+                .flex()
+                .flex_col()
+                .child(Self::field_label("Slowmode"))
+                .child(self.select_field(
+                    Select::Slowmode,
+                    slowmode_label(open.slowmode),
+                    open.open_select == Some(Select::Slowmode),
+                    cx,
+                ))
+                .child(Self::helper(
+                    "Members will be restricted to sending one message and creating one thread per this interval, unless they have the Bypass Slowmode permission.",
+                ))
+        });
         let radio = |id: &'static str,
                      title: &'static str,
                      detail: &'static str,
                      chosen: bool,
-                     spoiler: bool| {
+                     spoiler: bool,
+                     nsfw: bool| {
             div()
                 .id(id)
                 .relative()
@@ -594,50 +830,277 @@ impl Root {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(settings) = this.channel_settings.as_mut() {
                         settings.spoiler = spoiler;
+                        settings.nsfw = nsfw;
                     }
                     cx.notify();
                 }))
         };
-        let visibility = div()
-            .py(px(8.))
-            .flex()
-            .flex_col()
-            .child(Self::field_label("Content Visibility"))
-            .child(
-                div()
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .child(radio(
-                        "channel-settings-visibility-default",
-                        "Default",
-                        "Channel content is always visible.",
-                        !open.spoiler,
-                        false,
-                    ))
-                    .child(radio(
-                        "channel-settings-visibility-spoiler",
-                        "Spoiler Channel",
-                        "Mark this channel as containing spoilers, so that plot twists, heavy topics, or other sensitive discussions are hidden until users choose to view.",
-                        open.spoiler,
-                        true,
-                    )),
-            );
+        let visibility = has_visibility.then(|| {
+            div()
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .child(Self::field_label("Content Visibility"))
+                .child(
+                    div()
+                        .pt(px(8.))
+                        .pb(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.))
+                        .child(radio(
+                            "channel-settings-visibility-default",
+                            "Default",
+                            "Channel content is always visible.",
+                            !open.spoiler && !open.nsfw,
+                            false,
+                            false,
+                        ))
+                        .when(has_spoiler, |list| {
+                            list.child(radio(
+                                "channel-settings-visibility-spoiler",
+                                "Spoiler Channel",
+                                "Mark this channel as containing spoilers, so that plot twists, heavy topics, or other sensitive discussions are hidden until users choose to view.",
+                                open.spoiler && !open.nsfw,
+                                true,
+                                false,
+                            ))
+                        })
+                        .child(radio(
+                            "channel-settings-visibility-nsfw",
+                            dc_intl::t("Es25Yf"),
+                            dc_intl::t("9eUgwR"),
+                            open.nsfw,
+                            false,
+                            true,
+                        )),
+                )
+        });
         let archive_label = ARCHIVE
             .iter()
             .find(|(minutes, _)| *minutes == open.archive)
             .map_or_else(|| "3 Days".to_owned(), |(_, label)| (*label).to_owned());
-        let archive = div()
-            .mt(px(16.))
-            .flex()
-            .flex_col()
-            .child(Self::field_label("Hide After Inactivity"))
-            .child(self.select_field(Select::Archive, archive_label, open.open_select == Some(Select::Archive), cx))
-            .child(Self::helper(
-                "New threads will not show in the channel list after being inactive for the specified duration.",
-            ));
+        let archive = has_archive.then(|| {
+            div()
+                .mt(px(16.))
+                .flex()
+                .flex_col()
+                .child(Self::field_label("Hide After Inactivity"))
+                .child(self.select_field(
+                    Select::Archive,
+                    archive_label,
+                    open.open_select == Some(Select::Archive),
+                    cx,
+                ))
+                .child(Self::helper(
+                    "New threads will not show in the channel list after being inactive for the specified duration.",
+                ))
+        });
+        let voice_controls = (is_voice || is_stage).then(|| {
+            let bitrate_label = format!("{} kbps", open.bitrate / 1000);
+            let quality_label = VIDEO_QUALITY
+                .iter()
+                .find(|(mode, _)| *mode == open.video_quality_mode)
+                .map_or_else(|| "Auto".to_owned(), |(_, label)| (*label).to_owned());
+            let limit_label = if open.user_limit == 0 {
+                "No Limit".to_owned()
+            } else {
+                format!("{} users", open.user_limit)
+            };
+            let region_label = rtc_region_label(open.rtc_region.as_deref());
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(24.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Self::field_label(dc_intl::t("w2d0vU")))
+                        .child(self.select_field(
+                            Select::Bitrate,
+                            bitrate_label,
+                            open.open_select == Some(Select::Bitrate),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Self::field_label(dc_intl::t("jhJEJs")))
+                        .child(self.select_field(
+                            Select::VideoQuality,
+                            quality_label,
+                            open.open_select == Some(Select::VideoQuality),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Self::field_label(dc_intl::t("/AoSGN")))
+                        .child(self.select_field(
+                            Select::UserLimit,
+                            limit_label,
+                            open.open_select == Some(Select::UserLimit),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Self::field_label(dc_intl::t("Ms8bX+")))
+                        .child(self.select_field(
+                            Select::RtcRegion,
+                            region_label,
+                            open.open_select == Some(Select::RtcRegion),
+                            cx,
+                        )),
+                )
+        });
+        let channel_id = open.channel;
+        let forum_controls = is_forum.then(|| {
+            let layout_label = if open.default_forum_layout == 2 {
+                "Gallery View".to_owned()
+            } else {
+                dc_intl::t("4HXEZG").to_owned()
+            };
+            let sort_label = FORUM_SORT
+                .iter()
+                .find(|(v, _)| *v == open.default_sort_order)
+                .map_or_else(|| "Recent Activity".to_owned(), |(_, l)| (*l).to_owned());
+            let tag_pills: Vec<AnyElement> = channel
+                .available_tags
+                .iter()
+                .map(|tag| {
+                    let tag_id = tag.id.to_string();
+                    let tag_name = tag.name.clone();
+                    let tag_emoji = tag.emoji_name.clone();
+                    let moderated = tag.moderated;
+                    let pill_label = match &tag.emoji_name {
+                        Some(em) if !em.is_empty() => format!("{em} {}", tag.name),
+                        _ => tag.name.clone(),
+                    };
+                    div()
+                        .id(SharedString::from(format!("channel-forum-tag-{}", tag.id)))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .bg(color("--background-mod-subtle"))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color("--background-mod-normal")))
+                        .flex()
+                        .items_center()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--text-strong"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_forum_tag_editor(
+                                channel_id,
+                                Some(tag_id.clone()),
+                                tag_name.clone(),
+                                tag_emoji.clone(),
+                                moderated,
+                                cx,
+                            );
+                        }))
+                        .child(pill_label)
+                        .into_any_element()
+                })
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(24.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Self::field_label(dc_intl::t("kQvoC/")))
+                        .child(self.select_field(
+                            Select::ForumLayout,
+                            layout_label,
+                            open.open_select == Some(Select::ForumLayout),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Self::field_label("Default Sort Order"))
+                        .child(self.select_field(
+                            Select::ForumSort,
+                            sort_label,
+                            open.open_select == Some(Select::ForumSort),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(Self::field_label("Tags"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(8.))
+                                .children(tag_pills)
+                                .child(
+                                    div()
+                                        .id("channel-forum-create-tag")
+                                        .h(px(28.))
+                                        .px(px(12.))
+                                        .rounded(px(6.))
+                                        .bg(color("--control-primary-background-default"))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--white"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_forum_tag_editor(
+                                                channel_id,
+                                                None,
+                                                String::new(),
+                                                None,
+                                                false,
+                                                cx,
+                                            );
+                                        }))
+                                        .child("Create Tag"),
+                                )
+                                .child(
+                                    div()
+                                        .id("channel-forum-default-reaction")
+                                        .h(px(28.))
+                                        .px(px(12.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(color("--control-secondary-border-default"))
+                                        .bg(color("--control-secondary-background-default"))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--control-secondary-text-default"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_forum_default_reaction(channel_id, cx);
+                                        }))
+                                        .child("Default Reaction"),
+                                ),
+                        ),
+                )
+        });
         div()
             .flex()
             .flex_col()
@@ -657,10 +1120,12 @@ impl Root {
                     .flex_col()
                     .gap(px(24.))
                     .child(name_field)
-                    .child(topic_field)
-                    .child(slowmode)
-                    .child(visibility)
-                    .child(archive),
+                    .children(topic_field)
+                    .children(slowmode)
+                    .children(visibility)
+                    .children(voice_controls)
+                    .children(forum_controls)
+                    .children(archive),
             )
             .child(
                 div().mt(px(60.)).flex().justify_center().children(
@@ -682,24 +1147,64 @@ impl Root {
     ) -> Option<AnyElement> {
         let open = self.channel_settings.as_ref()?;
         let which = open.open_select?;
-        let key = match which {
-            Select::Slowmode => "channel-settings-slowmode",
-            Select::Archive => "channel-settings-archive",
-        };
+        let key = Self::select_key(which);
         let field = self.tip_anchors.borrow().get(key).copied()?;
-        let options: Vec<(u64, String)> = match which {
+        let options: Vec<(Option<String>, u64, String, bool)> = match which {
             Select::Slowmode => SLOWMODE
                 .iter()
-                .map(|seconds| (*seconds, slowmode_label(*seconds)))
+                .map(|seconds| (None, *seconds, slowmode_label(*seconds), *seconds == open.slowmode))
                 .collect(),
             Select::Archive => ARCHIVE
                 .iter()
-                .map(|(minutes, label)| (*minutes, (*label).to_owned()))
+                .map(|(minutes, label)| (None, *minutes, (*label).to_owned(), *minutes == open.archive))
                 .collect(),
-        };
-        let current = match which {
-            Select::Slowmode => open.slowmode,
-            Select::Archive => open.archive,
+            Select::Bitrate => BITRATE
+                .iter()
+                .map(|bps| (None, *bps, format!("{} kbps", bps / 1000), *bps == open.bitrate))
+                .collect(),
+            Select::VideoQuality => VIDEO_QUALITY
+                .iter()
+                .map(|(mode, label)| (None, *mode, (*label).to_owned(), *mode == open.video_quality_mode))
+                .collect(),
+            Select::UserLimit => USER_LIMIT
+                .iter()
+                .map(|lim| {
+                    let lbl = if *lim == 0 {
+                        "No Limit".to_owned()
+                    } else {
+                        format!("{lim} users")
+                    };
+                    (None, *lim, lbl, *lim == open.user_limit)
+                })
+                .collect(),
+            Select::RtcRegion => {
+                let current_code = open.rtc_region.as_deref().unwrap_or("");
+                RTC_REGIONS
+                    .iter()
+                    .map(|(code, label)| {
+                        (
+                            Some((*code).to_owned()),
+                            0,
+                            (*label).to_owned(),
+                            *code == current_code,
+                        )
+                    })
+                    .collect()
+            }
+            Select::ForumLayout => [
+                (1u64, dc_intl::t("4HXEZG")),
+                (2u64, "Gallery View"),
+            ]
+            .into_iter()
+            .map(|(v, label)| {
+                let chosen = (open.default_forum_layout == 0 && v == 1) || open.default_forum_layout == v;
+                (None, v, label.to_owned(), chosen)
+            })
+            .collect(),
+            Select::ForumSort => FORUM_SORT
+                .iter()
+                .map(|(v, label)| (None, *v, (*label).to_owned(), *v == open.default_sort_order))
+                .collect(),
         };
         let height = (options.len() as f32 * 40. + 8.).min(208.) + 2.;
         let below =
@@ -709,10 +1214,9 @@ impl Root {
         } else {
             f32::from(field.top()) - 4. - height
         };
-        let rows = options.into_iter().map(|(value, label)| {
-            let chosen = value == current;
+        let rows = options.into_iter().enumerate().map(|(ix, (str_val, num_val, label, chosen))| {
             div()
-                .id(SharedString::from(format!("{key}-{value}")))
+                .id(SharedString::from(format!("{key}-{ix}")))
                 .flex_none()
                 .h(px(40.))
                 .rounded(px(4.))
@@ -738,8 +1242,16 @@ impl Root {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(settings) = this.channel_settings.as_mut() {
                         match which {
-                            Select::Slowmode => settings.slowmode = value,
-                            Select::Archive => settings.archive = value,
+                            Select::Slowmode => settings.slowmode = num_val,
+                            Select::Archive => settings.archive = num_val,
+                            Select::Bitrate => settings.bitrate = num_val,
+                            Select::VideoQuality => settings.video_quality_mode = num_val,
+                            Select::UserLimit => settings.user_limit = num_val,
+                            Select::RtcRegion => {
+                                settings.rtc_region = str_val.clone().filter(|s| !s.is_empty());
+                            }
+                            Select::ForumLayout => settings.default_forum_layout = num_val,
+                            Select::ForumSort => settings.default_sort_order = num_val,
                         }
                         settings.open_select = None;
                     }
@@ -822,7 +1334,7 @@ impl Root {
             .items_center()
             .gap(px(2.))
             .child(icon(
-                if channel.kind == ChannelKind::Voice {
+                if matches!(channel.kind, ChannelKind::Voice | ChannelKind::Other(13)) {
                     "voice_channel"
                 } else {
                     "text_channel"
@@ -848,7 +1360,15 @@ impl Root {
                     .child(category)
             }));
         let go = |section: Section| {
-            move |this: &mut Root, _: &mut Context<Root>| {
+            move |this: &mut Root, cx: &mut Context<Root>| {
+                if this
+                    .channel_settings
+                    .as_ref()
+                    .is_some_and(|s| s.section != section)
+                    && this.channel_settings_dirty(cx)
+                {
+                    return;
+                }
                 if let Some(settings) = this.channel_settings.as_mut() {
                     settings.section = section;
                     settings.open_select = None;
@@ -860,6 +1380,27 @@ impl Root {
                     }
                 }
             }
+        };
+        let is_category = channel.kind == ChannelKind::Category;
+        let is_thread = is_thread_kind(channel.kind);
+        let webhook_capable = matches!(
+            channel.kind,
+            ChannelKind::Text | ChannelKind::Voice | ChannelKind::Other(5 | 15 | 16)
+        );
+        let can_manage_roles = self.can_in_channel(&channel, dc_state::permissions::MANAGE_ROLES);
+        let can_manage_channels =
+            self.can_in_channel(&channel, dc_state::permissions::MANAGE_CHANNELS);
+        let can_manage_webhooks =
+            self.can_in_channel(&channel, dc_state::permissions::MANAGE_WEBHOOKS);
+        let show_permissions = can_manage_roles && !is_thread;
+        let show_invites = !is_category && !is_thread && can_manage_channels;
+        let show_integrations = webhook_capable && (can_manage_webhooks || can_manage_channels);
+        let delete_label = if is_category {
+            dc_intl::t("ifbXnL")
+        } else if is_thread {
+            dc_intl::t("H7vTe2")
+        } else {
+            dc_intl::t("8D8Rsb")
         };
         let sidebar = div()
             .flex_grow(1.)
@@ -887,52 +1428,60 @@ impl Root {
                         cx,
                         go(Section::Overview),
                     ))
-                    .child(self.sidebar_item(
-                        "channel-settings-permissions",
-                        "Permissions",
-                        section == Section::Permissions,
-                        false,
-                        cx,
-                        go(Section::Permissions),
-                    ))
-                    .child(self.sidebar_item(
-                        "channel-settings-invites",
-                        "Invites",
-                        section == Section::Invites,
-                        false,
-                        cx,
-                        go(Section::Invites),
-                    ))
-                    .child(self.sidebar_item(
-                        "channel-settings-integrations",
-                        "Integrations",
-                        section == Section::Integrations,
-                        false,
-                        cx,
-                        go(Section::Integrations),
-                    ))
-                    .child(
-                        div()
-                            .mx(px(10.))
-                            .my(px(8.))
-                            .h(px(1.))
-                            .bg(color("--border-subtle")),
-                    )
-                    .child(self.sidebar_item(
-                        "channel-settings-delete",
-                        "Delete Channel",
-                        false,
-                        true,
-                        cx,
-                        |this, _| {
-                            if let Some(settings) = this.channel_settings.as_mut() {
-                                settings.confirm_delete = true;
-                            }
-                        },
-                    )),
+                    .when(show_permissions, |nav| {
+                        nav.child(self.sidebar_item(
+                            "channel-settings-permissions",
+                            "Permissions",
+                            section == Section::Permissions,
+                            false,
+                            cx,
+                            go(Section::Permissions),
+                        ))
+                    })
+                    .when(show_invites, |nav| {
+                        nav.child(self.sidebar_item(
+                            "channel-settings-invites",
+                            "Invites",
+                            section == Section::Invites,
+                            false,
+                            cx,
+                            go(Section::Invites),
+                        ))
+                    })
+                    .when(show_integrations, |nav| {
+                        nav.child(self.sidebar_item(
+                            "channel-settings-integrations",
+                            "Integrations",
+                            section == Section::Integrations,
+                            false,
+                            cx,
+                            go(Section::Integrations),
+                        ))
+                    })
+                    .when(can_manage_channels, |nav| {
+                        nav.child(
+                            div()
+                                .mx(px(10.))
+                                .my(px(8.))
+                                .h(px(1.))
+                                .bg(color("--border-subtle")),
+                        )
+                        .child(self.sidebar_item(
+                            "channel-settings-delete",
+                            delete_label,
+                            false,
+                            true,
+                            cx,
+                            |this, _| {
+                                if let Some(settings) = this.channel_settings.as_mut() {
+                                    settings.confirm_delete = true;
+                                }
+                            },
+                        ))
+                    }),
             );
         let page: AnyElement = match section {
-            Section::Overview => self.overview(open, cx),
+            Section::Overview => self.overview(open, &channel, cx),
             Section::Permissions => self.channel_permissions_page(&channel, cx),
             Section::Invites => self.channel_invites_page(channel_id, cx),
             Section::Integrations => self.channel_integrations_page(channel_id, cx),
@@ -956,7 +1505,9 @@ impl Root {
                     .justify_center()
                     .child(icon("settings_esc_close", 18., "--icon-subtle"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.channel_settings = None;
+                        if !this.channel_settings_dirty(cx) {
+                            this.channel_settings = None;
+                        }
                         cx.notify();
                     })),
             )
@@ -1120,10 +1671,17 @@ impl Root {
         }
         let channel = open.channel;
         let name = open.saved.name.clone();
+        let delete_title = if open.kind == ChannelKind::Category {
+            dc_intl::t("ifbXnL")
+        } else if is_thread_kind(open.kind) {
+            dc_intl::t("H7vTe2")
+        } else {
+            dc_intl::t("8D8Rsb")
+        };
         Some(super::modal::render_small(
             super::modal::Spec {
                 id: "delete-channel-modal",
-                title: "Delete Channel".into(),
+                title: delete_title.into(),
                 subtitle: Some(
                     div()
                         .flex()
@@ -1151,7 +1709,7 @@ impl Root {
                     ),
                     super::modal::button(
                         "delete-channel-confirm",
-                        "Delete Channel",
+                        delete_title,
                         super::modal::Tone::Critical,
                         move |this, _, _| {
                             let _ = this.requests.send(Request::Rest {
@@ -1180,7 +1738,8 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::slowmode_label;
+    use super::{Values, channel_settings_patch_body, should_slug_channel_name, slowmode_label};
+    use dc_state::ChannelKind;
 
     #[test]
     fn slowmode_labels_read_like_the_list() {
@@ -1190,5 +1749,53 @@ mod tests {
         assert_eq!(slowmode_label(120), "2 minutes");
         assert_eq!(slowmode_label(3600), "1 hour");
         assert_eq!(slowmode_label(21600), "6 hours");
+    }
+
+    #[test]
+    fn only_text_like_channels_slug_names() {
+        assert!(should_slug_channel_name(ChannelKind::Text));
+        assert!(should_slug_channel_name(ChannelKind::Other(5)));
+        assert!(should_slug_channel_name(ChannelKind::Other(15)));
+        assert!(should_slug_channel_name(ChannelKind::Other(16)));
+        assert!(!should_slug_channel_name(ChannelKind::Voice));
+        assert!(!should_slug_channel_name(ChannelKind::Category));
+        assert!(!should_slug_channel_name(ChannelKind::Other(13)));
+    }
+
+    #[test]
+    fn patch_bodies_preserve_voice_category_names_and_per_type_fields() {
+        let base = Values {
+            name: "General Voice".to_owned(),
+            topic: "Hello".to_owned(),
+            slowmode: 10,
+            spoiler: true,
+            nsfw: true,
+            archive: 1440,
+            bitrate: 96_000,
+            video_quality_mode: 2,
+            user_limit: 15,
+            rtc_region: Some("rotterdam".to_owned()),
+            default_forum_layout: 2,
+            default_sort_order: 1,
+        };
+        let (cat_name, cat_body) = channel_settings_patch_body(ChannelKind::Category, &base, 0);
+        assert_eq!(cat_name, "General Voice");
+        assert_eq!(cat_body, serde_json::json!({ "name": "General Voice" }));
+
+        let (voice_name, voice_body) = channel_settings_patch_body(ChannelKind::Voice, &base, 0);
+        assert_eq!(voice_name, "General Voice");
+        assert!(voice_body.get("topic").is_none());
+        assert_eq!(voice_body["bitrate"], 96_000);
+        assert_eq!(voice_body["user_limit"], 15);
+        assert_eq!(voice_body["nsfw"], true);
+
+        let (text_name, text_body) = channel_settings_patch_body(ChannelKind::Text, &base, 0);
+        assert_eq!(text_name, "general-voice");
+        assert_eq!(text_body["nsfw"], true);
+        assert!(text_body.get("bitrate").is_none());
+
+        let (_, forum_body) = channel_settings_patch_body(ChannelKind::Other(15), &base, 0);
+        assert_eq!(forum_body["default_forum_layout"], 2);
+        assert_eq!(forum_body["default_sort_order"], 1);
     }
 }

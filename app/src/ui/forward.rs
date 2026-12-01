@@ -594,7 +594,16 @@ impl Root {
         });
         cx.notify();
     }
+}
 
+fn is_forwardable_channel_kind(kind: ChannelKind) -> bool {
+    matches!(
+        kind,
+        ChannelKind::Text | ChannelKind::Voice | ChannelKind::Other(5)
+    )
+}
+
+impl Root {
     /// Where the open channel came from and where the user went, newest first (`getChannelHistory`).
     pub(super) fn remember_channel(&mut self, channel: Id) {
         self.channel_history.retain(|known| *known != channel);
@@ -611,13 +620,20 @@ impl Root {
         {
             return Some(Destination::Dm(channel));
         }
-        self.stores
-            .guilds
-            .iter()
-            .flat_map(|guild| &guild.channels)
-            .find(|known| known.id == channel)
-            .filter(|known| matches!(known.kind, ChannelKind::Text | ChannelKind::Voice))
-            .map(|_| Destination::Channel(channel))
+        for guild in &self.stores.guilds {
+            if let Some(known) = guild.channels.iter().find(|known| known.id == channel) {
+                return (is_forwardable_channel_kind(known.kind)
+                    && self.can_in_channel(known, dc_state::permissions::VIEW_CHANNEL))
+                .then_some(Destination::Channel(channel));
+            }
+            if let Some(thread) = guild.threads.iter().find(|thread| thread.id == channel)
+                && let Some(parent) = guild.channels.iter().find(|c| c.id == thread.parent_id)
+                && self.can_in_channel(parent, dc_state::permissions::VIEW_CHANNEL)
+            {
+                return Some(Destination::Channel(channel));
+            }
+        }
+        None
     }
 
     /// The rows: selected first while not searching, then history and frecency; or the search matches.
@@ -640,20 +656,42 @@ impl Root {
         };
         if !query.is_empty() {
             for dm in self.stores.pickable_private_channels() {
-                let matches = self.stores.dm_recipient(dm).is_some_and(|user| {
-                    user.display_name().to_lowercase().contains(&query)
-                        || user.username.to_lowercase().contains(&query)
-                });
+                let matches = if dm.kind == 3 {
+                    self.private_channel_name(dm).to_lowercase().contains(&query)
+                        || dm
+                            .recipients
+                            .iter()
+                            .filter_map(|uid| self.stores.users.get(uid))
+                            .any(|user| {
+                                user.display_name().to_lowercase().contains(&query)
+                                    || user.username.to_lowercase().contains(&query)
+                            })
+                } else {
+                    self.stores.dm_recipient(dm).is_some_and(|user| {
+                        user.display_name().to_lowercase().contains(&query)
+                            || user.username.to_lowercase().contains(&query)
+                    })
+                };
                 if matches {
                     push(Destination::Dm(dm.id), &mut out);
                 }
             }
             for guild in &self.stores.guilds {
                 for channel in &guild.channels {
-                    if matches!(channel.kind, ChannelKind::Text | ChannelKind::Voice)
+                    if is_forwardable_channel_kind(channel.kind)
+                        && self.can_in_channel(channel, dc_state::permissions::VIEW_CHANNEL)
                         && channel.name.to_lowercase().contains(&query)
                     {
                         push(Destination::Channel(channel.id), &mut out);
+                    }
+                }
+                for thread in &guild.threads {
+                    if let Some(parent) =
+                        guild.channels.iter().find(|c| c.id == thread.parent_id)
+                        && self.can_in_channel(parent, dc_state::permissions::VIEW_CHANNEL)
+                        && thread.name.to_lowercase().contains(&query)
+                    {
+                        push(Destination::Channel(thread.id), &mut out);
                     }
                 }
             }
@@ -1036,6 +1074,27 @@ impl Root {
                     .private_channels
                     .iter()
                     .find(|known| known.id == channel);
+                if let Some(dm) = dm
+                    && dm.kind == 3
+                {
+                    let (key, url) = super::unread_dms::group_icon(dm);
+                    let picture = self.images.get(&key).cloned();
+                    if picture.is_none() {
+                        self.want_image(key, url, cx);
+                    }
+                    let icon = div()
+                        .size(px(32.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(color("--background-mod-subtle"))
+                        .children(
+                            picture.map(|picture| img(picture).size(px(32.)).rounded_full()),
+                        )
+                        .into_any_element();
+                    let name = self.private_channel_name(dm);
+                    let members = dm.recipients.len() + 1;
+                    return (icon, name, format!("{members} Members"));
+                }
                 let user = dm.and_then(|dm| self.stores.dm_recipient(dm)).cloned();
                 let picture = user.as_ref().and_then(|user| {
                     let (key, url) = avatar_source(user);
@@ -1068,24 +1127,53 @@ impl Root {
                 )
             }
             Destination::Channel(channel) => {
-                let guild = self
+                if let Some(guild) = self
                     .stores
                     .guilds
                     .iter()
-                    .find(|guild| guild.channels.iter().any(|known| known.id == channel));
-                let known =
-                    guild.and_then(|guild| guild.channels.iter().find(|known| known.id == channel));
-                let voice = known.is_some_and(|known| known.kind == ChannelKind::Voice);
-                let guild_picture = guild
-                    .and_then(|guild| self.images.get(&format!("guild:{}", guild.id)).cloned());
-                let acronym = guild.map(dc_state::Guild::acronym).unwrap_or_default();
-                let icon =
-                    super::channel_guild_icon::channel_guild_icon(guild_picture, &acronym, voice);
-                (
-                    icon,
-                    known.map(|known| known.name.clone()).unwrap_or_default(),
-                    guild.map(|guild| guild.name.clone()).unwrap_or_default(),
-                )
+                    .find(|guild| guild.channels.iter().any(|known| known.id == channel))
+                {
+                    let known = guild.channels.iter().find(|known| known.id == channel);
+                    let voice = known.is_some_and(|known| known.kind == ChannelKind::Voice);
+                    let guild_picture = self.images.get(&format!("guild:{}", guild.id)).cloned();
+                    let acronym = guild.acronym();
+                    let icon = super::channel_guild_icon::channel_guild_icon(
+                        guild_picture,
+                        &acronym,
+                        voice,
+                    );
+                    (
+                        icon,
+                        known.map(|known| known.name.clone()).unwrap_or_default(),
+                        guild.name.clone(),
+                    )
+                } else if let Some((guild, thread)) = self.stores.guilds.iter().find_map(|guild| {
+                    guild
+                        .threads
+                        .iter()
+                        .find(|t| t.id == channel)
+                        .map(|t| (guild, t))
+                }) {
+                    let parent = guild.channels.iter().find(|c| c.id == thread.parent_id);
+                    let guild_picture = self.images.get(&format!("guild:{}", guild.id)).cloned();
+                    let acronym = guild.acronym();
+                    let icon = super::channel_guild_icon::channel_guild_icon(
+                        guild_picture,
+                        &acronym,
+                        false,
+                    );
+                    let detail = parent.map_or_else(
+                        || guild.name.clone(),
+                        |p| format!("{} · #{}", guild.name, p.name),
+                    );
+                    (icon, thread.name.clone(), detail)
+                } else {
+                    (
+                        super::channel_guild_icon::channel_guild_icon(None, "", false),
+                        String::new(),
+                        String::new(),
+                    )
+                }
             }
         }
     }
@@ -2540,5 +2628,14 @@ mod tests {
                     && b["shared_client_theme"]["base_mix"] == 74
                     && b["shared_client_theme"]["base_theme"] == 3
         ));
+    }
+
+    #[test]
+    fn forwardable_channel_kinds_include_text_voice_and_announcements() {
+        assert!(is_forwardable_channel_kind(ChannelKind::Text));
+        assert!(is_forwardable_channel_kind(ChannelKind::Voice));
+        assert!(is_forwardable_channel_kind(ChannelKind::Other(5)));
+        assert!(!is_forwardable_channel_kind(ChannelKind::Category));
+        assert!(!is_forwardable_channel_kind(ChannelKind::Other(15)));
     }
 }

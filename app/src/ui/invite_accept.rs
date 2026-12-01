@@ -62,6 +62,14 @@ pub(crate) struct JoinSettings {
     pub show_activity: bool,
 }
 
+/// Join settings saved while `POST /invites/{code}` is in flight so `PATCH @me` runs after membership exists.
+#[derive(Clone, Debug)]
+pub(super) struct PendingInviteJoin {
+    pub nick: String,
+    pub allow_dms: bool,
+    pub show_activity: bool,
+}
+
 impl JoinSettings {
     /// Default join settings per module 960736 (`guildSize > 200` disables activity for large guilds).
     pub(crate) fn defaults_for(guild_size: Option<u64>) -> Self {
@@ -327,27 +335,18 @@ impl Root {
         }
         modal.accepting = true;
         let code = modal.code.clone();
-        let nick = modal.settings.nickname.trim().to_owned();
-        let guild_id = match &modal.target {
-            InviteTarget::Guild { guild_id, .. } => *guild_id,
-            _ => None,
+        let join_settings = PendingInviteJoin {
+            nick: modal.settings.nickname.trim().to_owned(),
+            allow_dms: modal.settings.dms_allowed,
+            show_activity: modal.settings.show_activity,
         };
+        self.pending_invite_joins.insert(code.clone(), join_settings);
         let _ = self.requests.send(Request::Rest {
             key: Some(format!("{}{code}", super::invite_embed::ACCEPT_KEY)),
             method: reqwest::Method::POST,
             route: format!("/invites/{code}"),
             body: Some(json!({})),
         });
-        if let Some(gid) = guild_id
-            && !nick.is_empty()
-        {
-            let _ = self.requests.send(Request::Rest {
-                key: None,
-                method: reqwest::Method::PATCH,
-                route: format!("/guilds/{gid}/members/@me"),
-                body: Some(json!({ "nick": nick })),
-            });
-        }
         self.invite_accept = None;
         cx.notify();
     }

@@ -248,8 +248,44 @@ impl Root {
         for (index, part) in line.parts.iter().enumerate() {
             match part {
                 Part::Text(text) => pieces.extend(words(text, false)),
-                Part::Bold(text) => pieces.extend(words(text, true)),
-                Part::Link(text) | Part::Name(text) => pieces.extend(words(text, true)),
+                Part::Bold(text) | Part::Name(text) => pieces.extend(words(text, true)),
+                Part::Link(text) => {
+                    let link_text = text.clone();
+                    let channel = message.channel_id;
+                    let is_voice_session = message.kind == message_kinds::VOICE_SESSION;
+                    pieces.push(
+                        div()
+                            .id(SharedString::from(format!(
+                                "system-link-{}-{index}",
+                                message.id
+                            )))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--text-link"))
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .child(text.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if link_text.eq_ignore_ascii_case("help center") {
+                                    this.follow_link(
+                                        "https://support.discord.com",
+                                        &link_text,
+                                        cx,
+                                    );
+                                } else if let Some(guild) = this.guild_of_channel(channel) {
+                                    if is_voice_session {
+                                        this.join_voice(guild, channel, cx);
+                                    } else {
+                                        this.select(guild, Some(channel));
+                                        cx.notify();
+                                    }
+                                } else {
+                                    this.select_home(Some(channel));
+                                    cx.notify();
+                                }
+                            }))
+                            .into_any_element(),
+                    );
+                }
                 Part::User(user) => pieces.push(self.system_username(
                     format!("system-{}-{index}", message.id),
                     user,
@@ -300,13 +336,19 @@ impl Root {
                             && !self.dm_call_in(Some(message.channel_id))
                     })
                     .map(|_| {
+                        let channel = message.channel_id;
                         // `T.A.Action`: an em dash and the link (`oa9mvZ`), 3px in.
                         div().ml(px(3.)).flex().child("\u{2014}").child(
                             div()
                                 .id(SharedString::from(format!("system-action-{}", message.id)))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-link"))
-                                .child(dc_intl::t!("oa9mvZ")),
+                                .cursor_pointer()
+                                .hover(|style| style.underline())
+                                .child(dc_intl::t!("oa9mvZ"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.join_dm_call(channel, false, cx);
+                                })),
                         )
                     }),
             )
