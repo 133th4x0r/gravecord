@@ -71,7 +71,7 @@ mod trinkets;
 
 pub(super) const NITRO_PREFIX: &str = "nitro:";
 const PLANS_KEY: &str = "nitro:plans:";
-const SOURCES_KEY: &str = "nitro:sources";
+pub(super) const SOURCES_KEY: &str = "nitro:sources";
 const COUNTRY_CODE_KEY: &str = "nitro:country-code";
 #[cfg(not(feature = "capture"))]
 const BILLING_HANDOFF_KEY: &str = "nitro:billing-handoff";
@@ -250,7 +250,7 @@ impl Default for NitroState {
             scroll: ScrollHandle::new(),
             seen: Rc::new(Cell::new(f32::NAN)),
             nitro_yearly: Some(true),
-            basic_yearly: None,
+            basic_yearly: Some(true),
             purchase: None,
             #[cfg(not(feature = "capture"))]
             handoff: None,

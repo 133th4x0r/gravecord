@@ -3484,6 +3484,14 @@ impl Root {
                     self.handle_billing_invoice_response(&body, cx);
                     return;
                 }
+                if key.starts_with(billing_address::PAYMENT_SOURCE_PATCH_PREFIX) {
+                    self.handle_payment_source_mutation_response(&body, false, cx);
+                    return;
+                }
+                if key.starts_with(billing_address::PAYMENT_SOURCE_DELETE_PREFIX) {
+                    self.handle_payment_source_mutation_response(&body, true, cx);
+                    return;
+                }
                 if key.starts_with(full_profile_recent::CLEAR_HISTORY_PREFIX) {
                     self.handle_clear_activity_history_response(&key, &body, cx);
                     return;
@@ -3500,9 +3508,21 @@ impl Root {
                     return;
                 }
                 if key == settings::nitro_mgmt::CANCEL_PREVIEW_KEY
+                    || key == settings::nitro_mgmt::CANCEL_PREVIEW_CONFIRM_KEY
                     || key == settings::nitro_mgmt::REDEEM_OFFER_KEY
                 {
-                    cx.notify();
+                    self.handle_nitro_mgmt_response(&key, &body, cx);
+                    return;
+                }
+                if key == subscription_pause::PAUSE_SUB_KEY {
+                    self.handle_subscription_pause_response(&body, cx);
+                    return;
+                }
+                if key == "referrals-eligibility"
+                    || key == "referrals-eligible-users"
+                    || key.starts_with("referrals-send:")
+                {
+                    self.handle_nitro_trials_response(&key, &body, cx);
                     return;
                 }
                 if key == changelog::CONFIG_KEY || key.starts_with(changelog::ENTRY_KEY_PREFIX) {
@@ -16194,6 +16214,7 @@ impl Render for Root {
             self.hovered = None;
         }
         self.interaction_modal_frame(window, cx);
+        self.ensure_billing_address_editors(cx);
         self.location_frame();
         self.drafts_frame(cx);
         self.composer_voids_frame(cx);

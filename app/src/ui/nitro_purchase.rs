@@ -1487,7 +1487,7 @@ impl Root {
     }
 
     /// A card's Subscribe with its option selected: straight to Checkout.
-    pub(super) fn open_checkout(&mut self, plan_sku: u64, yearly: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_checkout(&mut self, plan_sku: u64, yearly: bool, cx: &mut Context<Self>) {
         #[cfg(not(feature = "capture"))]
         if self.stores.account.email.is_none() {
             self.open_claim_before_purchase(None, None, cx);
