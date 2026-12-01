@@ -3863,6 +3863,7 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "wuff",
+ "zbus",
  "zeroize",
  "zstd 0.13.4",
 ]
