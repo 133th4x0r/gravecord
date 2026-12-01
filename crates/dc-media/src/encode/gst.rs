@@ -1,5 +1,6 @@
 //! The hardware H.264 encoder on Linux, through GStreamer: VA-API for AMD and Intel graphics (`vah264enc`, the low
-//! power `vah264lpenc`, the older `vaapih264enc`) and NVENC for NVIDIA (`nvh264enc`), the first that opens. Tight NV12
+//! power `vah264lpenc`, the older `vaapih264enc`), NVENC for NVIDIA (`nvh264enc`), and Vulkan Video
+//! (`vulkanh264enc`, any driver with H.264 encode) when none of those is installed, the first that opens. Tight NV12
 //! pictures go in through an appsrc stamped with their capture times; Annex B access units come out of an appsink
 //! with the times of the pictures they encode. The element choices and settings follow Serein's `screen/gstreamer.rs`
 //! (`crates/discord-voice`, MIT OR Apache-2.0); the session handling follows the Media Foundation encoder beside this.
@@ -18,7 +19,13 @@ use std::time::Duration;
 const OUTPUT_WAIT: Duration = Duration::from_millis(30);
 
 /// The encoders tried, in order.
-const ELEMENTS: [&str; 4] = ["vah264enc", "vah264lpenc", "vaapih264enc", "nvh264enc"];
+const ELEMENTS: [&str; 5] = [
+    "vah264enc",
+    "vah264lpenc",
+    "vaapih264enc",
+    "nvh264enc",
+    "vulkanh264enc",
+];
 
 pub(super) struct Encoder {
     pipeline: gst::Pipeline,
@@ -68,6 +75,11 @@ fn configure(element: &str, encoder: &gst::Element, config: Config, gop: u32) {
             set("zerolatency", true.to_value());
             choose("rc-mode", "cbr");
         }
+        "vulkanh264enc" => {
+            set("idr-period", gop.to_value());
+            set("b-frames", 0u32.to_value());
+            choose("rate-control", "cbr");
+        }
         "x264enc" => {
             set("key-int-max", gop.to_value());
             set("bframes", 0u32.to_value());
@@ -76,6 +88,52 @@ fn configure(element: &str, encoder: &gst::Element, config: Config, gop: u32) {
         }
         _ => {}
     }
+}
+
+/// Whether the Vulkan encoder survives a few pictures, tried once per run in a `gst-launch-1.0` process of its own: on
+/// a driver whose H.264 encode fails (RADV in Mesa 27's development builds), GStreamer's Vulkan encoder frees memory
+/// twice as it gives up, which would end this process.
+fn vulkan_encodes() -> bool {
+    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WORKS.get_or_init(|| {
+        let spawned = std::process::Command::new("gst-launch-1.0")
+            .args([
+                "-q",
+                "videotestsrc",
+                "num-buffers=5",
+                "!",
+                "video/x-raw,format=NV12,width=256,height=256,framerate=30/1",
+                "!",
+                "vulkanupload",
+                "!",
+                "vulkanh264enc",
+                "!",
+                "fakesink",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let Ok(mut child) = spawned else {
+            return false;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let works = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        };
+        tracing::info!(works, "Vulkan Video H.264 encode probed");
+        works
+    })
 }
 
 impl Encoder {
@@ -89,7 +147,9 @@ impl Encoder {
         };
         let mut last = Error::unavailable("no hardware H.264 encoder in GStreamer");
         for element in candidates {
-            if gst::ElementFactory::find(element).is_none() {
+            if gst::ElementFactory::find(element).is_none()
+                || (element == "vulkanh264enc" && chosen.is_none() && !vulkan_encodes())
+            {
                 continue;
             }
             match Self::open(element, config, gop) {
@@ -159,24 +219,25 @@ impl Encoder {
             .max_buffers(8)
             .build();
         sink.set_property("enable-last-sample", false);
+        // The Vulkan encoder takes pictures in GPU memory only.
+        let upload = if element == "vulkanh264enc" {
+            Some(
+                gst::ElementFactory::make("vulkanupload")
+                    .build()
+                    .map_err(|_| unavailable("no vulkanupload"))?,
+            )
+        } else {
+            None
+        };
+        let mut chain: Vec<&gst::Element> = vec![source.upcast_ref()];
+        chain.extend(upload.as_ref());
+        chain.extend([&encoder, &filter, &parse, sink.upcast_ref()]);
         let pipeline = gst::Pipeline::new();
         pipeline
-            .add_many([
-                source.upcast_ref(),
-                &encoder,
-                &filter,
-                &parse,
-                sink.upcast_ref(),
-            ])
+            .add_many(chain.iter().copied())
             .map_err(|_| unavailable("pipeline"))?;
-        gst::Element::link_many([
-            source.upcast_ref(),
-            &encoder,
-            &filter,
-            &parse,
-            sink.upcast_ref(),
-        ])
-        .map_err(|_| unavailable("does not take NV12 at this size or profile"))?;
+        gst::Element::link_many(chain.iter().copied())
+            .map_err(|_| unavailable("does not take NV12 at this size or profile"))?;
         pipeline
             .set_state(gst::State::Playing)
             .map_err(|_| unavailable("did not start"))?;
