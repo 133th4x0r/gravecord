@@ -1224,6 +1224,7 @@ pub struct Root {
     avatar_over: Option<String>,
     display_member_requests: HashMap<(Id, Id), std::time::Instant>,
     selection: SharedSelection,
+    selection_scroll_running: bool,
     hovered: Option<Id>,
     /// The message being edited, with its own field. Enter saves, Escape cancels.
     editing: Option<(Id, Entity<Editor>)>,
@@ -1969,6 +1970,7 @@ impl Root {
             avatar_over: None,
             display_member_requests: HashMap::new(),
             selection: SharedSelection::default(),
+            selection_scroll_running: false,
             hovered: None,
             editing: None,
             replying: None,
@@ -5528,6 +5530,29 @@ impl Root {
             .into_any_element()
     }
 
+    fn selectable_author_name(&self, message: &Message) -> AnyElement {
+        let author = &message.author;
+        div()
+            .relative()
+            .child(crate::inline::selectable_label(
+                (message.id, crate::inline::AUTHOR_BLOCK),
+                self.author_selection_name(author),
+                self.selection.clone(),
+                hsla_from(SELECTION),
+            ))
+            .child(self.author_name(format!("author-{}", message.id), author))
+            .into_any_element()
+    }
+
+    fn author_selection_name(&self, author: &User) -> String {
+        self.smyn_plain_name(
+            author,
+            self.guild,
+            plugin_hooks::show_me_your_name::Place::Messages,
+        )
+        .unwrap_or_else(|| self.guild_display_name(author))
+    }
+
     fn styled_author_name(&self, key: String, user: &User) -> AnyElement {
         if let Some(el) = self.smyn_author_element(
             key.clone(),
@@ -6666,7 +6691,14 @@ impl Root {
         };
         let piece = self.piece(&span, hsla("--channels-default"), size, 500., size);
         inline(vec![piece], px(line)).selectable(
-            (id, crate::inline::TIMESTAMP_BLOCK),
+            (
+                id,
+                if self.compact_messages() {
+                    crate::inline::COMPACT_TIMESTAMP_BLOCK
+                } else {
+                    crate::inline::TIMESTAMP_BLOCK
+                },
+            ),
             self.selection.clone(),
             hsla_from(SELECTION),
         )
@@ -6685,19 +6717,98 @@ impl Root {
         }
     }
 
-    /// The selected text across messages, one block per line.
+    fn update_chat_selection_drag(
+        &mut self,
+        point: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let changed = {
+            let mut selection = self.selection.borrow_mut();
+            selection.drag_pointer = Some(point);
+            selection.drag_to_point(point)
+        };
+        if !self.selection_scroll_running
+            && chat_selection_scroll_delta(self.list.viewport_bounds(), point) != px(0.)
+        {
+            self.selection_scroll_running = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(16))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |this, cx| {
+                            let point = this.selection.borrow().drag_pointer;
+                            if let Some(point) = point {
+                                let delta =
+                                    chat_selection_scroll_delta(this.list.viewport_bounds(), point);
+                                if delta != px(0.) {
+                                    this.selection.borrow_mut().drag_to_point(point);
+                                    this.list.scroll_by(delta);
+                                    cx.notify();
+                                    return true;
+                                }
+                            }
+                            this.selection_scroll_running = false;
+                            false
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        changed
+    }
+
+    /// The selected text across messages, with visible headers and one block per line.
     pub fn selected_text(&self) -> String {
+        use crate::inline::{AUTHOR_BLOCK, COMPACT_TIMESTAMP_BLOCK, TIMESTAMP_BLOCK};
         let selection = self.selection.borrow();
         if let Some(stamp) = selection.selected_timestamp() {
             return stamp;
         }
-        let empty = Vec::new();
-        let messages = self
+        let Some(messages) = self
             .channel
             .and_then(|channel| self.stores.messages.get(&channel))
-            .unwrap_or(&empty);
+        else {
+            return String::new();
+        };
+        let compact = self.compact_messages();
         let mut lines = Vec::new();
-        for message in messages {
+        for row in &self.rows {
+            let Row::Message { index, head } = row else {
+                continue;
+            };
+            let Some(message) = messages.get(*index) else {
+                continue;
+            };
+            if *head || compact {
+                let (name, stamp) = self.chat_header_copy_labels(message, compact);
+                let name = selection.selected_header((message.id, AUTHOR_BLOCK), &name);
+                let stamp = selection.selected_header(
+                    (
+                        message.id,
+                        if compact {
+                            COMPACT_TIMESTAMP_BLOCK
+                        } else {
+                            TIMESTAMP_BLOCK
+                        },
+                    ),
+                    &stamp,
+                );
+                let parts = if compact {
+                    [stamp, name]
+                } else {
+                    [name, stamp]
+                };
+                let header = parts.into_iter().flatten().collect::<Vec<_>>().join(" ");
+                if !header.is_empty() {
+                    lines.push(header);
+                }
+            }
             for (index, block) in parse(&message.content).iter().enumerate() {
                 let text = self.rendered_block_text(block);
                 if let Some((from, to)) = selection.range_in((message.id, index as u32), text.len())
@@ -6711,6 +6822,19 @@ impl Root {
             }
         }
         lines.join("\n")
+    }
+
+    fn chat_header_copy_labels(&self, message: &Message, compact: bool) -> (String, String) {
+        let time = message.local_time();
+        let now = chrono::Local::now();
+        let stamp = plugin_hooks::custom_header_time(time, now, compact).unwrap_or_else(|| {
+            if compact {
+                settings::prefs::clock(&time)
+            } else {
+                header_time(time, now)
+            }
+        });
+        (self.author_selection_name(&message.author), stamp)
     }
 
     /// For test scripts: where the app is now.
@@ -13453,10 +13577,7 @@ impl Root {
                                                                         ),
                                                                     )
                                                                     .line_height(px(22.))
-                                                                    .child(self.author_name(
-                                                                        format!("author-{id}"),
-                                                                        &message.author,
-                                                                    )),
+                                                                    .child(self.selectable_author_name(message)),
                                                                 cx,
                                                             ),
                                                         ),
@@ -13555,10 +13676,7 @@ impl Root {
                                                         "--text-strong",
                                                     ))
                                                     .line_height(px(22.))
-                                                    .child(self.author_name(
-                                                        format!("author-{id}"),
-                                                        &message.author,
-                                                    )),
+                                                    .child(self.selectable_author_name(message)),
                                                 cx,
                                             ),
                                         ),
@@ -15426,6 +15544,23 @@ fn pill(padding: f32, radius: f32, background: &str) -> BoxStyle {
 }
 
 /// `<t:...>` styles, formatted for en-US as the official client does.
+fn chat_selection_scroll_delta(
+    view: gpui::Bounds<gpui::Pixels>,
+    point: gpui::Point<gpui::Pixels>,
+) -> gpui::Pixels {
+    if view.size.height <= px(0.) {
+        return px(0.);
+    }
+    let edge = px(28.);
+    if point.y < view.top() + edge {
+        -((view.top() + edge - point.y).min(px(24.)))
+    } else if point.y > view.bottom() - edge {
+        (point.y - (view.bottom() - edge)).min(px(24.))
+    } else {
+        px(0.)
+    }
+}
+
 fn format_timestamp(unix: i64, style: char) -> String {
     let Some(time) = chrono::DateTime::from_timestamp(unix, 0) else {
         return unix.to_string();
@@ -17103,32 +17238,10 @@ impl Render for Root {
                                     if this.sidebar_chat_resizing() {
                                         this.sidebar_chat_resize_move(event, cx);
                                     }
-                                    if this.selection.borrow().is_dragging() {
-                                        let mut changed = this
-                                            .selection
-                                            .borrow_mut()
-                                            .drag_to_point(event.position);
-                                        let bounds = this.list.viewport_bounds();
-                                        if bounds.size.height > px(0.) {
-                                            let edge = px(28.);
-                                            let delta = if event.position.y < bounds.top() + edge {
-                                                -((bounds.top() + edge - event.position.y)
-                                                    .min(px(24.)))
-                                            } else if event.position.y > bounds.bottom() - edge {
-                                                (event.position.y - (bounds.bottom() - edge))
-                                                    .min(px(24.))
-                                            } else {
-                                                px(0.)
-                                            };
-                                            if delta != px(0.) {
-                                                this.list.scroll_by(delta);
-                                                changed = true;
-                                                cx.notify();
-                                            }
-                                        }
-                                        if changed {
-                                            window.refresh();
-                                        }
+                                    if this.selection.borrow().is_dragging()
+                                        && this.update_chat_selection_drag(event.position, cx)
+                                    {
+                                        window.refresh();
                                     }
                                 });
                             },

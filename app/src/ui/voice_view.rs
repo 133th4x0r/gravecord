@@ -4893,6 +4893,17 @@ impl Root {
         _height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(locked) = self.current_channel()
+            && !self.can_in_channel(locked, CONNECT)
+        {
+            return div()
+                .absolute()
+                .inset_0()
+                .bg(color("--black"))
+                .child(self.locked_voice_channel_notice(locked))
+                .child(self.call_header(channel, true, None, None, cx))
+                .into_any_element();
+        }
         let name = self
             .current_channel()
             .map(|channel| channel.name.clone())
@@ -4903,9 +4914,6 @@ impl Root {
             .into_iter()
             .map(|state| self.user_of(state.user_id))
             .collect();
-        let allowed = self
-            .current_channel()
-            .is_none_or(|channel| self.can_in_channel(channel, CONNECT));
         let avatars = people.iter().take(5).map(|user| {
             let picture = self.images.get(&super::avatar_source(user).0).cloned();
             div()
@@ -4971,14 +4979,10 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .bg(mid("--control-overlay-primary-background-default"))
                             .text_color(mid("--control-overlay-primary-text-default"))
-                            .when(!allowed, |this| this.opacity(0.5))
-                            .when(allowed, |this| {
-                                this.cursor_pointer().on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.request_join_voice(guild, channel, cx)
-                                    },
-                                ))
-                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.request_join_voice(guild, channel, cx)
+                            }))
                             .child(dc_intl::tr("Join Voice")),
                     ),
             )
