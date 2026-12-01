@@ -126,7 +126,7 @@ fn action_label(action: &str) -> &'static str {
         .copied()
         .chain(plugin_action())
         .find(|(id, ..)| *id == action)
-        .map_or("Keybind", |(_, label, _)| dc_intl::tr(label))
+        .map_or(dc_intl::tr("Keybind"), |(_, label, _)| dc_intl::tr(label))
 }
 
 /// Whether a keybind is bound system-wide here. Linux has no overlay, so its keybinds would only take keys from other
