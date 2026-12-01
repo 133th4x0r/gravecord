@@ -1334,7 +1334,12 @@ fn picture_to_render_image(
     if !transform.is_identity() {
         buffer = transform.apply_rgba(buffer);
     }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+    // Transient: a new picture shows several times a second, and gpui would otherwise make a scaled-down copy of each
+    // one on the window's thread, as it does for a picture shown smaller than its file. The GPU scales it instead, as
+    // a call's video tiles are drawn (`ui/video_tiles.rs`).
+    Some(Arc::new(
+        RenderImage::new(vec![image::Frame::new(buffer)]).transient(),
+    ))
 }
 
 fn fetch_video_bytes(url: &str) -> Result<Vec<u8>, String> {
