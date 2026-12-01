@@ -2960,6 +2960,12 @@ impl Root {
                 }
                 if matches!(name.as_str(), "USER_UPDATE" | "READY_SUPPLEMENTAL") {
                     self.request_images();
+                } else if name == "VIRTUAL_CURRENCY_BALANCE_UPDATE" {
+                    if let Some(bal) = data["balance"].as_u64() {
+                        self.sync_orbs_balance(bal);
+                    }
+                } else if name == "USER_DISCORD_ACHIEVEMENT_STATE_UPDATE" {
+                    self.apply_orb_achievement_gateway_update(&data);
                 } else if name == "PRESENCE_UPDATE"
                     && data["user"].get("avatar").is_some()
                     && let Some(uid) = data["user"]["id"]
@@ -3550,7 +3556,9 @@ impl Root {
                     self.handle_sensitive_media_response(&body, cx);
                     return;
                 }
-                if key == orb_wallet::TOTAL_REDEEMED_KEY
+                if key == orb_wallet::BALANCE_KEY
+                    || key == orb_wallet::PROGRAM_REWARDS_KEY
+                    || key == orb_wallet::TOTAL_REDEEMED_KEY
                     || key == orb_wallet::ACHIEVEMENTS_LIST_KEY
                     || key.starts_with(orb_wallet::ACHIEVEMENTS_CLAIM_PREFIX)
                     || key.starts_with(orb_wallet::REDEEM_SKU_PREFIX)

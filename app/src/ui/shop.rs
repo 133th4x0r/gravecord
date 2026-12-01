@@ -162,6 +162,10 @@ pub(super) struct State {
     pub nagbar: Option<ShopNagbar>,
     /// Module 849134 (`SocialLayerStorefrontPopover`): Guild Sidebar Game Shop promo popover.
     pub game_shop_popover: Option<game_shop::GameShopPopover>,
+    /// Owned collectible SKUs hydrated from `/users/@me/collectibles-purchases`.
+    pub owned_skus: HashSet<String>,
+    /// Scroll handle for the Browse tab floating filter panel.
+    pub filter_scroll: ScrollHandle,
 }
 
 /// Visual gradient theme for `CollectiblesShopNagbar` (module 814124).
@@ -257,10 +261,22 @@ impl Root {
         self.shop_request("shop:orbs", data::shop_home_route("orbs"));
         self.shop_request("shop:balance", data::BALANCE_ROUTE.to_owned());
         self.shop_request("shop:storefronts", data::STOREFRONT_CONFIG_ROUTE.to_owned());
+        self.shop_request(
+            "shop:purchases",
+            crate::ui::profile_editor::PURCHASES_ROUTE.to_owned(),
+        );
         if let Some(user) = self.stores.current_user.as_ref().map(|user| user.id) {
             self.shop_request("shop:profile", data::own_profile_route(user));
         }
         cx.notify();
+    }
+
+    pub(super) fn shop_refresh_purchases(&mut self) {
+        self.shop_forget("shop:purchases");
+        self.shop_request(
+            "shop:purchases",
+            crate::ui::profile_editor::PURCHASES_ROUTE.to_owned(),
+        );
     }
 
     pub(super) fn shop_request(&mut self, key: &str, route: String) {
@@ -426,6 +442,21 @@ impl Root {
             self.shop_checkout_fetched(key, &body, cx);
             return;
         }
+        if key == "shop:claim" {
+            if body["ok"] == true && body["fetch_failed"] != true {
+                self.show_success_toast(dc_intl::t("6cfuDj").to_owned(), cx);
+                self.shop_refresh_purchases();
+            } else {
+                let msg = body["body"]["message"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Failed to claim item.")
+                    .to_owned();
+                self.put_app_toast(msg, false, cx);
+            }
+            cx.notify();
+            return;
+        }
         if body["fetch_failed"] == true {
             // A failed batch may be asked for again.
             self.shop.sku_batches.remove(key);
@@ -486,13 +517,43 @@ impl Root {
                 self.shop_need_products(&wanted);
             }
             "shop:balance" => {
-                self.shop.balance = body["balance"].as_i64();
+                if let Some(bal) = body["balance"].as_u64() {
+                    self.sync_orbs_balance(bal);
+                } else {
+                    self.shop.balance = body["balance"].as_i64();
+                }
             }
             "shop:storefronts" => {
                 self.shop.storefront_apps = data::storefront_nav_apps(&body);
                 if !self.shop.storefront_apps.is_empty() {
                     let route = data::applications_route(&self.shop.storefront_apps);
                     self.shop_request("shop:apps", route);
+                }
+            }
+            "shop:purchases" => {
+                self.shop.owned_skus.clear();
+                if let Some(list) = body.as_array() {
+                    for value in list {
+                        if let Some(product) = data::parse_product(value) {
+                            if product.kind != data::KIND_VARIANTS_GROUP
+                                && !product.sku_id.is_empty()
+                            {
+                                self.shop.owned_skus.insert(product.sku_id.clone());
+                            }
+                            for variant in &product.variants {
+                                if variant.purchased && !variant.sku_id.is_empty() {
+                                    self.shop.owned_skus.insert(variant.sku_id.clone());
+                                }
+                            }
+                            if product.kind == data::KIND_BUNDLE {
+                                for item in &product.items {
+                                    if !item.sku_id.is_empty() {
+                                        self.shop.owned_skus.insert(item.sku_id.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             "shop:apps" => {

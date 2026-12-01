@@ -2286,7 +2286,7 @@ impl Root {
 
     /// "N gifts away from the Patron Badge!" (module 492275): 634x64, 40px tier picture, shown when the Gifting
     /// badge has a next tier.
-    fn gifting_banner_row(&self) -> Option<AnyElement> {
+    pub(super) fn gifting_banner_row(&self) -> Option<AnyElement> {
         let (remaining, tier, picture) = self.gifting_banner()?;
         Some(
             div()

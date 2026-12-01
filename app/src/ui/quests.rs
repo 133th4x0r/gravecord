@@ -527,7 +527,12 @@ impl Root {
                 }
             }
             BALANCE_KEY if failed => self.quests.currency.fail(),
-            BALANCE_KEY => self.quests.currency.succeed(&body),
+            BALANCE_KEY => {
+                self.quests.currency.succeed(&body);
+                if let Some(bal) = self.quests.currency.balance {
+                    self.sync_orbs_balance(bal);
+                }
+            }
             _ => {
                 if let Some(qid) = key.strip_prefix("quests:enroll:") {
                     if !failed && self.apply_quest_rest_status(qid, &body).is_some() {
@@ -589,6 +594,56 @@ impl Root {
                             .as_str()
                             .filter(|s| !s.is_empty())
                             .unwrap_or("Failed to claim quest reward.")
+                            .to_owned();
+                        self.put_app_toast(msg, false, cx);
+                    }
+                } else if let Some(bounty_id) = key.strip_prefix("quests:bounty-claim:") {
+                    if !failed && body["ok"].as_bool() == Some(true) {
+                        let payload = &body["body"];
+                        if let Some(bal) = payload["virtual_currency_balance"]
+                            .as_u64()
+                            .or_else(|| payload["balance"].as_u64())
+                        {
+                            self.sync_orbs_balance(bal);
+                        } else {
+                            let _ = self.requests.send(super::orb_wallet::balance_request());
+                        }
+                        self.quests.currency.begin();
+                        self.quests_fetch(BALANCE_KEY, dc_state::quests::BALANCE_ROUTE);
+                        let orb_reward = payload["orbs_reward"]
+                            .as_u64()
+                            .or_else(|| payload["reward_amount"].as_u64())
+                            .or_else(|| {
+                                self.quests
+                                    .video_modal
+                                    .as_ref()
+                                    .filter(|v| v.quest_id == bounty_id)
+                                    .and_then(|v| v.bounty_orbs)
+                            });
+                        if let Some(v) = self.quests.video_modal.as_mut()
+                            && v.quest_id == bounty_id
+                        {
+                            v.claim_error = false;
+                            v.claimed = true;
+                        }
+                        if let Some(amt) = orb_reward {
+                            self.show_success_toast(
+                                dc_intl::format("nLXlh+", &[("orbAmount", Arg::Num(amt as f64))]),
+                                cx,
+                            );
+                        } else {
+                            self.show_success_toast(dc_intl::t("EMp8/M").to_owned(), cx);
+                        }
+                    } else {
+                        if let Some(v) = self.quests.video_modal.as_mut()
+                            && v.quest_id == bounty_id
+                        {
+                            v.claim_error = true;
+                        }
+                        let msg = body["body"]["message"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| dc_intl::t("uLjCfn"))
                             .to_owned();
                         self.put_app_toast(msg, false, cx);
                     }
@@ -3456,6 +3511,8 @@ impl Root {
                         this.close_video_quest_modal();
                         if claimed && is_orbs {
                             this.quests_open_orbs_shop(cx);
+                        } else if !claimed {
+                            this.trigger_quest_claim(&quest_id, cx);
                         } else {
                             this.open_quest_reward_modal(&quest_id, cx);
                         }
@@ -3530,7 +3587,10 @@ impl Root {
         };
         let is_bounty = modal.bounty_orbs.is_some();
         let bounty_orbs = modal.bounty_orbs.unwrap_or(50);
-        let orbs_balance = self.quests.currency.balance.unwrap_or(750);
+        let orbs_balance = self
+            .effective_orbs_balance()
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "—".to_owned());
         let timer_label = if remaining == 0 {
             dc_intl::t("0F4Peo").to_owned()
         } else {
@@ -3606,7 +3666,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .font_weight(gpui::FontWeight(600.))
                                 .text_color(color("--white"))
-                                .child(orbs_balance.to_string()),
+                                .child(orbs_balance),
                         ),
                 )
         });
@@ -4114,7 +4174,8 @@ impl Root {
                         el.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.open_quest_reward_modal(&ring_qid, cx);
+                                this.close_video_quest_modal();
+                                this.trigger_quest_claim(&ring_qid, cx);
                             }))
                     })
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {

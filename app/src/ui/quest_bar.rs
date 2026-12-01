@@ -1672,7 +1672,7 @@ impl Root {
                                 btn.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if completed {
-                                        this.open_quest_reward_modal(&qid, cx);
+                                        this.trigger_quest_claim(&qid, cx);
                                     } else if !enrolled {
                                         this.send_quest_enroll(
                                             &qid,

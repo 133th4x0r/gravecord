@@ -234,6 +234,7 @@ impl Root {
                     )
                     .into_any_element()
             };
+        let no_footer_pad = brand || matches!(surface, "checkout-gift" | "collected" | "orb-checkout");
         match product.kind {
             data::KIND_BUNDLE => {
                 self.shop_bundle_preview(product, surface, size, hovering, brand, window, cx)
@@ -245,7 +246,7 @@ impl Root {
                 // `externalProductWrapper`: 252 high and centred, inside the card's bottom padding of 56.
                 div()
                     .size_full()
-                    .pb(px(56.))
+                    .when(!no_footer_pad, |el| el.pb(px(56.)))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -281,7 +282,7 @@ impl Root {
             data::KIND_AVATAR_DECORATION => {
                 let id = item.map_or(product.sku_id.clone(), |item| item.sku_id.clone());
                 let label = item.map_or(product.name.as_str(), |item| item.label.as_str());
-                if brand {
+                if no_footer_pad {
                     deco(self, window, cx, &id, label, size * 0.46, size * 0.55)
                 } else {
                     // `SIZE_120` with its 144px decoration, centred in the preview area above the 56px foot
@@ -637,9 +638,10 @@ impl Root {
                         .child(skeleton_bar(80.)),
                 )
         });
+        let no_footer_pad = brand || matches!(surface, "checkout-gift" | "collected" | "orb-checkout");
         div()
             .size_full()
-            .pb(px(56. * scale))
+            .when(!no_footer_pad, |el| el.pb(px(56. * scale)))
             .flex()
             .items_center()
             .justify_center()
@@ -739,16 +741,36 @@ impl Root {
         let Some(product) = self.shop_product(sku) else {
             return outer.into_any_element();
         };
+        let selected_variant = self.shop_active_variant_index(&product);
+        let resolved_variant = product.resolved_variant(selected_variant);
+        let action_sku = if resolved_variant.sku_id.is_empty() {
+            sku.to_owned()
+        } else {
+            resolved_variant.sku_id.clone()
+        };
         let nitro = self.shop_has_nitro();
-        let orbs_only = product.orbs_exclusive();
-        let bundle_discount = product
+        let orbs_context = self.shop.tab == super::Tab::Orbs || self.shop.filters.orbs_eligible;
+        let orbs_only = resolved_variant.orbs_exclusive();
+        let orb_price = resolved_variant.orb_price(nitro).cloned();
+        let show_orbs = orbs_only || (orbs_context && orb_price.is_some());
+        let variant_purchased = product.kind == data::KIND_VARIANTS_GROUP
+            && product
+                .variants
+                .get(selected_variant)
+                .is_some_and(|v| v.purchased);
+        let owned = variant_purchased || self.shop_owns_sku(&action_sku);
+        let bundle_discount = resolved_variant
             .bundle_discount(nitro)
             .filter(|&(_, pct)| pct >= data::Product::MIN_DISCOUNT_PERCENT);
-        let fiat_discount = product.fiat_discount(nitro);
-        let price = product
-            .fiat_price(nitro)
-            .or_else(|| product.price(data::PRICE_DEFAULT, Some(data::ORB)))
-            .cloned();
+        let fiat_discount = resolved_variant.fiat_discount(nitro);
+        let price = if show_orbs {
+            orb_price.clone()
+        } else {
+            resolved_variant
+                .fiat_price(nitro)
+                .cloned()
+                .or_else(|| orb_price.clone())
+        };
         let limited = self.shop_limited_text(&product);
         let hovering = self.shop.hover_card.as_deref() == Some(sku);
         let preview = self.shop_preview(&product, "card", 242., false, hovering, window, cx);
@@ -760,7 +782,7 @@ impl Root {
             .then(|| self.shop_cover_at(product.bg_static.as_deref(), 242., 242., (0.5, 0.5)))
             .flatten();
         let sku_owned = sku.to_owned();
-        let wished = self.shop.wishlist.contains(sku);
+        let wished = self.shop.wishlist.contains(&action_sku);
         let name_row = |product: &Product| -> AnyElement {
             let row = text(14., 20., 500., "--text-strong").truncate();
             match product.piece_count() {
@@ -779,13 +801,15 @@ impl Root {
                 None => row.child(product.name.clone()).into_any_element(),
             }
         };
-        // `_` of module 140877: a free product reads "Free", a Nitro product "Included with Nitro".
-        let price_note = if product
+        // `_` of module 140877: owned reads "Acquired", free reads "Free", Nitro reads "Included with Nitro".
+        let price_note = if owned {
+            Some(dc_intl::t("6cfuDj"))
+        } else if resolved_variant
             .price(data::PRICE_DEFAULT, None)
             .is_some_and(|price| price.amount == 0)
         {
             Some(dc_intl::tr("Free"))
-        } else if product.premium_type.is_some() {
+        } else if resolved_variant.premium_type.is_some() && !show_orbs {
             Some(dc_intl::tr("Included with Nitro"))
         } else {
             None
@@ -826,7 +850,7 @@ impl Root {
                     cx,
                 )
             });
-            let original_price = product.original_price(nitro);
+            let original_price = resolved_variant.original_price(nitro);
             div()
                 .flex()
                 .items_center()
@@ -852,10 +876,17 @@ impl Root {
                     )
                 })
         });
-        let actions = self.shop_card_actions(&product, orbs_only, cx);
+        let actions = self.shop_card_actions(
+            &resolved_variant,
+            &action_sku,
+            show_orbs,
+            orbs_only,
+            owned,
+            cx,
+        );
         let heart = self.shop_item_wishlist_button(
             SharedString::from(format!("shop-card-heart-{sku}")),
-            sku_owned.clone(),
+            action_sku,
             wished,
             false,
             Some(id.clone()),
@@ -911,10 +942,19 @@ impl Root {
                             .flex()
                             .items_center()
                             .children(price_row)
-                            .children(
-                                price_note
-                                    .map(|note| text(16., 20., 600., "--text-strong").child(note)),
-                            ),
+                            .children(price_note.map(|note| {
+                                text(
+                                    16.,
+                                    20.,
+                                    600.,
+                                    if owned {
+                                        "--text-feedback-positive"
+                                    } else {
+                                        "--text-strong"
+                                    },
+                                )
+                                .child(note)
+                            })),
                     ),
             )
             .child(
@@ -1164,18 +1204,41 @@ impl Root {
         )
     }
 
-    /// The hover buttons (`getPurchaseButton` of module 987421): "Buy for <price>" with a gift button, or "View Details"
-    /// for Orbs-only items.
+    /// The hover buttons (`getPurchaseButton` of module 987421): "Use Now" when owned, "Unlock with Nitro" when
+    /// locked behind Nitro, "Claim for <orbs>" in Orbs views/exclusive items, else "Buy for <price>" with gift.
     fn shop_card_actions(
         &mut self,
         product: &Product,
+        action_sku: &str,
+        show_orbs: bool,
         orbs_only: bool,
+        owned: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let sku = product.sku_id.clone();
+        let sku = action_sku.to_owned();
         let nitro = self.shop_has_nitro();
-        let label = if orbs_only {
+        let can_use_now = !data::is_fractional_nitro(&sku)
+            && sku != data::ORB_BADGE
+            && !data::use_now_writes(product).is_empty();
+        let nitro_only_locked = !nitro
+            && product.premium_type.is_some()
+            && product
+                .fiat_price(true)
+                .is_some_and(|p| p.amount == 0)
+            && product.fiat_price(false).is_none();
+        let use_mode = owned && can_use_now;
+        let orb_price = product.orb_price(nitro);
+        let has_orb_price = orb_price.is_some();
+        let label = if use_mode {
+            dc_intl::t("MAS7uK").to_owned()
+        } else if owned {
             dc_intl::t("KLBTgF").to_owned()
+        } else if nitro_only_locked {
+            dc_intl::t("sEAnVH").to_owned()
+        } else if show_orbs {
+            orb_price
+                .map(|p| dc_intl::format("JC15qj", &[("orbPrice", p.amount.to_string().into())]))
+                .unwrap_or_else(|| dc_intl::t("KLBTgF").to_owned())
         } else {
             match product.fiat_price(nitro) {
                 Some(price) => {
@@ -1193,6 +1256,7 @@ impl Root {
         };
         let buy = {
             let sku = sku.clone();
+            let use_product = product.clone();
             div()
                 .id(SharedString::from(format!("shop-card-buy-{sku}")))
                 .h(px(40.))
@@ -1206,8 +1270,14 @@ impl Root {
                 .hover(|button| button.bg(color("--brand-560")))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if orbs_only {
+                    if use_mode {
+                        this.shop_collected_act(data::CollectedAction::UseNow, &use_product, cx);
+                    } else if owned {
                         this.shop_open_product(&sku, cx);
+                    } else if nitro_only_locked {
+                        this.open_purchase(false, cx);
+                    } else if show_orbs && has_orb_price {
+                        this.shop_buy_with_orbs(&sku, cx);
                     } else {
                         this.shop_buy(&sku, false, cx);
                     }
