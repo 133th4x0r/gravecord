@@ -1625,6 +1625,9 @@ impl Root {
             }
             // The captured notice under the message-request switch has the same Confirm Age button as the filters'.
             Node::Notice { key, text } if *key == "message_requests_notice_setting" => {
+                if self.stores.account.nsfw_allowed {
+                    return div().into_any_element();
+                }
                 // Captured: 24px under the switch (the column gap is 16) and 9px more than the column gap above
                 // the next divider.
                 div()

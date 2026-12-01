@@ -56,8 +56,12 @@ pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const DEAFEN_MEMBERS: u64 = 1 << 23;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const VIEW_GUILD_ANALYTICS: u64 = 1 << 19;
+pub const SPEAK: u64 = 1 << 21;
 pub const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
 pub const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
+pub const USE_SOUNDBOARD: u64 = 1 << 42;
+pub const CREATE_EVENTS: u64 = 1 << 44;
+pub const SEND_POLLS: u64 = 1 << 49;
 pub const ALL: u64 = u64::MAX;
 /// `y`: what a lurker or a pending member keeps.
 const LURKER: u64 = VIEW_CHANNEL | READ_MESSAGE_HISTORY;

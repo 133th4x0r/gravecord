@@ -80,7 +80,7 @@ pub(super) fn candidates(
             .map(|(_, score)| *score)
             .unwrap_or(0.)
     };
-    let mut list: Vec<User> = friends.to_vec();
+    let mut list: Vec<User> = friends.iter().filter(|user| !user.bot).cloned().collect();
     for (id, _) in affinity {
         let kind = relationships.get(id).copied();
         if Some(*id) == me
@@ -90,6 +90,7 @@ pub(super) fn candidates(
             continue;
         }
         if let Some(user) = users.get(id)
+            && !user.bot
             && !list.iter().any(|known| known.id == *id)
         {
             list.push(user.clone());
@@ -215,12 +216,13 @@ impl Root {
     }
 
     fn group_dm_toggle(&mut self, user: Id, cx: &mut Context<Self>) {
+        let existing = self.group_dm_members().len();
         let Some(picker) = self.group_dm.as_mut() else {
             return;
         };
         if let Some(at) = picker.selected.iter().position(|known| *known == user) {
             picker.selected.remove(at);
-        } else if picker.selected.len() + 1 < GROUP_LIMIT {
+        } else if existing + picker.selected.len() + 1 < GROUP_LIMIT {
             picker.selected.push(user);
             // Picking clears the query, as `handleSelect` does.
             if !picker.query.is_empty() {
@@ -397,7 +399,10 @@ impl Root {
             .gap(px(8.))
             .when(highlighted, |this| this.bg(gpui::rgba(ROW_SELECTED)))
             .when(full, |this| this.opacity(0.5))
-            .when(!full, |this| this.cursor_pointer())
+            .when(!full, |this| {
+                this.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.group_dm_toggle(id, cx)))
+            })
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if let Some(picker) = this.group_dm.as_mut()
                     && picker.row != index
@@ -406,7 +411,6 @@ impl Root {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.group_dm_toggle(id, cx)))
             .child(
                 div()
                     .relative()
@@ -799,5 +803,21 @@ mod tests {
         assert_eq!(affinities(&objects), vec![(5, 0.25)]);
         let bare = json!({"user_affinities": ["6"]});
         assert_eq!(affinities(&bare), vec![(6, 0.)]);
+    }
+
+    #[test]
+    fn bots_are_excluded_from_group_dm_candidates() {
+        let mut bot_friend = user(10, "helper-bot");
+        bot_friend.bot = true;
+        let human = user(11, "alice");
+        let mut bot_aff = user(12, "other-bot");
+        bot_aff.bot = true;
+        let friends = vec![bot_friend, human];
+        let users = HashMap::from([(12, bot_aff), (13, user(13, "bob"))]);
+        let relationships = HashMap::from([(10, 1), (11, 1)]);
+        let affinity = vec![(12, 0.9), (13, 0.4)];
+        let list = candidates(&friends, &affinity, &relationships, &users, Some(9), "");
+        let ids: Vec<Id> = list.into_iter().map(|u| u.id).collect();
+        assert_eq!(ids, [13, 11]);
     }
 }

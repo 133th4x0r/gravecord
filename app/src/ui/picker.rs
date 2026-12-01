@@ -72,6 +72,8 @@ pub(crate) enum Target {
     OnboardingEmoji,
     /// Server Web Page's reason to join, by position.
     ReasonEmoji(u8),
+    /// Poll creation modal answer emoji, by answer row index.
+    PollAnswer(usize),
     /// "Add emoji confetti" of Gift Nitro (module 354972, `EmojiIntention.GIFT`).
     GiftConfetti,
 }
@@ -799,7 +801,8 @@ impl Root {
                     | Target::StickerEmoji
                     | Target::OnboardingEmoji
                     | Target::GiftConfetti
-                    | Target::ReasonEmoji(_) => "Find the perfect emoji",
+                    | Target::ReasonEmoji(_)
+                    | Target::PollAnswer(_) => "Find the perfect emoji",
                     Target::Reaction { .. } | Target::InventoryReply(_) => {
                         "Find the perfect reaction"
                     }
@@ -1124,6 +1127,22 @@ impl Root {
                 if let Item::Unicode(_) = &item {
                     self.landing_set_reason_emoji(usize::from(index), Some(reaction.clone()), cx);
                 }
+            }
+            Target::PollAnswer(index) => {
+                self.emoji_used.push((usage_key, now_ms()));
+                let emoji = match &item {
+                    Item::Unicode(_) => super::composer_plus::PollEmoji {
+                        id: None,
+                        name: reaction.clone(),
+                        animated: false,
+                    },
+                    Item::Custom { id, name, animated } => super::composer_plus::PollEmoji {
+                        id: Some(*id),
+                        name: name.clone(),
+                        animated: *animated,
+                    },
+                };
+                self.set_poll_answer_emoji(index, Some(emoji), cx);
             }
             Target::StickerEmoji => {
                 self.emoji_used.push((usage_key, now_ms()));
@@ -1838,6 +1857,7 @@ impl Root {
                 | Target::OnboardingEmoji
                 | Target::GiftConfetti
                 | Target::ReasonEmoji(_)
+                | Target::PollAnswer(_)
         );
         // Gift Nitro's confetti picker: a title block over the search field, 117 down to the list, 392 of list and
         // the 48px inspector (design/dom/dm/gift-step2-confetti-picker-darker-cozy.json: 408 to 908, 0 to 557).
@@ -2628,9 +2648,12 @@ impl Root {
                             )
                     })),
             )
-            // Over the "Set your status" modal (5) and over Shop gift checkout modal (priority 3).
+            // Over the "Set your status" modal (5) and over Shop gift checkout / Create Poll modals (priority 3).
             .with_priority(
-                if status_target || (self.shop.fiat_checkout.is_some() && gift_confetti) {
+                if status_target
+                    || matches!(picker.target, Target::PollAnswer(_))
+                    || (self.shop.fiat_checkout.is_some() && gift_confetti)
+                {
                     5
                 } else {
                     1

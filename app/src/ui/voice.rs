@@ -1702,7 +1702,10 @@ impl Root {
                                 .child(div().flex_1().child(camera))
                                 .child(div().flex_1().child(screen))
                                 .child(div().flex_1().child(activity))
-                                .child(div().flex_1().child(soundboard))
+                                .children(
+                                    self.can_use_soundboard()
+                                        .then(|| div().flex_1().child(soundboard)),
+                                )
                         }))
                         .children(self.vc_panel_settings_section(cx)),
                 )

@@ -7,9 +7,10 @@ use super::{Root, color, icon};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::parity::Parity;
+use dc_state::{ChannelKind, Id, permissions};
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, SharedString,
-    Subscription, Window, deferred, div, prelude::*, px,
+    Subscription, Window, deferred, div, img, prelude::*, px,
 };
 use serde_json::json;
 
@@ -58,9 +59,17 @@ pub(super) enum Plus {
     PluginFileUpload,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PollEmoji {
+    pub id: Option<Id>,
+    pub name: String,
+    pub animated: bool,
+}
+
 pub(super) struct PollForm {
     pub question: Entity<Editor>,
     pub answers: Vec<Entity<Editor>>,
+    pub answer_emojis: Vec<Option<PollEmoji>>,
     pub duration: u32,
     pub multiple: bool,
     pub duration_open: bool,
@@ -71,18 +80,50 @@ pub(super) struct PollForm {
 }
 
 /// The request body `createPoll` sends: empty answers are dropped, the question is trimmed.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn poll_body(
     question: &str,
     answers: &[String],
     multiple: bool,
     duration: u32,
 ) -> Option<serde_json::Value> {
+    let paired: Vec<(String, Option<PollEmoji>)> =
+        answers.iter().cloned().map(|text| (text, None)).collect();
+    poll_body_with_emojis(question, &paired, multiple, duration)
+}
+
+/// Serializes the `createPoll` request payload with optional unicode or custom emojis per answer.
+pub(super) fn poll_body_with_emojis(
+    question: &str,
+    answers: &[(String, Option<PollEmoji>)],
+    multiple: bool,
+    duration: u32,
+) -> Option<serde_json::Value> {
     let question = question.trim();
     let answers: Vec<serde_json::Value> = answers
         .iter()
-        .map(|text| text.trim())
-        .filter(|text| !text.is_empty())
-        .map(|text| json!({"poll_media": {"text": text}}))
+        .filter_map(|(text, emoji)| {
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let media = match emoji {
+                Some(PollEmoji {
+                    id: Some(id), name, ..
+                }) => json!({
+                    "text": text,
+                    "emoji": {"id": id.to_string(), "name": name},
+                }),
+                Some(PollEmoji {
+                    id: None, name, ..
+                }) => json!({
+                    "text": text,
+                    "emoji": {"name": name},
+                }),
+                None => json!({"text": text}),
+            };
+            Some(json!({"poll_media": media}))
+        })
         .collect();
     if question.is_empty() || answers.is_empty() {
         return None;
@@ -226,6 +267,7 @@ impl Root {
         self.poll = Some(PollForm {
             question,
             answers,
+            answer_emojis: vec![None, None],
             duration: 24,
             multiple: false,
             duration_open: false,
@@ -243,6 +285,7 @@ impl Root {
         if form.answers.len() < ANSWERS_MAX {
             let editor = self.answer_editor(cx, &mut form._events);
             form.answers.push(editor);
+            form.answer_emojis.push(None);
         }
         self.poll = Some(form);
         cx.notify();
@@ -254,6 +297,39 @@ impl Root {
             && index < form.answers.len()
         {
             form.answers.remove(index);
+            if index < form.answer_emojis.len() {
+                form.answer_emojis.remove(index);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_poll_answer_emoji(
+        &mut self,
+        index: usize,
+        emoji: Option<PollEmoji>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(picked) = &emoji {
+            match picked.id {
+                Some(id) => {
+                    let animate_emoji = self.pref_on("animate_emojis", true);
+                    self.request_image(
+                        format!("emoji-id:{id}"),
+                        super::media_image::custom_reaction_emoji_url(
+                            id,
+                            picked.animated,
+                            animate_emoji,
+                        ),
+                    );
+                }
+                None => self.request_emoji_image(&picked.name),
+            }
+        }
+        if let Some(form) = self.poll.as_mut()
+            && index < form.answer_emojis.len()
+        {
+            form.answer_emojis[index] = emoji;
         }
         cx.notify();
     }
@@ -262,14 +338,21 @@ impl Root {
         let (Some(channel), Some(form)) = (self.channel, self.poll.as_mut()) else {
             return;
         };
-        let answers: Vec<String> = form
+        let paired: Vec<(String, Option<PollEmoji>)> = form
             .answers
             .iter()
-            .map(|editor| editor.read(cx).text().to_owned())
+            .enumerate()
+            .map(|(index, editor)| {
+                (
+                    editor.read(cx).text().to_owned(),
+                    form.answer_emojis.get(index).cloned().flatten(),
+                )
+            })
             .collect();
         let question = form.question.read(cx).text().to_owned();
         let scheduled = form.scheduled;
-        let Some(body) = poll_body(&question, &answers, form.multiple, form.duration) else {
+        let Some(body) = poll_body_with_emojis(&question, &paired, form.multiple, form.duration)
+        else {
             form.error = Some(if question.trim().is_empty() {
                 "Please enter a question."
             } else {
@@ -314,13 +397,48 @@ impl Root {
         if !self.plus_menu {
             return None;
         }
+        let can_thread = self.guild.is_some()
+            && self.current_channel().is_some_and(|channel| {
+                matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
+            })
+            && self.can_create_threads_in(self.channel);
+        let can_poll = if let Some(guild) = self.guild {
+            if let Some(cid) = self.channel
+                && let Some(known) = self.stores.guild(guild)
+            {
+                if let Some(channel) = known.channels.iter().find(|c| c.id == cid) {
+                    matches!(
+                        channel.kind,
+                        ChannelKind::Text | ChannelKind::Voice | ChannelKind::Other(5)
+                    ) && self.my_permission(
+                        guild,
+                        Some(channel),
+                        permissions::SEND_MESSAGES | permissions::SEND_POLLS,
+                    )
+                } else if let Some(thread) = known.threads.iter().find(|t| t.id == cid) {
+                    let parent = known.channels.iter().find(|c| c.id == thread.parent_id);
+                    parent.is_some()
+                        && self.my_permission(
+                            guild,
+                            parent,
+                            permissions::SEND_MESSAGES_IN_THREADS | permissions::SEND_POLLS,
+                        )
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            self.current_dm().is_some_and(|dm| dm.kind == 3)
+        };
         let share_clip = cfg!(windows) && !crate::storage::is_capture_run() && self.clips_listed();
         // `menu_M3qk4j flexible_M3qk4j` (frame composer-plus: 201.44 for "Schedule Message" and its caret): as wide as
         // the widest row, from 144 to 320; a longer label is cut with an ellipsis (`label_M3qk4j`).
         let rows: Vec<(&str, bool)> = [
             Some((dc_intl::tr("Upload a File"), false)),
-            Some((dc_intl::tr("Create Thread"), false)),
-            Some((dc_intl::tr("Create Poll"), false)),
+            can_thread.then(|| (dc_intl::tr("Create Thread"), false)),
+            can_poll.then(|| (dc_intl::tr("Create Poll"), false)),
             Some((dc_intl::tr("Use Apps"), false)),
             self.schedule_offered()
                 .then(|| (dc_intl::tr("Schedule Message"), true)),
@@ -436,24 +554,28 @@ impl Root {
                 false,
                 cx,
             ))
-            .child(row(
-                "plus-thread",
-                "cp_thread",
-                dc_intl::tr("Create Thread"),
-                Some(Plus::Thread),
-                false,
-                false,
-                cx,
-            ))
-            .child(row(
-                "plus-poll",
-                "cp_poll",
-                dc_intl::tr("Create Poll"),
-                Some(Plus::Poll),
-                false,
-                false,
-                cx,
-            ))
+            .children(can_thread.then(|| {
+                row(
+                    "plus-thread",
+                    "cp_thread",
+                    dc_intl::tr("Create Thread"),
+                    Some(Plus::Thread),
+                    false,
+                    false,
+                    cx,
+                )
+            }))
+            .children(can_poll.then(|| {
+                row(
+                    "plus-poll",
+                    "cp_poll",
+                    dc_intl::tr("Create Poll"),
+                    Some(Plus::Poll),
+                    false,
+                    false,
+                    cx,
+                )
+            }))
             .child(row(
                 "plus-apps",
                 "cp_apps",
@@ -620,6 +742,28 @@ impl Root {
             .iter()
             .enumerate()
             .map(|(index, editor)| {
+                let picked = form.answer_emojis.get(index).cloned().flatten();
+                let emoji_key = picked.as_ref().map(|emoji| match emoji.id {
+                    Some(id) => format!("emoji-id:{id}"),
+                    None => format!("emoji:{}", emoji.name),
+                });
+                let emoji_pic = emoji_key
+                    .as_deref()
+                    .and_then(|key| self.images.get(key).cloned());
+                let leading: AnyElement = if let Some(pic) = emoji_pic {
+                    img(pic).size(px(18.)).into_any_element()
+                } else if let Some(emoji) = picked.as_ref().filter(|emoji| emoji.id.is_none()) {
+                    div()
+                        .text_size(px(16.))
+                        .line_height(px(18.))
+                        .child(emoji.name.clone())
+                        .into_any_element()
+                } else {
+                    gpui::svg()
+                        .path("icons/reaction.svg")
+                        .size(px(18.))
+                        .into_any_element()
+                };
                 div()
                     .flex()
                     .items_center()
@@ -647,7 +791,25 @@ impl Root {
                             .cursor_pointer()
                             .text_color(color("--interactive-text-default"))
                             .hover(|this| this.text_color(color("--interactive-text-active")))
-                            .child(gpui::svg().path("icons/reaction.svg").size(px(18.))),
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_picker(
+                                        super::picker::Target::PollAnswer(index),
+                                        event.position(),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ))
+                            .on_mouse_up(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_poll_answer_emoji(index, None, cx);
+                                }),
+                            )
+                            .child(leading),
                     )
                     .child(div().flex_1().min_w(px(0.)).child(editor.clone()))
                     .when(many, |this| {
@@ -842,8 +1004,12 @@ impl Root {
                     } else {
                         color("--interactive-icon-default")
                     })
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .when(multiple, |this| {
                         this.bg(color("--control-primary-background-default"))
+                            .child(icon("checkbox_check", 14., "--white"))
                     }),
             )
             .child(
@@ -959,5 +1125,37 @@ mod tests {
         assert_eq!(clipped("abc", 3), None);
         assert_eq!(clipped("abcd", 3).as_deref(), Some("abc"));
         assert!(DURATIONS.iter().any(|(hours, _)| *hours == 24));
+    }
+
+    #[test]
+    fn poll_request_serializes_unicode_and_custom_answer_emojis() {
+        let answers = vec![
+            (
+                "Yes".to_owned(),
+                Some(PollEmoji {
+                    id: None,
+                    name: "\u{1f44d}".to_owned(),
+                    animated: false,
+                }),
+            ),
+            (
+                "Maybe".to_owned(),
+                Some(PollEmoji {
+                    id: Some(777),
+                    name: "think".to_owned(),
+                    animated: true,
+                }),
+            ),
+            ("No".to_owned(), None),
+        ];
+        let body = poll_body_with_emojis("Vote?", &answers, false, 24).unwrap();
+        assert_eq!(
+            body["poll"]["answers"],
+            json!([
+                {"poll_media": {"text": "Yes", "emoji": {"name": "\u{1f44d}"}}},
+                {"poll_media": {"text": "Maybe", "emoji": {"id": "777", "name": "think"}}},
+                {"poll_media": {"text": "No"}},
+            ])
+        );
     }
 }

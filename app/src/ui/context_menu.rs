@@ -3266,6 +3266,7 @@ pub(super) struct GuildFacts {
     pub unread: bool,
     pub can_invite: bool,
     pub can_manage_channels: bool,
+    pub can_create_events: bool,
     pub can_manage_guild: bool,
     pub hide_muted: bool,
     pub owner: bool,
@@ -3307,15 +3308,19 @@ pub(super) fn guild_items(facts: GuildFacts, level: &str) -> Vec<Entry> {
         dc_intl::tr("Edit Per-server Profile"),
     ));
     group(&mut out, settings);
+    let mut create = Vec::new();
     if facts.can_manage_channels {
-        group(
-            &mut out,
-            vec![
-                Row::new(Act::CreateChannel, dc_intl::tr("Create Channel")),
-                Row::new(Act::CreateCategory, dc_intl::tr("Create Category")),
-                Row::new(Act::CreateEvent, dc_intl::tr("Create Event")),
-            ],
-        );
+        create.push(Row::new(Act::CreateChannel, dc_intl::tr("Create Channel")));
+        create.push(Row::new(
+            Act::CreateCategory,
+            dc_intl::tr("Create Category"),
+        ));
+    }
+    if facts.can_create_events {
+        create.push(Row::new(Act::CreateEvent, dc_intl::tr("Create Event")));
+    }
+    if !create.is_empty() {
+        group(&mut out, create);
     }
     group(
         &mut out,
@@ -4548,6 +4553,27 @@ impl Root {
         })
     }
 
+    fn member_is_admin(&self, guild: Id, user: Id) -> bool {
+        let Some(known) = self.stores.guild(guild) else {
+            return false;
+        };
+        if known.owner_id == Some(user) {
+            return true;
+        }
+        let has_admin = |role_id: &Id| {
+            known.role_permissions.get(role_id).is_some_and(|perms| {
+                *perms & permissions::ADMINISTRATOR == permissions::ADMINISTRATOR
+            })
+        };
+        if has_admin(&guild) {
+            return true;
+        }
+        self.stores
+            .members
+            .get(guild, user)
+            .is_some_and(|member| member.roles.iter().any(has_admin))
+    }
+
     /// The Roles submenu (module 180798): with Manage Roles, every role below our highest (a role above is listed
     /// only when the person holds it, and is disabled), checked when held; without it, just the roles they hold.
     fn role_sub_rows(&self, guild: Id, user: Id) -> Vec<SubRow> {
@@ -5547,6 +5573,11 @@ impl Root {
                         can_invite: self.my_permission(guild, None, CREATE_INSTANT_INVITE)
                             || known.vanity_url_code.is_some(),
                         can_manage_channels: self.my_permission(guild, None, MANAGE_CHANNELS),
+                        can_create_events: self.my_permission_any(
+                            guild,
+                            None,
+                            permissions::ADMINISTRATOR | permissions::CREATE_EVENTS,
+                        ),
                         can_manage_guild: self.my_permission_any(
                             guild,
                             None,
@@ -6160,6 +6191,11 @@ impl Root {
                     .current_user
                     .as_ref()
                     .is_some_and(|me| me.id == user);
+                let can_moderate = guild.is_some_and(|guild| {
+                    self.my_permission(guild, None, permissions::MODERATE_MEMBERS)
+                        && self.outranks(guild, user)
+                        && !self.member_is_admin(guild, user)
+                });
                 let facts = UserFacts {
                     name: known.username.clone(),
                     me,
@@ -6169,23 +6205,22 @@ impl Root {
                     nickname: self.nickname_for(user).is_some(),
                     blocked: self.stores.relationships.get(&user) == Some(&2),
                     ignored: self.stores.is_ignored(user),
-                    can_moderate: guild.is_some_and(|guild| {
-                        self.my_permission(guild, None, permissions::MODERATE_MEMBERS)
-                    }),
+                    can_moderate,
                     can_kick: guild.is_some_and(|guild| {
                         self.my_permission(guild, None, permissions::KICK_MEMBERS)
+                            && self.outranks(guild, user)
                     }),
-                    can_ban: guild.is_some_and(|guild| {
-                        self.my_permission(guild, None, permissions::BAN_MEMBERS)
-                    }),
+                    can_ban: !known.bot
+                        && guild.is_some_and(|guild| {
+                            self.my_permission(guild, None, permissions::BAN_MEMBERS)
+                                && self.outranks(guild, user)
+                        }),
                     developer,
                     invite_servers: !me && !self.invite_servers(Some(user)).is_empty(),
                     ring: self.ring_row_for(user, guild),
                     server_voice: guild.and_then(|guild| self.server_voice_of(guild, user, me)),
-                    in_timeout: guild.is_some_and(|guild| self.is_in_timeout(guild, user))
-                        && guild.is_some_and(|guild| {
-                            self.my_permission(guild, None, permissions::MODERATE_MEMBERS)
-                        }),
+                    in_timeout: can_moderate
+                        && guild.is_some_and(|guild| self.is_in_timeout(guild, user)),
                     in_call: true,
                     self_voice: me.then(|| (self.engine_mute(), self.self_deaf)),
                     voice_muted: self.context.mix.get(&user).is_some_and(|mix| mix.1),
@@ -6213,6 +6248,11 @@ impl Root {
                     .current_user
                     .as_ref()
                     .is_some_and(|me| me.id == user);
+                let can_moderate = guild.is_some_and(|guild| {
+                    self.my_permission(guild, None, permissions::MODERATE_MEMBERS)
+                        && self.outranks(guild, user)
+                        && !self.member_is_admin(guild, user)
+                });
                 let facts = UserFacts {
                     name: known.username.clone(),
                     me,
@@ -6226,15 +6266,16 @@ impl Root {
                         self.my_permission(guild, None, permissions::MANAGE_NICKNAMES)
                             && self.outranks(guild, user)
                     }),
-                    can_moderate: guild.is_some_and(|guild| {
-                        self.my_permission(guild, None, permissions::MODERATE_MEMBERS)
-                    }),
+                    can_moderate,
                     can_kick: guild.is_some_and(|guild| {
                         self.my_permission(guild, None, permissions::KICK_MEMBERS)
+                            && self.outranks(guild, user)
                     }),
-                    can_ban: guild.is_some_and(|guild| {
-                        self.my_permission(guild, None, permissions::BAN_MEMBERS)
-                    }),
+                    can_ban: !known.bot
+                        && guild.is_some_and(|guild| {
+                            self.my_permission(guild, None, permissions::BAN_MEMBERS)
+                                && self.outranks(guild, user)
+                        }),
                     mod_view: guild.is_some_and(|guild| self.can_open_mod_view(guild)),
                     developer,
                     dm: None,
@@ -6247,10 +6288,8 @@ impl Root {
                         self.ring_row_for(user, guild)
                     },
                     server_voice: guild.and_then(|guild| self.server_voice_of(guild, user, me)),
-                    in_timeout: guild.is_some_and(|guild| self.is_in_timeout(guild, user))
-                        && guild.is_some_and(|guild| {
-                            self.my_permission(guild, None, permissions::MODERATE_MEMBERS)
-                        }),
+                    in_timeout: can_moderate
+                        && guild.is_some_and(|guild| self.is_in_timeout(guild, user)),
                     roles: guild.is_some_and(|guild| !self.role_sub_rows(guild, user).is_empty()),
                     verify: guild.and_then(|guild| self.verify_state(guild, user, me)),
                     in_call: from_voice_row
@@ -7706,7 +7745,19 @@ impl Root {
             (Act::PrivacySettings, Target::Guild(_)) => {
                 self.open_settings_section(dc_intl::tr("Data & Privacy"), cx)
             }
-            (Act::EditProfile, _) => self.open_settings_section(dc_intl::tr("Account"), cx),
+            (
+                Act::EditProfile,
+                Target::Guild(guild)
+                | Target::User {
+                    guild: Some(guild),
+                    ..
+                }
+                | Target::OverlayUser {
+                    guild: Some(guild),
+                    ..
+                },
+            ) => self.open_profile_editor_for(Some(guild), None, cx),
+            (Act::EditProfile, _) => self.open_profile_editor_for(None, None, cx),
             (Act::CreateChannel | Act::CreateCategory, Target::Guild(guild)) => {
                 self.select(guild, None);
                 self.open_create_channel(act == Act::CreateCategory, window, cx);
@@ -8055,7 +8106,11 @@ impl Root {
             (Act::ReportStage, Target::Channel(channel)) => self.open_report_stage(channel, cx),
             (Act::OpenChat, Target::Channel(channel)) => {
                 if let Some(guild) = self.guild_of_channel(channel) {
+                    self.vv.chat_open.insert(channel);
                     self.select(guild, Some(channel));
+                    if !self.stores.messages.contains_key(&channel) {
+                        let _ = self.requests.send(Request::LoadMessages { channel });
+                    }
                 }
             }
             // Modules 182061 (close / open), 707792 (lock / unlock) and 41402 (pin / unpin), as module 7909 sends them.
@@ -11394,6 +11449,7 @@ mod tests {
             GuildFacts {
                 can_invite: true,
                 can_manage_channels: true,
+                can_create_events: true,
                 can_manage_guild: true,
                 ..GuildFacts::default()
             },
@@ -11403,6 +11459,24 @@ mod tests {
         assert!(shown.contains(&"Create Event".to_owned()));
         assert!(shown.contains(&"Leave Server".to_owned()));
         assert!(!shown.contains(&"Security Actions".to_owned()));
+        let event_only = labels(&guild_items(
+            GuildFacts {
+                can_create_events: true,
+                ..GuildFacts::default()
+            },
+            "x",
+        ));
+        assert!(event_only.contains(&"Create Event".to_owned()));
+        assert!(!event_only.contains(&"Create Channel".to_owned()));
+        let chan_only = labels(&guild_items(
+            GuildFacts {
+                can_manage_channels: true,
+                ..GuildFacts::default()
+            },
+            "x",
+        ));
+        assert!(chan_only.contains(&"Create Channel".to_owned()));
+        assert!(!chan_only.contains(&"Create Event".to_owned()));
         // Module 664967: Edit Security Actions while a pause runs, before Leave Server.
         let lockdown = labels(&guild_items(
             GuildFacts {

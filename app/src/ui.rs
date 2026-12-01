@@ -8586,7 +8586,11 @@ impl Root {
                                         .map(|name| {
                                             // "Create Invite" opens the invite dialog for this channel; the gear opens its
                                             // settings.
-                                            let invite = *name == "invite_small";
+                                            let invite = matches!(
+                                                *name,
+                                                "invite_small" | "voice_action_2"
+                                            );
+                                            let open_chat = *name == "voice_action_1";
                                             // A voice row's third icon is the same gear (`voice_action_3`).
                                             let gear = matches!(
                                                 *name,
@@ -8603,6 +8607,29 @@ impl Root {
                                                             this.open_channel_settings(
                                                                 target, window, cx,
                                                             );
+                                                        },
+                                                    ))
+                                                })
+                                                .when(open_chat, |this| {
+                                                    this.cursor_pointer().on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            if let Some(guild) = this.guild {
+                                                                this.vv.chat_open.insert(target);
+                                                                this.select(guild, Some(target));
+                                                                if !this
+                                                                    .stores
+                                                                    .messages
+                                                                    .contains_key(&target)
+                                                                {
+                                                                    let _ = this.requests.send(
+                                                                        Request::LoadMessages {
+                                                                            channel: target,
+                                                                        },
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            }
                                                         },
                                                     ))
                                                 })

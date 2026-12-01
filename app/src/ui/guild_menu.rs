@@ -58,8 +58,6 @@ pub(super) const SETTINGS_ACCESS: u64 = permissions::MANAGE_GUILD
     | permissions::MANAGE_WEBHOOKS
     | permissions::VIEW_AUDIT_LOG
     | permissions::VIEW_GUILD_ANALYTICS;
-/// `CREATE_EVENTS` of module 652215 (module 770666 lets Administrator or this create an event).
-const CREATE_EVENTS: u64 = 1 << 44;
 /// `OPT_IN_ENABLED` of a server's notification settings flags (module 395504 `WW`).
 const OPT_IN_ENABLED: u64 = 16384;
 
@@ -246,7 +244,9 @@ impl Root {
         match entry {
             Entry::Settings => owner || held & SETTINGS_ACCESS != 0,
             Entry::CreateChannel | Entry::CreateCategory => can(permissions::MANAGE_CHANNELS),
-            Entry::CreateEvent => owner || held & (permissions::ADMINISTRATOR | CREATE_EVENTS) != 0,
+            Entry::CreateEvent => {
+                owner || held & (permissions::ADMINISTRATOR | permissions::CREATE_EVENTS) != 0
+            }
             Entry::ActiveThreads => can(permissions::MANAGE_THREADS) && !known.threads.is_empty(),
             Entry::Leave => !owner,
             Entry::SecurityActions => self.security_actions_item(guild).is_some(),
@@ -350,7 +350,7 @@ impl Root {
                 self.thread_modal = true;
                 cx.notify();
             }
-            Entry::Profile => self.open_settings_section("Account", cx),
+            Entry::Profile => self.open_profile_editor_for(Some(guild), None, cx),
             Entry::Privacy => self.open_settings_section("Data & Privacy", cx),
             Entry::Boost => self.open_boost_page(cx),
             Entry::CreateChannel => self.open_create_channel(false, window, cx),

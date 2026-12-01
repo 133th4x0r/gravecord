@@ -884,6 +884,7 @@ impl Root {
                 .when(
                     preview.message.is_some() || !(preview.loaded || preview.error),
                     |this| {
+                        let report_msg = preview.message.clone();
                         this.child(
                             small_button(
                                 "mr-report",
@@ -891,7 +892,12 @@ impl Root {
                                 Tone::CriticalPrimary,
                                 preview.message.is_some(),
                             )
-                            .on_click(cx.listener(move |_, _, _, cx| cx.stop_propagation())),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(message) = report_msg.as_ref() {
+                                    this.open_report_message(message, true, window, cx);
+                                }
+                            })),
                         )
                     },
                 )

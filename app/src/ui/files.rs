@@ -149,10 +149,11 @@ impl Root {
             .unwrap_or_default();
         let shown: Vec<&str> = text.lines().take(COLLAPSED_LINES).collect();
         let language = self.file_language.get(&attachment.id).cloned();
+        let resolved_lang = file_language(language.as_deref(), &attachment.filename);
         let wrap = !self.file_unwrapped.contains(&attachment.id);
         let shown_text = shown.join("\n");
         let markdown = renders_markdown(
-            &file_language(language.as_deref(), &attachment.filename),
+            &resolved_lang,
             !self.file_markdown_off.contains(&attachment.id),
         );
         // `eE`: past the lines shown, "..." and how many lines are left (`DQnFp2`).
@@ -161,7 +162,8 @@ impl Root {
         let (for_language, for_expand, for_more) =
             (attachment.clone(), attachment.clone(), attachment.clone());
         // `max(lines * 16px, 100px) + 26px`.
-        let height = (shown.len() as f32 * 16.).max(100.) + 26.;
+        let height =
+            (shown.len() as f32 * 16.).max(100.) + 26. + if notice.is_some() { 20. } else { 0. };
         div()
             .flex()
             .flex_col()
@@ -189,15 +191,19 @@ impl Root {
                                 .line_height(px(16.))
                                 .text_color(color("--text-code"))
                                 .when(!wrap, |this| this.whitespace_nowrap())
-                                // A chosen language highlights the preview; plain text otherwise.
-                                .when_some(language.clone(), |this, language| {
-                                    this.children(super::code_lines(Some(&language), &shown_text))
-                                })
-                                .when(language.is_none(), |this| {
-                                    this.children(
-                                        shown.iter().map(|line| div().child((*line).to_owned())),
-                                    )
-                                }),
+                                .children(super::code_lines(
+                                    (!resolved_lang.is_empty()).then_some(resolved_lang.as_str()),
+                                    &shown_text,
+                                ))
+                                .children(notice.clone().map(|notice| {
+                                    div()
+                                        .mt(px(4.))
+                                        .font_family(super::SANS)
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(color("--text-muted"))
+                                        .child(notice)
+                                })),
                         )
                     }),
             )

@@ -254,6 +254,13 @@ impl Root {
                     self.request_image(key, url);
                 }
             }
+            for resource in home.resources.iter().flatten() {
+                if let Some(url) = Self::resource_icon_url(resource) {
+                    self.request_image(url.clone(), url);
+                } else if let Some(emoji) = &resource.emoji {
+                    self.onboarding_request_emoji(emoji);
+                }
+            }
         }
     }
 
@@ -656,233 +663,364 @@ impl Root {
             .child(banner)
             .child(div().w(px(column)).mx_auto().child(guild_icon).child(name));
         let mut content = div().w(px(column)).flex().flex_col();
-        if let Some(home) = self.guide_home()
-            && new_member(guild, chrono::Utc::now().timestamp_millis())
-        {
-            if let Some(welcome) = &home.welcome
-                && let Some(author) = welcome
-                    .author_ids
-                    .first()
-                    .and_then(|id| id.parse::<Id>().ok())
-                    .and_then(|id| self.stores.users.get(&id))
-            {
-                let current = self
-                    .stores
-                    .current_user
-                    .as_ref()
-                    .map(|user| user.display_name())
-                    .unwrap_or("");
-                let (message, mentions) = welcome_text(&welcome.message, current);
-                let mut pieces = Vec::new();
-                let mut at = 0;
-                let piece = |text: &str, weight| {
-                    self.piece(
-                        &dc_markdown::Span {
-                            text: text.to_owned(),
-                            style: Default::default(),
-                            kind: dc_markdown::Kind::Text,
-                        },
-                        super::hsla("--text-default"),
-                        16.,
-                        weight,
-                        16.,
-                    )
-                };
-                for range in mentions {
-                    if range.start > at {
-                        pieces.push(piece(&message[at..range.start], 500.));
+        if let Some(home) = self.guide_home() {
+            let super::server_onboarding::Home {
+                welcome,
+                tasks: home_tasks,
+                resources: home_resources,
+                ..
+            } = home;
+            if new_member(guild, chrono::Utc::now().timestamp_millis()) {
+                if let Some(welcome) = &welcome
+                    && let Some(author) = welcome
+                        .author_ids
+                        .first()
+                        .and_then(|id| id.parse::<Id>().ok())
+                        .and_then(|id| self.stores.users.get(&id))
+                {
+                    let current = self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .map(|user| user.display_name())
+                        .unwrap_or("");
+                    let (message, mentions) = welcome_text(&welcome.message, current);
+                    let mut pieces = Vec::new();
+                    let mut at = 0;
+                    let piece = |text: &str, weight| {
+                        self.piece(
+                            &dc_markdown::Span {
+                                text: text.to_owned(),
+                                style: Default::default(),
+                                kind: dc_markdown::Kind::Text,
+                            },
+                            super::hsla("--text-default"),
+                            16.,
+                            weight,
+                            16.,
+                        )
+                    };
+                    for range in mentions {
+                        if range.start > at {
+                            pieces.push(piece(&message[at..range.start], 500.));
+                        }
+                        pieces.push(piece(&message[range.clone()], 600.));
+                        at = range.end;
                     }
-                    pieces.push(piece(&message[range.clone()], 600.));
-                    at = range.end;
-                }
-                if at < message.len() {
-                    pieces.push(piece(&message[at..], 500.));
-                }
-                content = content.child(
-                    div()
-                        .parity("guide-welcome")
-                        .relative()
-                        .rounded(px(8.))
-                        .bg(color("--card-background-default"))
-                        .child(
-                            div()
-                                .pt(px(4.))
-                                .px(px(16.))
-                                .pb(px(16.))
-                                .child(
-                                    div()
-                                        .pl(px(58.))
-                                        .mb(px(10.))
-                                        .h(px(18.))
-                                        .text_size(px(14.))
-                                        .line_height(px(18.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color("--text-strong"))
-                                        .child(self.guild_display_name(author)),
-                                )
-                                .child(
-                                    div()
-                                        .parity("guide-welcome-text")
-                                        .w(px(column - 32.))
-                                        .text_size(px(16.))
-                                        .line_height(px(20.))
-                                        .font_weight(FontWeight(500.))
-                                        .text_color(color("--text-default"))
-                                        .child(crate::inline::inline(pieces, px(20.))),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(20.))
-                                .top(px(-20.))
-                                .size(px(48.))
-                                .rounded_full()
-                                .bg(color("--background-base-low"))
-                                .children(
-                                    self.images
-                                        .get(&avatar_source(author).0)
-                                        .cloned()
-                                        .map(|picture| img(picture).size_full().rounded_full()),
-                                ),
-                        ),
-                );
-            }
-            let mut tasks = div().py(px(16.)).flex().flex_col().gap(px(8.)).child(
-                div()
-                    .text_size(px(20.))
-                    .line_height(px(24.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(color("--text-strong"))
-                    .child("Get Started"),
-            );
-            for task in home.tasks.into_iter().flatten() {
-                let Some(channel) = task
-                    .channel_id
-                    .parse::<Id>()
-                    .ok()
-                    .and_then(|id| guild.channels.iter().find(|channel| channel.id == id))
-                else {
-                    continue;
-                };
-                let channel_id = channel.id;
-                let complete = self
-                    .fetched
-                    .get(&format!("{ACTIONS}{id}"))
-                    .is_some_and(|body| {
-                        body["channel_actions"][&task.channel_id]["completed"] == true
-                    });
-                tasks = tasks.child(
-                    div()
-                        .id(SharedString::from(format!("guide-task-{channel_id}")))
-                        .h(px(64.))
-                        .px(px(20.))
-                        .py(px(12.))
-                        .rounded(px(8.))
-                        .bg(color("--card-background-default"))
-                        .hover(|style| style.bg(color("--background-mod-subtle")))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select(id, Some(channel_id));
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .size(px(40.))
-                                .flex_none()
-                                .rounded(px(20.))
-                                .bg(color("--background-base-lowest"))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(
-                                    super::server_onboarding::channel_glyph(
-                                        guild,
-                                        channel,
-                                        guild.rules_channel_id,
+                    if at < message.len() {
+                        pieces.push(piece(&message[at..], 500.));
+                    }
+                    content = content.child(
+                        div()
+                            .parity("guide-welcome")
+                            .relative()
+                            .rounded(px(8.))
+                            .bg(color("--card-background-default"))
+                            .child(
+                                div()
+                                    .pt(px(4.))
+                                    .px(px(16.))
+                                    .pb(px(16.))
+                                    .child(
+                                        div()
+                                            .pl(px(58.))
+                                            .mb(px(10.))
+                                            .h(px(18.))
+                                            .text_size(px(14.))
+                                            .line_height(px(18.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(color("--text-strong"))
+                                            .child(self.guild_display_name(author)),
+                                    )
+                                    .child(
+                                        div()
+                                            .parity("guide-welcome-text")
+                                            .w(px(column - 32.))
+                                            .text_size(px(16.))
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight(500.))
+                                            .text_color(color("--text-default"))
+                                            .child(crate::inline::inline(pieces, px(20.))),
                                     ),
-                                    20.,
-                                    "--channel-icon",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .ml(px(8.))
-                                .flex_1()
-                                .min_w(px(0.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(16.))
-                                        .line_height(px(20.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color("--text-strong"))
-                                        .child(task.title),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .text_color(color("--text-muted"))
-                                        .child(format!("#{}", channel.name)),
-                                ),
-                        )
-                        .child(if complete {
-                            icon("ob_circle_check", 24., "--status-positive").into_any_element()
-                        } else {
-                            div()
-                                .size(px(20.))
-                                .m(px(2.))
-                                .rounded_full()
-                                .border(px(2.))
-                                .border_color(color("--icon-muted"))
-                                .into_any_element()
-                        }),
-                );
-            }
-            if let Some(rules) = guild.rules_channel_id {
-                tasks = tasks.child(
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(20.))
+                                    .top(px(-20.))
+                                    .size(px(48.))
+                                    .rounded_full()
+                                    .bg(color("--background-base-low"))
+                                    .children(
+                                        self.images
+                                            .get(&avatar_source(author).0)
+                                            .cloned()
+                                            .map(|picture| img(picture).size_full().rounded_full()),
+                                    ),
+                            ),
+                    );
+                }
+                let mut tasks = div().py(px(16.)).flex().flex_col().gap(px(8.)).child(
                     div()
-                        .id("guide-read-rules")
-                        .h(px(64.))
-                        .px(px(20.))
-                        .py(px(12.))
-                        .rounded(px(8.))
-                        .bg(color("--card-background-default"))
-                        .hover(|style| style.bg(color("--background-mod-subtle")))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select(id, Some(rules));
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .size(px(40.))
-                                .rounded(px(20.))
-                                .bg(color("--background-base-lowest"))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("ob_book_check", 16., "--channel-icon")),
-                        )
-                        .child(
-                            div()
-                                .ml(px(8.))
-                                .text_size(px(16.))
-                                .line_height(px(20.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--text-strong"))
-                                .child("Read the rules"),
-                        ),
+                        .text_size(px(20.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color("--text-strong"))
+                        .child("Get Started"),
                 );
+                for task in home_tasks.into_iter().flatten() {
+                    let Some(channel) = task
+                        .channel_id
+                        .parse::<Id>()
+                        .ok()
+                        .and_then(|id| guild.channels.iter().find(|channel| channel.id == id))
+                    else {
+                        continue;
+                    };
+                    let channel_id = channel.id;
+                    let complete = self
+                        .fetched
+                        .get(&format!("{ACTIONS}{id}"))
+                        .is_some_and(|body| {
+                            body["channel_actions"][&task.channel_id]["completed"] == true
+                        });
+                    tasks = tasks.child(
+                        div()
+                            .id(SharedString::from(format!("guide-task-{channel_id}")))
+                            .h(px(64.))
+                            .px(px(20.))
+                            .py(px(12.))
+                            .rounded(px(8.))
+                            .bg(color("--card-background-default"))
+                            .hover(|style| style.bg(color("--background-mod-subtle")))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select(id, Some(channel_id));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .size(px(40.))
+                                    .flex_none()
+                                    .rounded(px(20.))
+                                    .bg(color("--background-base-lowest"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(
+                                        super::server_onboarding::channel_glyph(
+                                            guild,
+                                            channel,
+                                            guild.rules_channel_id,
+                                        ),
+                                        20.,
+                                        "--channel-icon",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .ml(px(8.))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(color("--text-strong"))
+                                            .child(task.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .text_color(color("--text-muted"))
+                                            .child(format!("#{}", channel.name)),
+                                    ),
+                            )
+                            .child(if complete {
+                                icon("ob_circle_check", 24., "--status-positive").into_any_element()
+                            } else {
+                                div()
+                                    .size(px(20.))
+                                    .m(px(2.))
+                                    .rounded_full()
+                                    .border(px(2.))
+                                    .border_color(color("--icon-muted"))
+                                    .into_any_element()
+                            }),
+                    );
+                }
+                if let Some(rules) = guild.rules_channel_id {
+                    tasks = tasks.child(
+                        div()
+                            .id("guide-read-rules")
+                            .h(px(64.))
+                            .px(px(20.))
+                            .py(px(12.))
+                            .rounded(px(8.))
+                            .bg(color("--card-background-default"))
+                            .hover(|style| style.bg(color("--background-mod-subtle")))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select(id, Some(rules));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .size(px(40.))
+                                    .rounded(px(20.))
+                                    .bg(color("--background-base-lowest"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("ob_book_check", 16., "--channel-icon")),
+                            )
+                            .child(
+                                div()
+                                    .ml(px(8.))
+                                    .text_size(px(16.))
+                                    .line_height(px(20.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-strong"))
+                                    .child("Read the rules"),
+                            ),
+                    );
+                }
+                content = content.child(tasks);
             }
-            content = content.child(tasks);
+            let me = self.stores.me();
+            let resources: Vec<(Id, super::server_onboarding::Resource)> = home_resources
+                .into_iter()
+                .flatten()
+                .filter_map(|resource| {
+                    let cid = resource.channel_id.parse::<Id>().ok()?;
+                    let channel = guild.channels.iter().find(|c| c.id == cid)?;
+                    let allowed = me.is_some_and(|me| {
+                        dc_state::permissions::can_in_channel(
+                            guild,
+                            channel,
+                            me,
+                            dc_state::permissions::VIEW_CHANNEL,
+                        )
+                    });
+                    allowed.then_some((cid, resource))
+                })
+                .collect();
+            if !resources.is_empty() {
+                let mut section = div().py(px(16.)).flex().flex_col().gap(px(8.)).child(
+                    div()
+                        .text_size(px(20.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color("--text-strong"))
+                        .child(dc_intl::tr("Resources")),
+                );
+                for (cid, resource) in resources {
+                    let lead: AnyElement = if let Some(url) = Self::resource_icon_url(&resource) {
+                        let pic = self.images.get(&url).cloned();
+                        if pic.is_none() {
+                            self.want_image(url.clone(), url, cx);
+                        }
+                        if let Some(pic) = pic {
+                            img(pic).size(px(40.)).rounded(px(8.)).into_any_element()
+                        } else {
+                            icon("ob_book_check", 20., "--channel-icon").into_any_element()
+                        }
+                    } else if let Some(emoji) = &resource.emoji {
+                        let pic = self.onboarding_emoji_image(emoji);
+                        if pic.is_none() {
+                            if let Some(eid) = &emoji.id {
+                                self.want_image(
+                                    format!("custom:{eid}"),
+                                    format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=48"),
+                                    cx,
+                                );
+                            } else if let Some(name) = &emoji.name
+                                && let Some(file) = dc_tokens::emoji_file(name)
+                            {
+                                self.want_image(
+                                    format!("emoji:{name}"),
+                                    format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                                    cx,
+                                );
+                            }
+                        }
+                        if let Some(pic) = pic {
+                            img(pic).size(px(24.)).into_any_element()
+                        } else {
+                            icon("ob_book_check", 20., "--channel-icon").into_any_element()
+                        }
+                    } else {
+                        icon("ob_book_check", 20., "--channel-icon").into_any_element()
+                    };
+                    let title = resource.title;
+                    let description = resource.description;
+                    section = section.child(
+                        div()
+                            .id(SharedString::from(format!("guide-resource-{cid}")))
+                            .min_h(px(64.))
+                            .px(px(20.))
+                            .py(px(12.))
+                            .rounded(px(8.))
+                            .bg(color("--card-background-default"))
+                            .hover(|style| style.bg(color("--background-mod-subtle")))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.guild_guide_open = false;
+                                this.select(id, Some(cid));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .size(px(40.))
+                                    .flex_none()
+                                    .rounded(px(8.))
+                                    .bg(color("--background-base-lowest"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lead),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(color("--text-strong"))
+                                            .child(title),
+                                    )
+                                    .when(!description.trim().is_empty(), |col| {
+                                        col.child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .line_height(px(18.))
+                                                .text_color(color("--text-subtle"))
+                                                .child(description),
+                                        )
+                                    }),
+                            ),
+                    );
+                }
+                content = content.child(section);
+            }
         }
         div()
             .flex_1()

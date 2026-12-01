@@ -1645,7 +1645,7 @@ impl Root {
     }
 
     /// `getResourceChannelIconURL`.
-    fn resource_icon_url(resource: &Resource) -> Option<String> {
+    pub(super) fn resource_icon_url(resource: &Resource) -> Option<String> {
         resource.icon.as_ref().map(|icon| {
             format!(
                 "https://cdn.discordapp.com/resource-channels/{}/{icon}.png?size=128",
@@ -1654,7 +1654,7 @@ impl Root {
         })
     }
 
-    fn onboarding_request_emoji(&mut self, emoji: &Emoji) {
+    pub(super) fn onboarding_request_emoji(&mut self, emoji: &Emoji) {
         if let Some(id) = emoji.id.as_ref() {
             self.request_image(
                 format!("custom:{id}"),
@@ -1665,7 +1665,7 @@ impl Root {
         }
     }
 
-    fn onboarding_emoji_image(&self, emoji: &Emoji) -> Option<std::sync::Arc<gpui::Image>> {
+    pub(super) fn onboarding_emoji_image(&self, emoji: &Emoji) -> Option<std::sync::Arc<gpui::Image>> {
         if let Some(id) = emoji.id.as_ref() {
             return self.images.get(&format!("custom:{id}")).cloned();
         }

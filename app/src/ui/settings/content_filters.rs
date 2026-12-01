@@ -33,20 +33,29 @@ pub(super) const SHOW: u64 = 1;
 pub(super) const BLUR: u64 = 2;
 pub(super) const BLOCK: u64 = 3;
 
-/// What an unset row shows for a user who is not confirmed as an adult (`E` in 632119 and `c` in 444802): servers
-/// blur; direct messages follow `explicit_content_filter` (explicit media) or friends blur and others block (gore).
-pub(super) fn default_redaction(kind: usize, row: usize, filter: u64) -> u64 {
+/// What an unset row shows (`E` in 632119 and `c` in 444802) depending on confirmed adult status.
+pub(super) fn default_redaction_for(kind: usize, row: usize, filter: u64, adult: bool) -> u64 {
     if row == 2 {
-        return BLUR;
+        return if adult { SHOW } else { BLUR };
     }
     if kind == 1 {
-        return if row == 0 { BLUR } else { BLOCK };
+        return match (row, adult) {
+            (0, true) => SHOW,
+            (_, true) => BLUR,
+            (0, false) => BLUR,
+            (_, false) => BLOCK,
+        };
     }
-    match (row, filter) {
-        (0, 0..=1) => BLUR,
-        (0, _) => BLOCK,
-        (_, 0) => BLUR,
-        _ => BLOCK,
+    match (row, filter, adult) {
+        (0, 0..=1, true) => SHOW,
+        (0, _, true) => BLUR,
+        (_, 0, true) => SHOW,
+        (_, 1, true) => BLUR,
+        (_, _, true) => BLOCK,
+        (0, 0..=1, false) => BLUR,
+        (0, _, false) => BLOCK,
+        (_, 0, false) => BLUR,
+        (_, _, false) => BLOCK,
     }
 }
 
@@ -81,12 +90,22 @@ fn icon_of(value: u64) -> &'static str {
 }
 
 /// The three values of a tab as they show now: the account's, else the default.
+#[cfg(test)]
 pub(super) fn current(kind: usize, stored: [Option<u64>; 3], filter: u64) -> [u64; 3] {
+    current_for(kind, stored, filter, false)
+}
+
+pub(super) fn current_for(
+    kind: usize,
+    stored: [Option<u64>; 3],
+    filter: u64,
+    adult: bool,
+) -> [u64; 3] {
     let mut shown = [0; 3];
     for row in 0..3 {
         shown[row] = stored[row]
             .filter(|value| *value != 0)
-            .unwrap_or_else(|| default_redaction(kind, row, filter));
+            .unwrap_or_else(|| default_redaction_for(kind, row, filter, adult));
     }
     shown
 }
@@ -99,6 +118,7 @@ pub(super) fn age_notice(
     parts: &[(&str, bool)],
     root: gpui::WeakEntity<Root>,
 ) -> gpui::Div {
+    let verify = root.clone();
     let learn_more: super::LinkPress = Box::new(move |_, cx| {
         let _ = root.update(cx, |this, cx| {
             let url = this.age_gated_article_url();
@@ -157,7 +177,15 @@ pub(super) fn age_notice(
                 .line_height(px(18.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--control-secondary-text-default"))
-                .child(dc_intl::tr("Confirm Age")),
+                .child(dc_intl::tr("Confirm Age"))
+                .on_click(move |_, _, cx| {
+                    let _ = verify.update(cx, |this, cx| {
+                        this.open_age_verification_modal(
+                            crate::ui::age_verification_modal::AgeVerificationEntryPoint::SensitiveMedia,
+                            cx,
+                        );
+                    });
+                }),
         )
 }
 
@@ -171,7 +199,7 @@ impl Root {
             let pref: &ProtoPref = &CONTENT_REDACTION[kind][row];
             self.stores.proto_varint(pref.path, pref.field)
         });
-        current(kind, stored, filter)
+        current_for(kind, stored, filter, self.stores.account.nsfw_allowed)
     }
 
     /// A select was chosen: all three fields of the tab are written, the changed one with its new value.
@@ -258,10 +286,10 @@ impl Root {
                     .child(*name)
             }));
         let root = cx.weak_entity();
+        let adult = self.stores.account.nsfw_allowed;
         let rows = (0..3).map(|row| {
             let open_key = OPEN[kind][row];
             let open = self.setting_choices.get(open_key) == Some(&Choice::On(true));
-            let adult = false;
             // The servers row cannot change while the account is not confirmed as an adult (`isDisabled`).
             let disabled = row == 2 && !adult;
             let value = values[row];
@@ -467,7 +495,7 @@ impl Root {
             .pb(px(8.))
             .flex()
             .flex_col()
-            .child(notice)
+            .children((!adult).then_some(notice))
             .child(header)
             .child(body)
             .into_any_element()
@@ -504,5 +532,13 @@ mod tests {
         assert_eq!(options(0, false), vec![BLUR, BLOCK]);
         assert_eq!(options(2, false), vec![BLUR]);
         assert_eq!(options(1, true), vec![SHOW, BLUR, BLOCK]);
+    }
+
+    #[test]
+    fn adults_default_to_show_where_eligible() {
+        assert_eq!(current_for(0, [None; 3], 1, true), [SHOW, BLUR, SHOW]);
+        assert_eq!(current_for(0, [None; 3], 0, true), [SHOW, SHOW, SHOW]);
+        assert_eq!(current_for(0, [None; 3], 2, true), [BLUR, BLOCK, SHOW]);
+        assert_eq!(current_for(1, [None; 3], 1, true), [SHOW, BLUR, SHOW]);
     }
 }

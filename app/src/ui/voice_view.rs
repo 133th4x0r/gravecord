@@ -1378,7 +1378,7 @@ impl Root {
             .call
             .as_ref()
             .is_some_and(|call| call.channel == channel);
-        let chat = in_call && self.vv.chat_open.contains(&channel);
+        let chat = (!in_call || !self.call_popped_out()) && self.vv.chat_open.contains(&channel);
         // The docked chat sits beside the call, not over it: the call (its grid, the focused tile of module 699707
         // and the bar) has the width that is left (`width` of `ChannelCall`).
         let chat_room = if chat { CHAT_WIDTH } else { 0. };
@@ -3518,152 +3518,164 @@ impl Root {
                 mic.into_any_element(),
                 camera.into_any_element(),
             ]))
-            .child(section(vec![
-                if streaming {
-                    div()
-                        .relative()
-                        .flex()
-                        .gap(px(1.))
-                        .child(self.anchor_probe("call-screen-group"))
-                        .child(
-                            self.with_tip(
-                                "call-screen-tip",
-                                Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
-                                // Module 958449: `useScreenshareLottie(streamActive ? "disable" : "enable")`.
-                                animated(
-                                    "call-screen",
-                                    &screen_id,
-                                    Anim::ScreenShare,
-                                    Some("disable"),
-                                    "--green-300",
-                                )
-                                .on_hover(lottie_hover(screen_id.clone(), cx))
-                                .rounded_l(px(8.))
-                                .bg(active_fill)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx)),
+            .child(section(
+                [
+                    Some(if streaming {
+                        div()
+                            .relative()
+                            .flex()
+                            .gap(px(1.))
+                            .child(self.anchor_probe("call-screen-group"))
+                            .child(
+                                self.with_tip(
+                                    "call-screen-tip",
+                                    Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
+                                    // Module 958449: `useScreenshareLottie(streamActive ? "disable" : "enable")`.
+                                    animated(
+                                        "call-screen",
+                                        &screen_id,
+                                        Anim::ScreenShare,
+                                        Some("disable"),
+                                        "--green-300",
+                                    )
+                                    .on_hover(lottie_hover(screen_id.clone(), cx))
+                                    .rounded_l(px(8.))
+                                    .bg(active_fill)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx)),
+                                    ),
+                                    cx,
                                 ),
-                                cx,
-                            ),
-                        )
-                        .child({
-                            let open = self.vv.menu == Some(Menu::Share);
-                            self.bar_tip(
-                                "call-screen-chevron-tip",
-                                Tip::text(dc_intl::t("PdRCRg"), Side::Top),
-                                self.bar_opener(
-                                    nub("call-screen-chevron", "--icon-voice-connected", open),
-                                    "call-screen-chevron",
+                            )
+                            .child({
+                                let open = self.vv.menu == Some(Menu::Share);
+                                self.bar_tip(
+                                    "call-screen-chevron-tip",
+                                    Tip::text(dc_intl::t("PdRCRg"), Side::Top),
+                                    self.bar_opener(
+                                        nub("call-screen-chevron", "--icon-voice-connected", open),
+                                        "call-screen-chevron",
+                                        open,
+                                        cx,
+                                    )
+                                    .bg(active_fill)
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.vv.quality_open = false;
+                                            this.toggle_bar_menu(
+                                                "call-screen-chevron",
+                                                Menu::Share,
+                                                cx,
+                                            );
+                                        },
+                                    )),
                                     open,
                                     cx,
                                 )
-                                .bg(active_fill)
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.vv.quality_open = false;
-                                        this.toggle_bar_menu(
-                                            "call-screen-chevron",
-                                            Menu::Share,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                                open,
-                                cx,
-                            )
-                        })
-                        .into_any_element()
-                } else {
-                    self.with_tip(
-                        "call-screen-tip",
-                        Tip::text(dc_intl::tr("Share Your Screen"), Side::Top),
-                        animated(
-                            "call-screen",
-                            &screen_id,
-                            Anim::ScreenShare,
-                            Some("enable"),
-                            "--white",
-                        )
-                        .on_hover(lottie_hover(screen_id.clone(), cx))
-                        .on_click(cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx))),
-                        cx,
-                    )
-                    .into_any_element()
-                },
-                div()
-                    .id("call-activity-hover")
-                    .on_hover({
-                        let id = activity_id.clone();
-                        cx.listener(move |this, inside: &bool, _, cx| {
-                            lottie_icon::hover(&id, *inside);
-                            this.activity_mini_hover(*inside, cx);
-                        })
-                    })
-                    .child(
+                            })
+                            .into_any_element()
+                    } else {
                         self.with_tip(
-                            "call-activity-tip",
-                            Tip::text(dc_intl::tr("Start An Activity"), Side::Top),
-                            // Module 168754: the hover events, and `play()` (the `click` marker) on click.
+                            "call-screen-tip",
+                            Tip::text(dc_intl::tr("Share Your Screen"), Side::Top),
                             animated(
-                                "call-activity",
-                                &activity_id,
-                                Anim::Activity,
-                                None,
+                                "call-screen",
+                                &screen_id,
+                                Anim::ScreenShare,
+                                Some("enable"),
                                 "--white",
                             )
-                            .on_click({
+                            .on_hover(lottie_hover(screen_id.clone(), cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx))),
+                            cx,
+                        )
+                        .into_any_element()
+                    }),
+                    Some(
+                        div()
+                            .id("call-activity-hover")
+                            .on_hover({
                                 let id = activity_id.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    lottie_icon::click(&id);
-                                    this.vv.activity_mini = false;
-                                    this.voice_activity_clicked(window, cx);
+                                cx.listener(move |this, inside: &bool, _, cx| {
+                                    lottie_icon::hover(&id, *inside);
+                                    this.activity_mini_hover(*inside, cx);
                                 })
-                            }),
+                            })
+                            .child(
+                                self.with_tip(
+                                    "call-activity-tip",
+                                    Tip::text(dc_intl::tr("Start An Activity"), Side::Top),
+                                    // Module 168754: the hover events, and `play()` (the `click` marker) on click.
+                                    animated(
+                                        "call-activity",
+                                        &activity_id,
+                                        Anim::Activity,
+                                        None,
+                                        "--white",
+                                    )
+                                    .on_click({
+                                        let id = activity_id.clone();
+                                        cx.listener(move |this, _, window, cx| {
+                                            lottie_icon::click(&id);
+                                            this.vv.activity_mini = false;
+                                            this.voice_activity_clicked(window, cx);
+                                        })
+                                    }),
+                                    cx,
+                                ),
+                            )
+                            .into_any_element(),
+                    ),
+                    self.can_use_soundboard().then(|| {
+                        div()
+                            .id("call-soundboard-hover")
+                            .relative()
+                            .on_hover({
+                                let id = soundboard_id.clone();
+                                cx.listener(move |this, inside: &bool, _, cx| {
+                                    if *inside
+                                        || this.panel.popout
+                                            != Some(super::voice_panel::Popout::Soundboard)
+                                    {
+                                        lottie_icon::hover(&id, *inside);
+                                    }
+                                    this.soundboard_hover(*inside, cx);
+                                })
+                            })
+                            .child(self.anchor_probe(super::soundboard::CALL_BUTTON))
+                            .children(self.soundboard_desktop_nux_popover(
+                                soundboard_open || self.vv.activity_mini,
+                                soundboard_reason.is_none(),
+                                self.stores.voice_members(guild, channel).len(),
+                                shown,
+                                cx,
+                            ))
+                            .child(self.bar_tip(
+                                "call-soundboard-tip",
+                                Tip::text(
+                                    dc_intl::tr(soundboard_reason.unwrap_or("Open Soundboard")),
+                                    Side::Top,
+                                ),
+                                soundboard,
+                                soundboard_open,
+                                cx,
+                            ))
+                            .into_any_element()
+                    }),
+                    Some(
+                        self.bar_tip(
+                            "call-more-tip",
+                            Tip::text(dc_intl::tr("More Options"), Side::Top),
+                            more,
+                            more_open,
                             cx,
                         ),
-                    )
-                    .into_any_element(),
-                div()
-                    .id("call-soundboard-hover")
-                    .relative()
-                    .on_hover({
-                        let id = soundboard_id.clone();
-                        cx.listener(move |this, inside: &bool, _, cx| {
-                            if *inside
-                                || this.panel.popout != Some(super::voice_panel::Popout::Soundboard)
-                            {
-                                lottie_icon::hover(&id, *inside);
-                            }
-                            this.soundboard_hover(*inside, cx);
-                        })
-                    })
-                    .child(self.anchor_probe(super::soundboard::CALL_BUTTON))
-                    .children(self.soundboard_desktop_nux_popover(
-                        soundboard_open || self.vv.activity_mini,
-                        soundboard_reason.is_none(),
-                        self.stores.voice_members(guild, channel).len(),
-                        shown,
-                        cx,
-                    ))
-                    .child(self.bar_tip(
-                        "call-soundboard-tip",
-                        Tip::text(
-                            dc_intl::tr(soundboard_reason.unwrap_or("Open Soundboard")),
-                            Side::Top,
-                        ),
-                        soundboard,
-                        soundboard_open,
-                        cx,
-                    ))
-                    .into_any_element(),
-                self.bar_tip(
-                    "call-more-tip",
-                    Tip::text(dc_intl::tr("More Options"), Side::Top),
-                    more,
-                    more_open,
-                    cx,
-                ),
-            ]))
+                    ),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            ))
             .child({
                 // `eT` of module 105225: Stop Watching while the focused tile is a stream of someone else that this
                 // client watches, else Disconnect. On a change the button shrinks to 0.7 and fades to 0.2 (spring:
@@ -5095,9 +5107,13 @@ impl Root {
     /// Whether the call view or Stage view currently shows the docked chat.
     pub(super) fn voice_chat_docked(&self) -> bool {
         let in_voice = self.voice_view_open()
-            && self.call.as_ref().is_some_and(|call| {
-                self.current_channel().is_some_and(|c| c.id == call.channel)
-                    && self.vv.chat_open.contains(&call.channel)
+            && self.channel.is_some_and(|ch| {
+                let popped_here = self
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.channel == ch)
+                    && self.call_popped_out();
+                !popped_here && self.vv.chat_open.contains(&ch)
             });
         let in_stage = self.stage_view_open()
             && self

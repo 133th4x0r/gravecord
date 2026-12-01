@@ -817,6 +817,7 @@ impl Root {
                 self.want_image(avatar_key, avatar_url, cx);
             }
             let loading_avatar = picture.is_none();
+            let uid = user.id;
             rows.push(
                 div()
                     .flex_none()
@@ -825,13 +826,45 @@ impl Root {
                     .ml(px(8.))
                     .child(
                         div()
+                            .id(SharedString::from(format!("group-member-{uid}")))
                             .h(px(40.))
                             .w(px(248.))
                             .pl(px(8.))
                             .rounded(px(8.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(color("--background-mod-subtle")))
                             .flex()
                             .items_center()
                             .gap(px(12.))
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                if event.modifiers().shift {
+                                    this.composer.update(cx, |editor, cx| {
+                                        editor.insert(&format!("<@{uid}> "), cx);
+                                    });
+                                    window.focus(&this.composer.read(cx).focus_handle(cx), cx);
+                                } else {
+                                    let pos = event.position();
+                                    let anchor = gpui::Bounds::new(
+                                        gpui::point(pos.x, pos.y),
+                                        gpui::size(px(1.), px(1.)),
+                                    );
+                                    this.open_profile(uid, anchor, true, cx);
+                                }
+                            }))
+                            .on_mouse_up(
+                                gpui::MouseButton::Right,
+                                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                                    this.open_context_menu(
+                                        super::context_menu::Target::User {
+                                            user: uid,
+                                            guild: None,
+                                        },
+                                        event.position,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .child(
                                 div()
                                     .relative()
@@ -856,11 +889,19 @@ impl Root {
                                     .child(self.dm_display_name(user)),
                             )
                             .when(owner == Some(user.id), |this| {
-                                this.child(div().ml(px(-8.)).child(icon(
-                                    "owner_crown",
-                                    14.,
-                                    "--status-warning",
-                                )))
+                                this.child(self.with_tip(
+                                    format!("group-owner-{uid}"),
+                                    super::tooltip::Tip::text(
+                                        dc_intl::t!("MRXZ+x"),
+                                        super::tooltip::Side::Top,
+                                    ),
+                                    div().ml(px(-8.)).child(icon(
+                                        "owner_crown",
+                                        14.,
+                                        "--status-warning",
+                                    )),
+                                    cx,
+                                ))
                             }),
                     )
                     .into_any_element(),
@@ -904,40 +945,49 @@ impl Root {
                                 .text_color(color("--channels-default"))
                                 .child(format!("Members\u{2014}{count}")),
                         )
-                        .children(rows)
-                        .when(room, |this| {
-                            this.child(
-                                div().flex_none().h(px(56.)).pl(px(16.)).pt(px(16.)).child(
-                                    div()
-                                        .id("group-members-invite")
-                                        .w(px(232.))
-                                        .h(px(40.))
-                                        .rounded(px(8.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(4.))
-                                        .cursor_pointer()
-                                        .bg(color("--control-secondary-background-default"))
-                                        .hover(|style| {
-                                            style.bg(color("--control-secondary-background-hover"))
-                                        })
-                                        .text_size(px(16.))
-                                        .line_height(px(20.))
-                                        .font_weight(FontWeight(500.))
-                                        .text_color(color("--control-secondary-text-default"))
-                                        .child(icon(
-                                            "dm_add",
-                                            20.,
-                                            "--control-secondary-text-default",
-                                        ))
-                                        .child("Invite to Group DM")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_add_to_dm(window, cx);
-                                        })),
-                                ),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .id("group-members-scroll")
+                                .flex_1()
+                                .min_h(px(0.))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .children(rows)
+                                .when(room, |this| {
+                                    this.child(
+                                        div().flex_none().h(px(56.)).pl(px(16.)).pt(px(16.)).child(
+                                            div()
+                                                .id("group-members-invite")
+                                                .w(px(232.))
+                                                .h(px(40.))
+                                                .rounded(px(8.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(4.))
+                                                .cursor_pointer()
+                                                .bg(color("--control-secondary-background-default"))
+                                                .hover(|style| {
+                                                    style.bg(color("--control-secondary-background-hover"))
+                                                })
+                                                .text_size(px(16.))
+                                                .line_height(px(20.))
+                                                .font_weight(FontWeight(500.))
+                                                .text_color(color("--control-secondary-text-default"))
+                                                .child(icon(
+                                                    "dm_add",
+                                                    20.,
+                                                    "--control-secondary-text-default",
+                                                ))
+                                                .child("Invite to Group DM")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_add_to_dm(window, cx);
+                                                })),
+                                        ),
+                                    )
+                                }),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -991,7 +1041,7 @@ impl Root {
             }
             match event {
                 EditorEvent::Submit(_) => this.save_group_edit(cx),
-                EditorEvent::Cancel => this.close_group_edit(),
+                EditorEvent::Cancel => this.request_close_group_edit(cx),
                 _ => {}
             }
             cx.notify();
@@ -1035,10 +1085,6 @@ impl Root {
         } else {
             self.group_edit = None;
         }
-    }
-
-    fn close_group_edit(&mut self) {
-        self.group_edit = None;
     }
 
     fn group_edit_changes(&self, cx: &Context<Self>) -> Option<serde_json::Value> {

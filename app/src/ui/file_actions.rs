@@ -439,7 +439,7 @@ impl Root {
                         cx,
                     )),
             )
-            .with_priority(2)
+            .with_priority(4)
             .into_any_element(),
         )
     }
@@ -453,12 +453,15 @@ impl Root {
             .cloned()
             .unwrap_or_default();
         let language = self.file_language.get(&attachment.id).map(String::as_str);
+        let resolved_lang = super::files::file_language(language, &attachment.filename);
         let wrap = !self.file_unwrapped.contains(&attachment.id);
         // `e_` keeps the card's Render Markdown: a Markdown file opens drawn as Markdown.
         let markdown = super::files::renders_markdown(
-            &super::files::file_language(language, &attachment.filename),
+            &resolved_lang,
             !self.file_markdown_off.contains(&attachment.id),
         );
+        let for_language = attachment.clone();
+        let for_more = attachment.clone();
         let pose = crate::ui::motion::modal_pose("file-expanded");
         Some(
             deferred(
@@ -501,7 +504,11 @@ impl Root {
                                         this.child(self.markdown_preview(attachment, &text, None))
                                     })
                                     .when(!markdown, |this| {
-                                        this.children(super::code_lines(language, &text))
+                                        this.children(super::code_lines(
+                                            (!resolved_lang.is_empty())
+                                                .then_some(resolved_lang.as_str()),
+                                            &text,
+                                        ))
                                     }),
                             )
                             .child(
@@ -545,16 +552,51 @@ impl Root {
                                         "file-expanded",
                                         cx,
                                     ))
-                                    .child(div().flex_none().child(icon(
-                                        "file_language",
-                                        18.,
-                                        "--text-default",
-                                    )))
-                                    .child(div().flex_none().ml(px(16.)).child(icon(
-                                        "file_more",
-                                        18.,
-                                        "--text-default",
-                                    ))),
+                                    .child(
+                                        div()
+                                            .id(gpui::SharedString::from(format!(
+                                                "file-expanded-language-{}",
+                                                attachment.id
+                                            )))
+                                            .flex_none()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(
+                                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_file_menu(
+                                                        for_language.clone(),
+                                                        FileMenuKind::Language,
+                                                        event.position(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .child(icon("file_language", 18., "--text-default")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(gpui::SharedString::from(format!(
+                                                "file-expanded-more-{}",
+                                                attachment.id
+                                            )))
+                                            .flex_none()
+                                            .ml(px(16.))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(
+                                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_file_menu(
+                                                        for_more.clone(),
+                                                        FileMenuKind::More,
+                                                        event.position(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .child(icon("file_more", 18., "--text-default")),
+                                    ),
                             ),
                     ),
             )
