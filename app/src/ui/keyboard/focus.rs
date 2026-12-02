@@ -242,6 +242,15 @@ pub(super) fn keep_undrawn_composer_focus(
         && layer_count == 0
 }
 
+/// Fullscreen call or inline video overlays occlude and/or unmount the chat column, so the composer cannot be reached.
+pub(super) fn composer_blocked_by_fullscreen(
+    call_fullscreen: bool,
+    in_call: bool,
+    video_fullscreen: bool,
+) -> bool {
+    (call_fullscreen && in_call) || video_fullscreen
+}
+
 /// Where a field that just took focus gives it back: what had focus before it (the focus lock of module 315710
 /// keeps `document.activeElement` from when it mounted). `None` when nothing new is to be kept: the field is not a
 /// newcomer, or focus came from the field itself.
@@ -464,7 +473,11 @@ impl Root {
         let Some(channel) = self.channel else {
             return false;
         };
-        if self.discover_active()
+        if composer_blocked_by_fullscreen(
+            self.vv.fullscreen,
+            self.call.is_some(),
+            self.video_hub.borrow().fullscreen.is_some(),
+        ) || self.discover_active()
             || self.nitro_open
             || self.quests_active()
             || self.shop_active()
@@ -1349,6 +1362,19 @@ mod tests {
 
         // Overlay open or composer unreachable (e.g. forum view): let normal fallback run.
         assert!(!keep_undrawn_composer_focus(true, false, true, true, 1));
+        assert!(!keep_undrawn_composer_focus(true, false, true, false, 0));
+    }
+
+    #[test]
+    fn call_and_video_fullscreen_block_composer_reachability_for_escape_routing() {
+        assert!(composer_blocked_by_fullscreen(true, true, false));
+        assert!(!composer_blocked_by_fullscreen(true, false, false));
+        assert!(composer_blocked_by_fullscreen(false, false, true));
+        assert!(!composer_blocked_by_fullscreen(false, true, false));
+
+        // While fullscreen makes composer_reachable() == false, focus blurs back to Root so Escape works
+        // and watch_undrawn_focus does not spin window.refresh().
+        assert!(blurs_composer(&Anchor::Composer, false, false));
         assert!(!keep_undrawn_composer_focus(true, false, true, false, 0));
     }
 }
