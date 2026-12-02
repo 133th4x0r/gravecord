@@ -1970,7 +1970,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..4458ca0 100644
+index 4e2e1a7..6b9cde5 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -3263,14 +3263,23 @@ index 4e2e1a7..4458ca0 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6110,48 @@ impl Window {
+@@ -5319,23 +6110,57 @@ impl Window {
              return Ok(());
          }
  
-+        // A still picture drawn much smaller than it is gets a copy scaled down once with an area filter. The
-+        // sampler has no mip levels, so a picture shown at less than about three quarters of its size skips source
-+        // pixels and looks jagged and oversharp (an 80px avatar in a 32px circle).
-+        let fit = self.image_fit(&data, frame_index, image_bounds.size);
++        // A picture drawn smaller than it is gets a copy scaled down once with a Catmull-Rom filter, as a browser
++        // scales an image down. The sampler has no mip levels: a picture shown much smaller skips source pixels and
++        // looks jagged (an 80px avatar in a 32px circle), and one shown a little smaller (80px at 64) blurs, since
++        // every pixel is a bilinear blend of its neighbours. Animated pictures get a copy of each frame as it shows.
++        // The copy is made for the device pixels the picture covers: layout pixels times the scale factor (which
++        // includes the UI zoom). Sizing it in layout pixels made a 24px avatar at 200% zoom a 24-pixel copy
++        // stretched over 48.
++        let scale = self.scale_factor();
++        let shown = size(
++            image_bounds.size.width * scale,
++            image_bounds.size.height * scale,
++        );
++        let fit = self.image_fit(&data, frame_index, shown);
          let params = RenderImageParams {
              image_id: data.id,
              frame_index,
@@ -3305,7 +3314,7 @@ index 4e2e1a7..4458ca0 100644
 +                        &buffer,
 +                        width,
 +                        height,
-+                        image::imageops::FilterType::Triangle,
++                        image::imageops::FilterType::CatmullRom,
 +                    );
 +                    return Ok(Some((
 +                        size(DevicePixels(width as i32), DevicePixels(height as i32)),
@@ -3319,7 +3328,7 @@ index 4e2e1a7..4458ca0 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6227,7 @@ impl Window {
+@@ -5411,7 +6236,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -3328,43 +3337,53 @@ index 4e2e1a7..4458ca0 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6237,65 @@ impl Window {
+@@ -5421,15 +6246,75 @@ impl Window {
          });
      }
  
-+    /// The size of the scaled-down copy `paint_image` draws for a picture shown in `shown` (already in device
-+    /// pixels), or `None` when the picture is drawn as it is: an animation, a picture shown at three quarters of its
-+    /// size or more, or one that already has four copies (a picture whose size is being animated). Inside a scale
-+    /// transition (a modal opening) a picture passes through as many sizes as frames were drawn; letting them take all
-+    /// four places made the size it settles at filtered in one run and sampled from the full picture in the next.
++    /// The largest side of an animation whose frames are scaled to the size they show at.
++    const MAX_FITTED_ANIMATION: f32 = 512.;
++    /// How many scaled copies one picture may have.
++    const MAX_IMAGE_FITS: usize = 8;
++
++    /// The size of the scaled-down copy `paint_image` draws for a picture shown in `shown` (in device
++    /// pixels), or `None` when the picture is drawn as it is: a large animation, a picture shown within a pixel of its
++    /// size or larger, one at a size inside a scale transition with no copy yet, or one that already has
++    /// [`Self::MAX_IMAGE_FITS`] copies. Inside a scale transition (a modal opening) a picture passes through as many
++    /// sizes as frames were drawn; letting them take places made the size it settles at filtered in one run and
++    /// sampled from the full picture in the next.
 +    fn image_fit(
 +        &mut self,
 +        data: &RenderImage,
 +        frame_index: usize,
 +        shown: Size<Pixels>,
 +    ) -> Option<(u32, u32)> {
-+        if data.frame_count() != 1 || data.transient {
++        if data.transient {
 +            return None;
 +        }
 +        let source = data.size(frame_index);
 +        let (source_width, source_height) = (source.width.0 as f32, source.height.0 as f32);
-+        let width = shown.width.0.round();
-+        let height = shown.height.0.round();
-+        if width < 1. || height < 1. || width > source_width * 0.75 || height > source_height * 0.75
++        // An animation is scaled a frame at a time while it plays: only small ones (avatars, emoji, icons).
++        if data.frame_count() > 1
++            && (source_width > Self::MAX_FITTED_ANIMATION
++                || source_height > Self::MAX_FITTED_ANIMATION)
 +        {
 +            return None;
 +        }
-+        // Sizes inside a scale transition may take three of the four places; the fourth is kept for a size drawn
-+        // unscaled, so the size a picture rests at after the transition always gets its copy.
-+        let room = if self.paint_scale_factor() != 1. {
-+            3
-+        } else {
-+            4
-+        };
++        let width = shown.width.0.round();
++        let height = shown.height.0.round();
++        // Within a pixel of its size a picture is drawn as it is.
++        if width < 1. || height < 1. || width >= source_width - 1. || height >= source_height - 1. {
++            return None;
++        }
++        // A size inside a scale transition passes in a frame: it uses a copy made before, but makes none, so the
++        // places stay for the sizes a picture rests at. One avatar file rests at several (a voice row, the member
++        // list, a message, a popout); past them a picture is drawn as it is.
 +        let fit = (width as u32, height as u32);
++        let transition = self.paint_scale_factor() != 1.;
 +        let known = self.image_fits.entry(data.id).or_default();
 +        if !known.contains(&fit) {
-+            if known.len() >= room {
++            if transition || known.len() >= Self::MAX_IMAGE_FITS {
 +                return None;
 +            }
 +            known.push(fit);
@@ -3394,7 +3413,7 @@ index 4e2e1a7..4458ca0 100644
          }
  
          Ok(())
-@@ -5444,6 +6310,7 @@ impl Window {
+@@ -5444,6 +6329,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -3402,7 +3421,7 @@ index 4e2e1a7..4458ca0 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6392,7 @@ impl Window {
+@@ -5525,6 +6411,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -3410,7 +3429,7 @@ index 4e2e1a7..4458ca0 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5665,6 +6533,11 @@ impl Window {
+@@ -5665,6 +6552,11 @@ impl Window {
          }
      }
  
@@ -3422,7 +3441,7 @@ index 4e2e1a7..4458ca0 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +6737,7 @@ impl Window {
+@@ -5864,6 +6756,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -3430,7 +3449,7 @@ index 4e2e1a7..4458ca0 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6925,14 +7799,31 @@ impl Window {
+@@ -6925,14 +7818,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -3462,7 +3481,7 @@ index 4e2e1a7..4458ca0 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -10517,6 +11408,69 @@ mod tests {
+@@ -10517,6 +11427,69 @@ mod tests {
      }
  }
  
@@ -3532,7 +3551,7 @@ index 4e2e1a7..4458ca0 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +11631,121 @@ mod inspector_tests {
+@@ -10677,4 +11650,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
