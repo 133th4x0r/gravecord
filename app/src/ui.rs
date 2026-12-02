@@ -5168,6 +5168,12 @@ impl Root {
     }
 
     fn request_image(&mut self, key: String, url: String) {
+        // Custom emoji share one copy per emoji, asked for at the screen's pixel ratio wherever it is first shown.
+        let url = if key.starts_with("custom:") {
+            media_image::emoji_url_at_ratio(&url, media_image::pixel_ratio()).unwrap_or(url)
+        } else {
+            url
+        };
         let requests = &self.requests;
         request_image_in(
             &mut self.images,

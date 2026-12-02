@@ -1712,7 +1712,9 @@ const SHEET_COLUMNS: u32 = 42;
 const DIVERSITY_COLUMNS: u32 = 10;
 const SHEET_CELL: u32 = 40;
 
-/// Every cell of a sheet as a PNG under `<prefix>:<index>`, scaled to 40px when the sheet is stored larger.
+/// Every cell of a sheet as a PNG under `<prefix>:<index>`, at the sheet's own resolution: the emoji sheet is stored at
+/// twice the drawn size, 80px cells, which is what a 2x screen draws them from, and the renderer scales them down
+/// sharply where the screen is 1x.
 ///
 /// The emoji sheet is stored at 3360 by 3120: decoded whole it took 42 MB, twice over while it was converted. It is
 /// read one row of cells at a time instead, and each cell's PNG is kept at its length (an encoder's buffer grows to
@@ -1724,15 +1726,7 @@ fn sheet_cells(
     prefix: &str,
 ) -> image::ImageResult<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::with_capacity(count as usize);
-    let mut keep = |index: u32, mut cell: image::RgbaImage| -> image::ImageResult<()> {
-        if cell.width() != SHEET_CELL {
-            cell = image::imageops::resize(
-                &cell,
-                SHEET_CELL,
-                SHEET_CELL,
-                image::imageops::FilterType::Triangle,
-            );
-        }
+    let mut keep = |index: u32, cell: image::RgbaImage| -> image::ImageResult<()> {
         let mut bytes = std::io::Cursor::new(Vec::new());
         cell.write_to(&mut bytes, image::ImageFormat::Png)?;
         let mut bytes = bytes.into_inner();
@@ -6553,16 +6547,7 @@ mod sheet_tests {
             if x + size > sheet.width() || y + size > sheet.height() {
                 break;
             }
-            let mut cell = image::imageops::crop_imm(&sheet, x, y, size, size).to_image();
-            if size != SHEET_CELL {
-                cell = image::imageops::resize(
-                    &cell,
-                    SHEET_CELL,
-                    SHEET_CELL,
-                    image::imageops::FilterType::Triangle,
-                );
-            }
-            out.push(cell);
+            out.push(image::imageops::crop_imm(&sheet, x, y, size, size).to_image());
         }
         out
     }
@@ -6624,6 +6609,8 @@ mod sheet_tests {
                 let bytes = sheet(3, 2, cell, color, trns);
                 let cells = sheet_cells(&bytes, 8, 3, "sprite").unwrap();
                 assert_eq!(cells.len(), 6, "{color:?} {cell}");
+                // Kept at the sheet's resolution, not shrunk to the drawn 40px.
+                assert!(decoded(&cells).iter().all(|image| image.width() == cell));
                 assert_eq!(cells[5].0, "sprite:5");
                 assert_eq!(decoded(&cells), cut_whole(&bytes, 8, 3), "{color:?} {cell}");
                 assert!(cells.iter().all(|(_, png)| png.capacity() == png.len()));
