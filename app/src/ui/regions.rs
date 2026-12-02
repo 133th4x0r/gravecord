@@ -221,6 +221,13 @@ pub(crate) fn notify_all(cx: &mut App) {
     }
 }
 
+/// Notifies the main view (`Root`) so all observed regions render on the next frame (producing a full paint).
+pub(crate) fn notify_root(cx: &mut App) {
+    if let Some(root) = IDS.with(|ids| ids.borrow().0) {
+        cx.notify(root);
+    }
+}
+
 /// Redraws the main view, and with it every region, on the next frame: for a measure taken while painting that
 /// changes what the regions build.
 pub(crate) fn notify_root_next_frame(window: &mut Window) {

@@ -393,7 +393,10 @@ impl Def {
 }
 
 pub(crate) fn def(id: &str) -> Option<&'static Def> {
-    DEFS.iter().find(|def| def.id == id)
+    static BY_ID: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static Def>> =
+        std::sync::OnceLock::new();
+    let map = BY_ID.get_or_init(|| DEFS.iter().map(|def| (def.id, def)).collect());
+    map.get(id).copied()
 }
 
 const RPC_ACTIVITY_TYPES: &[(&str, Lit)] = &[

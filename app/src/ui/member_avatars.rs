@@ -1338,6 +1338,23 @@ pub(super) struct AvatarOptions<'a> {
     pub tile_scope: &'a str,
 }
 
+impl Cache {
+    pub(super) fn tracked_bytes(&self) -> usize {
+        let decoded: usize = self
+            .decoded
+            .values()
+            .flatten()
+            .map(|image| image.as_raw().len())
+            .sum();
+        let frames: usize = self
+            .frames
+            .values()
+            .map(|frame| super::image_cache::render_bytes(&frame.image))
+            .sum();
+        decoded + frames
+    }
+}
+
 /// The decoded pictures and painted frames this cache holds, for the perf harness.
 #[cfg(feature = "capture")]
 impl Cache {
