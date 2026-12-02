@@ -1125,6 +1125,7 @@ pub(super) fn status_text(prompt: &str, muted: Rgba) -> impl IntoElement {
             hover_underline: false,
             gradient: None,
             wiggle: None,
+            highlight: None,
         };
     div().w(px(155.)).child(
         crate::inline::inline(

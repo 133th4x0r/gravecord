@@ -21,7 +21,7 @@ use gpui::{
     SharedString, StyledText, TextRun, WeakEntity, Window, WindowControlArea, canvas, div, font,
     img, list, prelude::*, px, rgba, svg,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1543,6 +1543,12 @@ pub struct Root {
     /// Channels whose first message has been loaded: the welcome goes above it.
     /// Width of a message's content column, set each frame: media never grows past it (`max-width: 100%`).
     content_width: f32,
+    /// Temporary media width limit while rendering narrow cards (pinned messages, search results).
+    media_width_override: Cell<Option<f32>>,
+    /// Non-zero block offset while rendering scoped message surfaces (pinned messages, search results).
+    block_offset_override: Cell<u32>,
+    /// Active search terms highlighted inside interactive message spans while rendering search results.
+    search_highlight_words: RefCell<Vec<String>>,
     /// The open profile popout.
     profile: Option<profile::Popout>,
     /// The voice call, from joining until leaving.
@@ -2206,6 +2212,9 @@ impl Root {
             tip_pending: None,
             active_menu_slider_drag: None,
             content_width: 793.,
+            media_width_override: Cell::new(None),
+            block_offset_override: Cell::new(0),
+            search_highlight_words: RefCell::new(Vec::new()),
             profile: None,
             call: None,
             pending_call: None,
@@ -4216,19 +4225,16 @@ impl Root {
                 if key == stickers::PACKS_KEY {
                     self.sticker_packs_fetched(cx);
                 }
-                // Search results: their authors' avatars.
+                // Search results: their authors' avatars, attachments, embeds, and custom emojis.
                 if key == search::RESULTS_KEY {
-                    let users: Vec<User> = self.fetched[&key]["messages"]
+                    let messages: Vec<Message> = search::results_body(&self.fetched[&key])["messages"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter_map(|group| group.as_array().and_then(|group| group.first()))
-                        .filter_map(|message| User::from_value(&message["author"]))
+                        .filter_map(Message::from_value)
                         .collect();
-                    for user in users {
-                        let (image, url) = avatar_source(&user);
-                        self.request_image(image, url);
-                    }
+                    self.prefetch_pin_assets(&messages);
                 }
                 // Who reacted: their avatars.
                 if key.starts_with(reactions_modal::REACTORS_PREFIX) {
@@ -7029,16 +7035,21 @@ impl Root {
 
     /// The selected text across messages, with visible headers and one block per line.
     pub fn selected_text(&self) -> String {
-        use crate::inline::{AUTHOR_BLOCK, COMPACT_TIMESTAMP_BLOCK, TIMESTAMP_BLOCK};
+        use crate::inline::{AUTHOR_BLOCK, COMPACT_TIMESTAMP_BLOCK, TIMESTAMP_BLOCK, block_scope};
         let selection = self.selection.borrow();
         if let Some(stamp) = selection.selected_timestamp() {
             return stamp;
+        }
+        if let Some((start, _)) = selection.range()
+            && block_scope(start.key.1) != 0
+        {
+            return selection.selected_blocks_text();
         }
         let Some(messages) = self
             .channel
             .and_then(|channel| self.stores.messages.get(&channel))
         else {
-            return String::new();
+            return selection.selected_blocks_text();
         };
         let compact = self.compact_messages();
         let mut lines = Vec::new();
@@ -7084,6 +7095,9 @@ impl Root {
                     }
                 }
             }
+        }
+        if lines.is_empty() {
+            return selection.selected_blocks_text();
         }
         lines.join("\n")
     }
@@ -11862,6 +11876,7 @@ impl Root {
             hover_underline: matches!(span.kind, Kind::Link(_) | Kind::AttachmentLink(_)),
             gradient: role_look.and_then(|(_, colors)| colors),
             wiggle: None,
+            highlight: None,
         }
     }
 
@@ -11920,6 +11935,86 @@ impl Root {
     /// `--chat-text-muted`, after a space in the message's own size. A blocked edit adds `(reverted)` the same way
     /// (module 469759: the edited timestamp of the message's own time). Each mark is its text, tooltip time, and
     /// whether it represents an `(edited)` marker.
+    pub(super) fn split_search_highlight_spans(
+        spans: &[Span],
+        words: &[String],
+    ) -> (Vec<Span>, Vec<bool>) {
+        let (out_spans, _, out_matched) =
+            Self::split_search_highlight_spans_with_decor(spans, &[], words);
+        (out_spans, out_matched)
+    }
+
+    fn split_search_highlight_spans_with_decor(
+        spans: &[Span],
+        decor: &[Option<plugin_hooks::message_colors::SpanDecor>],
+        words: &[String],
+    ) -> (
+        Vec<Span>,
+        Vec<Option<plugin_hooks::message_colors::SpanDecor>>,
+        Vec<bool>,
+    ) {
+        let needles: Vec<&str> = words
+            .iter()
+            .map(String::as_str)
+            .filter(|word| !word.is_empty())
+            .collect();
+        let has_decor = !decor.is_empty();
+        if needles.is_empty() {
+            return (spans.to_vec(), decor.to_vec(), vec![false; spans.len()]);
+        }
+        let mut out_spans = Vec::with_capacity(spans.len());
+        let mut out_decor = Vec::with_capacity(decor.len());
+        let mut out_matched = Vec::with_capacity(spans.len());
+        for (idx, span) in spans.iter().enumerate() {
+            let span_decor = decor.get(idx).cloned().flatten();
+            let split_kind = matches!(
+                span.kind,
+                Kind::Text | Kind::Link(_) | Kind::AttachmentLink(_)
+            );
+            if !span.style.spoiler && split_kind {
+                let ranges = search::match_ranges(&span.text, &needles);
+                if !ranges.is_empty() {
+                    let mut index = 0;
+                    for found in ranges {
+                        if found.start > index {
+                            let mut part = span.clone();
+                            part.text = span.text[index..found.start].to_owned();
+                            out_spans.push(part);
+                            if has_decor {
+                                out_decor.push(span_decor.clone());
+                            }
+                            out_matched.push(false);
+                        }
+                        let mut part = span.clone();
+                        part.text = span.text[found.start..found.end].to_owned();
+                        out_spans.push(part);
+                        if has_decor {
+                            out_decor.push(span_decor.clone());
+                        }
+                        out_matched.push(true);
+                        index = found.end;
+                    }
+                    if index < span.text.len() {
+                        let mut part = span.clone();
+                        part.text = span.text[index..].to_owned();
+                        out_spans.push(part);
+                        if has_decor {
+                            out_decor.push(span_decor);
+                        }
+                        out_matched.push(false);
+                    }
+                    continue;
+                }
+            }
+            out_spans.push(span.clone());
+            if has_decor {
+                out_decor.push(span_decor);
+            }
+            out_matched.push(false);
+        }
+        (out_spans, out_decor, out_matched)
+    }
+
     fn spans_edited(
         &self,
         spans: &[Span],
@@ -11928,6 +12023,15 @@ impl Root {
         marks: &[ContentMark],
     ) -> Inline {
         let (spans, plugin_decor) = plugin_hooks::message_colors::decorate_spans(spans);
+        let words = self.search_highlight_words.borrow();
+        let (spans, plugin_decor, matched) = if words.is_empty() {
+            (spans, plugin_decor, Vec::new())
+        } else {
+            let (split, decor, matched) =
+                Self::split_search_highlight_spans_with_decor(&spans, &plugin_decor, &words);
+            (std::borrow::Cow::Owned(split), decor, matched)
+        };
+        drop(words);
         let spans: &[Span] = &spans;
         // Stylesheet 738015 `.compact_2i8Bfm .messageContent_2i8Bfm .jumboable`: compact mode keeps emojis inline.
         let jumbo = !self.compact_messages() && dc_markdown::is_jumbo(spans);
@@ -11953,6 +12057,9 @@ impl Root {
                 );
                 if let Some(decor) = plugin_decor.get(index).and_then(Option::as_ref) {
                     plugin_hooks::message_colors::apply_piece_decor(&mut piece, Some(decor));
+                }
+                if matched.get(index).copied().unwrap_or(false) && piece.boxed.is_none() {
+                    piece.highlight = Some(hsla_from(search::HIGHLIGHT));
                 }
                 piece
             })
@@ -12397,14 +12504,30 @@ impl Root {
             .official_text
             .get()
             .map_or_else(|| hsla("--text-strong"), Hsla::from);
+        let words = self.search_highlight_words.borrow();
+        let (split_spans, matched) = if words.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            Self::split_search_highlight_spans(spans, &words)
+        };
+        drop(words);
+        let spans: &[Span] = if matched.is_empty() {
+            spans
+        } else {
+            &split_spans
+        };
         let spoilers = Self::spoiler_run_starts(spans);
         let mut pieces: Vec<Piece> = spans
             .iter()
             .zip(&spoilers)
-            .map(|(span, start)| {
+            .enumerate()
+            .map(|(index, (span, start))| {
                 let mut piece =
                     self.piece_with_spoiler(span, *start, key, strong, (size, 700., size * 1.375));
                 piece.font.weight = FontWeight(700.);
+                if matched.get(index).copied().unwrap_or(false) && piece.boxed.is_none() {
+                    piece.highlight = Some(hsla_from(search::HIGHLIGHT));
+                }
                 piece
             })
             .collect();
@@ -12424,12 +12547,29 @@ impl Root {
             .official_text
             .get()
             .map_or_else(|| hsla("--interactive-text-default"), Hsla::from);
+        let words = self.search_highlight_words.borrow();
+        let (split_spans, matched) = if words.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            Self::split_search_highlight_spans(spans, &words)
+        };
+        drop(words);
+        let spans: &[Span] = if matched.is_empty() {
+            spans
+        } else {
+            &split_spans
+        };
         let spoilers = Self::spoiler_run_starts(spans);
         let mut pieces: Vec<Piece> = spans
             .iter()
             .zip(&spoilers)
-            .map(|(span, start)| {
-                self.piece_with_spoiler(span, *start, key, muted, (14., 400., 19.))
+            .enumerate()
+            .map(|(index, (span, start))| {
+                let mut piece = self.piece_with_spoiler(span, *start, key, muted, (14., 400., 19.));
+                if matched.get(index).copied().unwrap_or(false) && piece.boxed.is_none() {
+                    piece.highlight = Some(hsla_from(search::HIGHLIGHT));
+                }
+                piece
             })
             .collect();
         let mut extra_hovers = Vec::new();
@@ -12844,6 +12984,13 @@ impl Root {
         })
     }
 
+    pub(super) fn effective_content_width(&self) -> f32 {
+        self.media_width_override
+            .get()
+            .unwrap_or(self.content_width)
+            .max(1.)
+    }
+
     /// Images in their grid: 2px above, 4px between, natural size up to the official limits, 8px corners.
     fn attachments(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
         if plugin_hooks::hide_media::is_hidden(message.id) {
@@ -12868,7 +13015,7 @@ impl Root {
                     attachment.height.unwrap_or(1),
                 );
                 let (width, height) = (width as f32, height as f32);
-                let shown = width.min(self.content_width.max(1.));
+                let shown = width.min(self.effective_content_width());
                 let (width, height) = (px(shown), px(height * shown / width));
                 if attachment.is_video() {
                     let video = if inline_video {
@@ -12921,7 +13068,7 @@ impl Root {
             .iter()
             .map(|picture| (picture.width.unwrap_or(1), picture.height.unwrap_or(1)))
             .collect();
-        let width = self.content_width.max(1.);
+        let width = self.effective_content_width();
         let cell = |index: usize, size: (f32, f32), cx: &mut Context<Self>| {
             let attachment = pictures[index];
             let tile = self.attachment_tile_obscured(
@@ -13064,9 +13211,25 @@ impl Root {
                     )
                     .when(
                         !copy.content.is_empty() && !self.hides_inline_media_content(&copy),
-                        |this| this.child(self.content_in(&copy, cx)),
+                        |this| {
+                            let prev_offset = self.block_offset_override.get();
+                            if prev_offset != 0 {
+                                self.block_offset_override.set(prev_offset + 500);
+                            }
+                            let rendered = self.content_in(&copy, cx);
+                            self.block_offset_override.set(prev_offset);
+                            this.child(rendered)
+                        },
                     )
-                    .children(self.accessories(&copy, cx))
+                    .children({
+                        let prev_offset = self.block_offset_override.get();
+                        if prev_offset != 0 {
+                            self.block_offset_override.set(prev_offset + 500);
+                        }
+                        let rendered = self.accessories(&copy, cx);
+                        self.block_offset_override.set(prev_offset);
+                        rendered
+                    })
                     // Not in the pinned client: BetterForwards' footer in place of the base's
                     // (`plugin_hooks/better_forwards.rs`).
                     .children(self.better_forwards_footer(message, cx))
@@ -13227,7 +13390,7 @@ impl Root {
             Some(crate::plugins::markdown_tables::Segment::Table(_))
         );
         let mut children: Vec<AnyElement> = Vec::new();
-        let mut block_offset = 0u32;
+        let mut block_offset = self.block_offset_override.get();
         let mut table_idx = 0usize;
         let mut trailing = 0.0f32;
         let mut reverted_alone = None;
@@ -13382,7 +13545,7 @@ impl Root {
             text,
             marker_color,
             blocks,
-            0,
+            self.block_offset_override.get(),
             &marks,
             reverted,
             true,
@@ -16451,6 +16614,7 @@ fn plain_code_piece(code_font: &Font, color: Hsla, text: String) -> Piece {
         hover_underline: false,
         gradient: None,
         wiggle: None,
+        highlight: None,
     }
 }
 
@@ -18013,14 +18177,23 @@ impl Render for Root {
                 gpui::canvas(
                     |_, _, _| (),
                     move |_, (), window, _| {
-                        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                             if phase != gpui::DispatchPhase::Capture {
                                 return;
                             }
                             let _ = root.update(cx, |this, _| {
+                                let mut selection_cleared = false;
+                                if event.button != MouseButton::Right
+                                    && !(event.button == MouseButton::Left
+                                        && event.modifiers.shift)
+                                {
+                                    let mut sel = this.selection.borrow_mut();
+                                    selection_cleared = sel.range().is_some();
+                                    sel.clear();
+                                }
                                 let was_keyboard = this.keys.keyboard_mode_is_on();
                                 this.keys.pointer_used();
-                                if was_keyboard {
+                                if was_keyboard || selection_cleared {
                                     window.refresh();
                                 }
                             });
@@ -18177,6 +18350,7 @@ impl Render for Root {
             .children(self.role_popout_layer(cx))
             .children(self.header_popout_layer(window, cx))
             .children(self.voice_hover_layer(cx))
+            .children(self.pins_popout(window, cx))
             .children(self.profile_layer(window, cx))
             .children(self.role_picker_layer(window, cx))
             // Not in the pinned client: PermissionsViewer's member popout (`plugin_hooks/permissions_viewer.rs`).
@@ -18912,7 +19086,6 @@ impl Render for Root {
             .children(self.notify_menu(window, cx))
             .children(self.notify_mute_submenu(window, cx))
             .children(self.unpin_modal(cx))
-            .children(self.pins_popout(window, cx))
             .children(self.forward_modal(window, cx))
             .children(self.full_profile_modal(window, cx))
             .children(self.profile_menu_layer(cx))
