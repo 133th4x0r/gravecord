@@ -2853,6 +2853,12 @@ impl Root {
                 if name == "QUESTS_CAPTURE_CURRENT" {
                     self.quests.store.apply_current(&data);
                 }
+                // ... `gw QUESTS_CAPTURE_DECISION <body>` for the Quest Bar's `GET /quests/decision`.
+                #[cfg(feature = "capture")]
+                if name == "QUESTS_CAPTURE_DECISION" {
+                    self.fetched.insert(quests::DECISION_KEY.to_owned(), data.clone());
+                    self.quests_fetched(quests::DECISION_KEY, cx);
+                }
                 // Capture only: `gw LIBRARY_CAPTURE [entries]` stands for the library answer.
                 #[cfg(feature = "capture")]
                 if name == "LIBRARY_CAPTURE" {
