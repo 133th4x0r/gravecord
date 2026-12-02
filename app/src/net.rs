@@ -579,6 +579,7 @@ pub enum Request {
         route: String,
         body: Option<Value>,
         captcha: dc_http::CaptchaHeaders,
+        context: Option<Value>,
     },
     RestWithContext {
         key: Option<String>,
@@ -2573,7 +2574,12 @@ fn dispatch_rest_request(
         };
         let method_name = method.to_string();
         let outcome = match (captcha.as_ref(), context.as_ref()) {
-            (Some(headers), _) => {
+            (Some(headers), Some(ctx)) => {
+                client
+                    .request_with_context_and_captcha(method, &route, body.as_ref(), ctx, headers)
+                    .await
+            }
+            (Some(headers), None) => {
                 client
                     .request_with_captcha(method, &route, body.as_ref(), headers)
                     .await
@@ -2605,8 +2611,27 @@ fn dispatch_rest_request(
                         "{} failed: {status} (code {code})",
                         dc_http::redact::url(&route)
                     );
+                } else if body.get("captcha_key").is_some() {
+                    let service = body["captcha_service"].as_str().unwrap_or("unknown");
+                    let has_sitekey = body["captcha_sitekey"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty());
+                    warn!(
+                        "{} failed: {status} (captcha service={service} sitekey={has_sitekey})",
+                        dc_http::redact::url(&route)
+                    );
+                } else if let Some(obj) = body.as_object() {
+                    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    warn!(
+                        "{} failed: {status} (keys={keys:?})",
+                        dc_http::redact::url(&route)
+                    );
                 } else {
-                    warn!("{} failed: {status}", dc_http::redact::url(&route));
+                    warn!(
+                        "{} failed: {status} (non-object body)",
+                        dc_http::redact::url(&route)
+                    );
                 }
                 json!({"ok": false, "status": status.as_u16(), "body": body})
             }
@@ -3166,6 +3191,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 route,
                 body,
                 captcha,
+                context,
             } => {
                 dispatch_rest_request(
                     &client,
@@ -3177,7 +3203,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     route,
                     body,
                     Some(captcha),
-                    None,
+                    context,
                 );
             }
             Request::RestWithContext {

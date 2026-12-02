@@ -46,6 +46,13 @@ pub(crate) enum RecipientValidity {
     Invalid,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PendingShopPurchase {
+    pub route: String,
+    pub body: Value,
+    pub rest_context: Value,
+}
+
 pub(crate) struct FiatCheckout {
     pub sku: String,
     pub gift: bool,
@@ -76,6 +83,7 @@ pub(crate) struct FiatCheckout {
     pub resent_notice: bool,
     pub gift_code: Option<String>,
     pub copied_gift_link: bool,
+    pub last_purchase_request: Option<PendingShopPurchase>,
     pub scroll: ScrollHandle,
 }
 
@@ -115,6 +123,7 @@ impl FiatCheckout {
             resent_notice: false,
             gift_code: None,
             copied_gift_link: false,
+            last_purchase_request: None,
             scroll: ScrollHandle::new(),
         }
     }
@@ -426,6 +435,8 @@ impl Root {
         };
 
         let load_id = checkout.load_id.clone();
+        let route = format!("/store/skus/{sku}/purchase");
+        let context = serde_json::json!({ "load_id": load_id });
         let body = data::sku_purchase_body(&SkuPurchaseParams {
             gift: checkout.gift,
             payment_source_id: &source.id,
@@ -439,13 +450,18 @@ impl Root {
         if let Some(checkout) = self.shop.fiat_checkout.as_mut() {
             checkout.submitting = true;
             checkout.error = None;
+            checkout.last_purchase_request = Some(PendingShopPurchase {
+                route: route.clone(),
+                body: body.clone(),
+                rest_context: context.clone(),
+            });
         }
         let _ = self.requests.send(Request::RestWithContext {
             key: Some("shop:checkout:purchase".to_owned()),
             method: reqwest::Method::POST,
-            route: format!("/store/skus/{sku}/purchase"),
+            route,
             body: Some(body),
-            context: serde_json::json!({ "load_id": load_id }),
+            context,
         });
         cx.notify();
     }
@@ -541,12 +557,41 @@ impl Root {
         }
 
         if key == "shop:checkout:purchase" {
+            if !ok
+                && let Some((challenge, invalid_retry)) =
+                    super::super::rest_captcha::parse_captcha_response(report)
+                && let Some(pending) = self
+                    .shop
+                    .fiat_checkout
+                    .as_ref()
+                    .and_then(|c| c.last_purchase_request.clone())
+            {
+                if let Some(checkout) = self.shop.fiat_checkout.as_mut() {
+                    checkout.submitting = true;
+                    checkout.error = None;
+                }
+                self.open_rest_captcha(
+                    challenge,
+                    super::super::rest_captcha::PendingRestRequest {
+                        key: "shop:checkout:purchase".to_owned(),
+                        method: reqwest::Method::POST,
+                        route: pending.route,
+                        body: Some(pending.body),
+                        rest_context: Some(pending.rest_context),
+                        context: super::super::rest_captcha::CaptchaContext::ShopPurchase,
+                    },
+                    super::super::rest_captcha::invalid_retry_note(invalid_retry),
+                    cx,
+                );
+                return;
+            }
             let mut open_url: Option<String> = None;
             let mut browser_handoff_sku: Option<String> = None;
             let mut refresh_after_success = false;
             let mut bought_for_self = false;
             if let Some(checkout) = self.shop.fiat_checkout.as_mut() {
                 checkout.submitting = false;
+                checkout.last_purchase_request = None;
                 if ok {
                     checkout.error = None;
                     checkout.gift_code = body["gift_code"]
@@ -652,6 +697,7 @@ impl Root {
                 return true;
             }
         }
+        self.cancel_rest_captcha_if(&super::super::rest_captcha::CaptchaContext::ShopPurchase);
         self.shop.fiat_checkout = None;
         cx.notify();
         true

@@ -974,11 +974,6 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
          only the accounts Discord lists show",
     ),
     (
-        "NoPendingCount",
-        "hidePremiumOffersCount",
-        "the app's Home badge does not count unseen Nitro offers yet (`getUnacknowledgedOffers`), so there is no count to hide",
-    ),
-    (
         "ShowBadgesInChat",
         "showEquicordDonor",
         "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",

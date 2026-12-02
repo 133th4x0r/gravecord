@@ -4894,6 +4894,9 @@ impl Root {
             self.keyboard_dnd = None;
             return true;
         }
+        if self.cancel_rest_captcha_silent() {
+            return true;
+        }
         if self.quests.menus.alert.take().is_some()
             || self.quests.menus.disclosure.take().is_some()
             || self.quests.menus.menu.take().is_some()
@@ -5054,9 +5057,6 @@ impl Root {
             return true;
         }
         if self.event_rsvp_picker.take().is_some() {
-            return true;
-        }
-        if self.cancel_rest_captcha_silent() {
             return true;
         }
         if self.quests.video_modal.is_some() {
@@ -11327,6 +11327,15 @@ impl Root {
                             .pl(px(8.))
                             .pr(px(6.))
                             .overflow_hidden()
+                            .capture_any_mouse_down(cx.listener(
+                                |this, event: &gpui::MouseDownEvent, window, cx| {
+                                    if event.button == gpui::MouseButton::Left
+                                        && this.search.as_ref().is_some_and(|search| !search.focused)
+                                    {
+                                        this.focus_search(window, cx);
+                                    }
+                                },
+                            ))
                             .child(search.field.clone())
                     }))
                     .when(self.search.is_none(), |this| {

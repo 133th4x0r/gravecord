@@ -607,6 +607,8 @@ pub(crate) struct Purchase {
     pub preview_currency: Option<String>,
     pub submitting: bool,
     pub auth_redirect_url: Option<String>,
+    pub last_submit_request:
+        Option<(reqwest::Method, String, serde_json::Value, Option<serde_json::Value>)>,
     /// Modules 671334 & 677959: Add Payment Card provider/validation and Gift Card Balance Redeem state.
     pub extra: CheckoutExtraState,
 }
@@ -650,6 +652,7 @@ impl Purchase {
             preview_currency: None,
             submitting: false,
             auth_redirect_url: None,
+            last_submit_request: None,
             extra: CheckoutExtraState::default(),
         }
     }
@@ -1524,6 +1527,7 @@ impl Root {
     }
 
     pub(super) fn close_purchase(&mut self) {
+        self.cancel_rest_captcha_if(&super::rest_captcha::CaptchaContext::NitroPurchase);
         self.nitro.purchase = None;
         self.soundboard.gift_picker = None;
         if self
@@ -6844,9 +6848,31 @@ impl Root {
             }
         };
 
+        let saved_req = match &request {
+            crate::net::Request::RestWithContext {
+                method,
+                route,
+                body: Some(req_body),
+                context,
+                ..
+            } => Some((
+                method.clone(),
+                route.clone(),
+                req_body.clone(),
+                Some(context.clone()),
+            )),
+            crate::net::Request::Rest {
+                method,
+                route,
+                body: Some(req_body),
+                ..
+            } => Some((method.clone(), route.clone(), req_body.clone(), None)),
+            _ => None,
+        };
         if let Some(p) = self.nitro.purchase.as_mut() {
             p.submitting = true;
             p.payment_error = None;
+            p.last_submit_request = saved_req;
         }
         let _ = self.requests.send(request);
         cx.notify();
@@ -6932,6 +6958,37 @@ impl Root {
         }
 
         if key == super::nitro::PURCHASE_SUBMIT_KEY {
+            if !ok
+                && let Some((challenge, invalid_retry)) =
+                    super::rest_captcha::parse_captcha_response(report)
+                && let Some((method, route, req_body, rest_context)) = self
+                    .nitro
+                    .purchase
+                    .as_ref()
+                    .and_then(|p| p.last_submit_request.clone())
+            {
+                if let Some(p) = self.nitro.purchase.as_mut() {
+                    p.submitting = true;
+                    p.payment_error = None;
+                }
+                self.open_rest_captcha(
+                    challenge,
+                    super::rest_captcha::PendingRestRequest {
+                        key: super::nitro::PURCHASE_SUBMIT_KEY.to_owned(),
+                        method,
+                        route,
+                        body: Some(req_body),
+                        rest_context,
+                        context: super::rest_captcha::CaptchaContext::NitroPurchase,
+                    },
+                    super::rest_captcha::invalid_retry_note(invalid_retry),
+                    cx,
+                );
+                return;
+            }
+            if let Some(p) = self.nitro.purchase.as_mut() {
+                p.last_submit_request = None;
+            }
             if ok {
                 let is_gift = self.nitro.purchase.as_ref().is_some_and(|p| p.gift);
                 if is_gift {

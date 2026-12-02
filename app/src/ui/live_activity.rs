@@ -879,7 +879,7 @@ impl Root {
                         .truncate()
                         .text_size(px(12.))
                         .line_height(px(16.))
-                        .text_color(if spotify { palette.text } else { subtle })
+                        .text_color(palette.text)
                         .child(text)
                 };
                 let mut details = div()
@@ -991,6 +991,7 @@ impl Root {
                                     .child(icon(glyph, 12., "--text-feedback-positive"))
                                     .child(
                                         div()
+                                            .font_family(super::MONO)
                                             .font_features(gpui::FontFeatures(std::sync::Arc::new(
                                                 vec![("kern".into(), 1), ("tnum".into(), 1)],
                                             )))

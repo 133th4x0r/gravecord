@@ -2135,12 +2135,26 @@ pub(crate) fn parse_purchase_error(status: u16, body: &serde_json::Value) -> Pur
     {
         return PurchaseError::RequiresAuthentication { redirect_url };
     }
-    let msg = body["message"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| extract_first_error(&body["errors"]))
-        .unwrap_or_else(|| format!("Purchase failed (HTTP {status})."));
+    if status == 400 && body.get("captcha_key").is_some() {
+        let invalid = body["captcha_key"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("invalid-response")));
+        let msg = if invalid {
+            dc_intl::t("3s/vDN").to_owned()
+        } else {
+            "CAPTCHA verification is required. Please try again.".to_owned()
+        };
+        return PurchaseError::Message(msg);
+    }
+    let top_msg = body["message"].as_str().filter(|s| !s.is_empty());
+    let nested = extract_first_error(&body["errors"]);
+    let msg = if top_msg == Some("Invalid Form Body") {
+        nested.or_else(|| top_msg.map(str::to_owned))
+    } else {
+        top_msg.map(str::to_owned).or(nested)
+    }
+    .or_else(|| crate::ui::rest_captcha::extract_flat_field_error(body))
+    .unwrap_or_else(|| format!("Purchase failed (HTTP {status})."));
     PurchaseError::Message(msg)
 }
 
@@ -3195,5 +3209,49 @@ mod tests {
             gift_info: None,
         });
         assert!(body_no_country.get("country_code").is_none());
+    }
+
+    #[test]
+    fn parse_purchase_error_handles_flat_field_arrays_invalid_form_body_and_captcha() {
+        assert_eq!(
+            parse_purchase_error(
+                400,
+                &json!({ "expected_amount": ["Expected amount does not match."] })
+            ),
+            PurchaseError::Message("Expected amount does not match.".to_owned())
+        );
+        assert_eq!(
+            parse_purchase_error(400, &json!({ "payment_source_id": ["invalid"] })),
+            PurchaseError::Message("payment_source_id: invalid".to_owned())
+        );
+        assert_eq!(
+            parse_purchase_error(
+                400,
+                &json!({
+                    "code": 50035,
+                    "message": "Invalid Form Body",
+                    "errors": {
+                        "expected_amount": {
+                            "_errors": [{ "code": "NUMBER_TYPE_MIN", "message": "Must be at least 1." }]
+                        }
+                    }
+                })
+            ),
+            PurchaseError::Message("Must be at least 1.".to_owned())
+        );
+        assert_eq!(
+            parse_purchase_error(
+                400,
+                &json!({ "captcha_key": ["captcha-required"], "captcha_sitekey": "sitekey-1" })
+            ),
+            PurchaseError::Message("CAPTCHA verification is required. Please try again.".to_owned())
+        );
+        assert_eq!(
+            parse_purchase_error(
+                400,
+                &json!({ "captcha_key": ["invalid-response"], "captcha_sitekey": "sitekey-1" })
+            ),
+            PurchaseError::Message(dc_intl::t("3s/vDN").to_owned())
+        );
     }
 }

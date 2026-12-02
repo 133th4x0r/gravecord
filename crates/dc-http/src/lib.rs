@@ -722,6 +722,20 @@ impl Client {
             .await
     }
 
+    /// [`Client::request`] with both `X-Context-Properties` and hCaptcha challenge headers.
+    pub async fn request_with_context_and_captcha(
+        &self,
+        method: Method,
+        route: &str,
+        body: Option<&Value>,
+        context: &Value,
+        captcha: &CaptchaHeaders,
+    ) -> Result<Value, Error> {
+        let encoded = context_properties(context);
+        self.request_in(method, route, body, Some(&encoded), Some(captcha))
+            .await
+    }
+
     async fn request_in(
         &self,
         method: Method,
@@ -2335,6 +2349,64 @@ mod tests {
         server.await.unwrap();
 
         let raw_headers = captured.lock().unwrap().to_ascii_lowercase();
+        assert!(raw_headers.contains("x-captcha-key: secret_captcha_token"));
+        assert!(raw_headers.contains("x-captcha-rqtoken: secret_rqtoken"));
+        assert!(raw_headers.contains("x-captcha-session-id: secret_session"));
+    }
+
+    #[tokio::test]
+    async fn request_with_context_and_captcha_sends_both_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let captcha = CaptchaHeaders {
+            key: "SECRET_CAPTCHA_TOKEN".to_owned(),
+            rqtoken: Some("SECRET_RQTOKEN".to_owned()),
+            session_id: Some("SECRET_SESSION".to_owned()),
+        };
+        let context = serde_json::json!({ "load_id": "ld_1" });
+        let expected_context = context_properties(&context).to_ascii_lowercase();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen = captured.clone();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0_u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            *seen.lock().unwrap() = String::from_utf8_lossy(&raw).into_owned();
+            let reply = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{\"ok\":true}";
+            let _ = stream.write_all(reply.as_bytes()).await;
+        });
+
+        let client = Client::new(Token::new("fixture"), Identity::new())
+            .unwrap()
+            .with_api_base(format!("http://{address}"));
+        let value = client
+            .request_with_context_and_captcha(
+                Method::POST,
+                "/store/skus/1/purchase",
+                Some(&serde_json::json!({"gift": false})),
+                &context,
+                &captcha,
+            )
+            .await
+            .expect("context + captcha retry succeeds");
+        assert_eq!(value["ok"], serde_json::json!(true));
+        server.await.unwrap();
+
+        let raw_headers = captured.lock().unwrap().to_ascii_lowercase();
+        assert!(raw_headers.contains(&format!("x-context-properties: {expected_context}")));
         assert!(raw_headers.contains("x-captcha-key: secret_captcha_token"));
         assert!(raw_headers.contains("x-captcha-rqtoken: secret_rqtoken"));
         assert!(raw_headers.contains("x-captcha-session-id: secret_session"));

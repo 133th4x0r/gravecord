@@ -4051,10 +4051,23 @@ index 46f9ffd..ce3a553 100644
                          let paths = &scene.paths[range];
                          if paths.is_empty() {
 diff --git a/crates/gpui_windows/build.rs b/crates/gpui_windows/build.rs
-index a544f6c..a9ebcee 100644
+index a544f6c..6d85a45 100644
 --- a/crates/gpui_windows/build.rs
 +++ b/crates/gpui_windows/build.rs
-@@ -34,6 +34,7 @@ mod shader_compilation {
+@@ -26,6 +26,12 @@ mod shader_compilation {
+         let out_dir = std::env::var("OUT_DIR").unwrap();
+ 
+         println!("cargo:rerun-if-changed={}", shader_path.display());
++        let alpha_correction_path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
++            .join("src/alpha_correction.hlsl");
++        println!(
++            "cargo:rerun-if-changed={}",
++            alpha_correction_path.display()
++        );
+ 
+         // Check if fxc.exe is available
+         let fxc_path = find_fxc_compiler();
+@@ -34,6 +40,7 @@ mod shader_compilation {
          let modules = [
              "quad",
              "shadow",
@@ -4062,6 +4075,22 @@ index a544f6c..a9ebcee 100644
              "path_rasterization",
              "path_sprite",
              "underline",
+diff --git a/crates/gpui_windows/src/alpha_correction.hlsl b/crates/gpui_windows/src/alpha_correction.hlsl
+index 5a34a4e..0c44de3 100644
+--- a/crates/gpui_windows/src/alpha_correction.hlsl
++++ b/crates/gpui_windows/src/alpha_correction.hlsl
+@@ -34,10 +34,9 @@ float3 apply_alpha_correction3(float3 a, float3 b, float4 g) {
+ }
+ 
+ float apply_contrast_and_gamma_correction(float sample, float3 color, float enhanced_contrast_factor, float4 gamma_ratios) {
+-    float enhanced_contrast = light_on_dark_contrast(enhanced_contrast_factor, color);
+     float brightness = color_brightness(color);
+ 
+-    float contrasted = enhance_contrast(sample, enhanced_contrast);
++    float contrasted = enhance_contrast(sample, enhanced_contrast_factor);
+     return apply_alpha_correction(contrasted, brightness, gamma_ratios);
+ }
+ 
 diff --git a/crates/gpui_windows/src/clipboard.rs b/crates/gpui_windows/src/clipboard.rs
 index 11eb2a8..07bcaf3 100644
 --- a/crates/gpui_windows/src/clipboard.rs
