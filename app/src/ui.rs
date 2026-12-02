@@ -513,6 +513,21 @@ struct AvatarPrepKey {
     status_open: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct LiveActivitiesKey {
+    data_revision: u64,
+    guild: Option<Id>,
+    channel: Option<Id>,
+    profile_user: Option<Id>,
+    full_profile_user: Option<Id>,
+    profile_editor: bool,
+    status_popout: bool,
+    show_dm_profile: bool,
+    voice_popout_user: Option<Id>,
+    settings_open: bool,
+    live_fetch_rev: u64,
+}
+
 /// The revision each per-render preparation step last ran at.
 #[derive(Default)]
 struct Prepared {
@@ -529,6 +544,7 @@ struct Prepared {
     gif_favorites: Option<Vec<(String, String)>>,
     /// Whether the pointer was over the window at the last frame.
     window_hovered: Option<bool>,
+    live_activities: Option<LiveActivitiesKey>,
 }
 
 /// Whether a step keyed by `now` has anything new to read since it last ran at `last`.
@@ -871,6 +887,11 @@ pub struct Root {
     video_hub: Rc<RefCell<video_player::VideoHub>>,
     /// When each failed `Request::Fetch` key failed (`fetch_failures`).
     fetch_failures: HashMap<String, std::time::Instant>,
+    /// Requested id chunks for batched `/games` and `/applications/public` fetches.
+    batch_game_ids: HashMap<String, Vec<String>>,
+    batch_app_ids: HashMap<String, Vec<String>>,
+    batch_seq: u64,
+    live_fetch_rev: u64,
     /// Counts the changes the per-render preparation reads: store data (every `update`), the selected place and
     /// local read marks. `Prepared` remembers the count each step last ran at, so a render that follows no change
     /// does not walk the member list or the feed again.
@@ -1668,6 +1689,7 @@ pub struct Root {
     forums: HashMap<Id, forums::Forum>,
     /// The areas of the window that are views of their own (`regions.rs`).
     regions: regions::Regions,
+    snowfall_view: Option<Entity<plugin_hooks::snowfall::SnowfallView>>,
     /// Combined rail (72px) + sidebar width in `[264.0, 432.0]` (default `375.0`).
     sidebar_width_combined: f32,
     /// Active drag state for the sidebar resize handle: `(start_x, start_combined_width)`.
@@ -1779,6 +1801,10 @@ impl Root {
             gif_tiles: Default::default(),
             video_hub: Rc::new(RefCell::new(video_player::VideoHub::new())),
             fetch_failures: HashMap::new(),
+            batch_game_ids: HashMap::new(),
+            batch_app_ids: HashMap::new(),
+            batch_seq: 0,
+            live_fetch_rev: 0,
             data_revision: 0,
             prepared: Prepared::default(),
             hovered_media: None,
@@ -2286,6 +2312,7 @@ impl Root {
             splash: splash::Splash::new(),
             forums: HashMap::new(),
             regions: regions::Regions::default(),
+            snowfall_view: None,
             sidebar_width_combined: if crate::storage::is_capture_run() {
                 375.
             } else {
@@ -3771,6 +3798,9 @@ impl Root {
                 if self.detect_lists_fetched(&key, &body) {
                     return;
                 }
+                if crate::net::is_fetch_failure(&body) {
+                    self.live_batch_failed(&key);
+                }
                 if self.fetch_failed(&key, &body, cx) {
                     // Retrying is driven by each key's own request guard (`retry_failed_fetch`).
                     cx.notify();
@@ -3815,10 +3845,15 @@ impl Root {
                     cx.notify();
                     return;
                 }
+                if key.starts_with("presence-app-batch:") {
+                    self.live_application_batch_fetched(&key, &body, cx);
+                    return;
+                }
                 if key.starts_with("presence-app:") {
                     self.live_application_fetched(&body);
                     self.public_application_answered(&key, &body);
                     self.fetched.insert(key, body);
+                    self.live_fetch_rev = self.live_fetch_rev.wrapping_add(1);
                     cx.notify();
                     return;
                 }
@@ -3848,6 +3883,10 @@ impl Root {
                 }
                 if key.starts_with(activity_launch::ACTIVITY_PREFIX) {
                     self.activity_fetched(&key, &body, cx);
+                    return;
+                }
+                if key.starts_with("game-profile-batch:") {
+                    self.game_profile_batch_fetched(&key, &body, cx);
                     return;
                 }
                 if key.starts_with("game-profile:") {
@@ -16964,7 +17003,25 @@ impl Render for Root {
         self.prepare_guild_guide();
         self.prepare_sidebar_events();
         self.prepare_channel_browser(cx);
-        self.prepare_live_activities(cx);
+        if self.spotify_actions.has_pending() {
+            self.spotify_render_lifecycle();
+        }
+        let live_key = LiveActivitiesKey {
+            data_revision: self.data_revision,
+            guild: self.guild,
+            channel: self.channel,
+            profile_user: self.profile.as_ref().map(|profile| profile.user),
+            full_profile_user: self.full_profile.as_ref().map(|profile| profile.user),
+            profile_editor: self.profile_editor.is_some(),
+            status_popout: self.status_popout.is_some(),
+            show_dm_profile: self.show_dm_profile,
+            voice_popout_user: self.voice_popout_user(),
+            settings_open: self.settings.is_some(),
+            live_fetch_rev: self.live_fetch_rev,
+        };
+        if changed(&mut self.prepared.live_activities, live_key) {
+            self.prepare_live_activities(cx);
+        }
         // Not in the pinned client: StreamingCodecDisabler's filter (`plugin_hooks/streaming_codec_disabler.rs`).
         plugin_hooks::sync_streaming_codecs();
         // Not in the pinned client: USRBG's list, once (`plugin_hooks/usrbg.rs`).
@@ -17152,6 +17209,7 @@ impl Render for Root {
         let soundboard_echo_layer = self.soundboard_echo_layer(cx);
         let locale_error = self.locale_error_layer();
         let app_storefront = self.app_storefront_layer(window, cx);
+        let snowfall = self.snowfall_overlay(cx);
         let element = div()
             .id("root")
             .track_focus(&self.focus)
@@ -19196,7 +19254,7 @@ impl Render for Root {
             .children(self.custom_folder_icon_modal(cx))
             .children(self.new_plugins_modal(cx))
             .children(self.profile_sets_modal(cx))
-            .children(self.snowfall_overlay(cx))
+            .children(snowfall)
             .children(self.cursor_buddy_overlay(cx))
             .children(self.toast_notifications_layer(cx))
             .children(self.invisible_chat_modals(cx))

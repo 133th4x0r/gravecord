@@ -2113,7 +2113,7 @@ impl Element for Inline {
                 let sliding = piece.hover.is_some()
                     && crate::ui::motion::hovered(hover_key(piece, fragment))
                     && !crate::ui::motion::reduced();
-                if sliding {
+                if sliding && (window.is_window_active() || cfg!(feature = "capture")) {
                     window.request_animation_frame();
                 }
                 let text = fragment.shaped.text.as_ref();
@@ -2146,7 +2146,9 @@ impl Element for Inline {
                 && !crate::ui::motion::reduced()
                 && let Some(style) = crate::plugins::wiggly_text::WiggleStyle::from_code(code)
             {
-                window.request_animation_frame();
+                if window.is_window_active() || cfg!(feature = "capture") {
+                    window.request_animation_frame();
+                }
                 let time_secs = (crate::ui::motion::now() / 1000.0) as f32;
                 let (dx, dy) =
                     crate::plugins::wiggly_text::glyph_offset(style, amp, time_secs, glyph_idx);
