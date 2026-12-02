@@ -108,7 +108,14 @@ pub fn restore_window(window: &gpui::Window) {
     }
     #[cfg(windows)]
     window_hook::restore(window);
-    #[cfg(not(windows))]
+    // A clicked notification's activation token, when the server gave one, is what lets a Wayland compositor focus
+    // the window: without it the window only asks for attention.
+    #[cfg(target_os = "linux")]
+    match linux::take_activation_token() {
+        Some(token) => window.activate_window_with_token(token),
+        None => window.activate_window(),
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     window.activate_window();
 }
 

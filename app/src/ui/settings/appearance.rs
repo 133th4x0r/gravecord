@@ -232,7 +232,11 @@ impl Root {
             .text_size(px(16.)).line_height(px(20.)).text_color(color("--text-strong"))
             .child(div().font_weight(FontWeight(600.)).child("Icon Set"))
             .child(div().text_size(px(14.)).line_height(px(18.)).text_color(color("--text-subtle"))
-                .child("Choose Gravecord or original icons. Windows shortcuts keep the Gravecord icon."))
+                .child(if cfg!(windows) {
+                    "Choose Gravecord or original icons. Windows shortcuts keep the Gravecord icon."
+                } else {
+                    "Choose Gravecord or original icons. The app menu entry keeps the Gravecord icon."
+                }))
             .child(div().flex().gap(px(12.)).children(options)).into_any_element()
     }
 
