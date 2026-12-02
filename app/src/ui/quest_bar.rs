@@ -100,6 +100,10 @@ pub struct QuestBarState {
     pub menu_open: bool,
     pub dismissed_ids: Vec<String>,
     pub promos_hidden: bool,
+    /// The quest `GET /quests/decision` picked for the bar, `Some(None)` for none; `None` until the first answer.
+    pub decision: Option<Option<Quest>>,
+    /// Bumped by each answer, so a refresh scheduled for an older answer does nothing.
+    pub decision_generation: u64,
     /// Optional platform warning override (exercised by capture/tests or non-Windows streams).
     pub warning_override: Option<PlatformWarning>,
     pub refreshing_console: bool,
@@ -165,19 +169,25 @@ fn select_active_bar_quest<'a>(
 }
 
 impl Root {
-    /// Active quest to show in the bottom-left Quest Bar (`wo` / `tH` of module 66246).
-    /// Returns `None` whenever there are no eligible quests so default empty accounts pay zero cost.
+    /// The quest the bottom-left Quest Bar shows (`wo` / `tH` of module 66246): the one the server picked for the
+    /// account panel (`GET /quests/decision`), as the quest store knows it, while it is still to be shown there.
     fn active_bar_quest(&self) -> Option<&Quest> {
-        if self.quests.store.quests.is_empty()
-            || super::plugin_hooks::questify::hides_entire_quest_bar()
-        {
+        if super::plugin_hooks::questify::hides_entire_quest_bar() {
             return None;
         }
+        let decided = self.quests.bar.decision.as_ref()?.as_ref()?;
+        let decided = self
+            .quests
+            .store
+            .quests
+            .iter()
+            .find(|q| q.id == decided.id)
+            .unwrap_or(decided);
         let now = chrono::Utc::now().timestamp_millis();
         let allow_enrolled = super::plugin_hooks::questify::allows_account_panel_quest(true);
         let allow_promo = super::plugin_hooks::questify::allows_account_panel_quest(false);
         select_active_bar_quest(
-            &self.quests.store.quests,
+            std::slice::from_ref(decided),
             &self.quests.bar.dismissed_ids,
             self.quests.bar.promos_hidden,
             now,
@@ -1223,6 +1233,8 @@ impl Root {
                         .set_selected_platform(&q.id, Some(QuestPlatform::Desktop));
                 }
             }
+            // Asks the server which quest the bar shows, as the start of a session does.
+            "decide" => self.request_bar_decision(),
             "clear" => {
                 self.quests.bar.expanded = false;
                 self.quests.bar.warning_override = None;
@@ -1231,9 +1243,10 @@ impl Root {
         }
         cx.notify();
         format!(
-            "quest-bar: mode={mode} expanded={} quests={}",
+            "quest-bar: mode={mode} expanded={} quests={} shown={:?}",
             self.quests.bar.expanded,
-            self.quests.store.quests.len()
+            self.quests.store.quests.len(),
+            self.active_bar_quest().map(|q| q.id.as_str())
         )
     }
 }
