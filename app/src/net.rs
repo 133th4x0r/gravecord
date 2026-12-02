@@ -705,6 +705,9 @@ pub(crate) fn is_high_priority_image(key: &str) -> bool {
         || key.starts_with("avatar:")
         || key.starts_with("avatar-live:")
         || key.starts_with("avatar-full:")
+        || key.starts_with("avatar-decoration:")
+        || key.starts_with("avatar-decoration-anim:")
+        || key.starts_with("decor:")
         || key.starts_with("userpfp:")
         || key.contains("/avatars/")
         || key.starts_with("rail-image:")
@@ -947,6 +950,7 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || key.starts_with("guild-live:")
         || key.starts_with("rail-image:")
         || key.starts_with("avatar-decoration:")
+        || key.starts_with("avatar-decoration-anim:")
         || key.starts_with("nameplate:")
         || key.starts_with(crate::ui::profile_effects::ART_PREFIX)
         || key.starts_with("gif:")
@@ -964,6 +968,7 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || key.starts_with("nitro")
         || key.starts_with("profile-game:")
         || url.contains("/collectibles-shop/")
+        || url.contains("/avatar-decoration-presets/")
         || url.contains("/clan-badges/")
         || url.contains("/app-icons/")
         || url.contains("/app-assets/")
@@ -6112,7 +6117,17 @@ Connection: close
         assert!(!super::is_high_priority_image("guild:123"));
         assert!(!super::is_high_priority_image("shop:img:123"));
         assert!(!super::is_high_priority_image("gif:fav:123"));
-        assert!(!super::is_high_priority_image("avatar-decoration:123"));
+        assert!(super::is_high_priority_image("avatar-decoration:123"));
+        assert!(super::is_high_priority_image("avatar-decoration-anim:123"));
+        assert!(super::is_high_priority_image("decor:abc"));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "avatar-decoration-anim:123",
+            "https://cdn.discordapp.com/media/v1/collectibles-shop/123/animated"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "avatar-decoration:123",
+            "https://cdn.discordapp.com/avatar-decoration-presets/a_1.png?size=96&passthrough=false"
+        ));
     }
     #[test]
     fn a_password_change_answer_gives_up_its_token() {

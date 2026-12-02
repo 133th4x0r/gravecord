@@ -502,10 +502,21 @@ fn kerning() -> FontFeatures {
 /// `Midnight`, as the token sets are named.
 static THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 
+#[derive(PartialEq)]
+struct AvatarPrepKey {
+    revision: u64,
+    guild: Option<Id>,
+    channel: Option<Id>,
+    profile_user: Option<Id>,
+    full_profile_user: Option<Id>,
+    editor_open: bool,
+    status_open: bool,
+}
+
 /// The revision each per-render preparation step last ran at.
 #[derive(Default)]
 struct Prepared {
-    avatars: Option<(u64, Option<Id>, Option<Id>)>,
+    avatars: Option<AvatarPrepKey>,
     inventory: Option<(u64, Option<Id>, bool)>,
     rail_dm: Option<u64>,
     badge: Option<u64>,
@@ -5420,6 +5431,12 @@ impl Root {
         if let Some(me) = self.stores.current_user.clone() {
             let (key, url) = avatar_source(&me);
             self.request_image(key, url);
+            if let Some(deco) = self.equipped_decoration_in(&me, None).cloned() {
+                self.request_image(
+                    member_avatars::decoration_static_key(&deco),
+                    deco.static_url(),
+                );
+            }
         }
         let mut users: Vec<User> = self.stores.current_user.iter().cloned().collect();
         if let Some(dm) = self.current_dm() {
@@ -5514,6 +5531,12 @@ impl Root {
         for user in users {
             let (key, url) = self.guild_avatar_source(&user);
             self.request_image(key, url);
+            if let Some(deco) = self.equipped_decoration(&user).cloned() {
+                self.request_image(
+                    member_avatars::decoration_static_key(&deco),
+                    deco.static_url(),
+                );
+            }
             if let Some(url) = user.tag.as_ref().and_then(dc_state::ServerTag::badge_url) {
                 self.request_image(url.clone(), url);
             }
@@ -5577,6 +5600,12 @@ impl Root {
         for user in users {
             let (key, url) = self.guild_avatar_source(&user);
             self.request_image(key, url);
+            if let Some(deco) = self.equipped_decoration(&user).cloned() {
+                self.request_image(
+                    member_avatars::decoration_static_key(&deco),
+                    deco.static_url(),
+                );
+            }
             if let Some(url) = user.tag.as_ref().and_then(dc_state::ServerTag::badge_url) {
                 self.request_image(url.clone(), url);
             }
@@ -5603,6 +5632,12 @@ impl Root {
         for user in users {
             if let Some(plate) = &user.nameplate {
                 self.request_image(format!("nameplate:{}", plate.sku_id), plate.static_url());
+            }
+            if let Some(deco) = self.equipped_decoration(&user).cloned() {
+                self.request_image(
+                    member_avatars::decoration_static_key(&deco),
+                    deco.static_url(),
+                );
             }
             let (key, url) = self.guild_avatar_source(&user);
             self.request_image(key, url);
@@ -6152,7 +6187,7 @@ impl Root {
                             user,
                             status,
                             first_decoration == Some(user.id),
-                            self.hovered_nameplate == Some(user.id),
+                            self.hovered_nameplate == Some(user.id) || member_selected,
                             cx,
                         ))
                         .child(
@@ -9749,7 +9784,6 @@ impl Root {
 
     fn user_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let user = self.stores.current_user.clone().unwrap_or_default();
-        let avatar = self.images.get(&avatar_source(&user).0).cloned();
         let in_voice = self.call.as_ref().is_some_and(|call| call.connected);
         // `9FaEzi` "In a call" with the phone glyph while the call is a DM's.
         let dm_call = self.call.as_ref().is_some_and(|call| call.guild == 0);
@@ -10058,14 +10092,22 @@ impl Root {
                             )
                     })
                     .on_hover(self.avatar_hover("panel-avatar".to_owned(), cx))
-                    .children(
-                        self.live_avatar(&user, 32., self.avatar_hovered("panel-avatar"), cx)
-                            .or_else(|| {
-                                avatar.map(|image| {
-                                    img(image).size(px(32.)).rounded_full().into_any_element()
-                                })
-                            }),
-                    )
+                    .child(self.decorated_avatar_custom(
+                        &user,
+                        member_avatars::AvatarOptions {
+                            guild: None,
+                            status: &self.stores.status,
+                            size: member_avatars::Size::Member,
+                            probe: false,
+                            hovered: self.avatar_hovered("panel-avatar"),
+                            only_animate_decoration_on_hover: true,
+                            typing: false,
+                            avatar_override: None,
+                            decoration_override: None,
+                            tile_scope: "user-panel",
+                        },
+                        cx,
+                    ))
                     .when(soundboard_ring || voice_ring, |this| {
                         this.child(
                             div()
@@ -10093,7 +10135,6 @@ impl Root {
                                 ),
                         )
                     })
-                    .child(status_dot(&self.stores.status, "--background-base-low"))
             })
             .child(
                 div()
@@ -14196,8 +14237,16 @@ impl Root {
                                         self.message_author_trigger(
                                             format!("avatar-{id}"),
                                             message,
-                                            div().size(px(40.)).children(
-                                                self.live_avatar(&message.author, 40., playing, cx)
+                                            div()
+                                                .relative()
+                                                .size(px(40.))
+                                                .children(
+                                                    self.live_avatar(
+                                                        &message.author,
+                                                        40.,
+                                                        playing,
+                                                        cx,
+                                                    )
                                                     .or_else(|| {
                                                         avatar.map(|image| {
                                                             img(image)
@@ -14206,7 +14255,13 @@ impl Root {
                                                                 .into_any_element()
                                                         })
                                                     }),
-                                            ),
+                                                )
+                                                .children(self.chat_avatar_decoration(
+                                                    &message.author,
+                                                    playing,
+                                                    format!("chat-deco-{id}"),
+                                                    cx,
+                                                )),
                                             cx,
                                         ),
                                     ),
@@ -16702,11 +16757,15 @@ impl Render for Root {
         self.prepare_nameplate_animations(window, cx);
         self.profile_effects_sweep(window, cx);
         self.sticker_player_sweep(window, cx);
-        let avatars = (
-            self.data_revision,
-            self.guild,
-            self.profile.as_ref().map(|profile| profile.user),
-        );
+        let avatars = AvatarPrepKey {
+            revision: self.data_revision,
+            guild: self.guild,
+            channel: self.channel,
+            profile_user: self.profile.as_ref().map(|profile| profile.user),
+            full_profile_user: self.full_profile.as_ref().map(|profile| profile.user),
+            editor_open: self.profile_editor.is_some(),
+            status_open: self.status_popout.is_some(),
+        };
         if changed(&mut self.prepared.avatars, avatars) {
             self.prepare_member_avatars(window, cx);
         }
