@@ -423,7 +423,7 @@ impl Root {
     }
 }
 
-const LIVE_BATCH_CHUNK: usize = 25;
+const LIVE_BATCH_CHUNK: usize = 20;
 
 pub(super) fn batch_query_route(base: &str, param: &str, ids: &[String]) -> String {
     let mut route = String::from(base);
@@ -457,6 +457,57 @@ pub(super) fn unpack_batch_by_id(requested: &[String], body: &Value) -> Vec<(Str
 }
 
 impl Root {
+    /// Requests game records (`GET /games?game_ids=...`) in batches of up to 20, deduplicating IDs and
+    /// respecting retry backoff for failed lookups.
+    pub(super) fn request_game_records_batch(&mut self, ids: &[String]) {
+        let mut missing_games = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for app in ids {
+            if app.parse::<u64>().is_err() || !seen.insert(app.as_str()) {
+                continue;
+            }
+            let key = format!("game-profile:{app}");
+            self.retry_failed_fetch(&key);
+            if !self.fetched.contains_key(&key) && self.requested.insert(key) {
+                missing_games.push(app.clone());
+            }
+        }
+        for chunk in missing_games.chunks(LIVE_BATCH_CHUNK) {
+            self.batch_seq = self.batch_seq.wrapping_add(1);
+            let key = format!("game-profile-batch:{}", self.batch_seq);
+            let route = batch_query_route("/games", "game_ids", chunk);
+            self.batch_game_ids.insert(key.clone(), chunk.to_vec());
+            let _ = self.requests.send(Request::Fetch { key, route });
+        }
+    }
+
+    /// Requests public application records (`GET /applications/public?application_ids=...`) in batches of up to
+    /// 20, populating `presence-app:{id}` placeholders and triggering `app-icon:{id}` downloads on completion.
+    pub(super) fn request_presence_apps_batch(&mut self, ids: &[String]) {
+        let mut missing_apps = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for app in ids {
+            if app.parse::<u64>().is_err() || !seen.insert(app.as_str()) {
+                continue;
+            }
+            let key = format!("presence-app:{app}");
+            if self.retry_failed_fetch(&key) {
+                self.fetched.remove(&key);
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.fetched.entry(key) {
+                entry.insert(Value::Null);
+                missing_apps.push(app.clone());
+            }
+        }
+        for chunk in missing_apps.chunks(LIVE_BATCH_CHUNK) {
+            self.batch_seq = self.batch_seq.wrapping_add(1);
+            let key = format!("presence-app-batch:{}", self.batch_seq);
+            let route = batch_query_route("/applications/public", "application_ids", chunk);
+            self.batch_app_ids.insert(key.clone(), chunk.to_vec());
+            let _ = self.requests.send(Request::Fetch { key, route });
+        }
+    }
+
     pub(super) fn prepare_live_activities(&mut self, cx: &mut Context<Self>) {
         self.spotify_render_lifecycle();
         let mut has_spotify = false;
@@ -513,25 +564,9 @@ impl Root {
             self.request_image(key, url);
         }
 
-        let mut missing_games = Vec::new();
-        let mut missing_apps = Vec::new();
+        self.request_game_records_batch(&app_ids);
+        self.request_presence_apps_batch(&app_ids);
         for app in &app_ids {
-            if app.parse::<u64>().is_ok() {
-                let key = format!("game-profile:{app}");
-                self.retry_failed_fetch(&key);
-                if !self.fetched.contains_key(&key) && self.requested.insert(key) {
-                    missing_games.push(app.clone());
-                }
-            }
-            let key = format!("presence-app:{app}");
-            // A failed lookup left its placeholder; once it is due again the placeholder goes.
-            if self.retry_failed_fetch(&key) {
-                self.fetched.remove(&key);
-            }
-            if let std::collections::hash_map::Entry::Vacant(entry) = self.fetched.entry(key) {
-                entry.insert(Value::Null);
-                missing_apps.push(app.clone());
-            }
             // 704824 `useEffect`: the first render of a card with a known application asks the token store
             // about it (`GET /oauth2/tokens?application_ids=`), once.
             let linked_id = self
@@ -550,21 +585,6 @@ impl Root {
                     });
                 }
             }
-        }
-
-        for chunk in missing_games.chunks(LIVE_BATCH_CHUNK) {
-            self.batch_seq = self.batch_seq.wrapping_add(1);
-            let key = format!("game-profile-batch:{}", self.batch_seq);
-            let route = batch_query_route("/games", "game_ids", chunk);
-            self.batch_game_ids.insert(key.clone(), chunk.to_vec());
-            let _ = self.requests.send(Request::Fetch { key, route });
-        }
-        for chunk in missing_apps.chunks(LIVE_BATCH_CHUNK) {
-            self.batch_seq = self.batch_seq.wrapping_add(1);
-            let key = format!("presence-app-batch:{}", self.batch_seq);
-            let route = batch_query_route("/applications/public", "application_ids", chunk);
-            self.batch_app_ids.insert(key.clone(), chunk.to_vec());
-            let _ = self.requests.send(Request::Fetch { key, route });
         }
 
         if let Some(mut delay) = self.live_clock_delay()
@@ -2411,14 +2431,14 @@ mod tests {
 
     #[test]
     fn batch_query_chunks_and_unpacks_present_and_missing_ids() {
-        let ids: Vec<String> = (1..=60).map(|n| n.to_string()).collect();
+        let ids: Vec<String> = (1..=50).map(|n| n.to_string()).collect();
         let chunks: Vec<Vec<String>> = ids
             .chunks(LIVE_BATCH_CHUNK)
             .map(|chunk| chunk.to_vec())
             .collect();
         assert_eq!(chunks.len(), 3);
-        assert_eq!(chunks[0].len(), 25);
-        assert_eq!(chunks[1].len(), 25);
+        assert_eq!(chunks[0].len(), LIVE_BATCH_CHUNK);
+        assert_eq!(chunks[1].len(), LIVE_BATCH_CHUNK);
         assert_eq!(chunks[2].len(), 10);
 
         let route = batch_query_route(

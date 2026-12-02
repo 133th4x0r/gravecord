@@ -783,6 +783,7 @@ impl Root {
                             typing: false,
                             avatar_override: None,
                             decoration_override: None,
+                            speaking_ring: None,
                             tile_scope: "friend-row",
                         },
                         cx,

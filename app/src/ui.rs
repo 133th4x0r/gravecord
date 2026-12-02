@@ -9907,28 +9907,34 @@ impl Root {
         };
         // `button_Y-8oZW.enabled:hover`: `--control-secondary-background-hover` and the hovered text colour, over
         // `background-color .2s ease` (718878).
-        let button = move |name: &str| {
-            div()
-                .id("settings-button")
-                .group("settings-button")
-                .size(px(32.))
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |style| style.bg(button_hover))
-                .transition(
-                    motion::Props::BACKGROUND,
-                    motion::css(200., motion::Ease::Ease),
-                )
-                .child(
-                    icon(name, 20., "--interactive-text-default")
-                        .text_color(button_idle_icon)
-                        .group_hover("settings-button", |style| {
-                            style.text_color(color("--interactive-text-hover"))
-                        }),
-                )
+        let settings_tint = if lottie_icon::hovered("user-panel-settings") {
+            color("--interactive-text-hover")
+        } else {
+            button_idle_icon
         };
+        let settings_button = div()
+            .id("settings-button")
+            .size(px(32.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(move |style| style.bg(button_hover))
+            .transition(
+                motion::Props::BACKGROUND,
+                motion::css(200., motion::Ease::Ease),
+            )
+            .on_hover(voice_view::lottie_hover(
+                "user-panel-settings".to_owned(),
+                cx,
+            ))
+            .child(lottie_icon::icon(
+                "user-panel-settings",
+                lottie_icon::Anim::Settings,
+                None,
+                20.,
+                settings_tint,
+            ));
         // The mic and headphones buttons sit in an `audioButtonParent_gKpIZP`: while the pointer is anywhere over the
         // pair both take `--background-mod-muted`, the one under it `--interactive-background-selected` and the hovered
         // text colour; when muted (`redGlow_Y-8oZW`) the hovered one is `--opacity-red-24` instead. Open audio
@@ -10124,6 +10130,25 @@ impl Root {
                 let in_call = self.call.is_some();
                 let soundboard_ring = in_call && self.soundboard.user_playing(user.id);
                 let voice_ring = in_call && !self.engine_mute() && self.speaking.contains(&user.id);
+                let speaking_ring = (soundboard_ring || voice_ring).then(|| {
+                    let ring_color = color(if soundboard_ring {
+                        "--brand-500"
+                    } else {
+                        "--status-speaking"
+                    });
+                    let backing_color = color("--background-base-lower");
+                    member_avatars::SpeakingRing {
+                        color: [ring_color.r, ring_color.g, ring_color.b, ring_color.a]
+                            .map(|value| (value * 255.).round() as u8),
+                        backing: [
+                            backing_color.r,
+                            backing_color.g,
+                            backing_color.b,
+                            backing_color.a,
+                        ]
+                        .map(|value| (value * 255.).round() as u8),
+                    }
+                });
                 div()
                     .id("panel-avatar")
                     .relative()
@@ -10159,37 +10184,11 @@ impl Root {
                             typing: false,
                             avatar_override: None,
                             decoration_override: None,
+                            speaking_ring,
                             tile_scope: "user-panel",
                         },
                         cx,
                     ))
-                    .when(soundboard_ring || voice_ring, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .rounded_full()
-                                        .border(px(3.))
-                                        .border_color(color("--background-base-lower")),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .rounded_full()
-                                        .border(px(2.))
-                                        .border_color(color(if soundboard_ring {
-                                            "--brand-500"
-                                        } else {
-                                            "--status-speaking"
-                                        })),
-                                ),
-                        )
-                    })
             })
             .child(
                 div()
@@ -10442,7 +10441,7 @@ impl Root {
                     .child(self.with_tip(
                         "user-settings",
                         Tip::text(dc_intl::tr("User Settings"), Side::Top),
-                        button("settings"),
+                        settings_button,
                         cx,
                     )),
             );
@@ -15646,18 +15645,43 @@ impl Root {
                 )
         };
         let tool = |name: &'static str, cx: &mut Context<Self>| tool_sized(name, 20., cx);
+        let tool_lottie = |name: &'static str,
+                           lottie_id: &'static str,
+                           anim: lottie_icon::Anim,
+                           size: f32,
+                           cx: &mut Context<Self>| {
+            let tint = color(if lottie_icon::hovered(lottie_id) {
+                "--interactive-text-active"
+            } else {
+                "--interactive-text-default"
+            });
+            self.header_stop(div().id(name), name, cx)
+                .size(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .rounded(px(8.))
+                .hover(|style| style.bg(color("--interactive-background-selected")))
+                .rule(motion::Rule::ComposerButton)
+                .on_hover(voice_view::lottie_hover(lottie_id.to_owned(), cx))
+                .child(lottie_icon::icon(lottie_id, anim, None, size, tint))
+        };
         // GIF opens the expression picker on its tab, from the same place as the emoji button.
-        let gif_button = tool("gif", cx).on_click(cx.listener(move |this, _, window, cx| {
-            let composer = this.tip_anchors.borrow().get("composer-box").copied();
-            if let Some(bounds) = composer {
-                this.open_picker_tab(
-                    picker::Tab::Gifs,
-                    gpui::point(bounds.left(), bounds.top() - px(9.)),
-                    window,
-                    cx,
-                );
-            }
-        }));
+        let gif_button = tool_lottie("gif", "composer-gif-lottie", lottie_icon::Anim::Gif, 20., cx)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                lottie_icon::click("composer-gif-lottie");
+                let composer = this.tip_anchors.borrow().get("composer-box").copied();
+                if let Some(bounds) = composer {
+                    this.open_picker_tab(
+                        picker::Tab::Gifs,
+                        gpui::point(bounds.left(), bounds.top() - px(9.)),
+                        window,
+                        cx,
+                    );
+                }
+            }));
         let docked = self.voice_chat_docked();
         // Module 989161 observes the text area's border box and drops the GIF and sticker buttons at 450 or narrower,
         // and always in a DM with a bot (module 177640).
@@ -15694,14 +15718,21 @@ impl Root {
         let gift_icon_btn = self.with_tip(
             "composer-gift",
             tooltip::Tip::text(gift_tip, tooltip::Side::Top),
-            tool("gift", cx)
-                .aria_label(gift_aria)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.gift_coachmark = None;
-                    this.gift_menu_open = !this.gift_menu_open;
-                    cx.notify();
-                })),
+            tool_lottie(
+                "gift",
+                "composer-gift-lottie",
+                lottie_icon::Anim::Gift,
+                20.,
+                cx,
+            )
+            .aria_label(gift_aria)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                lottie_icon::click("composer-gift-lottie");
+                cx.stop_propagation();
+                this.gift_coachmark = None;
+                this.gift_menu_open = !this.gift_menu_open;
+                cx.notify();
+            })),
             cx,
         );
         let gift_button = div()
@@ -15995,19 +16026,34 @@ impl Root {
                 cx,
             )
         });
-        let sticker_button =
-            tool("sticker", cx).on_click(cx.listener(move |this, _, window, cx| {
-                let composer = this.tip_anchors.borrow().get("composer-box").copied();
-                if let Some(bounds) = composer {
-                    this.open_picker_tab(
-                        picker::Tab::Stickers,
-                        gpui::point(bounds.left(), bounds.top() - px(9.)),
-                        window,
-                        cx,
-                    );
-                }
-            }));
-        let apps_button = tool("apps", cx).on_click(cx.listener(|this, _, window, cx| {
+        let sticker_button = tool_lottie(
+            "sticker",
+            "composer-sticker-lottie",
+            lottie_icon::Anim::Sticker,
+            20.,
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            lottie_icon::click("composer-sticker-lottie");
+            let composer = this.tip_anchors.borrow().get("composer-box").copied();
+            if let Some(bounds) = composer {
+                this.open_picker_tab(
+                    picker::Tab::Stickers,
+                    gpui::point(bounds.left(), bounds.top() - px(9.)),
+                    window,
+                    cx,
+                );
+            }
+        }));
+        let apps_button = tool_lottie(
+            "apps",
+            "composer-apps-lottie",
+            lottie_icon::Anim::Activity,
+            20.,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            lottie_icon::click("composer-apps-lottie");
             this.open_launcher(window, cx);
         }));
         // The send button (`eu`, module 4025): a 1px separator and a 32px button after the other buttons, drawn when

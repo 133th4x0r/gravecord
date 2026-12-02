@@ -466,6 +466,21 @@ impl Root {
                 .size_full();
                 // Module 891522 `lQ` while the first page loads (`chat_skeleton.rs`).
                 let skeleton = self.chat_skeleton(f32::from(window.viewport_size().height));
+                let fade_to = super::settings::client_theme::solid("--background-base-lower");
+                let fade_from = gpui::Rgba { a: 0., ..fade_to };
+                // Vanilla `chatGradient`: pointer-transparent bottom fade over the last rows above the composer.
+                let bottom_fade = div()
+                    .parity("chat-bottom-gradient")
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(40.))
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(fade_from, 0.),
+                        gpui::linear_color_stop(fade_to, 0.65),
+                    ));
                 div()
                     .parity("messages")
                     .relative()
@@ -473,6 +488,7 @@ impl Root {
                     .min_h(px(0.))
                     .child(self.messages_entry(cx))
                     .child(rows)
+                    .child(bottom_fade)
                     .child(self.chat_thumb())
                     .children(skeleton)
                     .children(self.new_messages_bar(cx))

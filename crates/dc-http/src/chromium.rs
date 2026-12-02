@@ -6,18 +6,40 @@
 //! Adapted from Serein (MIT OR Apache-2.0), crates/client-core/src/fingerprint/transport.rs.
 
 use dc_proto::pin;
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tracing::info;
 use wreq::Uri;
 use wreq::header::{HeaderValue, OrigHeaderMap};
 
-/// The Chromium of the pinned build (`Chrome/152.0.7977.169`, `pin::USER_AGENT`) on Windows. wreq-util's profile for
-/// that major version, less the `trust_anchors` extension: Chrome 152 sends it, the Electron 44 desktop client does
-/// not (Serein's recording of the desktop client). Its headers are left out: they describe a page navigation, and
-/// each request here carries its own.
-pub fn emulation() -> wreq::Emulation {
+const COMPACT_CURVES: &str = "X25519:P-256:P-384";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+const WS_COMPACT_HEDGE_AFTER: Duration = Duration::from_millis(2500);
+
+static COMPACT_TLS_FALLBACK: AtomicBool = AtomicBool::new(false);
+
+/// Whether the process switched to the single-packet TLS ClientHello profile after a PQ handshake stall.
+pub fn compact_tls_active() -> bool {
+    COMPACT_TLS_FALLBACK.load(Ordering::Relaxed)
+}
+
+/// Switches new Discord connection pools and WebSockets to the single-packet TLS ClientHello profile.
+pub fn enable_compact_tls_fallback() -> bool {
+    let was = COMPACT_TLS_FALLBACK.swap(true, Ordering::Relaxed);
+    if !was {
+        info!(
+            "switching Discord TLS handshake to compact single-packet profile after PQ handshake stall"
+        );
+        return true;
+    }
+    false
+}
+
+fn chrome_152_emulation() -> wreq::Emulation {
     let mut emulation = wreq::IntoEmulation::into_emulation(
         wreq_util::Emulation::builder()
             .profile(wreq_util::Profile::Chrome152)
@@ -29,6 +51,29 @@ pub fn emulation() -> wreq::Emulation {
         tls.trust_anchors = None;
     }
     emulation
+}
+
+/// Chrome 152 without the large post-quantum key share or ECH GREASE, so the ClientHello fits in one TCP segment
+/// across strict DPI / low-MTU paths when the PQ handshake stalls.
+pub fn emulation_compact() -> wreq::Emulation {
+    let mut emulation = chrome_152_emulation();
+    if let Some(tls) = &mut emulation.tls_options {
+        tls.curves_list = Some(Cow::Borrowed(COMPACT_CURVES));
+        tls.enable_ech_grease = false;
+    }
+    emulation
+}
+
+/// The Chromium of the pinned build (`Chrome/152.0.7977.169`, `pin::USER_AGENT`) on Windows. wreq-util's profile for
+/// that major version, less the `trust_anchors` extension: Chrome 152 sends it, the Electron 44 desktop client does
+/// not (Serein's recording of the desktop client). Its headers are left out: they describe a page navigation, and
+/// each request here carries its own.
+pub fn emulation() -> wreq::Emulation {
+    if compact_tls_active() {
+        emulation_compact()
+    } else {
+        chrome_152_emulation()
+    }
 }
 
 /// The header order of a `fetch()` from the web app's page. The page's own headers, from `sec-ch-ua-platform` to
@@ -187,23 +232,30 @@ pub fn redirects(limit: usize) -> wreq::redirect::Policy {
 /// The `Accept-Encoding` Chromium sends (`TRAFFIC/identify.json`); wreq's own lists the same codings in another order.
 pub const ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
 
-/// A builder for a client that talks to Discord: the Chromium handshake and header order, the pinned user agent and
-/// `Accept-Encoding`, the shared cookie store, redirects kept on Discord, a connect timeout that covers TCP and TLS.
-/// Callers add their own headers, timeouts and pool settings.
-pub fn builder() -> wreq::ClientBuilder {
+/// A builder for a client that talks to Discord with a chosen [`wreq::Emulation`] profile: the header order, the
+/// pinned user agent and `Accept-Encoding`, the shared cookie store, redirects kept on Discord, and a connect timeout
+/// that covers TCP and TLS. Callers add their own headers, timeouts and pool settings.
+pub fn builder_with(emulation: wreq::Emulation) -> wreq::ClientBuilder {
     let mut headers = wreq::header::HeaderMap::new();
     headers.insert(
         wreq::header::ACCEPT_ENCODING,
         HeaderValue::from_static(ACCEPT_ENCODING),
     );
     wreq::Client::builder()
-        .emulation(emulation())
+        .emulation(emulation)
         .orig_headers(fetch_order())
         .default_headers(headers)
         .user_agent(pin::USER_AGENT)
         .cookie_provider(cookies())
         .redirect(redirects(10))
-        .connect_timeout(Duration::from_secs(10))
+        .connect_timeout(CONNECT_TIMEOUT)
+}
+
+/// A builder for a client that talks to Discord: the Chromium handshake and header order, the pinned user agent and
+/// `Accept-Encoding`, the shared cookie store, redirects kept on Discord, a connect timeout that covers TCP and TLS.
+/// Callers add their own headers, timeouts and pool settings.
+pub fn builder() -> wreq::ClientBuilder {
+    builder_with(emulation())
 }
 
 /// The shared client for a file from a Discord host outside the API routes (an attachment, a sound, a video).
@@ -263,21 +315,23 @@ pub async fn websocket_to(
     open(url, origin, accept_language, config, Some(resolved)).await
 }
 
-async fn open(
+async fn open_with(
     url: &str,
     origin: &str,
     accept_language: &str,
     config: WebSocketConfig,
     resolved: Option<(&str, &[std::net::SocketAddr])>,
+    emulation: wreq::Emulation,
 ) -> Result<WebSocketStream<wreq::Upgraded>, SocketError> {
     let mut casing = OrigHeaderMap::new();
     for name in WEBSOCKET_ORDER {
         casing.insert(*name);
     }
     let mut builder = wreq::Client::builder()
-        .emulation(emulation())
+        .emulation(emulation)
         .no_proxy()
         .tcp_nodelay(true)
+        .connect_timeout(CONNECT_TIMEOUT)
         .redirect(wreq::redirect::Policy::none())
         .retry(wreq::retry::Policy::never());
     if let Some((host, addrs)) = resolved {
@@ -299,6 +353,75 @@ async fn open(
     }
     let socket = request.send().await?.into_websocket().await?;
     Ok(WebSocketStream::from_raw_socket(socket.into_inner(), Role::Client, Some(config)).await)
+}
+
+async fn open(
+    url: &str,
+    origin: &str,
+    accept_language: &str,
+    config: WebSocketConfig,
+    resolved: Option<(&str, &[std::net::SocketAddr])>,
+) -> Result<WebSocketStream<wreq::Upgraded>, SocketError> {
+    if !url.starts_with("wss://") || compact_tls_active() {
+        return open_with(url, origin, accept_language, config, resolved, emulation()).await;
+    }
+    let first = open_with(url, origin, accept_language, config, resolved, emulation());
+    tokio::pin!(first);
+    tokio::select! {
+        res = &mut first => match res {
+            Ok(sock) => Ok(sock),
+            Err(err) if err.is_connect() || err.is_timeout() => {
+                match open_with(
+                    url,
+                    origin,
+                    accept_language,
+                    config,
+                    resolved,
+                    emulation_compact(),
+                )
+                .await
+                {
+                    Ok(sock) => {
+                        enable_compact_tls_fallback();
+                        Ok(sock)
+                    }
+                    Err(_) => Err(err),
+                }
+            }
+            Err(err) => Err(err),
+        },
+        () = tokio::time::sleep(WS_COMPACT_HEDGE_AFTER) => {
+            let second = open_with(
+                url,
+                origin,
+                accept_language,
+                config,
+                resolved,
+                emulation_compact(),
+            );
+            tokio::pin!(second);
+            tokio::select! {
+                res = &mut first => match res {
+                    Ok(sock) => Ok(sock),
+                    Err(err) => {
+                        if let Ok(sock) = second.await {
+                            enable_compact_tls_fallback();
+                            Ok(sock)
+                        } else {
+                            Err(err)
+                        }
+                    }
+                },
+                res = &mut second => match res {
+                    Ok(sock) => {
+                        enable_compact_tls_fallback();
+                        Ok(sock)
+                    }
+                    Err(_) => first.await,
+                },
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -326,6 +449,16 @@ mod tests {
         assert!(emulation.tls_options.is_some());
         assert!(emulation.http2_options.is_some());
         assert!(emulation.headers.is_empty());
+    }
+
+    #[test]
+    fn compact_emulation_disables_pq_key_share_and_ech_grease() {
+        let compact = emulation_compact();
+        let tls = compact.tls_options.expect("tls options present");
+        assert_eq!(tls.curves_list.as_deref(), Some(COMPACT_CURVES));
+        assert!(!tls.enable_ech_grease);
+        assert!(tls.trust_anchors.is_none());
+        assert!(compact.http2_options.is_some());
     }
 
     /// A local server reads the upgrade as it arrives on the wire, answers it, and echoes one frame: the browser's

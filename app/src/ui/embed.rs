@@ -695,13 +695,26 @@ impl Root {
         }
         let suppress = self.can_suppress_embeds(message);
         // A `/quests/{id}` link's card is a coded link (`QUESTS_EMBED`, `coded_link_cards.rs`).
-        let cards: Vec<AnyElement> = message
+        let mut cards: Vec<AnyElement> = message
             .embeds
             .iter()
             .enumerate()
             .filter(|(_, embed)| !embed_layout::left_out(embed))
             .filter_map(|(index, embed)| self.embed(message, index, embed, suppress, cx))
             .collect();
+        if message.flags & SUPPRESS_EMBEDS == 0 {
+            for (index, (url, height)) in
+                super::web_frames::spotify_fallback_frames(&message.content, &message.embeds)
+                    .into_iter()
+                    .enumerate()
+            {
+                cards.push(self.web_frame_box(
+                    format!("{}:spotify:{index}", message.id),
+                    url,
+                    height,
+                ));
+            }
+        }
         (!cards.is_empty()).then(|| {
             div()
                 .parity("embeds")

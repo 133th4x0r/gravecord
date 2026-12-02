@@ -502,6 +502,7 @@ impl Root {
                                         typing,
                                         avatar_override: None,
                                         decoration_override: None,
+                                        speaking_ring: None,
                                         tile_scope: "dm-row",
                                     },
                                     cx,

@@ -208,11 +208,12 @@ pub enum Error {
 }
 
 pub struct Client {
-    /// The connection pool. Replaced by a fresh one when a request had to be asked again on a new connection
-    /// (`get_hedged` / `fetch_public_hedged`): the old pool's connection is the one that stopped answering.
-    http: std::sync::RwLock<wreq::Client>,
-    /// Last time [`Client::reset_pool`] rotated the pool, to coalesce concurrent timeouts/disconnects.
-    last_pool_reset: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Connection pool for `discordapp.com` API routes, kept strictly isolated from CDN/media hosts so image stalls
+    /// or resets never interrupt message fetches or API requests.
+    api_pool: std::sync::Mutex<PoolSlot>,
+    /// Per-host CDN/media connection pools (`cdn.discordapp.com`, `media.discordapp.net`, etc.), each with its own
+    /// independent HTTP/2 connection and generation counter for coalesced hedging.
+    cdn_pools: std::sync::RwLock<std::collections::HashMap<String, Arc<std::sync::Mutex<PoolSlot>>>>,
     /// Replaced when the account's token is renewed (`UPDATE_TOKEN`, module 631670 `KD`).
     token: std::sync::RwLock<Token>,
     identity: Identity,
@@ -222,6 +223,125 @@ pub struct Client {
     limited_access: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Where routes are sent; a test points it at a local server.
     api_base: String,
+}
+
+#[derive(Clone, Copy)]
+struct PoolProfile {
+    keep_alive_interval: Duration,
+    keep_alive_timeout: Duration,
+    max_idle_per_host: usize,
+}
+
+const API_POOL: PoolProfile = PoolProfile {
+    keep_alive_interval: Duration::from_secs(20),
+    keep_alive_timeout: Duration::from_secs(10),
+    max_idle_per_host: 32,
+};
+
+const CDN_POOL: PoolProfile = PoolProfile {
+    keep_alive_interval: Duration::from_secs(30),
+    keep_alive_timeout: Duration::from_secs(15),
+    max_idle_per_host: 16,
+};
+
+struct PoolSlot {
+    client: wreq::Client,
+    generation: u64,
+    compact_tls: bool,
+    last_reset: Option<std::time::Instant>,
+    /// Coalesced hedge client for `generation`, preventing N stalled requests from spawning N competing pools.
+    hedge: Option<(u64, wreq::Client, bool)>,
+    #[cfg(test)]
+    hedge_builds: usize,
+}
+
+impl PoolSlot {
+    fn new(client: wreq::Client, compact_tls: bool) -> Self {
+        Self {
+            client,
+            generation: 0,
+            compact_tls,
+            last_reset: None,
+            hedge: None,
+            #[cfg(test)]
+            hedge_builds: 0,
+        }
+    }
+
+    fn snapshot(
+        &mut self,
+        identity: &Identity,
+        profile: PoolProfile,
+    ) -> (wreq::Client, u64, bool) {
+        if chromium::compact_tls_active()
+            && !self.compact_tls
+            && let Ok(fresh) = build_pool(identity, profile, true)
+        {
+            self.client = fresh;
+            self.compact_tls = true;
+            self.generation = self.generation.saturating_add(1);
+            self.hedge = None;
+        }
+        (self.client.clone(), self.generation, self.compact_tls)
+    }
+
+    fn shared_hedge(
+        &mut self,
+        expected_gen: u64,
+        use_compact: bool,
+        identity: &Identity,
+        profile: PoolProfile,
+    ) -> Result<(wreq::Client, bool), Error> {
+        if self.generation != expected_gen {
+            return Ok((self.client.clone(), self.compact_tls));
+        }
+        if let Some((hedge_gen, client, compact)) = &self.hedge
+            && *hedge_gen == expected_gen
+            && (*compact || !use_compact)
+        {
+            return Ok((client.clone(), *compact));
+        }
+        let compact = use_compact || chromium::compact_tls_active();
+        let client = build_pool(identity, profile, compact)?;
+        #[cfg(test)]
+        {
+            self.hedge_builds += 1;
+        }
+        self.hedge = Some((expected_gen, client.clone(), compact));
+        Ok((client, compact))
+    }
+
+    fn adopt_if_gen(&mut self, expected_gen: u64, fresh: wreq::Client, compact_tls: bool) -> bool {
+        if self.generation == expected_gen {
+            self.client = fresh;
+            self.compact_tls = compact_tls;
+            self.generation = self.generation.saturating_add(1);
+            self.hedge = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reset_debounced(&mut self, identity: &Identity, profile: PoolProfile) -> bool {
+        let now = std::time::Instant::now();
+        if self
+            .last_reset
+            .is_some_and(|prev| now.duration_since(prev) < Duration::from_secs(5))
+        {
+            return false;
+        }
+        self.last_reset = Some(now);
+        let compact = chromium::compact_tls_active();
+        if let Ok(fresh) = build_pool(identity, profile, compact) {
+            self.client = fresh;
+            self.compact_tls = compact;
+            self.generation = self.generation.saturating_add(1);
+            self.hedge = None;
+            return true;
+        }
+        false
+    }
 }
 
 /// Module 30076 `O`: a 4xx answer with a code from `USER_LIMITED_ACCESS_DEFAULT` (340000) to `USER_LIMITED_ACCESS_MAX`
@@ -350,29 +470,73 @@ pub fn locale() -> Option<String> {
 /// The connection pool of a client. Every request to a host rides one HTTP/2 connection: one that stops answering (a
 /// sleep, a changed network) is found by its pings and dropped, so the next requests open a new one instead of waiting
 /// on it. The connect timeout covers the TCP connect and the TLS handshake.
-fn pool(identity: &Identity) -> Result<wreq::Client, Error> {
-    pool_builder(identity)
+fn build_pool(identity: &Identity, profile: PoolProfile, compact: bool) -> Result<wreq::Client, Error> {
+    pool_builder_with(identity, profile, compact)
         .map(|builder| builder.build())?
         .map_err(Into::into)
 }
 
-/// [`pool`] with its own retry policy, for the requests that must go out once ([`spends_money`]).
+/// [`build_pool`] with its own retry policy, for the requests that must go out once ([`spends_money`]).
 fn pool_with(identity: &Identity, retry: wreq::retry::Policy) -> Result<wreq::Client, Error> {
-    Ok(pool_builder(identity)?.retry(retry).build()?)
+    Ok(
+        pool_builder_with(identity, API_POOL, chromium::compact_tls_active())?
+            .retry(retry)
+            .build()?,
+    )
 }
 
-fn pool_builder(identity: &Identity) -> Result<wreq::ClientBuilder, Error> {
-    let mut emulation = chromium::emulation();
+fn pool_builder_with(
+    identity: &Identity,
+    profile: PoolProfile,
+    compact: bool,
+) -> Result<wreq::ClientBuilder, Error> {
+    let mut emulation = if compact {
+        chromium::emulation_compact()
+    } else {
+        chromium::emulation()
+    };
     if let Some(http2) = &mut emulation.http2_options {
-        http2.keep_alive_interval = Some(Duration::from_secs(10));
-        http2.keep_alive_timeout = Duration::from_secs(5);
+        http2.keep_alive_interval = Some(profile.keep_alive_interval);
+        http2.keep_alive_timeout = profile.keep_alive_timeout;
         http2.keep_alive_while_idle = true;
     }
-    Ok(chromium::builder()
-        .emulation(emulation)
+    Ok(chromium::builder_with(emulation)
         .default_headers(fixed_headers(identity)?)
         .tcp_nodelay(true)
-        .pool_max_idle_per_host(32))
+        .pool_max_idle_per_host(profile.max_idle_per_host))
+}
+
+fn cdn_host(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+        .filter(|host| !host.is_empty())
+        .unwrap_or_else(|| "cdn".to_owned())
+}
+
+fn is_connect_or_timeout_transport(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Transport(Transport::Chromium(inner)) if inner.is_connect() || inner.is_timeout()
+    )
+}
+
+fn is_retryable_transport(error: &Error) -> bool {
+    matches!(error, Error::Transport(_))
+}
+
+fn should_hedge_compact(url_or_base: &str, primary_used_compact: bool) -> bool {
+    url_or_base.starts_with("https://") && !primary_used_compact && !chromium::compact_tls_active()
+}
+
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    redact::text(&text).into_owned()
 }
 
 /// The client of a request outside the API routes: the pinned one for a Discord host, the plain one for any other.
@@ -447,10 +611,11 @@ macro_rules! finish_public_response {
 
 impl Client {
     pub fn new(token: Token, identity: Identity) -> Result<Self, Error> {
-        let http = pool(&identity)?;
+        let compact = chromium::compact_tls_active();
+        let api = build_pool(&identity, API_POOL, compact)?;
         Ok(Self {
-            http: std::sync::RwLock::new(http),
-            last_pool_reset: std::sync::Mutex::new(None),
+            api_pool: std::sync::Mutex::new(PoolSlot::new(api, compact)),
+            cdn_pools: std::sync::RwLock::new(std::collections::HashMap::new()),
             token: std::sync::RwLock::new(token),
             identity,
             unauthorized: None,
@@ -460,54 +625,162 @@ impl Client {
     }
 
     fn http(&self) -> wreq::Client {
-        self.http.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.api_http().0
     }
 
-    /// The client for a request to `url` outside the API routes: the pinned one (its header set unchanged) for a
-    /// Discord host, the plain one ([`plain`]) for every other host. Decided on the address the app asked for, before
-    /// a replay run rewrites it onto the local server.
+    fn api_http(&self) -> (wreq::Client, u64, bool) {
+        self.api_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(&self.identity, API_POOL)
+    }
+
+    fn api_hedge(&self, expected_gen: u64, use_compact: bool) -> Result<(wreq::Client, bool), Error> {
+        self.api_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shared_hedge(expected_gen, use_compact, &self.identity, API_POOL)
+    }
+
+    fn adopt_api(&self, expected_gen: u64, http: wreq::Client, compact_tls: bool) {
+        self.api_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .adopt_if_gen(expected_gen, http, compact_tls);
+    }
+
+    fn reset_api_pool(&self) -> bool {
+        self.api_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_debounced(&self.identity, API_POOL)
+    }
+
+    fn cdn_slot(&self, url: &str) -> Result<Arc<std::sync::Mutex<PoolSlot>>, Error> {
+        let host = cdn_host(url);
+        if let Some(slot) = self
+            .cdn_pools
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&host)
+            .cloned()
+        {
+            return Ok(slot);
+        }
+        let compact = chromium::compact_tls_active();
+        let client = build_pool(&self.identity, CDN_POOL, compact)?;
+        let mut pools = self.cdn_pools.write().unwrap_or_else(|e| e.into_inner());
+        Ok(pools
+            .entry(host)
+            .or_insert_with(|| Arc::new(std::sync::Mutex::new(PoolSlot::new(client, compact))))
+            .clone())
+    }
+
+    fn snapshot_cdn(
+        &self,
+        slot: &std::sync::Mutex<PoolSlot>,
+    ) -> (wreq::Client, u64, bool) {
+        slot.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(&self.identity, CDN_POOL)
+    }
+
+    fn cdn_hedge(
+        &self,
+        slot: &std::sync::Mutex<PoolSlot>,
+        expected_gen: u64,
+        use_compact: bool,
+    ) -> Result<(wreq::Client, bool), Error> {
+        slot.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shared_hedge(expected_gen, use_compact, &self.identity, CDN_POOL)
+    }
+
+    fn adopt_cdn(
+        &self,
+        slot: &std::sync::Mutex<PoolSlot>,
+        expected_gen: u64,
+        http: wreq::Client,
+        compact_tls: bool,
+    ) {
+        slot.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .adopt_if_gen(expected_gen, http, compact_tls);
+    }
+
+    fn reset_cdn_slot(&self, slot: &std::sync::Mutex<PoolSlot>) -> bool {
+        slot.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_debounced(&self.identity, CDN_POOL)
+    }
+
+    /// The client for a request to `url` outside the API routes: the host-isolated pinned client for a Discord host,
+    /// the plain one ([`plain`]) for every other host. Decided on the address the app asked for, before a replay run
+    /// rewrites it onto the local server.
     fn public_http(&self, url: &str) -> Http {
         if plain::is_discord_url(url) {
-            Http::Chromium(self.http())
+            let client = self
+                .cdn_slot(url)
+                .map(|slot| self.snapshot_cdn(&slot).0)
+                .unwrap_or_else(|_| self.http());
+            Http::Chromium(client)
         } else {
             Http::Plain(plain::client())
         }
     }
 
-    /// The same client on a pool of its own: new connections, and a new name lookup for each.
-    fn fresh(&self) -> Result<Self, Error> {
-        Ok(Self {
-            http: std::sync::RwLock::new(pool(&self.identity)?),
-            last_pool_reset: std::sync::Mutex::new(None),
-            token: std::sync::RwLock::new(Token::new(self.authorization())),
-            identity: self.identity.clone(),
-            unauthorized: self.unauthorized.clone(),
-            limited_access: self.limited_access.clone(),
-            api_base: self.api_base.clone(),
-        })
-    }
-
-    /// `GET` for a request the screen waits on (the open channel's page at the start). With HTTP/2 every request to
-    /// a host shares one connection, so a connection that stopped answering (or a connect that hangs, as one routed to
-    /// a dead address does) would hold it until the connect timeout or the pings give up. When no answer has come
-    /// after `after`, the same request is asked again on a new pool, and the first good answer wins; when the new
-    /// pool's answers, the later requests use it too.
+    /// `GET` for a request the screen waits on (the open channel's page or scroll fetches). With HTTP/2 every request to
+    /// a host shares one connection, so a connection that stopped answering or stalled on a PQ handshake would hold it
+    /// until the connect timeout or pings give up. When no answer has come after `after` (or immediately on a
+    /// transport error), the request is raced on a coalesced fresh connection (using compact TLS if needed) and the
+    /// winning pool is adopted for later requests.
     pub async fn get_hedged(&self, route: &str, after: Duration) -> Result<Value, Error> {
-        let first = self.get(route);
+        let (first_http, generation, primary_compact) = self.api_http();
+        let first = self.request_on(&first_http, Method::GET, route, None, None, None);
         tokio::pin!(first);
-        tokio::select! {
-            result = &mut first => return result,
-            () = tokio::time::sleep(after) => {}
-        }
-        debug!(
-            "GET {}: no answer after {} ms, asking again on a new connection",
-            log_path(route),
-            after.as_millis()
-        );
-        let Ok(fresh) = self.fresh() else {
-            return first.await;
+        let first_err = tokio::select! {
+            result = &mut first => match result {
+                Ok(value) => return Ok(value),
+                Err(error) if !is_retryable_transport(&error) => return Err(error),
+                Err(error) => Some(error),
+            },
+            () = tokio::time::sleep(after) => {
+                debug!(
+                    "GET {}: no answer after {} ms, asking again on a new connection",
+                    log_path(route),
+                    after.as_millis()
+                );
+                None
+            }
         };
-        let second = fresh.get(route);
+        let want_compact = should_hedge_compact(&self.api_base, primary_compact);
+        let Ok((fresh_http, hedge_compact)) = self.api_hedge(generation, want_compact) else {
+            return match first_err {
+                Some(error) => Err(error),
+                None => first.await,
+            };
+        };
+        let second = self.request_on(&fresh_http, Method::GET, route, None, None, None);
+        if let Some(error) = first_err {
+            debug!(
+                "GET {} failed early ({}), retrying on fresh connection",
+                log_path(route),
+                error_chain(&error)
+            );
+            return match second.await {
+                Ok(value) => {
+                    self.adopt_api(generation, fresh_http.clone(), hedge_compact);
+                    if hedge_compact && !primary_compact && self.api_base.starts_with("https://") {
+                        chromium::enable_compact_tls_fallback();
+                    }
+                    Ok(value)
+                }
+                Err(_) => {
+                    self.reset_api_pool();
+                    Err(error)
+                }
+            };
+        }
         tokio::pin!(second);
         tokio::select! {
             result = &mut first => match result {
@@ -515,41 +788,58 @@ impl Client {
                 Err(_) => {
                     let result = second.await;
                     if result.is_ok() {
-                        self.adopt(fresh.http());
+                        self.adopt_api(generation, fresh_http.clone(), hedge_compact);
+                        if hedge_compact
+                            && !primary_compact
+                            && self.api_base.starts_with("https://")
+                        {
+                            chromium::enable_compact_tls_fallback();
+                        }
+                    } else {
+                        self.reset_api_pool();
                     }
                     result
                 }
             },
             result = &mut second => match result {
                 Ok(value) => {
-                    self.adopt(fresh.http());
+                    self.adopt_api(generation, fresh_http.clone(), hedge_compact);
+                    if hedge_compact && !primary_compact && self.api_base.starts_with("https://") {
+                        chromium::enable_compact_tls_fallback();
+                    }
                     Ok(value)
                 }
-                Err(_) => first.await,
+                Err(_) => first.await.inspect_err(|_| {
+                    self.reset_api_pool();
+                }),
             },
         }
     }
 
-    /// The new pool answered where the old one did not: the requests after this one use it.
-    fn adopt(&self, http: wreq::Client) {
-        *self.http.write().unwrap_or_else(|e| e.into_inner()) = http;
+    /// Replaces every pool after disconnects or gateway reconnects, debounced to at most once every 5s per slot.
+    pub fn reset_pool(&self) -> bool {
+        let mut rotated = self.reset_api_pool();
+        let slots: Vec<Arc<std::sync::Mutex<PoolSlot>>> = self
+            .cdn_pools
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for slot in slots {
+            rotated |= self.reset_cdn_slot(&slot);
+        }
+        rotated
     }
 
-    /// Replaces the connection pool after disconnects or stalled sockets, debounced to at most once every 5s.
-    pub fn reset_pool(&self) -> bool {
-        let now = std::time::Instant::now();
-        {
-            let mut last = self.last_pool_reset.lock().unwrap_or_else(|e| e.into_inner());
-            if last.is_some_and(|prev| now.duration_since(prev) < Duration::from_secs(5)) {
-                return false;
-            }
-            *last = Some(now);
+    /// Replaces only the CDN connection pool for `url`'s host, debounced to at most once every 5s, without
+    /// interrupting the API pool or other CDN hosts.
+    pub fn reset_host_pool(&self, url: &str) -> bool {
+        if !plain::is_discord_url(url) {
+            return false;
         }
-        if let Ok(fresh_http) = pool(&self.identity) {
-            self.adopt(fresh_http);
-            return true;
-        }
-        false
+        self.cdn_slot(url)
+            .is_ok_and(|slot| self.reset_cdn_slot(&slot))
     }
 
     /// Sends every route to `base` instead of the API (for tests against a local server).
@@ -644,8 +934,9 @@ impl Client {
         request
     }
 
-    async fn send(
+    async fn send_on(
         &self,
+        client: Option<&wreq::Client>,
         method: &Method,
         route: &str,
         body: Option<&Value>,
@@ -655,7 +946,9 @@ impl Client {
         let (route, reason) = split_audit_reason(route);
         let url = format!("{}{route}", self.api_base);
         let url = dc_proto::replay::rewrite(&url).into_owned();
-        let mut request = if spends_money(method, &route) {
+        let mut request = if let Some(client) = client {
+            self.api_request_on(client, method.clone(), &url, None)
+        } else if spends_money(method, &route) {
             // A pool of its own with wreq's protocol-NACK retries turned off: the request goes out once.
             let once = pool_with(&self.identity, wreq::retry::Policy::never())?;
             self.api_request_on(&once, method.clone(), &url, None)
@@ -685,6 +978,71 @@ impl Client {
             .send()
             .await
             .map_err(|error| transport_error(error, &route))
+    }
+
+    async fn send(
+        &self,
+        method: &Method,
+        route: &str,
+        body: Option<&Value>,
+        context: Option<&str>,
+        captcha: Option<&CaptchaHeaders>,
+    ) -> Result<wreq::Response, Error> {
+        self.send_with_connect_recovery(method, route, body, context, captcha)
+            .await
+    }
+
+    async fn send_with_connect_recovery(
+        &self,
+        method: &Method,
+        route: &str,
+        body: Option<&Value>,
+        context: Option<&str>,
+        captcha: Option<&CaptchaHeaders>,
+    ) -> Result<wreq::Response, Error> {
+        if spends_money(method, route) {
+            return self
+                .send_on(None, method, route, body, context, captcha)
+                .await;
+        }
+        let (primary, generation, primary_compact) = self.api_http();
+        match self
+            .send_on(Some(&primary), method, route, body, context, captcha)
+            .await
+        {
+            Ok(response) => Ok(response),
+            Err(error) if is_connect_or_timeout_transport(&error) => {
+                debug!(
+                    "{method} {} connect failed ({}), retrying on fresh connection",
+                    log_path(route),
+                    error_chain(&error)
+                );
+                let want_compact = should_hedge_compact(&self.api_base, primary_compact);
+                let Ok((hedge, hedge_compact)) = self.api_hedge(generation, want_compact) else {
+                    return Err(error);
+                };
+                match self
+                    .send_on(Some(&hedge), method, route, body, context, captcha)
+                    .await
+                {
+                    Ok(response) => {
+                        self.adopt_api(generation, hedge, hedge_compact);
+                        if hedge_compact
+                            && !primary_compact
+                            && self.api_base.starts_with("https://")
+                        {
+                            chromium::enable_compact_tls_fallback();
+                        }
+                        Ok(response)
+                    }
+                    Err(_) => {
+                        self.reset_api_pool();
+                        Err(error)
+                    }
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn request(
@@ -744,11 +1102,46 @@ impl Client {
         context: Option<&str>,
         captcha: Option<&CaptchaHeaders>,
     ) -> Result<Value, Error> {
+        self.request_with_client(None, method, route, body, context, captcha)
+            .await
+    }
+
+    async fn request_on(
+        &self,
+        client: &wreq::Client,
+        method: Method,
+        route: &str,
+        body: Option<&Value>,
+        context: Option<&str>,
+        captcha: Option<&CaptchaHeaders>,
+    ) -> Result<Value, Error> {
+        self.request_with_client(Some(client), method, route, body, context, captcha)
+            .await
+    }
+
+    async fn request_with_client(
+        &self,
+        client: Option<&wreq::Client>,
+        method: Method,
+        route: &str,
+        body: Option<&Value>,
+        context: Option<&str>,
+        captcha: Option<&CaptchaHeaders>,
+    ) -> Result<Value, Error> {
         let diagnostic = diagnostic_route(route);
         let mut last_retry_after = None;
         for attempt in 0..=MAX_RATE_LIMIT_RETRIES {
             let asked = std::time::Instant::now();
-            let response = self.send(&method, route, body, context, captcha).await?;
+            let response = match client {
+                Some(client) => {
+                    self.send_on(Some(client), &method, route, body, context, captcha)
+                        .await?
+                }
+                None => {
+                    self.send_with_connect_recovery(&method, route, body, context, captcha)
+                        .await?
+                }
+            };
             let status = response.status();
             let content_type = content_type(response.headers());
             debug!("{method} {}: {status}", log_path(route));
@@ -965,29 +1358,38 @@ impl Client {
         })
     }
 
-    /// Like [`Client::fetch_public_timed`], but for Discord CDN URLs if headers do not arrive
-    /// within `hedge_after` (e.g. a stale HTTP/2 connection after network change), opens a fresh
-    /// connection pool and races it against the first attempt.
+    /// Like [`Client::fetch_public_timed`], but uses a per-host CDN pool and, if headers do not arrive within
+    /// `hedge_after` (or if the primary attempt fails early with a transport error), races a single coalesced fresh
+    /// connection pool (with compact TLS fallback when PQ stalls) without disturbing `api_pool` or other CDN hosts.
     pub async fn fetch_public_hedged(
         &self,
         url: &str,
         hedge_after: Duration,
     ) -> Result<PublicFetch, Error> {
-        let first_http = match self.public_http(url) {
-            Http::Chromium(http) => http,
-            Http::Plain(_) => return self.fetch_public_timed(url).await,
-        };
+        if !plain::is_discord_url(url) {
+            return self.fetch_public_timed(url).await;
+        }
+        let slot = self.cdn_slot(url)?;
+        let (first_http, generation, primary_compact) = self.snapshot_cdn(&slot);
         let asked = std::time::Instant::now();
         let target = dc_proto::replay::rewrite(url).into_owned();
         let first = first_http.get(&target).send();
         tokio::pin!(first);
-        let response = tokio::select! {
+        let first_err = tokio::select! {
             res = &mut first => match res {
-                Ok(resp) => resp,
-                Err(error) => {
-                    self.reset_pool();
+                Ok(resp) => {
+                    return Self::finish_wreq_public_fetch(url, &target, asked, true, resp)
+                        .await
+                        .inspect_err(|err| {
+                            if is_retryable_transport(err) {
+                                self.reset_cdn_slot(&slot);
+                            }
+                        });
+                }
+                Err(error) if error.is_builder() || error.is_redirect() => {
                     return Err(error.into());
                 }
+                Err(error) => Some(error),
             },
             () = tokio::time::sleep(hedge_after) => {
                 debug!(
@@ -995,38 +1397,92 @@ impl Client {
                     log_path(url),
                     hedge_after.as_millis()
                 );
-                let Ok(fresh_http) = pool(&self.identity) else {
-                    let resp = first.await.inspect_err(|_| {
-                        self.reset_pool();
-                    })?;
-                    return Self::finish_wreq_public_fetch(url, &target, asked, true, resp).await;
-                };
-                let second = fresh_http.get(&target).send();
-                tokio::pin!(second);
-                tokio::select! {
-                    res = &mut first => match res {
-                        Ok(resp) => resp,
-                        Err(_) => {
-                            let resp = second.await.inspect_err(|_| {
-                                self.reset_pool();
-                            })?;
-                            self.adopt(fresh_http);
-                            resp
-                        }
-                    },
-                    res = &mut second => match res {
-                        Ok(resp) => {
-                            self.adopt(fresh_http);
-                            resp
-                        }
-                        Err(_) => first.await.inspect_err(|_| {
-                            self.reset_pool();
-                        })?,
-                    },
-                }
+                None
             }
         };
-        Self::finish_wreq_public_fetch(url, &target, asked, true, response).await
+        let want_compact = should_hedge_compact(url, primary_compact);
+        let Ok((fresh_http, hedge_compact)) = self.cdn_hedge(&slot, generation, want_compact) else {
+            return match first_err {
+                Some(error) => {
+                    self.reset_cdn_slot(&slot);
+                    Err(error.into())
+                }
+                None => {
+                    let resp = first.await.inspect_err(|_| {
+                        self.reset_cdn_slot(&slot);
+                    })?;
+                    Self::finish_wreq_public_fetch(url, &target, asked, true, resp)
+                        .await
+                        .inspect_err(|err| {
+                            if is_retryable_transport(err) {
+                                self.reset_cdn_slot(&slot);
+                            }
+                        })
+                }
+            };
+        };
+        let second = fresh_http.get(&target).send();
+        if let Some(error) = first_err {
+            debug!(
+                "CDN GET {} failed early ({}), retrying on fresh connection",
+                log_path(url),
+                error_chain(&error)
+            );
+            return match second.await {
+                Ok(resp) => {
+                    self.adopt_cdn(&slot, generation, fresh_http, hedge_compact);
+                    if hedge_compact && !primary_compact && url.starts_with("https://") {
+                        chromium::enable_compact_tls_fallback();
+                    }
+                    Self::finish_wreq_public_fetch(url, &target, asked, true, resp)
+                        .await
+                        .inspect_err(|err| {
+                            if is_retryable_transport(err) {
+                                self.reset_cdn_slot(&slot);
+                            }
+                        })
+                }
+                Err(_) => {
+                    self.reset_cdn_slot(&slot);
+                    Err(error.into())
+                }
+            };
+        }
+        tokio::pin!(second);
+        let response = tokio::select! {
+            res = &mut first => match res {
+                Ok(resp) => resp,
+                Err(_) => {
+                    let resp = second.await.inspect_err(|_| {
+                        self.reset_cdn_slot(&slot);
+                    })?;
+                    self.adopt_cdn(&slot, generation, fresh_http, hedge_compact);
+                    if hedge_compact && !primary_compact && url.starts_with("https://") {
+                        chromium::enable_compact_tls_fallback();
+                    }
+                    resp
+                }
+            },
+            res = &mut second => match res {
+                Ok(resp) => {
+                    self.adopt_cdn(&slot, generation, fresh_http, hedge_compact);
+                    if hedge_compact && !primary_compact && url.starts_with("https://") {
+                        chromium::enable_compact_tls_fallback();
+                    }
+                    resp
+                }
+                Err(_) => first.await.inspect_err(|_| {
+                    self.reset_cdn_slot(&slot);
+                })?,
+            },
+        };
+        Self::finish_wreq_public_fetch(url, &target, asked, true, response)
+            .await
+            .inspect_err(|err| {
+                if is_retryable_transport(err) {
+                    self.reset_cdn_slot(&slot);
+                }
+            })
     }
 
     /// A public JSON POST: no authorization, so tokens never reach the other host.
@@ -2410,5 +2866,86 @@ mod tests {
         assert!(raw_headers.contains("x-captcha-key: secret_captcha_token"));
         assert!(raw_headers.contains("x-captcha-rqtoken: secret_rqtoken"));
         assert!(raw_headers.contains("x-captcha-session-id: secret_session"));
+    }
+
+    #[test]
+    fn cdn_host_reset_does_not_reset_api_pool() {
+        let client = Client::new(Token::new("fixture"), identity()).unwrap();
+        let initial_api_gen = client.api_http().1;
+        assert!(client.reset_host_pool("https://media.discordapp.net/attachments/1/2/a.png"));
+        assert_eq!(client.api_http().1, initial_api_gen);
+        assert!(!client.reset_host_pool("https://media.discordapp.net/attachments/3/4/b.png"));
+        assert!(client.reset_host_pool("https://cdn.discordapp.com/emojis/1.png"));
+        assert_eq!(client.api_http().1, initial_api_gen);
+    }
+
+    #[tokio::test]
+    async fn get_hedged_retries_immediately_when_first_attempt_fails_to_connect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut connections = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                connections += 1;
+                if connections == 1 {
+                    drop(stream);
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 4096];
+                    loop {
+                        let mut seen = Vec::new();
+                        while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+                            match stream.read(&mut buffer).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(read) => seen.extend_from_slice(&buffer[..read]),
+                            }
+                        }
+                        let body = r#"[{"id":"recovered"}]"#;
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if stream.write_all(answer.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let client = Client::new(Token::new("fixture"), identity())
+            .unwrap()
+            .with_api_base(format!("http://{address}"));
+        let started = std::time::Instant::now();
+        let page = tokio::time::timeout(
+            Duration::from_secs(3),
+            client.get_hedged("/channels/1/messages", Duration::from_secs(5)),
+        )
+        .await
+        .expect("should recover before the 5s hedge delay")
+        .unwrap();
+        assert_eq!(page[0]["id"], "recovered");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "early connect error took {:?}",
+            started.elapsed()
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn concurrent_hedges_on_same_host_share_one_fresh_pool() {
+        let client = Client::new(Token::new("fixture"), identity()).unwrap();
+        let slot = client
+            .cdn_slot("https://media.discordapp.net/attachments/1/2/a.png")
+            .unwrap();
+        let (_, generation, _) = client.snapshot_cdn(&slot);
+        let (first_hedge, _) = client.cdn_hedge(&slot, generation, false).unwrap();
+        let (second_hedge, _) = client.cdn_hedge(&slot, generation, false).unwrap();
+        assert_eq!(slot.lock().unwrap().hedge_builds, 1);
+        assert!(slot.lock().unwrap().adopt_if_gen(generation, first_hedge, false));
+        assert!(!slot.lock().unwrap().adopt_if_gen(generation, second_hedge, false));
+        assert_eq!(slot.lock().unwrap().generation, generation + 1);
     }
 }

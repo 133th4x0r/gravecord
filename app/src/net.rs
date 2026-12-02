@@ -667,11 +667,11 @@ pub(crate) const MESSAGE_PAGE: u32 = dc_state::message_window::INITIAL_PAGE;
 /// Held while a settings-proto PATCH is in flight.
 /// Pictures downloaded at once. Opening a picker or a shop asks for hundreds together; without a limit they all start
 /// at once and the connections, the memory and the CPU are shared out among them.
-static IMAGE_FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(48);
-/// Low-priority background/bulk image fetches share at most 8 slots so chat media retains priority.
-static IMAGE_FETCHES_BG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static IMAGE_FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(24);
+/// Low-priority background/bulk image fetches share at most 6 slots so chat media retains priority.
+static IMAGE_FETCHES_BG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
 /// Dedicated concurrency lane for chrome assets (server icons, badges, role icons) so bulk loads cannot starve them.
-static IMAGE_FETCHES_CHROME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static IMAGE_FETCHES_CHROME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
 
 type InFlightImageResult = Result<Arc<Vec<u8>>, (String, u16)>;
 type InFlightImageMap =
@@ -726,8 +726,8 @@ pub(crate) fn is_chrome_priority_image(key: &str) -> bool {
 /// The longest one picture download may take before it counts as failed.
 /// How long the open channel's page may go unanswered before it is asked again on a new connection
 /// (`Client::get_hedged`). A page answers in a few hundred ms; a connection routed to a dead address hung about 7 s.
-const PAGE_HEDGE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
-const IMAGE_HEADER_HEDGE: std::time::Duration = std::time::Duration::from_secs(8);
+const PAGE_HEDGE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+const IMAGE_HEADER_HEDGE: std::time::Duration = std::time::Duration::from_secs(3);
 const IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Download slots not in use, for the harness's `badge state` line.
 #[cfg(feature = "capture")]
@@ -2871,7 +2871,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             }
             Request::FetchMessages { spec } => {
                 tokio::spawn(async move {
-                    match client.get(&spec.route()).await {
+                    match client.get_hedged(&spec.route(), PAGE_HEDGE_AFTER).await {
                         Ok(page) => {
                             let _ = updates.send(Update::MessagesLoaded { spec, page });
                         }
@@ -4364,13 +4364,13 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 Ok(Err(error)) => {
                                     let status = http_status(&error);
                                     if status == 0 && dc_http::plain::is_discord_url(&url) {
-                                        client.reset_pool();
+                                        client.reset_host_pool(&url);
                                     }
                                     Err((error.to_string(), status))
                                 }
                                 Err(_) => {
                                     if dc_http::plain::is_discord_url(&url) {
-                                        client.reset_pool();
+                                        client.reset_host_pool(&url);
                                     }
                                     Err((format!("no answer in {} s", IMAGE_TIMEOUT.as_secs()), 0))
                                 }

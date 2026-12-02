@@ -454,6 +454,7 @@ impl Root {
                     typing: false,
                     avatar_override: custom_avatar,
                     decoration_override: Some(user.avatar_decoration.as_deref()),
+                    speaking_ring: None,
                     tile_scope: "pedit-preview",
                 },
                 cx,

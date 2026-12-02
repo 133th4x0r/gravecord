@@ -107,12 +107,19 @@ impl Status {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct SpeakingRing {
+    pub color: [u8; 4],
+    pub backing: [u8; 4],
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Spec {
     size: Size,
     pixels: u32,
     status: Status,
     tint: [u8; 4],
+    ring: Option<SpeakingRing>,
 }
 
 /// Rows painted in the last `IDLE_AFTER` stay cached, and so do the `KEEP_RECENT` most recently painted ones, so
@@ -390,6 +397,22 @@ fn compose(avatar: &RgbaImage, decoration: Option<&RgbaImage>, spec: Spec) -> Rg
                     geometry.base / 2.,
                     feather,
                 ) * cutout,
+            );
+        }
+        if let Some(ring) = spec.ring {
+            let half = geometry.base / 2.;
+            let outer = circle(ax, ay, half, half, half, feather);
+            let backing_inner = circle(ax, ay, half, half, (half - 3.).max(0.), feather);
+            let ring_inner = circle(ax, ay, half, half, (half - 2.).max(0.), feather);
+            over(
+                &mut output,
+                Rgba(ring.backing),
+                (outer - backing_inner).clamp(0., 1.) * cutout,
+            );
+            over(
+                &mut output,
+                Rgba(ring.color),
+                (outer - ring_inner).clamp(0., 1.) * cutout,
             );
         }
         if let Some(pixel) = decoration.and_then(|art| {
@@ -909,6 +932,7 @@ impl Root {
                 typing: false,
                 avatar_override: None,
                 decoration_override: None,
+                speaking_ring: None,
                 tile_scope: "member",
             },
             cx,
@@ -944,6 +968,7 @@ impl Root {
                 typing: false,
                 avatar_override: None,
                 decoration_override: None,
+                speaking_ring: None,
                 tile_scope: "profile",
             },
             cx,
@@ -971,6 +996,7 @@ impl Root {
                 typing: false,
                 avatar_override: None,
                 decoration_override: None,
+                speaking_ring: None,
                 tile_scope: "modal",
             },
             cx,
@@ -1204,11 +1230,17 @@ impl Root {
         } else {
             static_deco.clone()
         };
+        let speaking_ring = opts.speaking_ring;
+        let ring_tag = speaking_ring.map_or(0_u64, |ring| {
+            ((u32::from_be_bytes(ring.color) as u64) << 32)
+                | u32::from_be_bytes(ring.backing) as u64
+        });
         let spec_for_deco = Spec {
             size: opts.size,
             pixels,
             status,
             tint,
+            ring: None,
         };
         let deco_animation_layer = if want_anim_deco
             && let Some(anim_img) = anim_deco
@@ -1248,6 +1280,7 @@ impl Root {
                 pixels,
                 status,
                 tint,
+                ring: speaking_ring,
             };
             let post_decoration = base_decoration.clone();
             let decoded: Arc<std::sync::OnceLock<Option<RgbaImage>>> = Arc::default();
@@ -1262,7 +1295,7 @@ impl Root {
             });
             let side = (geometry.base * scale).round() as u32;
             let key = format!(
-                "{key}:{}:{}:{}:{baked_sku}:{}",
+                "{key}:{}:{}:{}:{baked_sku}:{}:{ring_tag}",
                 geometry.base as u32,
                 status.cutout_tag(),
                 base_decoration.is_some(),
@@ -1296,6 +1329,7 @@ impl Root {
                                 pixels: (geometry.art * window.scale_factor()).ceil() as u32,
                                 status,
                                 tint,
+                                ring: speaking_ring,
                             };
                             if let Some((image, retired)) = cache.borrow_mut().frame(
                                 user_id,
@@ -1335,6 +1369,7 @@ pub(super) struct AvatarOptions<'a> {
     pub typing: bool,
     pub avatar_override: Option<Arc<Image>>,
     pub decoration_override: Option<Option<&'a AvatarDecoration>>,
+    pub speaking_ring: Option<SpeakingRing>,
     pub tile_scope: &'a str,
 }
 
@@ -1404,6 +1439,7 @@ mod tests {
             pixels: 1,
             status: Status::Online,
             tint: [0; 4],
+            ring: None,
         };
         for row in 0..100u64 {
             cache.frames.insert(
@@ -1480,6 +1516,7 @@ mod tests {
                     pixels: px_side,
                     status,
                     tint: [255, 0, 0, 255],
+                    ring: None,
                 },
             );
             assert_eq!(masked.get_pixel(check_zero.0, check_zero.1)[3], 0, "{size:?}");
@@ -1493,6 +1530,7 @@ mod tests {
                 pixels: 48,
                 status: Status::Hidden,
                 tint: [0; 4],
+                ring: None,
             },
         );
         assert_eq!(kept, hidden);
@@ -1517,6 +1555,7 @@ mod tests {
                     pixels: 48,
                     status: Status::Hidden,
                     tint: [0; 4],
+                    ring: None,
                 },
             )
             .unwrap();
@@ -1530,6 +1569,7 @@ mod tests {
                     pixels: 48,
                     status: Status::Dnd,
                     tint: [255, 0, 0, 255],
+                    ring: None,
                 },
             )
             .unwrap();
@@ -1553,6 +1593,7 @@ mod tests {
                 pixels: 39,
                 status: Status::Dnd,
                 tint: [220, 40, 40, 255],
+                ring: None,
             },
         );
         assert_eq!(rendered.get_pixel(2, 2).0, [10, 200, 150, 255]);
@@ -1587,6 +1628,7 @@ mod tests {
                 pixels: (g.art * 10.).round() as u32,
                 status: Status::Mobile,
                 tint: [0, 0, 255, 255],
+                ring: None,
             };
             let rendered = compose(&avatar, Some(&decoration), spec);
             let at = |x: f32, y: f32| {
@@ -1607,6 +1649,7 @@ mod tests {
             pixels: 384,
             status: Status::Mobile,
             tint: [0, 0, 255, 255],
+            ring: None,
         };
         assert_eq!(status_cutout(20.4, 15.4, spec, false, 0.01), 1.);
         assert_eq!(status_cutout(20.4, 15.4, spec, true, 0.01), 0.);
@@ -1621,6 +1664,7 @@ mod tests {
             pixels: 384,
             status: Status::Dnd,
             tint: [0, 0, 255, 255],
+            ring: None,
         };
         let rendered = compose(&avatar, Some(&decoration), spec);
         assert_eq!(rendered.get_pixel(302, 302)[3], 0); // DND bar.
@@ -1657,6 +1701,7 @@ mod tests {
             pixels: 77,
             status: Status::Online,
             tint: [1, 2, 3, 255],
+            ring: None,
         };
         let (first, retired) = cache.frame(1, &source, None, spec).unwrap();
         assert!(retired.is_none());
@@ -1710,6 +1755,7 @@ mod tests {
                 pixels: 960,
                 status: Status::Online,
                 tint: [0, 255, 0, 255],
+                ring: None,
             },
         );
         assert_eq!(image.get_pixel(760, 630)[3], 0); // 13px from center, inside the 14px cutout.
@@ -1733,11 +1779,40 @@ mod tests {
                 pixels: 1440,
                 status: Status::Online,
                 tint: [0, 255, 0, 255],
+                ring: None,
             },
         );
         // Center in artwork coordinates is 12 + 100 = 112px -> 1120 at 10x; 19px above center (930) is inside the 20px hole.
         assert_eq!(image.get_pixel(1120, 930)[3], 0);
         assert_eq!(image.get_pixel(1120, 1120).0, [0, 255, 0, 255]);
         assert_eq!(image.get_pixel(1120, 900).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn speaking_ring_is_masked_under_status_cutout() {
+        let avatar = RgbaImage::from_pixel(32, 32, Rgba([40, 80, 200, 255]));
+        let rendered = compose(
+            &avatar,
+            None,
+            Spec {
+                size: Size::Member,
+                pixels: 384,
+                status: Status::Dnd,
+                tint: [240, 50, 50, 255],
+                ring: Some(SpeakingRing {
+                    color: [35, 165, 90, 255],
+                    backing: [20, 22, 26, 255],
+                }),
+            },
+        );
+        // Top rim (ax=16, ay=1 -> x=19.2, y=4.2): green speaking ring.
+        let top = rendered.get_pixel(192, 42).0;
+        assert!(top[1] > top[0] && top[1] > 150 && top[3] > 240, "{top:?}");
+        // Ring path inside the status cutout gap (ax=30, ay=21.8 -> x=33.2, y=25): transparent cutout.
+        assert_eq!(rendered.get_pixel(332, 250)[3], 0);
+        // DND dot upper half (ax=27, ay=24.5 -> x=30.2, y=27.7): solid red badge with no green ring over it.
+        assert_eq!(rendered.get_pixel(302, 277).0, [240, 50, 50, 255]);
+        // DND center bar (ax=27, ay=27 -> x=30.2, y=30.2): transparent bar hole, not painted over by the ring.
+        assert_eq!(rendered.get_pixel(302, 302)[3], 0);
     }
 }
