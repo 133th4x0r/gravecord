@@ -3471,8 +3471,9 @@ pub(super) struct UserFacts {
     pub in_timeout: bool,
     /// Verify Member is offered: `Some(true)` when the member already bypasses verification (module 291247).
     pub verify: Option<bool>,
-    /// The Roles submenu has something to show: the member's roles, or the ones we may give.
-    pub roles: bool,
+    /// How many rows the Roles submenu shows (the member's roles, or the ones we may give); none hides the row. The
+    /// official's row is "Role" for one and "Roles" for more (`PCs0oo`, module 180798).
+    pub roles: usize,
     pub voice_muted: bool,
     pub soundboard_muted: bool,
     pub video_disabled: bool,
@@ -4211,8 +4212,14 @@ pub(super) fn user_items(facts: &UserFacts) -> Vec<Entry> {
     if facts.dm.is_none() && facts.in_guild {
         // Module 107632: Roles (180798) and Move to (252726) share a group before the moderation one.
         let mut place = Vec::new();
-        if facts.roles {
-            place.push(Row::new(Act::Roles, dc_intl::tr("Roles")).caret());
+        if facts.roles > 0 {
+            place.push(
+                Row::new(
+                    Act::Roles,
+                    dc_intl::t!("PCs0oo", numRoles = facts.roles).to_string(),
+                )
+                .caret(),
+            );
         }
         if facts.server_voice.is_some_and(|voice| voice.can_move) {
             place.push(Row::new(Act::MoveMember, dc_intl::tr("Move to")).caret());
@@ -6370,7 +6377,7 @@ impl Root {
                     server_voice: guild.and_then(|guild| self.server_voice_of(guild, user, me)),
                     in_timeout: can_moderate
                         && guild.is_some_and(|guild| self.is_in_timeout(guild, user)),
-                    roles: guild.is_some_and(|guild| !self.role_sub_rows(guild, user).is_empty()),
+                    roles: guild.map_or(0, |guild| self.role_sub_rows(guild, user).len()),
                     verify: guild.and_then(|guild| self.verify_state(guild, user, me)),
                     in_call: from_voice_row
                         || self
