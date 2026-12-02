@@ -13938,6 +13938,7 @@ impl Root {
                         cx,
                     )
                     .relative()
+                    .rounded_r(px(4.))
                     .children(self.flash_layers(id))
                     .when_some(rest, |this, token| this.bg(color(token)))
                     .when(ephemeral && !mentioned, |this| {
@@ -14631,6 +14632,7 @@ impl Root {
                 div()
                     .id(SharedString::from(format!("system-row-{id}")))
                     .relative()
+                    .rounded_r(px(4.))
                     .when(selected, |this| this.bg(over))
                     .when(!motion::reduced() && !hover_locked, |this| {
                         this.hover(move |style| style.bg(over))

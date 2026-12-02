@@ -285,11 +285,9 @@ impl Root {
                         })
                         .bg(color("--interactive-background-selected"))
                     })
-                    // `.interactive_zln_tS:hover` and `:active` (834050).
-                    .when(!selected, |this| {
-                        this.hover(|style| style.bg(color("--interactive-background-hover")))
-                            .active(|style| style.bg(color("--interactive-background-selected")))
-                    })
+                    // `.interactive_zln_tS:hover` and `:active` (834050) override `.interactiveSelected_zln_tS`.
+                    .hover(|style| style.bg(color("--interactive-background-hover")))
+                    .active(|style| style.bg(color("--interactive-background-selected")))
                     .child(icon(name, 20., tint))
                     .child(
                         div()
@@ -470,16 +468,12 @@ impl Root {
                         .gap(px(12.))
                         .text_color(color(tint))
                         // `.interactive_zln_tS:hover`, `:active` and `.interactiveSelected_zln_tS` (834050; `s || eo` in
-                        // 181254): a pressed or menu-open row looks like the selected one.
+                        // 181254): hover overrides the selected fill and active restores it.
                         .when(row_selected, |this| {
                             this.bg(color("--interactive-background-selected"))
                         })
-                        .when(!row_selected, |this| {
-                            this.hover(|style| style.bg(color("--interactive-background-hover")))
-                                .active(|style| {
-                                    style.bg(color("--interactive-background-selected"))
-                                })
-                        })
+                        .hover(|style| style.bg(color("--interactive-background-hover")))
+                        .active(|style| style.bg(color("--interactive-background-selected")))
                         .child(
                             div()
                                 .relative()
