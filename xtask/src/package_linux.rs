@@ -30,6 +30,11 @@ const NAME: &str = "gravecord";
 /// name the installed program and icon, which the archive's install script rewrites to its folder.
 const DESKTOP_ENTRY: &str = include_str!("../../packaging/linux/gravecord.desktop");
 
+/// Desktop entry with LF line endings even when checked out with CRLF on Windows.
+fn desktop_entry() -> String {
+    DESKTOP_ENTRY.replace("\r\n", "\n")
+}
+
 /// Installs the unpacked folder for the current user: a menu entry that also takes `discord://` links.
 const INSTALL_SCRIPT: &str = r#"#!/bin/sh
 # Adds gravecord to this user's application menu and makes it the handler of discord:// links.
@@ -92,7 +97,7 @@ fn stage(dir: &Path, binary: &Path, assets: &Path, icon: &Path, license: &Path) 
     make_executable(&dir.join(NAME))?;
     package::mirror(assets, &dir.join("app").join("assets"))?;
     std::fs::copy(icon, dir.join("gravecord.png"))?;
-    std::fs::write(dir.join("gravecord.desktop"), DESKTOP_ENTRY)?;
+    std::fs::write(dir.join("gravecord.desktop"), desktop_entry())?;
     std::fs::copy(license, dir.join("LICENSE"))?;
     std::fs::write(dir.join("install.sh"), INSTALL_SCRIPT)?;
     make_executable(&dir.join("install.sh"))?;
@@ -421,7 +426,7 @@ mod tests {
 
     #[test]
     fn the_desktop_entry_opens_discord_links() {
-        let entry = DESKTOP_ENTRY;
+        let entry = desktop_entry();
         assert!(entry.starts_with("[Desktop Entry]\n"));
         assert!(entry.contains("\nExec=gravecord --url -- %u\n"));
         assert!(entry.contains("\nMimeType=x-scheme-handler/discord;\n"));
