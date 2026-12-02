@@ -16569,6 +16569,15 @@ impl Render for Root {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         window.set_ui_zoom(self.zoom_factor(), cx);
+        // Before anything this frame asks for a picture, so each is sized for the pixels it will cover. Media proxy
+        // copies asked for at another ratio (before the first frame, or before a zoom or display change) are asked for
+        // again: the copy at the old size would be stretched over the new one.
+        if media_image::set_pixel_ratio(window.scale_factor()) {
+            for key in self.images.keys_with_url(media_image::sized_for_ratio) {
+                self.requested.remove(&key);
+            }
+            self.request_images();
+        }
         self.video.scale.set(window.scale_factor());
         // Autoscroll takes the mouse (Blink's `AutoscrollController`): no message keeps its hover bar while it is on.
         if autoscroll::active(&self.autoscroll) {
@@ -16658,7 +16667,6 @@ impl Render for Root {
             self.prepare_member_avatars(window, cx);
         }
         self.prepare_inline_videos(window, cx);
-        media_image::set_pixel_ratio(window.scale_factor());
         let media_channel = self.channel;
         if self
             .prepared

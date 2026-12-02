@@ -319,11 +319,22 @@ pub(super) fn attachment_url(attachment: &Attachment, width: u32, height: u32) -
 /// `window.devicePixelRatio` (module 835517) as the main window last drew: f32 bits, 1.0 until the first frame.
 static PIXEL_RATIO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
-/// Records the main window's scale factor; pictures asked for afterwards are sized for it.
-pub(super) fn set_pixel_ratio(ratio: f32) {
-    if ratio.is_finite() && ratio > 0. {
-        PIXEL_RATIO.store(ratio.to_bits(), std::sync::atomic::Ordering::Relaxed);
+/// Records the main window's scale factor (with the UI zoom); pictures asked for afterwards are sized for it. Returns
+/// whether it changed, so the pictures already sized for the old one can be asked for again.
+pub(super) fn set_pixel_ratio(ratio: f32) -> bool {
+    if !ratio.is_finite() || ratio <= 0. {
+        return false;
     }
+    PIXEL_RATIO.swap(ratio.to_bits(), std::sync::atomic::Ordering::Relaxed) != ratio.to_bits()
+}
+
+/// Whether a picture's address is a media proxy copy sized for the pixel ratio (`scaled_image_url`).
+pub(super) fn sized_for_ratio(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.host_str() == Some("media.discordapp.net")
+            && url.query_pairs().any(|(name, _)| name == "width")
+            && url.query_pairs().any(|(name, _)| name == "height")
+    })
 }
 
 pub(super) fn pixel_ratio() -> f32 {
@@ -1568,6 +1579,20 @@ mod tests {
         );
         let cdn = "https://cdn.discordapp.com/attachments/1/2/a.png";
         assert_eq!(scaled_image_url_at(cdn, false, 400, 300, 2.0), cdn);
+    }
+
+    #[test]
+    fn only_media_proxy_copies_sized_for_the_ratio_are_asked_for_again() {
+        let proxy = "https://media.discordapp.net/attachments/1/2/a.png";
+        let sized = scaled_image_url_at(proxy, false, 280, 350, 2.0);
+        assert!(sized_for_ratio(&sized));
+        assert!(!sized_for_ratio(
+            "https://cdn.discordapp.com/attachments/1/2/a.png"
+        ));
+        assert!(!sized_for_ratio(
+            "https://cdn.discordapp.com/avatars/1/a.webp?size=80"
+        ));
+        assert!(!set_pixel_ratio(f32::NAN));
     }
 
     #[test]
