@@ -348,19 +348,25 @@ const CDN_SIZES: [u32; 31] = [
 /// it is the picker's and a jumbo emoji's 48px, which also holds a message's 22px.
 const EMOJI_DRAWN: f32 = 48.;
 
-/// A custom emoji's CDN address with its `size` for the screen's pixel ratio, its other parameters kept; `None` for
-/// any other address.
+/// A custom emoji's CDN address with its `size` for the screen's pixel ratio, preserving any larger explicit `size`
+/// already requested on the URL and keeping other parameters; `None` for any other address.
 pub(super) fn emoji_url_at_ratio(url: &str, ratio: f32) -> Option<String> {
     let mut parsed = reqwest::Url::parse(url).ok()?;
     if parsed.host_str() != Some("cdn.discordapp.com") || !parsed.path().starts_with("/emojis/") {
         return None;
     }
+    let existing = parsed
+        .query_pairs()
+        .find(|(name, _)| name == "size")
+        .and_then(|(_, value)| value.parse::<u32>().ok())
+        .unwrap_or(0);
     let wanted = EMOJI_DRAWN * ratio.max(1.);
     let size = CDN_SIZES
         .iter()
         .copied()
         .find(|size| wanted <= *size as f32)
-        .unwrap_or(4096);
+        .unwrap_or(4096)
+        .max(existing);
     let others: Vec<(String, String)> = parsed
         .query_pairs()
         .filter(|(name, _)| name != "size")
@@ -1650,6 +1656,22 @@ mod tests {
         assert_eq!(
             at("https://cdn.discordapp.com/emojis/7.gif?size=48", 1.25).as_deref(),
             Some("https://cdn.discordapp.com/emojis/7.gif?size=60")
+        );
+        assert_eq!(
+            at(
+                "https://cdn.discordapp.com/emojis/7.webp?size=96&quality=lossless",
+                1.
+            )
+            .as_deref(),
+            Some("https://cdn.discordapp.com/emojis/7.webp?size=96&quality=lossless")
+        );
+        assert_eq!(
+            at(
+                "https://cdn.discordapp.com/emojis/7.webp?size=96&quality=lossless",
+                3.
+            )
+            .as_deref(),
+            Some("https://cdn.discordapp.com/emojis/7.webp?size=160&quality=lossless")
         );
         assert_eq!(
             at("https://cdn.discordapp.com/avatars/1/a.webp?size=48", 2.),

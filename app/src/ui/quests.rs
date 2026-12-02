@@ -742,6 +742,7 @@ impl Root {
                         }
                         self.quests_fetch(CURRENT_KEY, dc_state::quests::CURRENT_ROUTE);
                         self.quests_fetch(BALANCE_KEY, dc_state::quests::BALANCE_ROUTE);
+                        self.request_bar_decision();
                         self.quests.currency.begin();
                     } else if let Some((challenge, invalid_retry)) =
                         super::rest_captcha::parse_captcha_response(&body)
