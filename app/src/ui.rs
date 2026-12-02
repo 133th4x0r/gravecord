@@ -7457,6 +7457,7 @@ impl Root {
     /// nothing of its own. Commands and plugins send through [`Self::send`] directly, as the pinned client's
     /// `sendMessage` skips the rules.
     fn send_typed(&mut self, content: String, cx: &mut Context<Self>) {
+        self.sync_channel_attachments();
         let content = match self.send_rules(&content, cx) {
             Some(instead) => {
                 if instead.is_empty()
@@ -7492,6 +7493,7 @@ impl Root {
     }
 
     pub(super) fn send_bypass_warning(&mut self, content: String) {
+        self.sync_channel_attachments();
         let staged = self.sticker_ui.take_staged();
         if content.is_empty() && self.pending_files.is_empty() && staged.is_none() {
             return;
