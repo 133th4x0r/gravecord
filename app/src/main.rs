@@ -473,6 +473,11 @@ fn run() -> Result<()> {
         logging::start_tester_file(&dir.join("logs"));
         tracing::info!(version = %updater::current_version(), "tester build");
     }
+    if !storage::is_capture_run()
+        && let Some(dir) = storage::data_dir()
+    {
+        dc_http::chromium::keep_tls_profile_in(dir.join("tls_profile.json"));
+    }
     if let Some(error) = instance_error {
         tracing::warn!(%error, "single-instance claim unavailable");
     }

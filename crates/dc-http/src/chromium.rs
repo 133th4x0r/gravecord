@@ -7,9 +7,10 @@
 
 use dc_proto::pin;
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tracing::info;
@@ -17,10 +18,64 @@ use wreq::Uri;
 use wreq::header::{HeaderValue, OrigHeaderMap};
 
 const COMPACT_CURVES: &str = "X25519:P-256:P-384";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
-const WS_COMPACT_HEDGE_AFTER: Duration = Duration::from_millis(2500);
+const COMPACT_SIGALGS: &str = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
+                               ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:\
+                               rsa_pss_rsae_sha512:rsa_pkcs1_sha512";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const WS_COMPACT_HEDGE_AFTER: Duration = Duration::from_millis(1000);
+const WS_RETRY_HEDGE_AFTER: Duration = Duration::from_millis(1500);
+const TLS_PROFILE_TTL_SECS: u64 = 14 * 24 * 60 * 60;
 
 static COMPACT_TLS_FALLBACK: AtomicBool = AtomicBool::new(false);
+static TLS_PROFILE_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+static DNS_ROTATION: AtomicUsize = AtomicUsize::new(0);
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn load_compact_tls_flag(path: &std::path::Path, now_secs: u64) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    value["compact_tls_until"]
+        .as_u64()
+        .is_some_and(|until| until > now_secs)
+}
+
+fn save_compact_tls_flag(path: &std::path::Path, until_secs: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let payload = serde_json::json!({ "compact_tls_until": until_secs });
+    let Ok(text) = serde_json::to_string(&payload) else {
+        return;
+    };
+    let partial = path.with_extension("partial");
+    if std::fs::write(&partial, text).is_ok() {
+        let _ = std::fs::rename(&partial, path);
+    }
+}
+
+/// Restores a recently needed compact single-packet TLS preference from `path` (valid for 14 days) and records any
+/// fallback switch there for future launches. Only the first call counts.
+pub fn keep_tls_profile_in(path: std::path::PathBuf) {
+    if TLS_PROFILE_FILE.get().is_some() {
+        return;
+    }
+    let force_pq = std::env::var_os("GRAVECORD_FORCE_PQ_TLS").as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    if !force_pq && load_compact_tls_flag(&path, now_unix_secs()) {
+        COMPACT_TLS_FALLBACK.store(true, Ordering::Relaxed);
+        info!("restored compact single-packet Discord TLS profile from previous session");
+    }
+    let _ = TLS_PROFILE_FILE.set(path);
+}
 
 /// Whether the process switched to the single-packet TLS ClientHello profile after a PQ handshake stall.
 pub fn compact_tls_active() -> bool {
@@ -34,6 +89,9 @@ pub fn enable_compact_tls_fallback() -> bool {
         info!(
             "switching Discord TLS handshake to compact single-packet profile after PQ handshake stall"
         );
+        if let Some(path) = TLS_PROFILE_FILE.get() {
+            save_compact_tls_flag(path, now_unix_secs().saturating_add(TLS_PROFILE_TTL_SECS));
+        }
         return true;
     }
     false
@@ -53,15 +111,57 @@ fn chrome_152_emulation() -> wreq::Emulation {
     emulation
 }
 
-/// Chrome 152 without the large post-quantum key share or ECH GREASE, so the ClientHello fits in one TCP segment
-/// across strict DPI / low-MTU paths when the PQ handshake stalls.
+/// Chrome 152 without the large post-quantum key share, ECH GREASE, post-quantum sigalgs, session ticket
+/// pre-shared keys, or extension permutation, so the ClientHello fits cleanly in a single TCP segment with a
+/// predictable SNI offset across strict DPI / low-MTU paths.
 pub fn emulation_compact() -> wreq::Emulation {
     let mut emulation = chrome_152_emulation();
     if let Some(tls) = &mut emulation.tls_options {
         tls.curves_list = Some(Cow::Borrowed(COMPACT_CURVES));
+        tls.sigalgs_list = Some(Cow::Borrowed(COMPACT_SIGALGS));
         tls.enable_ech_grease = false;
+        tls.permute_extensions = Some(false);
+        tls.pre_shared_key = false;
+        tls.grease_sigalgs_enabled = Some(false);
     }
     emulation
+}
+
+fn order_compact_addrs(addrs: Vec<SocketAddr>, rotation: usize) -> Vec<SocketAddr> {
+    let (mut v4, mut v6): (Vec<SocketAddr>, Vec<SocketAddr>) =
+        addrs.into_iter().partition(SocketAddr::is_ipv4);
+    if v4.len() > 1 {
+        let shift = rotation % v4.len();
+        v4.rotate_left(shift);
+    }
+    if v6.len() > 1 {
+        let shift = rotation % v6.len();
+        v6.rotate_left(shift);
+    }
+    v4.extend(v6);
+    v4
+}
+
+/// DNS resolver for compact DPI-resilient connections: puts rotated IPv4 addresses ahead of IPv6 so `wreq`'s
+/// Happy Eyeballs tries IPv4 first on dual-stack machines while falling back to IPv6 when needed.
+#[derive(Clone, Default)]
+pub(crate) struct CompactDnsResolver;
+
+impl wreq::dns::Resolve for CompactDnsResolver {
+    fn resolve(&self, name: wreq::dns::Name) -> wreq::dns::Resolving {
+        Box::pin(async move {
+            let rotation = DNS_ROTATION.fetch_add(1, Ordering::Relaxed);
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .collect();
+            let ordered = order_compact_addrs(addrs, rotation);
+            Ok(Box::new(ordered.into_iter()) as wreq::dns::Addrs)
+        })
+    }
+}
+
+pub(crate) fn compact_dns_resolver() -> CompactDnsResolver {
+    CompactDnsResolver
 }
 
 /// The Chromium of the pinned build (`Chrome/152.0.7977.169`, `pin::USER_AGENT`) on Windows. wreq-util's profile for
@@ -251,24 +351,42 @@ pub fn builder_with(emulation: wreq::Emulation) -> wreq::ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT)
 }
 
+/// A builder for a client that talks to Discord, choosing either the single-packet compact TLS + IPv4-first profile
+/// (`compact = true`) or the default Chromium TLS profile.
+pub fn builder_for(compact: bool) -> wreq::ClientBuilder {
+    if compact {
+        builder_with(emulation_compact()).dns_resolver(CompactDnsResolver)
+    } else {
+        builder_with(chrome_152_emulation())
+    }
+}
+
 /// A builder for a client that talks to Discord: the Chromium handshake and header order, the pinned user agent and
 /// `Accept-Encoding`, the shared cookie store, redirects kept on Discord, a connect timeout that covers TCP and TLS.
 /// Callers add their own headers, timeouts and pool settings.
 pub fn builder() -> wreq::ClientBuilder {
-    builder_with(emulation())
+    builder_for(compact_tls_active())
 }
 
 /// The shared client for a file from a Discord host outside the API routes (an attachment, a sound, a video).
 pub fn client() -> wreq::Client {
-    static CLIENT: OnceLock<wreq::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            builder()
-                .pool_max_idle_per_host(8)
-                .build()
-                .unwrap_or_else(|_| wreq::Client::new())
-        })
-        .clone()
+    static CLIENT: OnceLock<Mutex<(wreq::Client, bool)>> = OnceLock::new();
+    let cache = CLIENT.get_or_init(|| {
+        let compact = compact_tls_active();
+        let built = builder_for(compact)
+            .pool_max_idle_per_host(8)
+            .build()
+            .unwrap_or_else(|_| wreq::Client::new());
+        Mutex::new((built, compact))
+    });
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.1
+        && compact_tls_active()
+        && let Ok(fresh) = builder_for(true).pool_max_idle_per_host(8).build()
+    {
+        *guard = (fresh, true);
+    }
+    guard.0.clone()
 }
 
 /// The header names of the browser's HTTP/1.1 WebSocket upgrade, in its order and casing (Serein's recording of the
@@ -321,12 +439,17 @@ async fn open_with(
     accept_language: &str,
     config: WebSocketConfig,
     resolved: Option<(&str, &[std::net::SocketAddr])>,
-    emulation: wreq::Emulation,
+    compact: bool,
 ) -> Result<WebSocketStream<wreq::Upgraded>, SocketError> {
     let mut casing = OrigHeaderMap::new();
     for name in WEBSOCKET_ORDER {
         casing.insert(*name);
     }
+    let emulation = if compact {
+        emulation_compact()
+    } else {
+        chrome_152_emulation()
+    };
     let mut builder = wreq::Client::builder()
         .emulation(emulation)
         .no_proxy()
@@ -336,6 +459,8 @@ async fn open_with(
         .retry(wreq::retry::Policy::never());
     if let Some((host, addrs)) = resolved {
         builder = builder.resolve_to_addrs(host.to_owned(), addrs.iter().copied());
+    } else if compact {
+        builder = builder.dns_resolver(CompactDnsResolver);
     }
     let mut request = builder
         .build()?
@@ -362,27 +487,29 @@ async fn open(
     config: WebSocketConfig,
     resolved: Option<(&str, &[std::net::SocketAddr])>,
 ) -> Result<WebSocketStream<wreq::Upgraded>, SocketError> {
-    if !url.starts_with("wss://") || compact_tls_active() {
-        return open_with(url, origin, accept_language, config, resolved, emulation()).await;
+    let primary_compact = compact_tls_active();
+    if !url.starts_with("wss://") {
+        return open_with(url, origin, accept_language, config, resolved, primary_compact).await;
     }
-    let first = open_with(url, origin, accept_language, config, resolved, emulation());
+    let hedge_after = if primary_compact {
+        WS_RETRY_HEDGE_AFTER
+    } else {
+        WS_COMPACT_HEDGE_AFTER
+    };
+    let promote_compact = || {
+        if !primary_compact {
+            enable_compact_tls_fallback();
+        }
+    };
+    let first = open_with(url, origin, accept_language, config, resolved, primary_compact);
     tokio::pin!(first);
     tokio::select! {
         res = &mut first => match res {
             Ok(sock) => Ok(sock),
             Err(err) if err.is_connect() || err.is_timeout() => {
-                match open_with(
-                    url,
-                    origin,
-                    accept_language,
-                    config,
-                    resolved,
-                    emulation_compact(),
-                )
-                .await
-                {
+                match open_with(url, origin, accept_language, config, resolved, true).await {
                     Ok(sock) => {
-                        enable_compact_tls_fallback();
+                        promote_compact();
                         Ok(sock)
                     }
                     Err(_) => Err(err),
@@ -390,22 +517,15 @@ async fn open(
             }
             Err(err) => Err(err),
         },
-        () = tokio::time::sleep(WS_COMPACT_HEDGE_AFTER) => {
-            let second = open_with(
-                url,
-                origin,
-                accept_language,
-                config,
-                resolved,
-                emulation_compact(),
-            );
+        () = tokio::time::sleep(hedge_after) => {
+            let second = open_with(url, origin, accept_language, config, resolved, true);
             tokio::pin!(second);
             tokio::select! {
                 res = &mut first => match res {
                     Ok(sock) => Ok(sock),
                     Err(err) => {
                         if let Ok(sock) = second.await {
-                            enable_compact_tls_fallback();
+                            promote_compact();
                             Ok(sock)
                         } else {
                             Err(err)
@@ -414,7 +534,7 @@ async fn open(
                 },
                 res = &mut second => match res {
                     Ok(sock) => {
-                        enable_compact_tls_fallback();
+                        promote_compact();
                         Ok(sock)
                     }
                     Err(_) => first.await,
@@ -456,9 +576,94 @@ mod tests {
         let compact = emulation_compact();
         let tls = compact.tls_options.expect("tls options present");
         assert_eq!(tls.curves_list.as_deref(), Some(COMPACT_CURVES));
+        assert_eq!(tls.sigalgs_list.as_deref(), Some(COMPACT_SIGALGS));
         assert!(!tls.enable_ech_grease);
+        assert_eq!(tls.permute_extensions, Some(false));
+        assert!(!tls.pre_shared_key);
+        assert_eq!(tls.grease_sigalgs_enabled, Some(false));
         assert!(tls.trust_anchors.is_none());
         assert!(compact.http2_options.is_some());
+    }
+
+    #[test]
+    fn compact_dns_resolver_prefers_ipv4_and_rotates_order() {
+        let a4: SocketAddr = "1.1.1.1:443".parse().unwrap();
+        let b4: SocketAddr = "2.2.2.2:443".parse().unwrap();
+        let c4: SocketAddr = "3.3.3.3:443".parse().unwrap();
+        let a6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let b6: SocketAddr = "[2001:db8::2]:443".parse().unwrap();
+
+        let mixed = vec![a6, a4, b6, b4, c4];
+        assert_eq!(
+            order_compact_addrs(mixed.clone(), 0),
+            vec![a4, b4, c4, a6, b6]
+        );
+        assert_eq!(order_compact_addrs(mixed, 1), vec![b4, c4, a4, b6, a6]);
+
+        let v6_only = vec![a6, b6];
+        assert_eq!(order_compact_addrs(v6_only.clone(), 0), vec![a6, b6]);
+        assert_eq!(order_compact_addrs(v6_only, 1), vec![b6, a6]);
+    }
+
+    #[test]
+    fn tls_profile_persistence_roundtrip_and_expiry() {
+        let unique = format!(
+            "dc-http-tls-profile-{}-{}",
+            std::process::id(),
+            now_unix_secs()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let path = dir.join("tls_profile.json");
+        assert!(!load_compact_tls_flag(&path, 1_000));
+        save_compact_tls_flag(&path, 2_000);
+        assert!(load_compact_tls_flag(&path, 1_999));
+        assert!(!load_compact_tls_flag(&path, 2_000));
+        assert!(!load_compact_tls_flag(&path, 2_500));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn compact_client_hello_fits_single_packet_and_is_smaller_than_pq() {
+        use tokio::io::AsyncReadExt;
+
+        async fn capture_client_hello(emulation: wreq::Emulation) -> Vec<u8> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let accept = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut record = vec![0_u8; 5];
+                stream.read_exact(&mut record).await.unwrap();
+                let len = u16::from_be_bytes([record[3], record[4]]) as usize;
+                let mut body = vec![0_u8; len];
+                stream.read_exact(&mut body).await.unwrap();
+                record.extend_from_slice(&body);
+                record
+            });
+            let client = builder_with(emulation)
+                .resolve("discord.com", address)
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap();
+            let _ = client.get(format!("https://discord.com:{}/", address.port())).send().await;
+            accept.await.unwrap()
+        }
+
+        let pq = capture_client_hello(chrome_152_emulation()).await;
+        let compact = capture_client_hello(emulation_compact()).await;
+        assert_eq!(pq[0], 0x16);
+        assert_eq!(compact[0], 0x16);
+        assert_eq!(compact[5], 0x01);
+        assert!(
+            pq.len() > 1200,
+            "expected PQ ClientHello to exceed 1200 bytes, got {}",
+            pq.len()
+        );
+        assert!(
+            compact.len() <= 600,
+            "expected compact ClientHello to fit single segment (<= 600 bytes), got {}",
+            compact.len()
+        );
+        assert!(compact.len() * 2 < pq.len());
     }
 
     /// A local server reads the upgrade as it arrives on the wire, answers it, and echoes one frame: the browser's

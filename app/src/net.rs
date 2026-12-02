@@ -727,7 +727,7 @@ pub(crate) fn is_chrome_priority_image(key: &str) -> bool {
 /// How long the open channel's page may go unanswered before it is asked again on a new connection
 /// (`Client::get_hedged`). A page answers in a few hundred ms; a connection routed to a dead address hung about 7 s.
 const PAGE_HEDGE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
-const IMAGE_HEADER_HEDGE: std::time::Duration = std::time::Duration::from_secs(3);
+const IMAGE_HEADER_HEDGE: std::time::Duration = std::time::Duration::from_secs(2);
 const IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Download slots not in use, for the harness's `badge state` line.
 #[cfg(feature = "capture")]
@@ -2713,6 +2713,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
     let saw_ready = ready_seen.clone();
     tokio::spawn(async move {
         let mut disconnected = false;
+        let mut ever_ready = false;
         while let Some(event) = events.recv().await {
             match event {
                 Event::Dispatch { name, data } => {
@@ -2734,10 +2735,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let connected = matches!(name.as_str(), "READY" | "RESUMED");
                     if connected {
                         saw_ready.store(true, std::sync::atomic::Ordering::SeqCst);
-                        if disconnected {
-                            disconnected = false;
+                        if disconnected && ever_ready {
                             gw_client.reset_pool();
                         }
+                        disconnected = false;
+                        ever_ready = true;
                     }
                     let _ = forward.send(Update::Dispatch { name, data });
                     if connected {
@@ -4363,9 +4365,6 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 Ok(Ok(fetched)) => Ok(fetched.bytes),
                                 Ok(Err(error)) => {
                                     let status = http_status(&error);
-                                    if status == 0 && dc_http::plain::is_discord_url(&url) {
-                                        client.reset_host_pool(&url);
-                                    }
                                     Err((error.to_string(), status))
                                 }
                                 Err(_) => {
