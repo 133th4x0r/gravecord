@@ -1360,6 +1360,7 @@ fn appimage_manifest(version: &str, name: &str, image: &[u8], key: &ed25519_dale
     serde_json::to_vec(&serde_json::json!({"manifest": manifest, "signature": signature})).unwrap()
 }
 
+#[cfg(target_os = "linux")]
 fn control_file(image: &[u8]) -> Vec<u8> {
     let control = zsync_rs::ControlFile::generate(
         &mut std::io::Cursor::new(image),
@@ -1424,6 +1425,7 @@ fn only_an_appimage_manifest_signed_for_this_release_passes() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_appimage_update_is_assembled_from_the_running_file_and_verified() {
     let key = test_key();

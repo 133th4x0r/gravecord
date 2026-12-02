@@ -56,6 +56,7 @@ pub fn set_audio_selection(selection: AudioSelection) {
     *SELECTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(selection);
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn audio_selection() -> AudioSelection {
     SELECTION
         .lock()

@@ -83,6 +83,7 @@ pub enum Action {
     Camera = 7,
     Disconnect = 8,
     /// Brings the window back (the Linux icon's click and its "Open gravecord").
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Show = 9,
 }
 

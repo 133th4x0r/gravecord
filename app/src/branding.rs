@@ -129,6 +129,7 @@ pub fn tray_pixels(set: IconSet, icon: crate::tray::Icon, size: u32) -> Option<(
     tray_at(&crate::find_assets()?, set, icon, size)
 }
 /// The tray icon as straight (not premultiplied) RGBA, for a tray that takes plain pixels.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn tray_rgba(set: IconSet, icon: crate::tray::Icon, size: u32) -> Option<(u32, Vec<u8>)> {
     let image = tray_image(&crate::find_assets()?, set, icon, size)?;
     Some((image.width(), image.into_raw()))

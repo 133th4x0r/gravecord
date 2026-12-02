@@ -302,6 +302,7 @@ pub const SETUP_ASSET: &str = "gravecord-setup.exe";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asset {
     Setup,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     AppImage,
 }
 
@@ -354,6 +355,7 @@ impl Manifest {
     /// be on the feed's host (GitHub's file host for the API). The version is the tag (`v0.2.0`), or the release's name
     /// for the rolling `nightly` tag. A draft is refused; nothing here is trusted beyond choosing what to download: the
     /// file is checked against its digest and then against the signature it carries (`verify_signed`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn parse(bytes: &[u8], feed: &Url, policy: Policy) -> Result<Self> {
         Self::parse_for(bytes, feed, policy, Asset::Setup)
     }
@@ -1250,6 +1252,7 @@ async fn refresh(
     sweep(source.dir, &keep);
     begin(&manifest);
     let path = match (source.kind, source.running) {
+        #[cfg(target_os = "linux")]
         (Asset::AppImage, Some(running)) => {
             fetch_appimage(
                 source.client,
@@ -1261,7 +1264,10 @@ async fn refresh(
             )
             .await?
         }
+        #[cfg(target_os = "linux")]
         (Asset::AppImage, None) => bail!("no running AppImage to update"),
+        #[cfg(not(target_os = "linux"))]
+        (Asset::AppImage, _) => bail!("AppImage updates are supported on Linux only"),
         (Asset::Setup, _) => {
             fetch_verified(
                 source.client,
@@ -1346,8 +1352,10 @@ pub fn appimage_path() -> Option<PathBuf> {
 }
 
 /// A zsync control file or an update manifest larger than this is not read (a 150 MB AppImage's is about 250 KB).
+#[cfg(target_os = "linux")]
 const MAX_SIDECAR_BYTES: usize = 16 << 20;
 
+#[cfg(target_os = "linux")]
 async fn fetch_small(client: &reqwest::Client, url: &Url) -> Result<Vec<u8>> {
     let response = client.get(url.clone()).send().await?;
     if !response.status().is_success() {
@@ -1359,6 +1367,7 @@ async fn fetch_small(client: &reqwest::Client, url: &Url) -> Result<Vec<u8>> {
 /// Checks an AppImage's update manifest (`cargo xtask package-linux --appimage`): the Ed25519 signature over the
 /// manifest against `public_key`, then that it names the release's version, the AppImage's name and size, and the
 /// SHA-256 GitHub reports for it. Returns that SHA-256, which the assembled file must have.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn verify_appimage_manifest(
     signed: &[u8],
     release: &Manifest,
@@ -1412,6 +1421,7 @@ pub fn verify_appimage_manifest(
 /// then the blocks of `running` are reused and only the others fetched by range (zsync), each checked against the
 /// control file, and the whole against the control file's SHA-1 and the manifest's SHA-256. A file that fails is
 /// deleted. A finished one left by an earlier run is reused when it verifies.
+#[cfg(target_os = "linux")]
 pub async fn fetch_appimage(
     client: &reqwest::Client,
     manifest: &Manifest,

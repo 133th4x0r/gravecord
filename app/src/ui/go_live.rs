@@ -1221,7 +1221,7 @@ impl Root {
                     .background_executor()
                     .spawn(async move { list_audio_apps(known, chosen) })
                     .await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     LISTING.with(|listing| replace_audio_apps(&mut listing.borrow_mut(), apps, cx));
                     cx.refresh_windows();
                 });
