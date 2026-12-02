@@ -580,6 +580,13 @@ pub enum Request {
         body: Option<Value>,
         captcha: dc_http::CaptchaHeaders,
     },
+    RestWithContext {
+        key: Option<String>,
+        method: reqwest::Method,
+        route: String,
+        body: Option<Value>,
+        context: Value,
+    },
     /// Op 31 `REQUEST_SOUNDBOARD_SOUNDS`: the soundboard sounds of these guilds, answered by `SOUNDBOARD_SOUNDS`
     /// dispatches.
     SoundboardSounds {
@@ -1077,7 +1084,9 @@ static SETTINGS_PROTO_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_n
 fn is_settings_write(request: &Request) -> bool {
     matches!(
         request,
-        Request::Rest { method, route, .. } | Request::RestWithCaptcha { method, route, .. }
+        Request::Rest { method, route, .. }
+            | Request::RestWithCaptcha { method, route, .. }
+            | Request::RestWithContext { method, route, .. }
             if *method == reqwest::Method::PATCH && route == "/users/@me/settings-proto/1"
     )
 }
@@ -1392,6 +1401,7 @@ impl Request {
             Request::DmSettings { .. } => "DmSettings",
             Request::Rest { .. } => "Rest",
             Request::RestWithCaptcha { .. } => "RestWithCaptcha",
+            Request::RestWithContext { .. } => "RestWithContext",
             Request::SoundboardSounds { .. } => "SoundboardSounds",
             Request::GuildMembers { .. } => "GuildMembers",
             Request::Download { .. } => "Download",
@@ -1445,7 +1455,9 @@ impl Request {
             | Request::Sprite { .. }
             | Request::EmojiSheet
             | Request::EmojiButtonSprites => Inert::Allow,
-            Request::Rest { method, route, .. } | Request::RestWithCaptcha { method, route, .. } => {
+            Request::Rest { method, route, .. }
+            | Request::RestWithCaptcha { method, route, .. }
+            | Request::RestWithContext { method, route, .. } => {
                 // `POST /channels/{id}/post-data` is how the official forum list reads post previews; it changes nothing.
                 if method == reqwest::Method::GET
                     || (method == reqwest::Method::POST
@@ -1515,7 +1527,9 @@ impl Request {
     /// The method and route for the log line, with every number masked.
     fn inert_route(&self) -> String {
         let (method, route) = match self {
-            Request::Rest { method, route, .. } | Request::RestWithCaptcha { method, route, .. } => {
+            Request::Rest { method, route, .. }
+            | Request::RestWithCaptcha { method, route, .. }
+            | Request::RestWithContext { method, route, .. } => {
                 (method.as_str(), route.as_str())
             }
             Request::RestForm { route, .. } => ("POST", route.as_str()),
@@ -1575,7 +1589,9 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
         request.inert_route()
     ));
     let key = match request {
-        Request::Rest { key, .. } | Request::RestWithCaptcha { key, .. } => key.clone(),
+        Request::Rest { key, .. }
+        | Request::RestWithCaptcha { key, .. }
+        | Request::RestWithContext { key, .. } => key.clone(),
         Request::RestForm { key, .. } => Some(key.clone()),
         _ => None,
     };
@@ -2526,6 +2542,7 @@ fn dispatch_rest_request(
     route: String,
     body: Option<Value>,
     captcha: Option<dc_http::CaptchaHeaders>,
+    context: Option<Value>,
 ) {
     let updates = updates.clone();
     if refuses_ring(&method, &route) {
@@ -2555,13 +2572,18 @@ fn dispatch_rest_request(
             None
         };
         let method_name = method.to_string();
-        let outcome = match captcha.as_ref() {
-            Some(headers) => {
+        let outcome = match (captcha.as_ref(), context.as_ref()) {
+            (Some(headers), _) => {
                 client
                     .request_with_captcha(method, &route, body.as_ref(), headers)
                     .await
             }
-            None => client.request(method, &route, body.as_ref()).await,
+            (None, Some(ctx)) => {
+                client
+                    .request_with_context(method, &route, body.as_ref(), ctx)
+                    .await
+            }
+            (None, None) => client.request(method, &route, body.as_ref()).await,
         };
         if let (Some(write), Ok(value)) = (settings_write.as_mut(), outcome.as_ref()) {
             write.answer = value["settings"].as_str().map(str::to_owned);
@@ -2578,7 +2600,14 @@ fn dispatch_rest_request(
                 json!({"ok": true, "status": 200, "body": value})
             }
             Err(dc_http::Error::Status { status, body, .. }) => {
-                warn!("{} failed: {status}", dc_http::redact::url(&route));
+                if let Some(code) = body["code"].as_u64() {
+                    warn!(
+                        "{} failed: {status} (code {code})",
+                        dc_http::redact::url(&route)
+                    );
+                } else {
+                    warn!("{} failed: {status}", dc_http::redact::url(&route));
+                }
                 json!({"ok": false, "status": status.as_u16(), "body": body})
             }
             Err(error) => {
@@ -3128,6 +3157,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     route,
                     body,
                     None,
+                    None,
                 );
             }
             Request::RestWithCaptcha {
@@ -3147,6 +3177,27 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     route,
                     body,
                     Some(captcha),
+                    None,
+                );
+            }
+            Request::RestWithContext {
+                key,
+                method,
+                route,
+                body,
+                context,
+            } => {
+                dispatch_rest_request(
+                    &client,
+                    &commands,
+                    &updates,
+                    settings_write,
+                    key,
+                    method,
+                    route,
+                    body,
+                    None,
+                    Some(context),
                 );
             }
             #[cfg(feature = "capture")]
