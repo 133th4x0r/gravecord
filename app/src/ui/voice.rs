@@ -1829,14 +1829,18 @@ impl Root {
             "voice-member"
         };
         let mut members = self.stores.voice_members(guild, channel);
-        // By the name each row shows, as the official list orders them; streaming does not move anyone.
+        // Active broadcasters first, then the displayed name within each group.
         let scope = (guild != 0).then_some(guild);
         members.sort_by_cached_key(|state| {
             let name = scope
                 .and_then(|id| self.stores.members.get(id, state.user_id))
                 .and_then(|member| member.nick.clone())
-                .unwrap_or_else(|| self.voice_user_identity(scope, state.user_id).display_name().to_owned());
-            (name.to_lowercase(), state.user_id)
+                .unwrap_or_else(|| {
+                    self.voice_user_identity(scope, state.user_id)
+                        .display_name()
+                        .to_owned()
+                });
+            (!state.self_stream, name.to_lowercase(), state.user_id)
         });
         members.into_iter()
             .filter(|state| !self.client_side_block_hides_voice_member(state.user_id, guild))
@@ -1891,6 +1895,8 @@ impl Root {
                 div()
                     .id(gpui::SharedString::from(format!("{prefix}-{member}")))
                     .group(row_group.clone())
+                    .ml(px(if popout { 0. } else { 32. }))
+                    .mr(px(if popout { 0. } else { 9. }))
                     .on_mouse_up(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
@@ -1945,17 +1951,13 @@ impl Root {
                             },
                             |_, _, _, _| {},
                         )
-                        // The row element ends 9px before the sidebar's edge (capture: row 108 to 366).
                         .absolute()
-                        .top_0()
-                        .left_0()
-                        .bottom_0()
-                        .right(px(9.))
+                        .inset_0()
                     })
                     .flex_none()
                     .h(px(32.))
-                    .pl(px(if popout { 0. } else { 44. }))
-                    .pr(px(if popout { 0. } else { 17. }))
+                    .pl(px(if popout { 0. } else { 12. }))
+                    .pr(px(if popout { 0. } else { 8. }))
                     .flex()
                     .items_center()
                     .gap(px(8.))

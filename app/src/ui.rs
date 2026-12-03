@@ -8797,6 +8797,11 @@ impl Root {
             });
         let has_channel_info = mentions > 0 || self.is_new_channel(channel) || timer.is_some();
         let target = channel.id;
+        let occupied_voice = voice && !facts.locked && !facts.pending && self.guild.is_some_and(|guild| {
+            self.stores.voice_states.get(&guild).is_some_and(|states| {
+                states.iter().any(|state| state.channel_id == target)
+            })
+        });
         let glyph = div()
             .when(dim, |this| {
                 this.opacity(0.5)
@@ -8805,7 +8810,7 @@ impl Root {
             .child(icon(
                 name,
                 20.,
-                if in_call || in_stage {
+                if in_call || in_stage || occupied_voice {
                     "--icon-voice-connected"
                 } else if selected {
                     "--icon-strong"

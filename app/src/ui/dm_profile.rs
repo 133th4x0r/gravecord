@@ -2109,6 +2109,7 @@ impl Root {
                 connections: None,
                 games: None,
                 activity: Vec::new(),
+                voice: None,
                 wishlist: None,
             };
         }
@@ -2146,6 +2147,7 @@ impl Root {
             connections,
             games,
             activity,
+            voice: self.profile_voice_card(user_id, palette, false, cx),
             wishlist,
         }
     }
@@ -2218,6 +2220,7 @@ impl Root {
         let effect = self.sidebar_effect(window, cx, user_id, 300.);
         let has_cards = parts.games.is_some()
             || !parts.activity.is_empty()
+            || parts.voice.is_some()
             || parts.commands.is_some()
             || parts.game_friends.is_some()
             || parts.wishlist.is_some();
@@ -2251,6 +2254,7 @@ impl Root {
                         .gap(px(8.))
                         .children(parts.games)
                         .children(parts.activity)
+                        .children(parts.voice)
                         .children(parts.commands)
                         .children(parts.game_friends)
                         .children(parts.wishlist),
@@ -2511,6 +2515,7 @@ impl Root {
             .children(parts.requests)
             .children(parts.private)
             .children(parts.activity)
+            .children(parts.voice)
             .children(self.song_spotlight_profile_section(user_id, true, cx))
             .child(overlay_box);
         let footer = (!self.full_profile_button_hidden() && !user.non_user_bot()).then(|| {
@@ -2630,6 +2635,7 @@ struct SidebarParts {
     connections: Option<AnyElement>,
     games: Option<AnyElement>,
     activity: Vec<AnyElement>,
+    voice: Option<AnyElement>,
     wishlist: Option<AnyElement>,
 }
 
