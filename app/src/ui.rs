@@ -19320,8 +19320,16 @@ impl Render for Root {
             .children(self.incoming_call_layer(window, cx))
             .children(self.search_filters_modal(cx))
             .children(self.add_server_modal(cx))
-            .children(self.invite_modal(cx))
-            .children(self.invite_select_layer(cx))
+            .children(
+                (!self.invite_over_events())
+                    .then(|| self.invite_modal(cx))
+                    .flatten(),
+            )
+            .children(
+                (!self.invite_over_events())
+                    .then(|| self.invite_select_layer(cx))
+                    .flatten(),
+            )
             .children(self.guild_notifications_modal(cx))
             .children(self.create_channel_modal(cx))
             .children(self.channel_status_modal(window, cx))
@@ -19334,6 +19342,17 @@ impl Render for Root {
             .children(self.feedback_modal(cx))
             .children(self.publish_modal(cx))
             .children(self.guild_events_layer(window, cx))
+            // An event's Share opens the invite over the events dialog it came from.
+            .children(
+                self.invite_over_events()
+                    .then(|| self.invite_modal(cx))
+                    .flatten(),
+            )
+            .children(
+                self.invite_over_events()
+                    .then(|| self.invite_select_layer(cx))
+                    .flatten(),
+            )
             .children(self.guild_menu_layer(window, cx))
             .children(self.thread_browser_popout(window, cx))
             .children(self.active_threads_modal(window, cx))
