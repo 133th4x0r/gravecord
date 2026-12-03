@@ -269,7 +269,13 @@ impl Root {
             Action::ReturnToAudioChannel | Action::JumpToCurrentCall => self.go_to_call(cx),
             Action::FocusSearch => {
                 if self.composer_reachable() {
-                    self.focus_search(window, cx);
+                    // `mod+f` prefills the open place's `in:` filter; `mod+shift+f` only focuses
+                    // (`!t.includes("shift")` of module 158781).
+                    if hit.bind.contains("shift") {
+                        self.focus_search(window, cx);
+                    } else {
+                        self.focus_search_in_channel(window, cx);
+                    }
                 }
             }
             Action::BrowserDevtools => {}
