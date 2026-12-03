@@ -297,6 +297,7 @@ impl Root {
             };
             let mut editor = Editor::new(style, cx);
             editor.set_placeholder(dc_intl::format("0ZQw/X", &[("name", name.clone().into())]));
+            editor.set_ellipsis_placeholder(true);
             editor
         });
         let events = cx.subscribe(&editor, move |this, _, event: &EditorEvent, cx| {
@@ -758,11 +759,18 @@ impl Root {
                                 .pl(px(15.))
                                 .flex()
                                 .items_center()
-                                .child(div().flex_1().min_w(px(0.)).child(message.editor.clone()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(message.editor.clone()),
+                                )
                                 .child({
                                     let field = message.editor.clone();
                                     div()
                                         .id("popout-emoji")
+                                        .flex_none()
                                         .size(px(32.))
                                         .mr(px(4.))
                                         .flex()
