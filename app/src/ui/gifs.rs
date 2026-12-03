@@ -244,6 +244,15 @@ pub(crate) fn masonry(gifs: &[Gif], count: usize, width: f32) -> Vec<(usize, f32
 
 impl Root {
     pub(super) fn ensure_gifs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(gifs) = self.gifs.as_mut() {
+            gifs.view = GifView::Categories;
+            gifs.search_edits += 1;
+            gifs.shown_search = None;
+            gifs.results_scroll = gpui::ScrollHandle::new();
+            gifs.search.update(cx, |editor, _| editor.set_text(""));
+            gifs.favorites_search
+                .update(cx, |editor, _| editor.set_text(""));
+        }
         if self.gifs.is_none() {
             let search = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);

@@ -474,12 +474,6 @@ impl Cache {
             )
     }
 
-    /// Whether the tile has a picture to draw (its poster or a frame).
-    #[cfg(feature = "capture")]
-    pub(super) fn has_frame(&self, key: &str) -> bool {
-        self.frame(key).is_some()
-    }
-
     pub(super) fn decoded_used(&self) -> usize {
         self.entries.values().map(Tile::bytes).sum()
     }
