@@ -603,36 +603,42 @@ pub(super) fn channel_label(channel: &Channel) -> String {
     }
 }
 
+/// Private-use stand-ins for `role1`, `role2`, `channel1` and `channel2` while a help line is formatted, so the
+/// names land in their own runs whatever text they hold.
+const ROLE1: char = '\u{F8F0}';
+const ROLE2: char = '\u{F8F1}';
+const CHANNEL1: char = '\u{F8F2}';
+const CHANNEL2: char = '\u{F8F3}';
+
+fn stand_in(mark: char) -> dc_intl::Arg<'static> {
+    dc_intl::Arg::Str(mark.to_string().into())
+}
+
 /// The `itemHook` runs of a help line. The hooks sit inside plural arms, which `format_runs` prints as plain text,
-/// so the named roles and channels are found in the text instead.
+/// so the names are formatted as stand-ins and put back here.
 fn mark_items(
     runs: &[(String, Option<Box<str>>)],
     roles: &[String],
     channels: &[String],
 ) -> Vec<(String, bool)> {
-    let text: String = runs.iter().map(|(text, _)| text.as_str()).collect();
-    let mut names: Vec<&str> = roles
-        .iter()
-        .chain(channels)
-        .map(String::as_str)
-        .filter(|name| !name.is_empty())
-        .collect();
-    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let name = |list: &[String], at: usize| list.get(at).cloned().unwrap_or_default();
     let mut out: Vec<(String, bool)> = Vec::new();
     let mut plain = String::new();
-    let mut rest = text.as_str();
-    while !rest.is_empty() {
-        if let Some(name) = names.iter().find(|name| rest.starts_with(**name)) {
-            if !plain.is_empty() {
-                out.push((std::mem::take(&mut plain), false));
+    for c in runs.iter().flat_map(|(text, _)| text.chars()) {
+        let item = match c {
+            ROLE1 => name(roles, 0),
+            ROLE2 => name(roles, 1),
+            CHANNEL1 => name(channels, 0),
+            CHANNEL2 => name(channels, 1),
+            _ => {
+                plain.push(c);
+                continue;
             }
-            out.push(((*name).to_owned(), true));
-            rest = &rest[name.len()..];
-        } else {
-            let next = rest.chars().next().map_or(1, char::len_utf8);
-            plain.push_str(&rest[..next]);
-            rest = &rest[next..];
+        };
+        if !plain.is_empty() {
+            out.push((std::mem::take(&mut plain), false));
         }
+        out.push((item, true));
     }
     if !plain.is_empty() {
         out.push((plain, false));
@@ -648,17 +654,14 @@ pub(super) fn help_runs(
 ) -> Vec<(String, bool)> {
     let count = |n: usize| dc_intl::Arg::Num(n as f64);
     let extra = |n: usize| dc_intl::Arg::Num(n.saturating_sub(2) as f64);
-    let name = |list: &[String], at: usize| {
-        dc_intl::Arg::Str(list.get(at).cloned().unwrap_or_default().into())
-    };
     let runs = if channels.is_empty() && !roles.is_empty() {
         dc_intl::format_runs(
             "vdtNYa",
             &[
                 ("count", count(roles.len())),
                 ("extraCount", extra(roles.len())),
-                ("role1", name(roles, 0)),
-                ("role2", name(roles, 1)),
+                ("role1", stand_in(ROLE1)),
+                ("role2", stand_in(ROLE2)),
             ],
         )
     } else if !channels.is_empty() && roles.is_empty() {
@@ -667,8 +670,8 @@ pub(super) fn help_runs(
             &[
                 ("count", count(channels.len())),
                 ("extraCount", extra(channels.len())),
-                ("channel1", name(channels, 0)),
-                ("channel2", name(channels, 1)),
+                ("channel1", stand_in(CHANNEL1)),
+                ("channel2", stand_in(CHANNEL2)),
             ],
         )
     } else if !channels.is_empty() {
@@ -677,12 +680,12 @@ pub(super) fn help_runs(
             &[
                 ("channelCount", count(channels.len())),
                 ("extraChannelCount", extra(channels.len())),
-                ("channel1", name(channels, 0)),
-                ("channel2", name(channels, 1)),
+                ("channel1", stand_in(CHANNEL1)),
+                ("channel2", stand_in(CHANNEL2)),
                 ("roleCount", count(roles.len())),
                 ("extraRoleCount", extra(roles.len())),
-                ("role1", name(roles, 0)),
-                ("role2", name(roles, 1)),
+                ("role1", stand_in(ROLE1)),
+                ("role2", stand_in(ROLE2)),
             ],
         )
     } else if prompt.single_select {
@@ -699,23 +702,16 @@ pub(super) fn flow_help_runs(
     roles: &[String],
     channels: &[String],
 ) -> Vec<(String, bool)> {
+    let count = |n: usize| dc_intl::Arg::Num(n as f64);
+    let extra = |n: usize| dc_intl::Arg::Num(n.saturating_sub(2) as f64);
     let role_runs = |key: &str| {
         dc_intl::format_runs(
             key,
             &[
-                ("count", dc_intl::Arg::Num(roles.len() as f64)),
-                (
-                    "extraCount",
-                    dc_intl::Arg::Num(roles.len().saturating_sub(2) as f64),
-                ),
-                (
-                    "role1",
-                    dc_intl::Arg::Str(roles.first().cloned().unwrap_or_default().into()),
-                ),
-                (
-                    "role2",
-                    dc_intl::Arg::Str(roles.get(1).cloned().unwrap_or_default().into()),
-                ),
+                ("count", count(roles.len())),
+                ("extraCount", extra(roles.len())),
+                ("role1", stand_in(ROLE1)),
+                ("role2", stand_in(ROLE2)),
             ],
         )
     };
@@ -725,16 +721,10 @@ pub(super) fn flow_help_runs(
         let mut runs = dc_intl::format_runs(
             "Rj841R",
             &[
-                ("count", dc_intl::Arg::Num(channels.len() as f64)),
-                (
-                    "extraCount",
-                    dc_intl::Arg::Num(channels.len().saturating_sub(2) as f64),
-                ),
-                ("channel1", dc_intl::Arg::Str(channels[0].clone().into())),
-                (
-                    "channel2",
-                    dc_intl::Arg::Str(channels.get(1).cloned().unwrap_or_default().into()),
-                ),
+                ("count", count(channels.len())),
+                ("extraCount", extra(channels.len())),
+                ("channel1", stand_in(CHANNEL1)),
+                ("channel2", stand_in(CHANNEL2)),
             ],
         );
         if !roles.is_empty() {
@@ -1529,6 +1519,14 @@ mod tests {
             &["#a".into(), "#b".into(), "#c".into()],
         );
         assert!(both.iter().filter(|(_, item)| *item).count() >= 3);
+        // A channel named like a word of the sentence is still only highlighted where it is named.
+        let word = help_runs(games, &[], &["and".into(), "role".into()]);
+        let items: Vec<&str> = word
+            .iter()
+            .filter(|(_, item)| *item)
+            .map(|(text, _)| text.as_str())
+            .collect();
+        assert_eq!(items, ["and", "role"]);
     }
 
     #[test]

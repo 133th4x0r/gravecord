@@ -39,7 +39,6 @@ pub(super) struct OnboardingFlow {
     pub(super) return_channel_id: Option<Id>,
     pub(super) step_index: usize,
     pub(super) submitting: bool,
-    pub(super) error: Option<String>,
 }
 
 /// `clamp(min, share * viewport, max)`, the paddings of `scrollerContent_8Ei6w_`.
@@ -445,9 +444,6 @@ impl Root {
                     move |this, selected, cx| {
                         this.onboarding_prompts
                             .select_option(guild_id, prompt_id, option_id, selected);
-                        if let Some(flow) = this.onboarding_flow.as_mut() {
-                            flow.error = None;
-                        }
                         cx.notify();
                     },
                     cx,
@@ -511,16 +507,8 @@ impl Root {
                         .child(prompt.title.clone()),
                 )
                 .child(grid)
-                .children(self.onboarding_connections_section(guild_id, cx))
-                .when_some(flow.error.clone(), |col, err| {
-                    col.child(
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .text_color(color("--text-feedback-critical"))
-                            .child(err),
-                    )
-                });
+                .children(self.onboarding_connections_section(guild_id, cx));
+            // GAP: `s>0||o` also shows Back on the first question after the connections step, which is not drawn.
             let back = (step > 0).then(|| {
                 super::voice_invite::ds_button(
                     "onboarding-flow-back",
@@ -534,7 +522,6 @@ impl Root {
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(flow) = this.onboarding_flow.as_mut() {
                         flow.step_index = flow.step_index.saturating_sub(1);
-                        flow.error = None;
                     }
                     cx.notify();
                 }))
@@ -571,7 +558,6 @@ impl Root {
                         this.submit_onboarding_responses(cx);
                     } else if let Some(flow) = this.onboarding_flow.as_mut() {
                         flow.step_index = (flow.step_index + 1).min(total - 1);
-                        flow.error = None;
                         cx.notify();
                     }
                 }))
@@ -624,7 +610,7 @@ impl Root {
                 .child(nav)
                 .into_any_element()
         } else {
-            // No question in onboarding: Finish straight away.
+            // GAP: with no question and no connection `ee` calls `completeOnboarding` itself; a Finish button stands in.
             let (label, _) = flow_next_label(true, false);
             div()
                 .size_full()
@@ -712,7 +698,6 @@ impl Root {
             return;
         }
         flow.submitting = true;
-        flow.error = None;
         let guild_id = flow.guild_id;
         let payload = self
             .onboarding_prompts
@@ -765,14 +750,8 @@ impl Root {
             .as_mut()
             .filter(|flow| flow.guild_id == guild_id)
         {
+            // `completeOnboarding` shows nothing for a failed POST; the button only comes back.
             flow.submitting = false;
-            flow.error = Some(
-                body.get("body")
-                    .and_then(|b| b.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Unable to complete onboarding")
-                    .to_owned(),
-            );
         }
         cx.notify();
     }
@@ -1019,7 +998,6 @@ impl Root {
             return_channel_id: self.channel,
             step_index: 0,
             submitting: false,
-            error: None,
         });
         cx.notify();
         format!("onboarding-connections: opened for guild {guild_id}")
@@ -1037,7 +1015,6 @@ impl Root {
             return_channel_id: self.channel,
             step_index: 0,
             submitting: false,
-            error: None,
         });
         cx.notify();
     }
