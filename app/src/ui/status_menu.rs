@@ -1306,6 +1306,7 @@ impl Root {
                                     cx.notify();
                                 } else {
                                     this.profile = None;
+                                    this.status_popout = None;
                                     this.open_custom_status(window, cx);
                                 }
                                 cx.stop_propagation();
@@ -1357,7 +1358,8 @@ impl Root {
                 custom.emoji_id.as_deref(),
                 custom.emoji_name.as_deref(),
                 custom.animated,
-                if emoji_only { 32. } else { 20. },
+                // `statusEmoji_rmCN9_`: 32px alone, 16px before the text.
+                if emoji_only { 32. } else { 16. },
                 cx,
             )
         });
@@ -1424,6 +1426,7 @@ impl Root {
                     .when(!has_custom, |bubble| {
                         bubble.on_click(cx.listener(move |this, _, window, cx| {
                             this.profile = None;
+                            this.status_popout = None;
                             this.open_custom_status_with(opens, window, cx);
                             cx.stop_propagation();
                         }))
@@ -1679,7 +1682,7 @@ impl Root {
                 self.status_emoji(id.as_deref(), Some(&emoji.name), emoji.animated, size, cx)
             })
         };
-        let bubble_emoji = emoji_art(if text.trim().is_empty() { 32. } else { 20. }, cx);
+        let bubble_emoji = emoji_art(if text.trim().is_empty() { 32. } else { 16. }, cx);
         let button_emoji = emoji_art(24., cx);
         let has_emoji = emoji.is_some();
         let showing_hint = text.is_empty() && !has_emoji;

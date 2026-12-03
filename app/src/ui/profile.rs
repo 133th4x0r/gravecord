@@ -1123,10 +1123,6 @@ pub(super) fn status_text(prompt: &str, muted: Rgba) -> impl IntoElement {
     )
 }
 
-/// `outer_rmCN9_`: this client's empty custom status, a speech bubble with two thought dots trailing to the avatar.
-///
-/// With a custom status set (`shown`) the bubble reads it; without one it is the add button with the `prompt`.
-
 #[cfg(test)]
 mod upsell_tests {
     use super::{UpsellAction, upsell_action, upsell_first_button};

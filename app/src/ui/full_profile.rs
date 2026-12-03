@@ -1792,7 +1792,8 @@ impl Root {
                 .into_any_element(),
             Some(status) => {
                 let emoji_only = status.text.is_empty();
-                let emoji_px = if emoji_only { 32. } else { 20. };
+                // `statusEmoji_rmCN9_`: 32px alone, 16px and a 4px margin before the text.
+                let emoji_px = if emoji_only { 32. } else { 16. };
                 let emoji_el = self.status_emoji(
                     status.emoji_id.as_deref(),
                     status.emoji_name.as_deref(),
@@ -1828,7 +1829,7 @@ impl Root {
                             };
                             let has_emoji = emoji_el.is_some();
                             let (first, rest) = if has_emoji {
-                                super::profile_board::float_first_line(&text, 155. - 24., |part| {
+                                super::profile_board::float_first_line(&text, 155. - 20., |part| {
                                     super::threads::measure_text(window, part, 14., 400.)
                                 })
                             } else {
