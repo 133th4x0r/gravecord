@@ -273,6 +273,7 @@ mod oauth;
 mod oauth_spec;
 mod official_messages;
 mod onboarding_flow;
+mod onboarding_prompts;
 mod overlay;
 mod overlay_chat;
 mod overlay_panel;
@@ -914,6 +915,7 @@ pub struct Root {
     channel_browser_open: bool,
     channel_browser: Option<channel_browser::Browser>,
     onboarding_flow: Option<member_onboarding::OnboardingFlow>,
+    onboarding_prompts: onboarding_prompts::Store,
     hovered_nameplate: Option<Id>,
     /// The pointer is over the bottom-left user panel row (renders animated nameplate + username roll).
     account_panel_hovered: bool,
@@ -1823,6 +1825,7 @@ impl Root {
             channel_browser_open: false,
             channel_browser: None,
             onboarding_flow: None,
+            onboarding_prompts: Default::default(),
             hovered_nameplate: None,
             account_panel_hovered: false,
             hovered_welcome: false,
@@ -3325,6 +3328,10 @@ impl Root {
                     self.onboarding_submit_answered(rest, &body, cx);
                     return;
                 }
+                if let Some(rest) = key.strip_prefix(onboarding_prompts::SAVE_KEY) {
+                    self.onboarding_responses_saved(rest, &body, cx);
+                    return;
+                }
                 if key.starts_with(group_manage::GROUP_EDIT_KEY) {
                     self.group_edit_answered(&body, cx);
                     return;
@@ -4247,6 +4254,9 @@ impl Root {
                     body
                 };
                 self.fetched.insert(key.clone(), body);
+                if key.starts_with(onboarding_prompts::FETCH_PREFIX) {
+                    self.onboarding_prompts_fetched(&key);
+                }
                 if key.starts_with(badge_modal::CATALOG_PREFIX) {
                     self.badge_catalog_fetched(&key);
                 }
@@ -17017,6 +17027,7 @@ impl Render for Root {
         self.interaction_modal_frame(window, cx);
         self.ensure_billing_address_editors(cx);
         self.location_frame();
+        self.customize_frame(cx);
         self.drafts_frame(cx);
         self.composer_voids_frame(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
@@ -18628,7 +18639,7 @@ impl Render for Root {
                         {
                             self.member_safety_view(cx)
                         } else if self.onboarding_flow_active() {
-                            self.onboarding_flow_page(cx)
+                            self.onboarding_flow_page(window, cx)
                         } else if !self.guild_guide_open
                             && !self.channel_browser_open
                             && self.onboarding_blocked()
