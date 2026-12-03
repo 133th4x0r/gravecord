@@ -386,6 +386,31 @@ pub(super) fn quick_access(
     quick_access_with_lock(ctx, order, sounds, defaults, favorites, &[]).0
 }
 
+/// The servers whose sounds the picker lists (module 805143 `Y(channel, false)`): with external sounds allowed (a
+/// call outside any server, or USE_EXTERNAL_SOUNDS) every server in rail order (`getFlattenedGuildIds`), the call's
+/// own first; otherwise only the call's server. Without Nitro the other servers' sounds are listed locked.
+pub(super) fn listed_guilds(ctx: &Ctx, guilds: &[(Id, String)]) -> Vec<(Id, String)> {
+    let current = ctx
+        .current
+        .and_then(|current| guilds.iter().find(|(id, _)| *id == current))
+        .cloned();
+    let mut out: Vec<(Id, String)> = current.into_iter().collect();
+    if ctx.external {
+        out.extend(
+            guilds
+                .iter()
+                .filter(|(id, _)| Some(*id) != ctx.current)
+                .cloned(),
+        );
+    }
+    out
+}
+
+/// `isNitroLocked` of a section (module 327289): another server's sounds without Nitro; the call's own never is.
+pub(super) fn rail_locked(section: &Section, ctx: &Ctx) -> bool {
+    matches!(section.kind, Kind::Guild(guild) if Some(guild) != ctx.current) && !ctx.everywhere
+}
+
 /// The picker's sections: Favorites, the call's server, Discord Sounds (last for Nitro users), then the servers whose
 /// sounds this user may see.
 pub(super) fn sections(
@@ -1110,8 +1135,11 @@ impl Root {
         let me = self.stores.me();
         let guild = self.stores.guild(call.guild);
         let channel = guild.and_then(|guild| guild.channels.iter().find(|c| c.id == call.channel));
-        let external = matches!((guild, channel, me), (Some(guild), Some(channel), Some(me))
-            if permissions::can_in_channel(guild, channel, me, permissions::USE_EXTERNAL_SOUNDS));
+        // Module 805143 `h` and 458976 `j`: a channel without a guild (a DM or group call) lets every server's sounds
+        // in; a server's voice channel needs USE_EXTERNAL_SOUNDS there.
+        let external = call.guild == 0
+            || matches!((guild, channel, me), (Some(guild), Some(channel), Some(me))
+                if permissions::can_in_channel(guild, channel, me, permissions::USE_EXTERNAL_SOUNDS));
         let can_create = matches!((guild, me), (Some(guild), Some(me))
             if permissions::can_in_guild(guild, me, permissions::CREATE_GUILD_EXPRESSIONS)
                 || permissions::can_in_guild(guild, me, permissions::MANAGE_GUILD_EXPRESSIONS));
@@ -1790,12 +1818,13 @@ impl Root {
             picker.menu,
         );
         let ctx = self.soundboard_ctx();
-        let guilds: Vec<(Id, String)> = self
+        let all_guilds: Vec<(Id, String)> = self
             .stores
             .guilds
             .iter()
             .map(|guild| (guild.id, guild.name.clone()))
             .collect();
+        let guilds = listed_guilds(&ctx, &all_guilds);
         let query = search.read(cx).text().trim().to_owned();
         let searching = !query.is_empty();
         let mut base = sections(
@@ -1883,6 +1912,25 @@ impl Root {
                         cx.notify();
                     }))
                     .child(tile)
+                    // `categoryItemLockIconContainer_WScet3` (module 724511 `isLocked`): a 16px disc at the bottom
+                    // right corner with a 10px LockIcon, on another server's tile without Nitro.
+                    .when(rail_locked(section, &ctx), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .right(px(-1.))
+                                .bottom(px(-1.))
+                                .size(px(16.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(color("--background-base-lowest"))
+                                .bg(color("--background-base-low"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("channel_lock", 10., "--icon-strong")),
+                        )
+                    })
                     .when(selected, |this| {
                         this.child(
                             div()
@@ -3456,6 +3504,93 @@ mod tests {
         );
         // An empty server still offers Add Sound, disabled without the right to upload.
         assert_eq!(hidden[1].add, Some(false));
+    }
+
+    #[test]
+    fn a_dm_call_lists_every_server_locked_without_nitro() {
+        let guilds = vec![
+            (10, "Owned".to_owned()),
+            (20, "Joined".to_owned()),
+            (30, "Empty".to_owned()),
+        ];
+        let mut sounds = HashMap::new();
+        sounds.insert(10, vec![sound("2", "10", "mine")]);
+        sounds.insert(20, vec![sound("3", "20", "theirs")]);
+        let defaults = vec![sound("1", DISCORD, "quack")];
+        // What `soundboard_ctx` gives in a DM call: no server, external sounds let in (805143 `h`).
+        let dm = Ctx {
+            external: true,
+            slots: BASE_SLOTS,
+            ..Ctx::default()
+        };
+        let listed = listed_guilds(&dm, &guilds);
+        assert_eq!(listed, guilds);
+        let kinds =
+            |sections: &[Section]| sections.iter().map(|s| s.kind.clone()).collect::<Vec<_>>();
+        let plain = sections(&dm, &listed, &sounds, &defaults, &["3".to_owned()]);
+        assert_eq!(
+            kinds(&plain),
+            [
+                Kind::Favorites,
+                Kind::Discord,
+                Kind::Guild(10),
+                Kind::Guild(20)
+            ]
+        );
+        // Without Nitro another server's sound is drawn locked; the defaults play.
+        assert_eq!(access(&sounds[&10][0], &dm), Access::Locked);
+        assert_eq!(access(&defaults[0], &dm), Access::Open);
+        // With Nitro they all play, and Discord Sounds goes last.
+        let nitro = Ctx {
+            everywhere: true,
+            ..dm.clone()
+        };
+        assert_eq!(access(&sounds[&20][0], &nitro), Access::Open);
+        assert_eq!(
+            kinds(&sections(&nitro, &listed, &sounds, &defaults, &[])),
+            [Kind::Guild(10), Kind::Guild(20), Kind::Discord]
+        );
+        // Search reaches every listed server.
+        let found = search(&dm, "theirs", &listed, &sounds, &defaults);
+        assert_eq!(found.sounds.len(), 1);
+        // The rail marks the other servers' tiles with a lock without Nitro only.
+        let locked: Vec<bool> = plain.iter().map(|s| rail_locked(s, &dm)).collect();
+        assert_eq!(locked, [false, false, true, true]);
+        assert!(
+            sections(&nitro, &listed, &sounds, &defaults, &[])
+                .iter()
+                .all(|s| !rail_locked(s, &nitro))
+        );
+        let own = Section {
+            kind: Kind::Guild(10),
+            title: String::new(),
+            sounds: Vec::new(),
+            add: None,
+        };
+        let in_server = Ctx {
+            current: Some(10),
+            ..Ctx::default()
+        };
+        assert!(!rail_locked(&own, &in_server));
+    }
+
+    #[test]
+    fn a_server_channel_without_external_sounds_lists_only_its_server() {
+        let guilds = vec![(10, "Other".to_owned()), (20, "Here".to_owned())];
+        let here = Ctx {
+            current: Some(20),
+            ..Ctx::default()
+        };
+        assert_eq!(listed_guilds(&here, &guilds), [(20, "Here".to_owned())]);
+        // With USE_EXTERNAL_SOUNDS the call's server comes first, then the rail order.
+        let external = Ctx {
+            external: true,
+            ..here
+        };
+        assert_eq!(
+            listed_guilds(&external, &guilds),
+            [(20, "Here".to_owned()), (10, "Other".to_owned())]
+        );
     }
 
     #[test]
