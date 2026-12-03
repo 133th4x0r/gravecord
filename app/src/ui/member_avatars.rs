@@ -12,6 +12,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Size {
+    Small24,
     Member,
     Chat,
     PanelTile,
@@ -22,8 +23,9 @@ pub(super) enum Size {
 
 impl Size {
     fn geometry(self) -> Geometry {
-        // Module 778712 size table (`SIZE_32`, `SIZE_40`, `SIZE_72`, `SIZE_80`, `SIZE_96`, `SIZE_120`).
+        // Module 778712 size table (`SIZE_24`, `SIZE_32`, `SIZE_40`, `SIZE_72`, `SIZE_80`, `SIZE_96`, `SIZE_120`).
         let (base, status, stroke, offset) = match self {
+            Self::Small24 => (24., 8., 3., 0.),
             Self::Member => (32., 10., 3., 0.),
             Self::Chat => (40., 12., 4., 0.),
             Self::PanelTile => (72., 16., 6., 4.),
@@ -797,7 +799,7 @@ impl Root {
                 _ => None,
             })
             .collect();
-        if self.active_now_visible() {
+        if self.active_now_visible() || self.active_now.menu.is_some() {
             members.extend(self.active_now.avatars.iter().filter_map(|id| {
                 let user = self.stores.users.get(id)?;
                 Some((*id, self.equipped_decoration(user).cloned()))
@@ -807,6 +809,11 @@ impl Root {
             .iter()
             .map(|(user, _)| (*user, Size::Member))
             .collect();
+        if self.active_now_visible() || self.active_now.menu.is_some() {
+            for &id in &self.active_now.avatars {
+                users.insert((id, Size::Small24));
+            }
+        }
         if let Some(me) = self.stores.current_user.as_ref() {
             users.insert((me.id, Size::Member));
             members.push((me.id, self.equipped_decoration_in(me, None).cloned()));
@@ -934,6 +941,31 @@ impl Root {
                 decoration_override: None,
                 speaking_ring: None,
                 tile_scope: "member",
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn member_avatar_small(
+        &self,
+        user: &User,
+        status: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.decorated_avatar_custom(
+            user,
+            AvatarOptions {
+                guild: self.guild,
+                status,
+                size: Size::Small24,
+                probe: false,
+                hovered: false,
+                only_animate_decoration_on_hover: true,
+                typing: false,
+                avatar_override: None,
+                decoration_override: Some(None),
+                speaking_ring: None,
+                tile_scope: "member-small",
             },
             cx,
         )

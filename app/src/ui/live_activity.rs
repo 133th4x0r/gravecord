@@ -74,7 +74,7 @@ fn duration_text(seconds: i64, padded: bool) -> String {
         format!("{minutes}:{seconds:02}")
     }
 }
-fn elapsed(activity: &Value, now: i64) -> Option<String> {
+pub(super) fn elapsed(activity: &Value, now: i64) -> Option<String> {
     let start =
         millis(&activity["timestamps"]["start"]).or_else(|| millis(&activity["created_at"]))?;
     let end = millis(&activity["timestamps"]["end"]);

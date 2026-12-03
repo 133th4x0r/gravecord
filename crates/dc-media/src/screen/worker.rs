@@ -42,6 +42,8 @@ struct State {
     backend: AtomicU8,
     fell_back: AtomicBool,
     captured: AtomicU64,
+    hdr_frames: AtomicU64,
+    hdr_capable: AtomicBool,
     encoded: AtomicU64,
     error: Mutex<Option<String>>,
     preview: Mutex<Option<Picture>>,
@@ -95,6 +97,8 @@ impl Worker {
             backend: AtomicU8::new(0),
             fell_back: AtomicBool::new(false),
             captured: AtomicU64::new(0),
+            hdr_frames: AtomicU64::new(0),
+            hdr_capable: AtomicBool::new(false),
             encoded: AtomicU64::new(0),
             error: Mutex::new(None),
             preview: Mutex::new(None),
@@ -221,6 +225,16 @@ impl Worker {
     /// Frames the capture API delivered that the pacing gate accepted.
     pub fn captured(&self) -> u64 {
         self.state.captured.load(Ordering::Acquire)
+    }
+
+    /// Frames tonemapped from an HDR capture source.
+    pub fn hdr_frames(&self) -> u64 {
+        self.state.hdr_frames.load(Ordering::Acquire)
+    }
+
+    /// Whether capture initialized an HDR-capable session on the source display.
+    pub fn hdr_capable(&self) -> bool {
+        self.state.hdr_capable.load(Ordering::Acquire)
     }
 
     /// Access units handed to the `video` callback.
@@ -366,6 +380,9 @@ fn run(
     let deliver = move |frame: Frame| {
         delivered.pending.store(true, Ordering::Release);
         delivered.captured.fetch_add(1, Ordering::AcqRel);
+        if frame.hdr {
+            delivered.hdr_frames.fetch_add(1, Ordering::AcqRel);
+        }
         if frames_send.try_send(frame).is_err() {
             delivered.pending.store(false, Ordering::Release);
         }
@@ -386,6 +403,9 @@ fn run(
         deliver,
         on_closed,
     )?;
+    state
+        .hdr_capable
+        .store(capture.hdr_capable(), Ordering::Release);
     let _ = started.try_send(Ok(()));
 
     let config = Config {

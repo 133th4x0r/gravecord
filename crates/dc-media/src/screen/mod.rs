@@ -190,6 +190,12 @@ impl Worker {
     pub fn captured(&self) -> u64 {
         0
     }
+    pub fn hdr_frames(&self) -> u64 {
+        0
+    }
+    pub fn hdr_capable(&self) -> bool {
+        false
+    }
     pub fn encoded(&self) -> u64 {
         0
     }

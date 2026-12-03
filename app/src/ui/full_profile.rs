@@ -3028,6 +3028,35 @@ impl Root {
             )
     }
 
+    fn full_profile_user(&self, user: Id) -> dc_state::User {
+        if let Some(known) = self.stores.users.get(&user) {
+            return known.clone();
+        }
+        if let Some(body) = self.fetched.get(&format!("profile:{user}"))
+            && let Some(parsed) = dc_state::User::from_value(&body["user"])
+        {
+            return parsed;
+        }
+        for (key, body) in &self.fetched {
+            if key.starts_with("profile:")
+                && let Some(friends) = body["mutual_friends"].as_array()
+            {
+                for entry in friends {
+                    if let Some(parsed) = super::dm_profile::mutual_user(entry)
+                        && parsed.id == user
+                    {
+                        return parsed;
+                    }
+                }
+            }
+        }
+        dc_state::User {
+            id: user,
+            username: user.to_string(),
+            ..dc_state::User::default()
+        }
+    }
+
     pub(super) fn full_profile_modal(
         &mut self,
         window: &mut Window,
@@ -3035,8 +3064,10 @@ impl Root {
     ) -> Option<AnyElement> {
         // `iN` of module 148540: restricted blocked/ignored profile -> `ip`, non-user bot -> `is`, app bot -> `e8`,
         // regular user -> `ig` (`UserProfileModalV2`).
-        if let Some(open) = self.full_profile.as_ref() {
-            let open_user = open.user;
+        let open_user = self.full_profile.as_ref()?.user;
+        let resolved_user = self.full_profile_user(open_user);
+        {
+            let open = self.full_profile.as_ref()?;
             let revealed = open.restricted_revealed;
             let is_restricted = !revealed
                 && (self.is_blocked(open_user) || self.stores.is_ignored(open_user))
@@ -3044,13 +3075,11 @@ impl Root {
             if is_restricted {
                 return self.restricted_profile_modal(window, cx);
             }
-            if let Some(user) = self.stores.users.get(&open_user) {
-                if user.non_user_bot() {
-                    return self.non_user_bot_modal(window, cx);
-                }
-                if super::profile_bot::app_bot(user) {
-                    return self.bot_profile_modal(window, cx);
-                }
+            if resolved_user.non_user_bot() {
+                return self.non_user_bot_modal(window, cx);
+            }
+            if super::profile_bot::app_bot(&resolved_user) {
+                return self.bot_profile_modal(window, cx);
             }
         }
         let (open_user, open_guild, open_tab, explicit, note_entity) = {
@@ -3119,7 +3148,7 @@ impl Root {
         let wishlist_panel = (tab == Tab::Wishlist)
             .then(|| self.full_profile_wishlist(open_user, me, &palette, window, cx));
         let open = self.full_profile.as_ref()?;
-        let user = self.stores.users.get(&open.user)?.clone();
+        let user = resolved_user;
         let id = user.id;
         let body = self.fetched.get(&format!("profile:{id}"));
         let light_theme = palette.theme.is_some_and(|t| t.light());
@@ -3897,6 +3926,7 @@ impl Root {
                         .child(super::status_dot_40_mobile(&status, mobile, dot_cutout))
                         .into_any_element();
                     let friend_id = friend.id;
+                    let friend_user = friend.clone();
                     let tag = friend.tag.clone();
                     // Module 503062: "{name}, {presence}, view profile" (no presence for a bot that is not a user).
                     let label = mutual_friend_label(
@@ -3922,6 +3952,7 @@ impl Root {
                             .map(|tag| self.profile_server_tag_pill(tag, &palette)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.stores.users.entry(friend_id).or_insert_with(|| friend_user.clone());
                         this.open_full_profile(friend_id, window, cx);
                     }))
                     .on_mouse_down(

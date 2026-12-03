@@ -42,12 +42,14 @@ use wry::{Rect, WebContext, WebView, WebViewBuilder};
 /// passes messages both ways. Nothing else runs here; every decision is made in Rust.
 pub const RELAY_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
+<link rel="icon" href="data:,">
 <style>html,body,iframe{margin:0;border:0;width:100%;height:100%;background:transparent;overflow:hidden}iframe{color-scheme:dark}</style>
 <iframe id="frame" sandbox="allow-pointer-lock allow-scripts allow-same-origin allow-forms" allow="autoplay; encrypted-media" referrerpolicy="origin"></iframe>"#;
 
-/// The relay's script, installed as the page's initialization script (it runs in the relay page only, before any
-/// page script, and again after each navigation of the top frame).
+/// The relay's script, installed as the page's initialization script (it runs in the top relay frame only, before
+/// any page script, and again after each navigation of the top frame).
 pub const RELAY_SCRIPT: &str = r#"(function(){
+if(window!==window.top)return;
 if(window.relay)return;
 const ipc=m=>window.chrome.webview.postMessage(JSON.stringify(m));
 let fr=null;
@@ -240,8 +242,11 @@ pub fn captcha_event(event: &HostEvent) -> Option<CaptchaEvent> {
 /// What the surface shows first: a page of its own, or a web address loaded as the top page (a provider's player),
 /// with the `Referer` the official client's frame would send.
 enum Page {
-    /// A page of its own; with a colour, an opaque one ([`Page::opaque`]).
-    Html(String, Option<Rgb>, YoutubeEmbedPolicy),
+    /// The Embedded Activity relay page, served at [`ACTIVITY_RELAY_URL`] so its top-frame origin is `discord.com`.
+    ActivityRelay {
+        html: String,
+        youtube: YoutubeEmbedPolicy,
+    },
     /// The captcha page, served at [`CAPTCHA_URL`] so its origin is discord.com, with the user agent of the client
     /// that sends the token back.
     Captcha {
@@ -263,8 +268,10 @@ impl Page {
     /// only what WebView2 composites through DirectComposition.
     fn opaque(&self) -> Option<Rgb> {
         match self {
-            Self::Html(_, background, _) => *background,
-            Self::Captcha { .. } | Self::Site(_) | Self::Url { .. } => None,
+            Self::ActivityRelay { .. }
+            | Self::Captcha { .. }
+            | Self::Site(_)
+            | Self::Url { .. } => None,
         }
     }
 }
@@ -273,15 +280,24 @@ impl Page {
 #[cfg(windows)]
 const PROBE_SCRIPT: &str = "JSON.stringify({bridge:typeof (window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage),hcaptcha:typeof window.hcaptcha,ready:document.readyState,frames:document.getElementsByTagName('iframe').length,origin:location.origin,webdriver:navigator.webdriver,agent:navigator.userAgent,brands:(navigator.userAgentData&&navigator.userAgentData.brands||[]).map(b=>b.brand+' '+b.version),plugins:navigator.plugins.length,languages:navigator.languages,chrome:Object.keys(window.chrome||{}),scripts:[...document.scripts].map(s=>s.src?new URL(s.src).host:'inline'),loads:performance.getEntriesByType('resource').map(e=>new URL(e.name).host+' '+Math.round(e.duration)+'ms '+e.responseStatus)})";
 
+/// Where the activity relay page is served: a path of `discord.com` answered locally so the Embedded App SDK
+/// accepts its parent origin in `ALLOWED_ORIGINS` and CSP `frame-ancestors` checks pass.
+pub const ACTIVITY_RELAY_URL: &str = "https://discord.com/__gravecord/activity";
+
 /// Where the captcha page is served: a path of discord.com that answers nothing there, answered by the view itself
 /// and never sent to the network. The page's origin is the official login page's own, so the token hCaptcha issues is
 /// bound to the host Discord expects.
 pub const CAPTCHA_URL: &str = "https://discord.com/__gravecord/captcha";
 
-/// Answers [`CAPTCHA_URL`] with `html` in `view` and opens it. Only that exact address (a `GET`) is answered here;
-/// every other request, discord.com's included, goes to the network as usual.
+/// Answers `target_url` with `html` in `view` and opens it. Only that exact address (`GET`) is answered locally;
+/// every other request to `discord.com` goes to the network as usual.
 #[cfg(windows)]
-fn serve_captcha(view: &WebView, html: String) -> windows::core::Result<()> {
+fn serve_discord_html(
+    view: &WebView,
+    target_url: &str,
+    html: String,
+    label: &'static str,
+) -> windows::core::Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
     use webview2_com::WebResourceRequestedEventHandler;
     use windows::Win32::System::Com::STREAM_SEEK_SET;
@@ -291,10 +307,11 @@ fn serve_captcha(view: &WebView, html: String) -> windows::core::Result<()> {
     let core = view.webview();
     let environment = view.environment();
     let html = html.into_bytes();
+    let match_url = target_url.to_owned();
     // SAFETY: COM calls on the thread that made the view; every pointer outlives its call.
     unsafe {
         core.AddWebResourceRequestedFilter(
-            &HSTRING::from(format!("{CAPTCHA_URL}*")),
+            &HSTRING::from(format!("{target_url}*")),
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         )?;
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -308,7 +325,7 @@ fn serve_captcha(view: &WebView, html: String) -> windows::core::Result<()> {
             let mut method = PWSTR::null();
             request.Method(&mut method)?;
             let method = webview2_com::take_pwstr(method);
-            if uri != CAPTCHA_URL || method != "GET" {
+            if uri != match_url || method != "GET" {
                 return Ok(());
             }
             let stream = CreateStreamOnHGlobal(Default::default(), true)?;
@@ -326,12 +343,12 @@ Cache-Control: no-store",
                 ),
             )?;
             args.SetResponse(&response)?;
-            tracing::debug!("webhost: captcha page served");
+            tracing::debug!("webhost: {label} page served");
             Ok(())
         }));
         let mut token = 0i64;
         core.add_WebResourceRequested(&handler, &mut token)?;
-        core.Navigate(&HSTRING::from(CAPTCHA_URL))?;
+        core.Navigate(&HSTRING::from(target_url))?;
     }
     Ok(())
 }
@@ -736,41 +753,6 @@ fn install_youtube_cdp(
         );
     }
     Ok(())
-}
-
-/// The scheme the app's own pages are served under. WebView2 shows them at `https://gravecord-page.localhost/`.
-#[cfg(windows)]
-const PAGE_SCHEME: &str = "gravecord-page";
-
-/// Loads `html` as the top page from a scheme of the app's own, at the one path `/`.
-///
-/// Not `NavigateToString` (wry's `with_html`): a page loaded that way is `about:blank`, and wry drops every IPC
-/// message whose source address does not parse as a URI with a host, so nothing such a page posts ever arrives.
-#[cfg(windows)]
-fn serve_page(builder: WebViewBuilder<'_>, html: String) -> WebViewBuilder<'_> {
-    use wry::WebViewBuilderExtWindows;
-    let html = Arc::new(html.into_bytes());
-    builder
-        .with_https_scheme(true)
-        .with_custom_protocol(PAGE_SCHEME.to_owned(), move |_, request| {
-            let found = request.method() == wry::http::Method::GET && request.uri().path() == "/";
-            tracing::debug!(
-                "webhost: page request {} {}",
-                request.method(),
-                if found { "served" } else { "refused" }
-            );
-            wry::http::Response::builder()
-                .status(if found { 200 } else { 404 })
-                .header("Content-Type", "text/html; charset=utf-8")
-                .header("Cache-Control", "no-store")
-                .body(std::borrow::Cow::Owned(if found {
-                    html.as_ref().clone()
-                } else {
-                    Vec::new()
-                }))
-                .unwrap_or_else(|_| wry::http::Response::new(std::borrow::Cow::Owned(Vec::new())))
-        })
-        .with_url(format!("{PAGE_SCHEME}://localhost/"))
 }
 
 /// What the surface reports.
@@ -1465,12 +1447,13 @@ fn run(
         }))
         .with_transparent(background.is_none())
         .with_autoplay(true);
-    let captcha_html = match &page {
-        Page::Captcha { html, .. } => Some(html.clone()),
+    let discord_html = match &page {
+        Page::ActivityRelay { html, .. } => Some((ACTIVITY_RELAY_URL, html.clone(), "activity relay")),
+        Page::Captcha { html, .. } => Some((CAPTCHA_URL, html.clone(), "captcha")),
         _ => None,
     };
     let youtube_policy = match &page {
-        Page::Html(_, _, yt) | Page::Url { youtube: yt, .. } => *yt,
+        Page::ActivityRelay { youtube: yt, .. } | Page::Url { youtube: yt, .. } => *yt,
         Page::Captcha { .. } | Page::Site(_) => YoutubeEmbedPolicy::default(),
     };
     let deferred_url = match &page {
@@ -1482,13 +1465,7 @@ fn run(
         _ => None,
     };
     let builder = match page {
-        Page::Html(html, _, _) => {
-            let builder = match background {
-                Some(Rgb(r, g, b)) => builder.with_background_color((r, g, b, 255)),
-                None => builder,
-            };
-            serve_page(builder, html)
-        }
+        Page::ActivityRelay { .. } => builder,
         Page::Captcha { user_agent, .. } => match user_agent {
             Some(user_agent) => builder.with_user_agent(user_agent),
             None => builder,
@@ -1571,10 +1548,10 @@ fn run(
                 "webhost: web view up after {}ms",
                 building.elapsed().as_millis()
             );
-            if let Some(html) = captcha_html
-                && let Err(error) = serve_captcha(&view, html)
+            if let Some((target_url, html, label)) = discord_html
+                && let Err(error) = serve_discord_html(&view, target_url, html, label)
             {
-                tracing::warn!("webhost: the captcha page could not be served: {error}");
+                tracing::warn!("webhost: the {label} page could not be served: {error}");
                 let _ = sender.send(HostEvent::Failed(error.to_string()));
                 return;
             }
@@ -1699,7 +1676,10 @@ impl WebHost {
             window,
             data_dir,
             placement,
-            Page::Html(RELAY_PAGE.to_owned(), None, youtube),
+            Page::ActivityRelay {
+                html: RELAY_PAGE.to_owned(),
+                youtube,
+            },
         )
     }
 
@@ -2049,5 +2029,15 @@ mod tests {
             Some(CaptchaEvent::Challenge(false))
         );
         assert_eq!(captcha_event(&HostEvent::Ready), None);
+    }
+
+    #[test]
+    fn activity_relay_url_and_top_frame_guard_hold() {
+        assert_eq!(
+            ACTIVITY_RELAY_URL,
+            "https://discord.com/__gravecord/activity"
+        );
+        assert!(RELAY_SCRIPT.contains("if(window!==window.top)return;"));
+        assert!(RELAY_PAGE.contains("<link rel=\"icon\" href=\"data:,\">"));
     }
 }

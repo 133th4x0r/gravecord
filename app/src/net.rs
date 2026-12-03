@@ -2611,9 +2611,16 @@ fn dispatch_rest_request(
                 json!({"ok": true, "status": 200, "body": value})
             }
             Err(dc_http::Error::Status { status, body, .. }) => {
+                let safe_msg = body["message"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(160).collect::<String>());
+                let captcha_keys: Option<Vec<&str>> = body["captcha_key"]
+                    .as_array()
+                    .map(|arr| arr.iter().filter_map(Value::as_str).collect());
                 if let Some(code) = body["code"].as_u64() {
                     warn!(
-                        "{} failed: {status} (code {code})",
+                        "{} failed: {status} (code {code}, msg={safe_msg:?})",
                         dc_http::redact::url(&route)
                     );
                 } else if body.get("captcha_key").is_some() {
@@ -2622,14 +2629,14 @@ fn dispatch_rest_request(
                         .as_str()
                         .is_some_and(|s| !s.is_empty());
                     warn!(
-                        "{} failed: {status} (captcha service={service} sitekey={has_sitekey})",
+                        "{} failed: {status} (captcha service={service} sitekey={has_sitekey} keys={captcha_keys:?} msg={safe_msg:?})",
                         dc_http::redact::url(&route)
                     );
                 } else if let Some(obj) = body.as_object() {
                     let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
                     keys.sort_unstable();
                     warn!(
-                        "{} failed: {status} (keys={keys:?})",
+                        "{} failed: {status} (keys={keys:?} msg={safe_msg:?})",
                         dc_http::redact::url(&route)
                     );
                 } else {

@@ -4706,9 +4706,9 @@ impl Root {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_purchase();
                         if is_nitro {
-                            this.shop.open = true;
+                            this.open_shop(cx);
                         } else {
-                            this.nitro_open = true;
+                            this.open_nitro(cx);
                         }
                         cx.notify();
                     })),

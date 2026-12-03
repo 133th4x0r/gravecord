@@ -139,6 +139,7 @@ impl Root {
                 .size_full(),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
                 let anchor = this.tip_anchors.borrow().get(&lookup).copied();
                 if let Some(anchor) = anchor {
                     this.open_profile(user, anchor, left, cx);

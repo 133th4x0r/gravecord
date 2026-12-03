@@ -1023,6 +1023,7 @@ impl Root {
         self.nitro_open = true;
         self.guild_guide_open = false;
         self.channel_browser_open = false;
+        self.clear_navigation_overlays();
         // Each visit mounts the page again: its art animations start over and its pictures are timed again.
         self.nitro.home_opened = None;
         self.nitro.art_logged.clear();

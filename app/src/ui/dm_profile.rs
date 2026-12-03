@@ -1195,6 +1195,7 @@ impl Root {
                             .child(super::status_dot_40_mobile(&status, mobile, dot_cutout))
                             .into_any_element();
                         let friend_id = friend.id;
+                        let friend_user = friend.clone();
                         self.mutual_row_with_subtext(
                             SharedString::from(format!("dm-sidebar-friend-{friend_id}")),
                             leading,
@@ -1205,6 +1206,7 @@ impl Root {
                             row_hover,
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            this.stores.users.entry(friend_id).or_insert_with(|| friend_user.clone());
                             this.open_full_profile(friend_id, window, cx);
                         }))
                         .on_mouse_down(

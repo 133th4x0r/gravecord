@@ -1610,6 +1610,8 @@ pub struct Root {
     composer_scroll: gpui::ScrollHandle,
     /// A thread open beside the channel (`thread_side.rs`).
     thread_side: Option<thread_side::ThreadSide>,
+    /// Session override for an open forum post: `Some(true)` = Full View, `Some(false)` = Split View.
+    forum_post_full_view: Option<bool>,
     /// The header title's text end, its clipping box's end, and whether the text is clipped (`title_clip_probe`).
     header_title_clip: Rc<std::cell::Cell<(f32, f32, bool)>>,
     composer_caret_seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
@@ -2265,6 +2267,7 @@ impl Root {
             upload_scroll: gpui::ScrollHandle::new(),
             composer_scroll: gpui::ScrollHandle::new(),
             thread_side: None,
+            forum_post_full_view: None,
             header_title_clip: Rc::default(),
             composer_caret_seen: Rc::default(),
             edit_scroll: gpui::ScrollHandle::new(),
@@ -4682,6 +4685,7 @@ impl Root {
         self.better_backreading_save_current();
         if !same_channel {
             self.thread_side = None;
+            self.forum_post_full_view = None;
             motion::arrival::clear();
             motion::reactions::clear();
         }
@@ -4747,7 +4751,7 @@ impl Root {
         });
         last_channel::remember(guild, remembered);
         self.keep_current_channel_record_guild(guild, channel);
-        self.member_view = None;
+        self.clear_navigation_overlays();
         self.unread_from = None;
         self.data_revision += 1;
         if let Some(channel) = channel {
@@ -4764,6 +4768,13 @@ impl Root {
         }
         self.stop_lurking_elsewhere();
         self.rebuild_rows();
+    }
+
+    pub(in crate::ui) fn clear_navigation_overlays(&mut self) {
+        self.member_view = None;
+        self.profile_menu = None;
+        self.thread_modal = false;
+        self.drop_unseen_call_popups();
     }
 
     pub(in crate::ui) fn clear_transient_hovers(&mut self) {
@@ -4794,7 +4805,7 @@ impl Root {
             self.activity_invite_modal.is_some(),
             self.shop.wishlist_nux_sku.is_some(),
             self.shop.coupon_complete.is_some(),
-            self.shop.game_shop_popover.is_some(),
+            self.game_shop_popover_active(),
             self.friends_popout.open,
             self.orb_wallet.delivered_modal.is_some(),
             self.nitro_upsell_modal.is_some(),
@@ -10624,8 +10635,8 @@ impl Root {
             return div().into_any_element();
         }
         let name = self.channel_title();
-        // The forum of an open post: its name and icon for the breadcrumb.
-        let post_forum: Option<(String, &'static str)> = self
+        // The forum of an open post: its id, name, and icon for the breadcrumb.
+        let post_forum: Option<(Id, String, &'static str)> = self
             .open_post_forum()
             .and_then(|forum| self.forum_channel(forum))
             .map(|forum| {
@@ -10633,7 +10644,7 @@ impl Root {
                     locked: false,
                     ..self.channel_icon_facts(forum, false)
                 };
-                (forum.name.clone(), channel_icon::name(&facts))
+                (forum.id, forum.name.clone(), channel_icon::name(&facts))
             });
         let dm_channel = self.current_dm().map(|channel| channel.id);
         let topic = self.header_topic(cx);
@@ -10656,7 +10667,9 @@ impl Root {
         // Header icons brighten to `--interactive-text-default` under the pointer.
         // A button whose popout is open shows in `--interactive-text-active`.
         let open_popout = |name: &str| match name {
-            "bell" | "bell_muted" => self.notify_open,
+            "bell" | "bell_muted" => {
+                self.notify_open && matches!(self.notify_anchor, None | Some("notifications"))
+            }
             "pin" => self.pins_open.is_some(),
             "threads" => self.thread_browser.is_some(),
             "members" => self.show_members,
@@ -10752,7 +10765,7 @@ impl Root {
                     }
                     // A forum post: the forum's own icon, its name and the post's title follow it.
                     None if post_forum.is_some() => {
-                        post_forum.as_ref().map_or("header_hash", |f| f.1)
+                        post_forum.as_ref().map_or("header_hash", |f| f.2)
                     }
                     // A thread: its own title row draws the rest.
                     None => "header_hash",
@@ -10767,9 +10780,10 @@ impl Root {
                 ));
                 if one_box {
                     // Icon, 9px, then the nowrap title, all inside the box that clips (`children_ybUK7Z`).
-                    let mut boxed = div();
+                    let mut boxed = div().id("header-title-box");
                     boxed.style().flex_shrink = Some(TITLE_SHRINK);
                     let title_channel = self.current_channel().map(|channel| channel.id);
+                    let title_thread = self.current_thread().map(|thread| thread.id);
                     return this.child(
                         boxed
                             // Module 289287's title: a right press opens module 834881.
@@ -10786,6 +10800,30 @@ impl Root {
                                         cx.stop_propagation();
                                     }),
                                 )
+                            })
+                            .when(title_channel.is_none(), |boxed| {
+                                boxed.when_some(title_thread, |boxed, thread| {
+                                    boxed
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_thread_in_split_view(thread, cx);
+                                        }))
+                                        .on_mouse_up(
+                                            MouseButton::Right,
+                                            cx.listener(
+                                                move |this, event: &gpui::MouseUpEvent, _, cx| {
+                                                    this.context.thread_surface =
+                                                        context_menu::ThreadMenuSurface::Toolbar;
+                                                    this.open_context_menu(
+                                                        context_menu::Target::Thread(thread),
+                                                        event.position,
+                                                        cx,
+                                                    );
+                                                    cx.stop_propagation();
+                                                },
+                                            ),
+                                        )
+                                })
                             })
                             // The toolbar's own 8px of padding stays when this box has shrunk (chat-200 dump).
                             .mr(px(8.))
@@ -10843,14 +10881,24 @@ impl Root {
                 this.child(lead)
             })
             // `.breadcrumb_z_gUBg` of a forum post (`forum-fixture-posted`): the forum's name, then a chevron.
-            .when_some(post_forum.clone(), |this, (forum_name, _)| {
+            .when_some(post_forum.clone(), |this, (forum_id, forum_name, _)| {
+                let guild = self.guild;
                 this.child(
                     div()
+                        .id("header-forum-breadcrumb")
                         .ml(px(9.))
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-strong"))
+                        .cursor_pointer()
+                        .hover(|style| style.underline())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(guild) = guild {
+                                this.select(guild, Some(forum_id));
+                                cx.notify();
+                            }
+                        }))
                         .child(forum_name),
                 )
                 .child(
@@ -10946,6 +10994,7 @@ impl Root {
                         this.open_full_profile(user_id, window, cx);
                     }))
                 } else {
+                    let post_thread = self.open_post_forum().and(self.channel);
                     div()
                         .id("header-channel-title")
                         .whitespace_nowrap()
@@ -10953,6 +11002,26 @@ impl Root {
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-strong"))
+                        .when_some(post_thread, |el, thread| {
+                            el.cursor_pointer()
+                                .hover(|style| style.underline())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_forum_post_split_view(thread, cx);
+                                }))
+                                .on_mouse_up(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                                        this.context.thread_surface =
+                                            context_menu::ThreadMenuSurface::Toolbar;
+                                        this.open_context_menu(
+                                            context_menu::Target::Thread(thread),
+                                            event.position,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                        })
                         .child(name_styles::name(
                             "dm-title",
                             name,
@@ -11354,7 +11423,8 @@ impl Root {
                         )
                         // A forum post's header ends its tools with More (`forum-fixture-posted`, aria "More"):
                         // the thread's own menu.
-                        .children(self.open_post_forum().and(self.channel).map(|thread| {
+                        .children(self.current_thread().map(|thread| {
+                            let thread = thread.id;
                             self.header_stop(
                                 div().id("forum-post-more-header"),
                                 "forum-post-more",
@@ -11363,6 +11433,8 @@ impl Root {
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                                 this.tip = None;
+                                this.context.thread_surface =
+                                    context_menu::ThreadMenuSurface::Toolbar;
                                 this.open_context_menu(
                                     context_menu::Target::Thread(thread),
                                     event.position(),
@@ -18561,7 +18633,7 @@ impl Render for Root {
                             self.channel_browser_view(window, cx, rows.into_any_element())
                         } else if self.current_channel().is_some_and(Channel::is_forum) {
                             self.forum_view_in(window, cx)
-                        } else if self.open_post_forum().is_some() && self.forum_split_fits(window) {
+                        } else if self.forum_post_in_split(window) {
                             self.forum_split_view(window, cx)
                                 .unwrap_or_else(|| div().into_any_element())
                         } else if self.guild.is_some() && self.channel.is_none() {
@@ -18635,6 +18707,7 @@ impl Render for Root {
                                                     .children(self.thread_lock_notice(cx))
                                                     .children(self.unread_settings_notice(cx))
                                                     .children(self.opt_in_channel_notice(cx))
+                                                    .children(self.text_activity_stage(cx))
                                                     .child(self.regions.place(
                                                         regions::Kind::Messages,
                                                         regions::style_of(regions::Kind::Messages),
