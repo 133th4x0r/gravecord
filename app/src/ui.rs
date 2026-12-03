@@ -3263,7 +3263,9 @@ impl Root {
                 }
             }
             Update::ClipSaveKey => self.clips_save_key(cx),
-            Update::Keybind { id, down } => self.kb_fire(&id, down, cx),
+            Update::Keybind { id, down } => {
+                self.kb_fire(&id, down, settings::KeybindSource::Hook, cx)
+            }
             // The shell, which owns the login, takes this one before it reaches the view.
             Update::AuthFailed | Update::TokenRenewed(_) => {}
             Update::LimitedAccess => self.limited_access_alert(cx),
@@ -17437,6 +17439,11 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                // A bound Alt combo (and its auto-repeat) stops here: handled, it never becomes `WM_SYSCHAR`.
+                if this.kb_window_keeps(keys, event.prefer_character_input) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.inline_search_key(keys, window, cx) {
                     cx.stop_propagation();
                     return;
@@ -19470,6 +19477,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             }
             this.schedule_inventory(cx);
             if !active {
+                this.kb_window_blur(cx);
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);
             }
