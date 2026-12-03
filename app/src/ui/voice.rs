@@ -1604,6 +1604,8 @@ impl Root {
                                                 .id("voice-status")
                                                 .group("voice-status")
                                                 .relative()
+                                                // `labelWrapper_4LJE6I`: `overflow: hidden`.
+                                                .overflow_hidden()
                                                 .h(px(20.))
                                                 .cursor_pointer()
                                                 .text_size(px(16.))
@@ -1616,8 +1618,14 @@ impl Root {
                                                         cx,
                                                     );
                                                 }))
+                                                // `.default_Dq3ch1, .hovered_Dq3ch1`: `display: block; width: 100%;
+                                                // white-space: nowrap; overflow: hidden; text-overflow: ellipsis`,
+                                                // so a long state ("Ses Bağlantısı Kuruldu") ends in an ellipsis
+                                                // instead of wrapping onto the channel line.
                                                 .child(
                                                     div()
+                                                        .w_full()
+                                                        .truncate()
                                                         .group_hover("voice-status", |style| {
                                                             style.opacity(0.)
                                                         })
@@ -1628,6 +1636,8 @@ impl Root {
                                                         .absolute()
                                                         .top_0()
                                                         .left_0()
+                                                        .w_full()
+                                                        .truncate()
                                                         .opacity(0.)
                                                         .group_hover("voice-status", |style| {
                                                             style.opacity(1.)
@@ -1644,6 +1654,9 @@ impl Root {
                                             div()
                                                 .id("voice-panel-channel")
                                                 .cursor_pointer()
+                                                // `channel_9U6LUN` around a `body-xs/medium` text with
+                                                // `lineClamp: 1`: one line, cut with an ellipsis.
+                                                .truncate()
                                                 .text_size(px(12.))
                                                 .line_height(px(16.))
                                                 .text_color(color("--text-subtle"))
