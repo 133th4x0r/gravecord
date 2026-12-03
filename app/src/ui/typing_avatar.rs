@@ -164,7 +164,7 @@ fn dots(r: f32, tint: &str, css: bool, enter: f32) -> AnyElement {
             (scale, opacity)
         } else {
             if focused {
-                motion::keep_animating();
+                motion::keep_animating_here();
             }
             spring_dot(index, now, focused)
         };
