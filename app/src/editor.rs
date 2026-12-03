@@ -324,7 +324,38 @@ impl Laid {
     }
 }
 
-type TokenRanges = fn(&str) -> Vec<Range<usize>>;
+/// A stretch of a single-line field drawn as a box: `searchFilter_tknKcK` (`filter`) or `searchAnswer_tknKcK`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenSpan {
+    pub range: Range<usize>,
+    pub filter: bool,
+    /// An editable token loses one character per Backspace; any other goes whole.
+    pub mutable: bool,
+}
+
+/// `deleteBackward` and `deleteForward` of the search box (module 586944 `e5`): a bare caret inside a token that is
+/// not editable takes the whole token. Backspace needs the caret after its start up to its end, Delete from its
+/// start up to before its end.
+fn delete_target(spans: &[TokenSpan], caret: usize, forward: bool) -> Option<Range<usize>> {
+    spans
+        .iter()
+        .find(|span| {
+            !span.mutable
+                && if forward {
+                    caret >= span.range.start && caret < span.range.end
+                } else {
+                    caret > span.range.start && caret <= span.range.end
+                }
+        })
+        .map(|span| span.range.clone())
+}
+
+/// The spans of the text the owner last checked, and what stands in for any other text until it has checked again.
+struct TokenSource {
+    fallback: fn(&str) -> Vec<TokenSpan>,
+    text: String,
+    spans: Vec<TokenSpan>,
+}
 
 pub struct Editor {
     focus: FocusHandle,
@@ -348,8 +379,8 @@ pub struct Editor {
     spell: Option<Spell>,
     /// Styles the typed markdown while the preview setting is on (the composer).
     markdown: bool,
-    /// Editable token ranges a single-line field wants to highlight.
-    token_ranges: Option<TokenRanges>,
+    /// Filter and answer boxes a single-line field draws (the search box).
+    tokens: Option<TokenSource>,
     /// A one-line field whose text ends at the right edge (`text-align: end`).
     align_end: bool,
     /// Keeps the visual column across short lines and the side of a soft-wrap boundary.
@@ -404,7 +435,7 @@ impl Editor {
             align_end: false,
             spell: None,
             markdown: false,
-            token_ranges: None,
+            tokens: None,
             vertical: None,
             tab_stop: false,
             looks: Rc::default(),
@@ -517,8 +548,47 @@ impl Editor {
         self.markdown = on;
     }
 
-    pub fn set_token_ranges(&mut self, ranges: TokenRanges) {
-        self.token_ranges = Some(ranges);
+    /// Draws token boxes; `fallback` finds them in any text the owner has not checked yet.
+    pub fn set_token_fallback(&mut self, fallback: fn(&str) -> Vec<TokenSpan>) {
+        self.tokens = Some(TokenSource {
+            fallback,
+            text: String::new(),
+            spans: Vec::new(),
+        });
+    }
+
+    /// The token boxes of `text`, as the owner checked them. They are not used for any other text.
+    pub fn set_tokens(&mut self, text: &str, spans: Vec<TokenSpan>) {
+        if let Some(source) = self.tokens.as_mut()
+            && (source.text != text || source.spans != spans)
+        {
+            source.text = text.to_owned();
+            source.spans = spans;
+        }
+    }
+
+    /// Whether the owner has checked the field's current text for token boxes.
+    pub fn tokens_checked(&self) -> bool {
+        self.tokens
+            .as_ref()
+            .is_none_or(|source| source.text == self.buffer.text())
+    }
+
+    /// The token boxes of the field's text.
+    pub fn token_spans(&self) -> Vec<TokenSpan> {
+        let Some(source) = self.tokens.as_ref() else {
+            return Vec::new();
+        };
+        let text = self.buffer.text();
+        if source.text == text {
+            source.spans.clone()
+        } else {
+            (source.fallback)(text)
+        }
+    }
+
+    fn token_to_delete(&self, forward: bool) -> Option<Range<usize>> {
+        delete_target(&self.token_spans(), self.collapsed_caret()?, forward)
     }
 
     /// Marks misspelled words with the system spell checker, as the official composer's text area does.
@@ -945,6 +1015,13 @@ impl Editor {
         let masked = self.masked;
         let voids = self.atoms();
         let copied = (!self.buffer.selection().is_empty()).then(|| self.copy_text());
+        let token = (!control)
+            .then(|| match stroke.key.as_str() {
+                "backspace" => self.token_to_delete(false),
+                "delete" => self.token_to_delete(true),
+                _ => None,
+            })
+            .flatten();
         let buffer = &mut self.buffer;
         let move_to = |buffer: &mut TextBuffer, at: usize| {
             if shift {
@@ -967,6 +1044,10 @@ impl Editor {
             "escape" => cx.emit(EditorEvent::Cancel),
             // A void goes as one unit (Slate deletes a void node whole).
             "backspace" => {
+                if let Some(range) = token {
+                    buffer.set_caret(range.end);
+                    buffer.select_to(range.start);
+                }
                 if control && buffer.selection().is_empty() {
                     let at = atoms::snap(&voids, buffer.word_left(), Bias::Start);
                     buffer.select_to(at);
@@ -983,6 +1064,10 @@ impl Editor {
                 buffer.backspace();
             }
             "delete" => {
+                if let Some(range) = token {
+                    buffer.set_caret(range.start);
+                    buffer.select_to(range.end);
+                }
                 if let Some(void) = buffer
                     .selection()
                     .is_empty()
@@ -1496,6 +1581,7 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
     let voids = editor.atoms();
     let style = &editor.style;
     let preview = !editor.masked && editor.markdown && mp::enabled();
+    let token_spans = editor.token_spans();
     let line_styles = if preview {
         mp::line_styles(text)
     } else {
@@ -1515,14 +1601,28 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
         let mut size = px(style.size);
         let mut shift = px(0.);
         let mut codes: Vec<Range<usize>> = Vec::new();
+        let mut boxes: Vec<TokenSpan> = Vec::new();
         let runs = if editor.masked {
             runs_for(0, shown.len(), None, style)
-        } else if let Some(token_ranges) = editor.token_ranges {
+        } else if editor.tokens.is_some() {
             let mut runs = runs_for(offset, paragraph.len(), marked.as_ref(), style);
-            for range in token_ranges(paragraph) {
-                runs = edit_runs(runs, range, |run| {
-                    run.font.weight = gpui::FontWeight(600.);
-                    run.background_color = Some(crate::ui::color("--background-mod-strong").into());
+            // `.searchToken_tknKcK`: `--text-strong`; `.searchFilter_tknKcK`: `--font-weight-semibold`.
+            let strong: Hsla = crate::ui::color("--text-strong").into();
+            let end = offset + paragraph.len();
+            boxes = token_spans
+                .iter()
+                .filter(|span| offset <= span.range.start && span.range.end <= end)
+                .map(|span| TokenSpan {
+                    range: span.range.start - offset..span.range.end - offset,
+                    ..span.clone()
+                })
+                .collect();
+            for span in &boxes {
+                runs = edit_runs(runs, span.range.clone(), |run| {
+                    run.color = strong;
+                    if span.filter {
+                        run.font.weight = gpui::FontWeight(600.);
+                    }
                 });
             }
             runs
@@ -1599,7 +1699,7 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
                 Some((atom.range.start - offset..atom.range.end - offset, look))
             })
             .collect();
-        if !here.is_empty() || !codes.is_empty() {
+        if !here.is_empty() || !codes.is_empty() || !boxes.is_empty() {
             let code = (!codes.is_empty()).then(|| {
                 let (ascent, descent) = metrics(window, &style.font, px(style.size));
                 let (code_ascent, code_descent) = metrics(window, &code_font, code_size);
@@ -1617,7 +1717,7 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
                 }
             });
             let code = code.map(|look| (codes.as_slice(), look));
-            let rich = rich::rich_line(paragraph, &here, code, &runs, style, width, window);
+            let rich = rich::rich_line(paragraph, &here, code, &boxes, &runs, style, width, window);
             lines.push((Line::Rich(rich), offset));
             offset += paragraph.len() + 1;
             continue;
@@ -2246,5 +2346,56 @@ mod navigation_tests {
             })
             .unwrap();
         assert_eq!(*events.borrow(), vec!["submit"]);
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    fn span(range: Range<usize>, filter: bool, mutable: bool) -> TokenSpan {
+        TokenSpan {
+            range,
+            filter,
+            mutable,
+        }
+    }
+
+    /// `in:#general has:image`: a filter, an editable answer, a filter, an answer that is not editable.
+    fn spans() -> Vec<TokenSpan> {
+        vec![
+            span(0..3, true, false),
+            span(3..11, false, true),
+            span(12..16, true, false),
+            span(16..21, false, false),
+        ]
+    }
+
+    #[test]
+    fn backspace_takes_a_filter_whole_from_anywhere_after_its_start() {
+        assert_eq!(delete_target(&spans(), 3, false), Some(0..3));
+        assert_eq!(delete_target(&spans(), 1, false), Some(0..3));
+        assert_eq!(delete_target(&spans(), 0, false), None);
+    }
+
+    #[test]
+    fn backspace_after_an_editable_answer_takes_one_character() {
+        assert_eq!(delete_target(&spans(), 11, false), None);
+        assert_eq!(delete_target(&spans(), 7, false), None);
+    }
+
+    #[test]
+    fn an_answer_without_mutable_goes_whole() {
+        assert_eq!(delete_target(&spans(), 21, false), Some(16..21));
+        assert_eq!(delete_target(&spans(), 18, false), Some(16..21));
+    }
+
+    #[test]
+    fn delete_needs_the_caret_before_the_end_of_the_token() {
+        assert_eq!(delete_target(&spans(), 0, true), Some(0..3));
+        assert_eq!(delete_target(&spans(), 2, true), Some(0..3));
+        assert_eq!(delete_target(&spans(), 3, true), None);
+        assert_eq!(delete_target(&spans(), 12, true), Some(12..16));
+        assert_eq!(delete_target(&spans(), 21, true), None);
     }
 }
