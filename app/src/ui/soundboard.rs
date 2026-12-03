@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// The guild id the official client gives the default sounds.
 pub(super) const DISCORD: &str = "0";
@@ -123,10 +123,16 @@ fn text_of(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// A sound id: a snowflake string, or a plain number, as `VOICE_CHANNEL_EFFECT_SEND` sends Discord's default sounds
+/// (`sound_id` is "snowflake or integer" there).
+fn sound_id_of(value: &Value) -> Option<String> {
+    text_of(value).or_else(|| value.as_u64().map(|id| id.to_string()))
+}
+
 impl Sound {
     pub(super) fn from_value(value: &Value, guild: &str) -> Option<Self> {
         Some(Self {
-            id: text_of(&value["sound_id"])?,
+            id: sound_id_of(&value["sound_id"])?,
             guild: text_of(&value["guild_id"]).unwrap_or_else(|| guild.to_owned()),
             name: value["name"].as_str()?.to_owned(),
             emoji_id: text_of(&value["emoji_id"]),
@@ -606,7 +612,7 @@ impl Effect {
     pub(super) fn from_value(value: &Value) -> Self {
         let id = |value: &Value| value.as_str().and_then(|text| text.parse::<Id>().ok());
         Self {
-            sound_id: text_of(&value["sound_id"]),
+            sound_id: sound_id_of(&value["sound_id"]),
             volume: value["sound_volume"].as_f64().unwrap_or(1.),
             user: id(&value["user_id"]),
             channel: id(&value["channel_id"]),
@@ -1036,11 +1042,15 @@ impl Root {
                 self.soundboard.defaults = sounds;
             }
             SENT_KEY => {
-                debug!(
-                    status = body["status"].as_u64().unwrap_or(0),
-                    ok = body["ok"].as_bool().unwrap_or(false),
-                    "soundboard sound sent"
+                let (status, ok) = (
+                    body["status"].as_u64().unwrap_or(0),
+                    body["ok"].as_bool().unwrap_or(false),
                 );
+                if ok {
+                    debug!(status, "soundboard sound sent");
+                } else {
+                    warn!(status, "soundboard sound not sent");
+                }
             }
             _ => {}
         }
@@ -1084,7 +1094,7 @@ impl Root {
                         let bytes = match crate::sounds::fetch_url(&format!("{CDN}{id}")) {
                             Ok(bytes) => bytes,
                             Err(error) => {
-                                debug!("soundboard file unavailable: {error}");
+                                warn!(sound = %id, "could not play a soundboard sound: {error}");
                                 return;
                             }
                         };
@@ -1097,7 +1107,7 @@ impl Root {
                                 decoded
                             }
                             Err(error) => {
-                                debug!("soundboard file not playable: {error}");
+                                warn!(sound = %id, "could not play a soundboard sound: {error}");
                                 return;
                             }
                         }
@@ -2978,12 +2988,19 @@ impl Root {
         let (pressed, previewed, starred) = (sound.clone(), sound.clone(), sound.clone());
         let menu_sound = sound.clone();
         let labels = sound_labels(sound.emoji_name.as_deref(), &sound.name, favorite);
+        // `.secondaryButton`: `--interactive-text-default`, `--interactive-text-hover` under the pointer.
         let secondary = |id: String| {
             div()
-                .id(SharedString::from(id))
+                .id(SharedString::from(id.clone()))
+                .group(SharedString::from(id))
                 .size(px(16.))
                 .flex_none()
                 .cursor_pointer()
+        };
+        let secondary_icon = |name: &str, id: String, tint: &str| {
+            icon(name, 16., tint).group_hover(SharedString::from(id), |style| {
+                style.text_color(color("--interactive-text-hover"))
+            })
         };
         let overlay = div()
             .absolute()
@@ -3014,7 +3031,11 @@ impl Root {
                                 cx.stop_propagation();
                                 this.soundboard_preview(&previewed);
                             }))
-                            .child(icon("sb_speaker", 16., "--interactive-text-default")),
+                            .child(secondary_icon(
+                                "sb_speaker",
+                                format!("sb-preview-{key}"),
+                                "--interactive-text-default",
+                            )),
                     )
                     .child(div().flex_1().flex().justify_center().map(|this| {
                         if gift {
@@ -3028,7 +3049,7 @@ impl Root {
                                 .child(icon("sb_plus", 18., "--text-strong"))
                                 .child(dc_intl::tr("Add"))
                         } else {
-                            this.child(icon("sb_play", 20., "--text-strong"))
+                            this.child(icon("sb_play", 20., "--interactive-text-active"))
                         }
                     }))
                     .when_some(quick, |this, mark| {
@@ -3065,15 +3086,17 @@ impl Root {
                                     this.soundboard.toggle_favorite(&starred.id);
                                     cx.notify();
                                 }))
-                                .child(icon(
-                                    "sb_star",
-                                    16.,
+                                .map(|this| {
                                     if favorite {
-                                        "--text-feedback-warning"
+                                        this.child(icon("sb_star", 16., "--text-feedback-warning"))
                                     } else {
-                                        "--interactive-text-default"
-                                    },
-                                )),
+                                        this.child(secondary_icon(
+                                            "sb_star",
+                                            format!("sb-star-{key}"),
+                                            "--interactive-text-default",
+                                        ))
+                                    }
+                                }),
                         )
                     }),
             );
@@ -3742,6 +3765,48 @@ mod tests {
         // An emoji effect has no sound.
         let emoji = Effect::from_value(&json!({"user_id": "7", "channel_id": "100"}));
         assert!(!heard(&emoji, Some(100), Some(1), false, &none));
+    }
+
+    #[test]
+    fn a_default_sound_played_in_a_dm_call_arrives_with_a_numeric_id_and_plays() {
+        // A DM call's effect has no guild, and Discord's own sounds come as plain numbers.
+        let effect = Effect::from_value(&json!({
+            "channel_id": "100", "user_id": "7", "sound_id": 3, "sound_volume": 1.0,
+            "emoji": {"id": null, "name": "\u{1f44f}"}, "animation_type": 0, "animation_id": 2,
+        }));
+        assert_eq!(effect.sound_id.as_deref(), Some("3"));
+        assert!(heard(&effect, Some(100), Some(1), false, &HashSet::new()));
+        let custom = Effect::from_value(&json!({
+            "channel_id": "100", "user_id": "7", "sound_id": "1234567890123456789",
+            "source_guild_id": "99", "sound_volume": 0.4,
+        }));
+        assert_eq!(custom.sound_id.as_deref(), Some("1234567890123456789"));
+        assert_eq!(custom.volume, 0.4);
+        assert!(heard(&custom, Some(100), Some(1), false, &HashSet::new()));
+        let listed = Sound::from_value(&json!({"sound_id": 3, "name": "clap"}), DISCORD);
+        assert_eq!(listed.map(|sound| sound.id).as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn a_dm_call_sends_a_default_sound_without_a_source_guild_and_another_servers_with_it() {
+        let default = Sound::from_value(
+            &json!({"sound_id": "3", "name": "clap", "emoji_name": "\u{1f44f}", "guild_id": "0"}),
+            DISCORD,
+        )
+        .expect("a default sound");
+        assert_eq!(
+            default.send_body(),
+            json!({"sound_id": "3", "emoji_id": null, "emoji_name": "\u{1f44f}"})
+        );
+        let ctx = Ctx {
+            external: true,
+            everywhere: true,
+            ..Ctx::default()
+        };
+        assert_eq!(access(&default, &ctx), Access::Open);
+        let server = sound("5", "99", "mine");
+        assert_eq!(access(&server, &ctx), Access::Open);
+        assert_eq!(server.send_body()["source_guild_id"], "99");
     }
 
     #[test]
