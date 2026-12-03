@@ -366,6 +366,77 @@ pub(in crate::ui) fn surface_cover(radius: f32) -> Option<AnyElement> {
     cover_with(radius, 0., 0.42 + amount * 0.28, 0.45 + amount * 0.3)
 }
 
+/// How much of a surface covers the rows at `y` px down a fade that becomes the surface at `solid_at` px: the
+/// complement of the scroller's mask (`linear-gradient(180deg, #000, transparent <solid_at>)` at the bottom).
+pub(in crate::ui) fn fade_coverage(y: f32, solid_at: f32) -> f32 {
+    if solid_at <= 0. {
+        1.
+    } else {
+        (y / solid_at).clamp(0., 1.)
+    }
+}
+
+/// The opacities that paint a surface of level `level` at `coverage` over what is already drawn, in two layers: the
+/// window's gradient, then the black or white layer. Over content `c`, the gradient at `a` and the layer at `b` give
+/// `b*L + (1-b)*a*G + (1-b)*(1-a)*c`, which is `coverage` times the surface (`level*L + (1-level)*G`) over the rows.
+pub(in crate::ui) fn fade_opacities(coverage: f32, level: f32) -> (f32, f32) {
+    let layer = coverage * level;
+    let gradient = if layer >= 1. {
+        0.
+    } else {
+        coverage * (1. - level) / (1. - layer)
+    };
+    (gradient, layer)
+}
+
+/// The scroller's bottom mask under a colour theme (`.gradientDefault_8AE1Qq` and the typing variants of module
+/// 33176): the official client fades the rows out to show the surface behind them instead of laying a colour over
+/// them. Here the surface of `name` (the window's gradient under that level's layer) is painted over the rows in 1px
+/// bands, each at the mask's complement. `None` while no colour theme is on.
+pub(in crate::ui) fn fade_cover(name: &str, solid_at: f32) -> Option<AnyElement> {
+    let swatch = active()?;
+    let light = is_light(swatch);
+    let level = level(name, light)?;
+    Some(
+        gpui::canvas(
+            move |_, window, _| {
+                let size = window.viewport_size();
+                backdrop_for(swatch, f32::from(size.width), f32::from(size.height))
+            },
+            move |bounds, picture, window, _| {
+                let size = window.viewport_size();
+                let whole = gpui::Bounds::new(gpui::point(px(0.), px(0.)), size);
+                let height = f32::from(bounds.size.height);
+                let mut y = 0.;
+                while y < height {
+                    let band = (height - y).min(1.);
+                    let (gradient, layer_opacity) =
+                        fade_opacities(fade_coverage(y + band / 2., solid_at), level);
+                    let strip = gpui::Bounds::new(
+                        gpui::point(bounds.origin.x, bounds.origin.y + px(y)),
+                        gpui::size(bounds.size.width, px(band)),
+                    );
+                    window.with_element_opacity(Some(gradient), |window| {
+                        let _ = window.paint_image(
+                            strip,
+                            whole,
+                            gpui::Corners::default(),
+                            picture.clone(),
+                            0,
+                            false,
+                        );
+                    });
+                    window.paint_quad(gpui::fill(strip, layer(layer_opacity, light)));
+                    y += band;
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element(),
+    )
+}
+
 /// `outset`: how far the cover reaches past its parent's padding box on every side (a border's width, so it lies
 /// under the border as a CSS background does).
 fn cover_with(
@@ -1454,5 +1525,24 @@ mod tests {
         );
         // The levels the token layer uses for a light preset.
         assert_eq!(overlay_opacity("--background-base-lower", true), Some(0.85));
+    }
+
+    /// The two layers of the themed fade make the surface at the mask's complement over any content: a band painted
+    /// over content `c` comes out `coverage * surface + (1 - coverage) * c`.
+    #[test]
+    fn fade_layers_mix_the_surface_by_the_mask() {
+        assert_eq!(fade_coverage(0., 16.), 0.);
+        assert_eq!(fade_coverage(8., 16.), 0.5);
+        assert_eq!(fade_coverage(40., 8.), 1.);
+        let (gradient, black) = (0.3_f32, 0.0_f32);
+        let level = 0.8;
+        let content = 0.9;
+        for coverage in [0., 0.25, 0.5, 0.75, 1.] {
+            let (a, b) = fade_opacities(coverage, level);
+            let painted = b * black + (1. - b) * (a * gradient + (1. - a) * content);
+            let surface = level * black + (1. - level) * gradient;
+            let wanted = coverage * surface + (1. - coverage) * content;
+            assert!((painted - wanted).abs() < 1e-5, "{coverage}: {painted} vs {wanted}");
+        }
     }
 }

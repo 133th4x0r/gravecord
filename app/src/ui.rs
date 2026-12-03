@@ -873,6 +873,8 @@ pub struct Root {
     reapply_after_remove: Option<Id>,
     slowmode: dc_state::slowmode::SlowmodeStore,
     slowmode_ticking: bool,
+    /// The typing state the chat's bottom fade was last drawn for (`messages_typing_gradient`).
+    chat_fade_typing: std::cell::Cell<bool>,
     presence_ticking: bool,
     nameplates: Rc<RefCell<nameplates::Cache>>,
     profile_effects: Rc<RefCell<profile_effects::Cache>>,
@@ -1792,6 +1794,7 @@ impl Root {
             reapply_after_remove: None,
             slowmode: Default::default(),
             slowmode_ticking: false,
+            chat_fade_typing: std::cell::Cell::new(false),
             presence_ticking: false,
             nameplates: Default::default(),
             profile_effects: Default::default(),
@@ -3182,10 +3185,14 @@ impl Root {
                     self.select(joined, None);
                 }
                 if name == "TYPING_START" {
+                    self.wake_chat_fade(cx);
                     // Redraw when the notice runs out.
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(TYPING_DURATION).await;
-                        let _ = this.update(cx, |_, cx| cx.notify());
+                        let _ = this.update(cx, |this, cx| {
+                            this.wake_chat_fade(cx);
+                            cx.notify()
+                        });
                     })
                     .detach();
                 }
@@ -7377,6 +7384,15 @@ impl Root {
             row = row.child(col);
         }
         row.into_any_element()
+    }
+
+    /// The messages area is a cached region: redraw it when the typing row comes or goes, so its bottom fade
+    /// changes height with it.
+    fn wake_chat_fade(&self, cx: &mut Context<Self>) {
+        let typing = self.messages_typing_gradient();
+        if self.chat_fade_typing.replace(typing) != typing {
+            regions::wake_kinds(cx, &[regions::Kind::Messages]);
+        }
     }
 
     fn typing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
