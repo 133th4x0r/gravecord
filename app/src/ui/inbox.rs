@@ -1812,6 +1812,7 @@ impl Root {
             .values()
             .filter(|due| due.is_some())
             .count();
+        let friend_requests = self.friend_request_count();
         let tabs: Vec<AnyElement> = [
             (InboxTab::Unreads, dc_intl::tr("Unreads").to_owned()),
             (InboxTab::Mentions, dc_intl::tr("Mentions").to_owned()),
@@ -1952,7 +1953,9 @@ impl Root {
                                 // `friendRequestsButton_QwUPp6`: Friends, where requests wait.
                                 div()
                                     .id("inbox-friend-requests")
-                                    .size(px(34.))
+                                    .h(px(32.))
+                                    .px(px(8.))
+                                    .gap(px(8.))
                                     .rounded(px(8.))
                                     .border_1()
                                     .border_color(color("--control-secondary-border-default"))
@@ -1974,7 +1977,16 @@ impl Root {
                                         "inbox_friend_requests",
                                         16.,
                                         "--control-secondary-text-default",
-                                    )),
+                                    ))
+                                    // `e7` of module 713024: the pending requests as a `numberBadge_QwUPp6` count.
+                                    .children((friend_requests > 0).then(|| {
+                                        super::unread_badges::number(
+                                            friend_requests,
+                                            "--background-mod-strong",
+                                            None,
+                                        )
+                                        .text_color(color("--text-default"))
+                                    })),
                             ),
                     )
                     .child(
