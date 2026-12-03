@@ -1576,7 +1576,10 @@ mod tests {
             let painted = b * black + (1. - b) * (a * gradient + (1. - a) * content);
             let surface = level * black + (1. - level) * gradient;
             let wanted = coverage * surface + (1. - coverage) * content;
-            assert!((painted - wanted).abs() < 1e-5, "{coverage}: {painted} vs {wanted}");
+            assert!(
+                (painted - wanted).abs() < 1e-5,
+                "{coverage}: {painted} vs {wanted}"
+            );
         }
     }
 }
