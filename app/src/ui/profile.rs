@@ -533,19 +533,7 @@ impl Root {
             )
             .child({
                 let prompt = popout.prompt;
-                let custom = self
-                    .stores
-                    .status_state()
-                    .and_then(|state| state.custom)
-                    .filter(|custom| !custom.text.is_empty());
-                let opens = custom.is_none().then_some(prompt);
-                status_bubble(prompt, custom.map(|custom| custom.text), &palette).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        // `onCloseProfile`, then the "Set your status" modal.
-                        this.profile = None;
-                        this.open_custom_status_with(opens, window, cx);
-                    }),
-                )
+                self.status_bubble(self.resolve_custom_status(user.id), prompt, &palette, cx)
             });
         // The button on the banner is on the top layer, above the profile effect, so it is drawn after it.
         let more = div()
@@ -1143,68 +1131,6 @@ pub(super) fn status_text(prompt: &str, muted: Rgba) -> impl IntoElement {
 /// `outer_rmCN9_`: this client's empty custom status, a speech bubble with two thought dots trailing to the avatar.
 ///
 /// With a custom status set (`shown`) the bubble reads it; without one it is the add button with the `prompt`.
-fn status_bubble(
-    prompt: &str,
-    shown: Option<String>,
-    palette: &super::dm_profile::Palette,
-) -> gpui::Stateful<gpui::Div> {
-    let light_theme = palette
-        .theme
-        .as_ref()
-        .is_some_and(super::profile_theme::ProfileTheme::light);
-    let surface = palette.token("--background-surface-highest");
-    let border = palette.token(if palette.themed && !light_theme {
-        "--border-strong"
-    } else {
-        "--border-muted"
-    });
-    let default = palette.token("--text-default");
-    let muted = palette.token("--text-muted");
-    let dot = |size: f32, left: f32, top: f32| {
-        div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .size(px(size))
-            .rounded_full()
-            .bg(surface)
-            .border_1()
-            .border_color(border)
-    };
-    div()
-        .id("self-popout-status-bubble")
-        .absolute()
-        .left(px(103.))
-        .top(px(96.))
-        .w(px(181.))
-        .cursor_pointer()
-        .child(
-            div()
-                .relative()
-                .rounded(px(16.))
-                .border_1()
-                .border_color(border)
-                .bg(surface)
-                .shadow(vec![BoxShadow {
-                    color: hsla(0., 0., 0., 0.14),
-                    offset: point(px(0.), px(1.)),
-                    blur_radius: px(4.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .child(dot(20., 10., -8.))
-                .child(dot(10., -3., -15.))
-                // `content_rmCN9_`: the add icon is inline (16px, 4px after it), so the text wraps under it.
-                .child(div().px(px(12.)).py(px(8.)).map(|content| match shown {
-                    Some(text) => content
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .text_color(default)
-                        .child(text),
-                    None => content.child(status_text(prompt, muted)),
-                })),
-        )
-}
 
 #[cfg(test)]
 mod upsell_tests {
