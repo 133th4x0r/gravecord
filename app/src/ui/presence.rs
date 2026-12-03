@@ -2,7 +2,7 @@
 
 use super::{Root, color, icon};
 use dc_state::{Id, User, presence::activity_text};
-use gpui::{AnyElement, FontWeight, IntoElement, div, img, prelude::*, px};
+use gpui::{AnyElement, FontWeight, IntoElement, SharedString, div, img, prelude::*, px};
 use serde_json::Value;
 
 fn emoji_source(emoji: &Value) -> Option<String> {
@@ -176,7 +176,36 @@ impl Root {
         cx: &mut gpui::Context<Self>,
     ) -> Option<AnyElement> {
         let (icons, remove_game) = self.better_activities_status(user, guild, place, tint, cx);
-        self.presence_line_inner(user, guild, true, line, tint, icons, remove_game)
+        let activity =
+            self.presence_line_inner(user, guild, true, line, tint, icons, remove_game)?;
+        let id = user.id;
+        let opens_activity = !user.bot
+            && self
+                .stores
+                .presence
+                .get(id, guild)
+                .is_some_and(|presence| !presence.visible_activities().is_empty());
+        Some(
+            div()
+                .id(SharedString::from(format!("{place}-activity-profile-{id}")))
+                .min_w_0()
+                .max_w_full()
+                .child(activity)
+                .when(opens_activity, |row| {
+                    row.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.profile = None;
+                            this.open_full_profile_tab(
+                                id,
+                                super::full_profile::Tab::Activity,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }))
+                })
+                .into_any_element(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

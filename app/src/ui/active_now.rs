@@ -113,7 +113,7 @@ fn elapsed(activity: &Activity, time: u64) -> String {
     .unwrap_or_default()
 }
 
-fn game_icon_url(game: &Value) -> Option<String> {
+pub(super) fn game_icon_url(game: &Value) -> Option<String> {
     let icon = &game["media"]["icon"];
     let value = icon["value"].as_str().filter(|value| !value.is_empty())?;
     match icon["type"].as_str()? {
