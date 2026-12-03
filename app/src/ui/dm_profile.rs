@@ -564,13 +564,24 @@ impl Root {
 
     /// `avatars_NbMTpy` at size 16: up to three mutual friends, each overlapping the next by 3px (module 791556).
     pub(super) fn mutual_avatars(&self, body: Option<&serde_json::Value>) -> impl IntoElement {
-        let users: Vec<dc_state::User> = body
+        let mut users: Vec<dc_state::User> = body
             .and_then(|body| body["mutual_friends"].as_array())
             .into_iter()
             .flatten()
             .filter_map(mutual_user)
-            .take(3)
             .collect();
+        users.sort_by_cached_key(|user| {
+            std::cmp::Reverse(
+                self.stores
+                    .private_channels
+                    .iter()
+                    .filter(|channel| channel.kind == 1 && channel.recipients.contains(&user.id))
+                    .map(|channel| channel.last_message_id)
+                    .max()
+                    .unwrap_or_default(),
+            )
+        });
+        users.truncate(3);
         let last = users.len().saturating_sub(1);
         div()
             .flex()
@@ -658,6 +669,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let mut badges = self.profile_badges_in(place, user, guild, cx);
+        if let Some(platform) =
+            self.platform_icons(user, super::plugin_hooks::PlatformPlace::Profile, cx)
+        {
+            badges.insert(0, platform);
+        }
         if badges.is_empty() {
             return None;
         }
@@ -830,9 +846,6 @@ impl Root {
             .filter(|pronouns| !pronouns.is_empty())
             .map(str::to_owned);
         let has_pronouns = pronouns.is_some();
-        let platform =
-            self.platform_icons(user.id, super::plugin_hooks::PlatformPlace::Profile, cx);
-        let has_platform = platform.is_some();
         // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
         let voice =
             self.user_voice_indicator(user.id, super::plugin_hooks::VoicePlace::Profile, cx);
@@ -956,7 +969,7 @@ impl Root {
                     .flex_wrap()
                     .items_center()
                     .gap_y(px(if large { 4. } else { 2. }))
-                    .gap_x(px(if has_pronouns || has_platform || tag_kind.is_some() {
+                    .gap_x(px(if has_pronouns || tag_kind.is_some() {
                         6.
                     } else {
                         9.33
@@ -974,13 +987,7 @@ impl Root {
                             cx,
                         )
                     })
-                    // Not in the pinned client: PlatformIndicators' icons before the pronouns, which then show
-                    // even without pronouns (`plugin_hooks/platform_indicators.rs`).
                     .children(voice)
-                    .when_some(platform, |this, icons| {
-                        this.child(div().mx(px(1.)).flex_none().size(px(4.)).rounded_full().bg(default))
-                            .child(icons)
-                    })
                     .when_some(pronouns, |this, pronouns| {
                         let tip = Tip::text(dc_intl::t!("GI2A8C"), Side::Top).after(300);
                         let target = div()
@@ -988,9 +995,14 @@ impl Root {
                             .mr(px(2.))
                             .child(pronouns);
                         // `dotSpacer_C2XpHA`: 4px in `--text-default`, 1px of margin each side.
-                        this.when(!has_platform, |row| {
-                            row.child(div().mx(px(1.)).flex_none().size(px(4.)).rounded_full().bg(default))
-                        })
+                        this.child(
+                            div()
+                                .mx(px(1.))
+                                .flex_none()
+                                .size(px(4.))
+                                .rounded_full()
+                                .bg(default),
+                        )
                         .child(self.with_tip(
                             format!("{place}-pronouns-tip-{user_id}"),
                             tip,
