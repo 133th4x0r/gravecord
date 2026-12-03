@@ -34,6 +34,7 @@ mod parity;
 mod perf;
 mod plugins;
 mod provenance;
+mod relaunch;
 mod release_key;
 mod rive;
 mod rpc;
@@ -438,6 +439,8 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
+    // A copy started by Reload waits for the old one to release the single instance.
+    relaunch::wait_for_predecessor();
     let (mut instance, instance_error) = match instance::claim() {
         Ok(instance::Launch::Forwarded) => return Ok(()),
         Ok(instance::Launch::Unresponsive) => {
