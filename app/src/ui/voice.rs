@@ -1829,7 +1829,7 @@ impl Root {
             "voice-member"
         };
         let mut members = self.stores.voice_members(guild, channel);
-        // Active broadcasters first, then the displayed name within each group.
+        // By the name each row shows, as the official list orders them; streaming does not move anyone.
         let scope = (guild != 0).then_some(guild);
         members.sort_by_cached_key(|state| {
             let name = scope
@@ -1840,7 +1840,7 @@ impl Root {
                         .display_name()
                         .to_owned()
                 });
-            (!state.self_stream, name.to_lowercase(), state.user_id)
+            (name.to_lowercase(), state.user_id)
         });
         members.into_iter()
             .filter(|state| !self.client_side_block_hides_voice_member(state.user_id, guild))
