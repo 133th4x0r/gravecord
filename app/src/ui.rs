@@ -9488,7 +9488,8 @@ impl Root {
                     .border_l_1()
                     .border_t_1()
                     .rounded_tl(px(12.))
-                    .border_color(color("--background-mod-subtle")),
+                    // `.sidebarList_pog62O`: start and top borders in `--app-frame-border`.
+                    .border_color(color("--app-frame-border")),
             )
             .child(div().flex_none().h(px(1.)))
             .when(banner_visible, |sidebar| {
@@ -9544,9 +9545,10 @@ impl Root {
                     .flex_none()
                     .h(px(49.))
                     .when(show_header_border, |header| {
+                        // `.header_XH4OpX`: `border-bottom: 1px solid var(--border-subtle)`.
                         header
                             .border_b_1()
-                            .border_color(color("--background-mod-subtle"))
+                            .border_color(color("--border-subtle"))
                     })
                     .when_some(header_bg, |header, bg| {
                         header.child(
@@ -10757,8 +10759,9 @@ impl Root {
             .flex_none()
             .h(px(49.))
             .when(!in_call_area, |this| {
+                // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
                 this.border_b_1()
-                    .border_color(color("--background-mod-subtle"))
+                    .border_color(color("--border-subtle"))
                     .bg(color("--background-base-lower"))
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
@@ -18673,9 +18676,11 @@ impl Render for Root {
                                         .when(plugin_hooks::dragify::allow_chat_body_drop(), |chat| {
                                             plugin_hooks::dragify::attach_drop_handlers(chat, cx)
                                         })
-                                        // `.chat_z_gUBg`: a 1px top border.
+                                        // `.chat_z_gUBg[data-has-border=true]`: a 1px `--app-frame-border` top
+                                        // border; only a voice channel showing its call goes without, and that is
+                                        // `voice_view`, not this column.
                                         .border_t_1()
-                                        .border_color(color("--background-mod-subtle"))
+                                        .border_color(color("--app-frame-border"))
                                         // `.chat_z_gUBg.threadSidebarOpen_z_gUBg`: a 1px right border with a 12px
                                         // top-right corner, then the thread sidebar's 8px resize handle
                                         // (`resizeHandle_FrbQJp`) before the panel.

@@ -629,6 +629,9 @@ struct ThemeMix {
     /// `--custom-theme-base-color-amount` and `--custom-theme-text-color-amount`, in percent.
     base_amount: f32,
     text_amount: f32,
+    /// `--custom-theme-border-color-amount`: 5% for a custom theme (module 162772 `u`); a preset leaves it unset and
+    /// the border tokens fall back to the base amount.
+    border_amount: f32,
 }
 
 fn luminance(colour: Rgba) -> f32 {
@@ -687,6 +690,7 @@ fn custom_theme_mix(custom: &Custom) -> ThemeMix {
             text: with(lightest, None, rounded(0.05 * inverse / 100.)),
             base_amount: 30. - 0.2 * custom.base_mix,
             text_amount: 40.,
+            border_amount: CUSTOM_BORDER_AMOUNT,
         }
     } else {
         let darkest = by_luminance(false);
@@ -695,6 +699,7 @@ fn custom_theme_mix(custom: &Custom) -> ThemeMix {
             text: with(darkest, None, rounded((100. - 0.1 * inverse) / 100.)),
             base_amount: 60. + 0.4 * inverse,
             text_amount: 30.,
+            border_amount: CUSTOM_BORDER_AMOUNT,
         }
     }
 }
@@ -712,6 +717,7 @@ fn theme_mix(swatch: &Swatch) -> ThemeMix {
             text: rgba(0xffffffff),
             base_amount: BASE_AMOUNT,
             text_amount: TEXT_AMOUNT,
+            border_amount: BASE_AMOUNT,
         };
     };
     let (primary, secondary) = (rgba(first.0 | 0xff), rgba(last.0 | 0xff));
@@ -752,6 +758,7 @@ fn theme_mix(swatch: &Swatch) -> ThemeMix {
         text: with(text_source, text_lightness),
         base_amount: BASE_AMOUNT,
         text_amount: TEXT_AMOUNT,
+        border_amount: BASE_AMOUNT,
     }
 }
 
@@ -805,6 +812,13 @@ fn mix_oklab(own: Rgba, with: Rgba, amount_percent: f32) -> Rgba {
 /// The default amounts of a preset (`Zk`): 50% base, 38% text.
 const BASE_AMOUNT: f32 = 50.;
 const TEXT_AMOUNT: f32 = 38.;
+/// `--custom-theme-border-color-amount: 5%` of a custom theme (module 162772 `u`).
+const CUSTOM_BORDER_AMOUNT: f32 = 5.;
+
+/// The border tokens every theme block writes as
+/// `color-mix(in oklab, <token> 100%, <base colour> var(--custom-theme-border-color-amount, var(--custom-theme-base-color-amount)))`
+/// (stylesheet 952007); the mix keeps the token's own alpha.
+const BORDER_TOKENS: [&str; 3] = ["--app-frame-border", "--border-muted", "--border-subtle"];
 
 /// The mix of the active theme, made once per theme.
 fn active_mix(swatch: &'static Swatch) -> std::rc::Rc<ThemeMix> {
@@ -830,6 +844,14 @@ fn mixed(name: &str, swatch: &'static Swatch) -> Option<Rgba> {
     } else {
         (tokens::BASE_DARK, tokens::TEXT_DARK)
     };
+    if BORDER_TOKENS.contains(&name) {
+        let mix = active_mix(swatch);
+        return Some(mix_oklab(
+            rgba(theme().color(name)),
+            mix.base,
+            mix.border_amount,
+        ));
+    }
     let is_base = base.binary_search(&name).is_ok();
     if !is_base && text.binary_search(&name).is_err() {
         return None;
@@ -1379,6 +1401,18 @@ mod tests {
         // Dark text is light, light text is dark.
         let (dark_text, light_text): (Hsla, Hsla) = (dark.text.into(), light.text.into());
         assert!(dark_text.l >= 0.8 && light_text.l <= 0.25);
+    }
+
+    #[test]
+    fn a_preset_mixes_its_borders_by_the_base_amount_and_keeps_their_alpha() {
+        let mix = theme_mix(swatch("Sunset"));
+        assert_eq!(mix.border_amount, BASE_AMOUNT);
+        // `--app-frame-border` of the dark palette: 151,151,159 at 0.12, pulled a third of the way to the near-black
+        // base, so the line over a dark theme is dimmer than the plain palette's.
+        let own = rgba(0x97979f1f);
+        let mixed = mix_oklab(own, mix.base, mix.border_amount);
+        assert!((mixed.a - own.a).abs() < 1e-4);
+        assert!(luminance(mixed) < luminance(own));
     }
 
     #[test]
