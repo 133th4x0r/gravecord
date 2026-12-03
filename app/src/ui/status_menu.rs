@@ -746,8 +746,6 @@ impl Root {
             .filter(|bio| !bio.is_empty())
             .map(str::to_owned);
         let bio = super::dm_profile::shown_bio(user.id, bio);
-        let platform =
-            self.platform_icons(user.id, super::plugin_hooks::PlatformPlace::Profile, cx);
 
         let names = div()
             .flex()
@@ -781,7 +779,6 @@ impl Root {
                                 "profile-name-styled",
                             )),
                     )
-                    .when_some(platform, |row, icons| row.child(icons))
                     // `displayNameTrailing_C2XpHA` (frame rail/account-popout): Copy Username sits 4px after the display
                     // name, not after the username.
                     .when(!self.profile_username(&user).1, |row| {
