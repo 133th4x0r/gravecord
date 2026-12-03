@@ -280,6 +280,10 @@ impl Root {
                 }
             }
             Action::ToggleFullscreen => window.toggle_fullscreen(),
+            Action::Reload => match crate::relaunch::start_successor() {
+                Ok(()) => cx.quit(),
+                Err(error) => tracing::warn!(%error, "reload: could not start a new copy"),
+            },
             Action::ToggleHotkeys => self.toggle_keyboard_help(cx),
             // Shift+F10 opens the menu of the focused element (`context_key`).
             Action::OpenContextMenu => return self.open_focused_context_menu(window, cx),
