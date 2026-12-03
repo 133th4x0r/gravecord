@@ -726,7 +726,7 @@ impl Root {
                 subtle,
                 cx,
             ))
-            .children(self.popout_voice_card(id, cx))
+            .children(self.profile_voice_card(id, &palette, false, cx))
             .when(bot, |this| {
                 this.children(self.profile_commands_section(id, &palette, cx))
                     .children(self.bot_roles_section(id, &palette, cx))

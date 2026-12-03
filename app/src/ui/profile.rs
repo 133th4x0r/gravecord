@@ -728,7 +728,7 @@ impl Root {
                 subtle,
                 cx,
             ))
-            .children(self.popout_voice_card(user.id, cx))
+            .children(self.profile_voice_card(user.id, &palette, false, cx))
             .children(
                 self.guild
                     .and_then(|guild| self.popout_roles(guild, user.id, cx)),
