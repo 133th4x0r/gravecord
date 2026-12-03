@@ -214,6 +214,17 @@ impl Root {
                 key: format!("{UNREAD_PREFIX}{channel}"),
                 route: format!("/channels/{channel}/messages?limit=25"),
             });
+            // A DM's card leads with the person's avatar; the inbox asks for it before its card draws.
+            if let Some(user) = self
+                .stores
+                .private_channels
+                .iter()
+                .find(|known| known.id == channel)
+                .and_then(|dm| self.stores.dm_recipient(dm))
+                && let (key, url) = avatar_source(user)
+            {
+                self.request_image(key, url);
+            }
         }
     }
 
