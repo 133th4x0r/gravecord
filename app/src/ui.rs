@@ -59,6 +59,8 @@ mod boost_apply;
 mod boost_purchase;
 mod call_background;
 mod call_idle;
+#[cfg(windows)]
+pub(crate) mod render_health;
 mod call_menus;
 mod call_popout;
 mod call_volume;

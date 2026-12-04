@@ -65,8 +65,38 @@ fn redacted(buffer: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     }
 }
 
+thread_local! {
+    /// Whether this thread is inside [`Writer::write`], holding the sinks: a panic there must not log again.
+    static WRITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct WritingGuard;
+
+impl WritingGuard {
+    fn enter() -> Self {
+        WRITING.with(|writing| writing.set(true));
+        Self
+    }
+}
+
+impl Drop for WritingGuard {
+    fn drop(&mut self) {
+        WRITING.with(|writing| writing.set(false));
+    }
+}
+
+/// Writes a panic into the log file before the process goes down, on whichever thread it happened: what panicked
+/// and where, and the thread's name. Skipped when the panic happened while this thread was writing a line.
+pub fn record_panic(thread: &str, message: &str) {
+    if WRITING.with(|writing| writing.get()) {
+        return;
+    }
+    tracing::error!(target: "gravecord::panic", thread, "panic: {}", without_ids(message));
+}
+
 impl Write for Writer {
     fn write(&mut self, written: &[u8]) -> std::io::Result<usize> {
+        let _writing = WritingGuard::enter();
         let taken = written.len();
         let safe = redacted(written);
         let buffer: &[u8] = &safe;
@@ -112,8 +142,85 @@ fn ours(target: &str) -> bool {
     target.starts_with("gravecord") || target.starts_with("dc_") || target.starts_with("app")
 }
 
+/// Passes what gpui and its platform crates log through the `log` crate into the log file: their warnings and errors
+/// (a draw that failed, a lost graphics device and its recovery), and the informational lines of the Windows
+/// platform (sleep and resume, display and session changes, devices recreated). Without it these went nowhere, so a
+/// window that stopped drawing left no trace in the log.
+struct PlatformLog;
+
+/// The targets whose informational lines are kept; everything else passes at warning and above.
+fn platform_info_kept(target: &str) -> bool {
+    target.starts_with("gpui_windows")
+}
+
+impl log::Log for PlatformLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+            || (metadata.level() <= log::Level::Info && platform_info_kept(metadata.target()))
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let target = record.target();
+        // A platform error can quote an address or a path with an id in it (an avatar's, say): ids are cut out.
+        let text = record.args().to_string();
+        let message = without_ids(&text);
+        match record.level() {
+            log::Level::Error => {
+                tracing::error!(target: "gravecord::platform", "{target}: {message}")
+            }
+            log::Level::Warn => {
+                tracing::warn!(target: "gravecord::platform", "{target}: {message}")
+            }
+            _ => tracing::info!(target: "gravecord::platform", "{target}: {message}"),
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// `text` with every run of 15 or more digits (a Discord id) written as `<id>`.
+fn without_ids(text: &str) -> std::borrow::Cow<'_, str> {
+    const ID_DIGITS: usize = 15;
+    let bytes = text.as_bytes();
+    let mut run = 0;
+    let has_id = bytes.iter().any(|byte| {
+        run = if byte.is_ascii_digit() { run + 1 } else { 0 };
+        run >= ID_DIGITS
+    });
+    if !has_id {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut digits = String::new();
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        if digits.len() >= ID_DIGITS {
+            out.push_str("<id>");
+        } else {
+            out.push_str(&digits);
+        }
+        digits.clear();
+        out.push(c);
+    }
+    if digits.len() >= ID_DIGITS {
+        out.push_str("<id>");
+    } else {
+        out.push_str(&digits);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// Installs the global subscriber. Nothing is written until a file is open.
 pub fn init(command_line: Option<File>) {
+    if log::set_logger(&PlatformLog).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     if let Ok(mut sinks) = SINKS.lock() {
         COMMAND_LINE.store(command_line.is_some(), Ordering::Release);
         sinks.command_line = command_line;
@@ -256,5 +363,31 @@ mod tests {
         );
         let plain = b"INFO app: voice connected\n";
         assert!(matches!(redacted(plain), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn platform_lines_lose_their_ids() {
+        assert_eq!(
+            without_ids("loading /avatars/123456789012345678/a.png failed after 350 ms"),
+            "loading /avatars/<id>/a.png failed after 350 ms"
+        );
+        assert_eq!(without_ids("ends in 1234567890123456"), "ends in <id>");
+        assert!(matches!(
+            without_ids("device removed: 0x887a0005"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn platform_warnings_pass_and_only_the_windows_platform_says_more() {
+        use log::Log;
+        let at = |level, target| {
+            PlatformLog.enabled(&log::Metadata::builder().level(level).target(target).build())
+        };
+        assert!(at(log::Level::Error, "gpui::window"));
+        assert!(at(log::Level::Warn, "gpui_windows::window"));
+        assert!(at(log::Level::Info, "gpui_windows::platform"));
+        assert!(!at(log::Level::Info, "gpui::window"));
+        assert!(!at(log::Level::Debug, "gpui_windows::events"));
     }
 }

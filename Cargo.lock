@@ -3936,6 +3936,7 @@ dependencies = [
  "iana-time-zone",
  "image",
  "ksni",
+ "log",
  "md-5",
  "openh264",
  "percent-encoding",

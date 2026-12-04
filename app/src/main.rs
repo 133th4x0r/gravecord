@@ -288,6 +288,12 @@ fn record_log() {
 fn record_panics() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // Into the log file as well, for every thread: a panic on a thread other than the UI thread leaves the
+        // process running without it, and the log is what a report comes with.
+        logging::record_panic(
+            std::thread::current().name().unwrap_or("unnamed"),
+            &info.to_string(),
+        );
         if let Some(dir) = storage::data_dir() {
             let backtrace = std::backtrace::Backtrace::force_capture();
             append_log(
@@ -742,6 +748,9 @@ fn run() -> Result<()> {
                 .detach();
             }
             let shell = window.entity(cx).expect("the shell exists");
+            // A health line every minute and a stall watchdog, into the log (`ui/render_health.rs`).
+            #[cfg(windows)]
+            ui::render_health::start(window.into(), cx);
             if hidden && cfg!(target_os = "linux") {
                 let _ = window.update(cx, |_, window, _| window.minimize_window());
             } else if hidden {

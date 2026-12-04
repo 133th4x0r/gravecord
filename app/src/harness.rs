@@ -2526,6 +2526,39 @@ pub async fn run(
             }
             // Capture only: `window restore` restores the window after `window minimize`; `window move <x> <y>` puts
             // its top-left corner at a screen point, as a drag of the title bar does.
+            // `window minimized-size` posts a second `WM_SIZE` with `SIZE_MINIMIZED` to the window, as Windows can send
+            // one more while it is minimized: the window must still draw after `window restore`.
+            ["window", "minimized-size"] => {
+                let result = window.update(cx, |_, window, _| native::post_minimized_size(window));
+                let _ = writeln!(output, "window: minimized-size {result:?}");
+            }
+            // `render health`: the platform's frame counters and the main window's state (`ui::render_health`).
+            // `render fail-draws <n>` / `render fail-textures <n>` make the next draws, or the next path and blur
+            // textures, fail; `render recreate-devices` recreates the graphics devices as after a lost device.
+            #[cfg(windows)]
+            ["render", rest @ ..] => {
+                use gpui_platform::render_testing;
+                let count = |text: &str| text.parse::<u64>().ok();
+                let done = match rest {
+                    ["fail-draws", n] => count(n).map(render_testing::fail_next_draws).is_some(),
+                    ["fail-textures", n] => count(n)
+                        .map(render_testing::fail_next_path_textures)
+                        .is_some(),
+                    ["recreate-devices"] => {
+                        render_testing::recreate_devices();
+                        true
+                    }
+                    _ => false,
+                };
+                let state = cx.update(|cx| crate::ui::render_health::window_state(window, cx));
+                let health = gpui_platform::render_health();
+                let _ = writeln!(
+                    output,
+                    "render: {} {state:?} {}",
+                    if done { "ok" } else { "health" },
+                    crate::ui::render_health::describe(&health)
+                );
+            }
             ["window", "iconic"] => {
                 let result =
                     window.update(cx, |_, window, _| native::minimize_or_restore(window, true));
