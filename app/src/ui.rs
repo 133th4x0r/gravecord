@@ -2656,7 +2656,7 @@ impl Root {
                     cx.notify();
                 }
             }
-            Update::OverlayFocus(foreground) => self.overlay_focus_changed(foreground, cx),
+            Update::OverlayFocus(event) => self.overlay_watch_event(event, cx),
             Update::Rpc(event) => self.rpc_event(event, cx),
             // Not in the pinned client: a plugin's desktop notification (`plugin_hooks/plugin_notifications.rs`).
             Update::NotificationClicked(channel)

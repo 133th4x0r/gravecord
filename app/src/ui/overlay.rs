@@ -5,7 +5,10 @@
 //!
 //! - Shown while a running game this client tracks is the foreground window, the overlay is on globally and for that
 //!   game, and its window is shown windowed, maximized or borderless (`dc_overlay::decision`). No call is needed:
-//!   locked with nobody to list, the voice widget draws nothing (module 502812).
+//!   locked with nobody to list, the voice widget draws nothing (module 502812). It follows the focus as
+//!   `discord_desktop_overlay.node` does (`dc_overlay::decision::Tracker`): hidden while another window has the focus,
+//!   while the game's window is moved or resized, and while another application's window lies over the game; the
+//!   foreground is read again every 100 ms, whatever the hooks said.
 //! - Placed over the game's client area, topmost, click-through and never activated while locked; unlocked (the
 //!   `TOGGLE_OVERLAY_INPUT_LOCK` keybind, Shift+` by default) it takes input, dims the game with `--background-scrim`
 //!   and shows the toolbar and each widget's frame (`overlay_widgets.rs`). Escape locks it again (module 427830).
@@ -254,8 +257,12 @@ pub(super) struct Toast {
 pub(super) struct Overlay {
     /// The foreground window the watcher last reported (none while unknown).
     foreground: Option<Foreground>,
-    /// The game the overlay follows: kept while the overlay itself has the focus.
+    /// The game window the overlay is drawn over, the focused window and the move state (`discord_desktop_overlay`).
+    tracker: decision::Tracker,
+    /// The game the overlay follows (`tracker.target`): kept while the overlay itself has the focus.
     pub(super) focused: Option<Foreground>,
+    /// Another application's window lies over the game (`dc_overlay::platform::covered`).
+    covered: bool,
     /// `OverlayStore.isLocked(pid)`: locked unless unlocked by the keybind.
     pub(super) locked: bool,
     pub(super) sync_dirty: bool,
@@ -344,7 +351,9 @@ impl Default for Overlay {
     fn default() -> Self {
         Self {
             foreground: None,
+            tracker: decision::Tracker::default(),
             focused: None,
+            covered: false,
             locked: true,
             sync_dirty: false,
             window: None,
@@ -795,26 +804,33 @@ impl Root {
 
     fn overlay_inputs(&self) -> (decision::Inputs, Option<Rect>) {
         let global = self.overlay_global();
-        let focused = self.overlay_focused_game().map(|(foreground, game)| {
-            let enabled = self.overlay_game_enablement(&game);
-            let size = foreground.client;
-            (
-                decision::Focused {
-                    pid: foreground.pid,
-                    fullscreen: foreground.fullscreen,
-                    width: size.width.max(0) as u32,
-                    height: size.height.max(0) as u32,
-                },
-                enabled,
-                size,
-            )
-        });
+        // `OnVisibilityChanged`: the game window, or the overlay over it, has the focus.
+        let in_front = self.overlay.tracker.in_front(self.overlay.hwnd);
+        let focused = self
+            .overlay_focused_game()
+            .filter(|_| in_front)
+            .map(|(foreground, game)| {
+                let enabled = self.overlay_game_enablement(&game);
+                let size = foreground.client;
+                (
+                    decision::Focused {
+                        pid: foreground.pid,
+                        fullscreen: foreground.fullscreen,
+                        width: size.width.max(0) as u32,
+                        height: size.height.max(0) as u32,
+                    },
+                    enabled,
+                    size,
+                )
+            });
         let inputs = decision::Inputs {
             authenticated: self.stores.current_user.is_some(),
             global,
             oop_supported: true,
             focused: focused.map(|(focused, enabled, _)| (focused, enabled)),
             limited_interaction: false,
+            moving: self.overlay.tracker.moving,
+            covered: self.overlay.covered,
         };
         (inputs, focused.map(|(_, _, rect)| rect))
     }
@@ -824,26 +840,70 @@ impl Root {
         self.overlay_target().map(|(method, _)| method)
     }
 
-    /// The foreground watcher reported a change.
+    /// A process is a game the overlay tracks: a running game this client detected (or the harness's).
+    fn overlay_tracks(&self, pid: u32) -> bool {
+        self.overlay
+            .demo
+            .as_ref()
+            .is_some_and(|demo| demo.foreground.pid == pid)
+            || self
+                .detect
+                .store
+                .running_games()
+                .iter()
+                .any(|game| game.pid == Some(pid))
+    }
+
+    /// The foreground watcher reported a change (`HandleFocusChanged` and the move hooks of the native module): the
+    /// overlay's own window keeps the game it covers, an ignored window (Alt+Tab, the taskbar) changes nothing, a
+    /// window of a tracked game becomes the one the overlay is drawn over, and any other window, the app's main window
+    /// included, hides it.
+    pub(super) fn overlay_watch_event(&mut self, event: decision::Watch, cx: &mut Context<Self>) {
+        match event {
+            decision::Watch::Front(front) => {
+                self.overlay.foreground = front;
+                let tracked = front.is_some_and(|front| self.overlay_tracks(front.pid));
+                let before = self.overlay.tracker.target.map(|target| target.hwnd);
+                self.overlay
+                    .tracker
+                    .focus(front, |_| tracked, self.overlay.hwnd);
+                let after = self.overlay.tracker.target.map(|target| target.hwnd);
+                // Another game window: whether something covers it is looked at now, then by the follower.
+                if after != before {
+                    #[cfg(windows)]
+                    {
+                        self.overlay.covered = after.is_some_and(|hwnd| {
+                            !crate::storage::is_capture_run() && dc_overlay::platform::covered(hwnd)
+                        });
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        self.overlay.covered = false;
+                    }
+                }
+            }
+            decision::Watch::MoveSize { pid, start } => {
+                self.overlay.tracker.move_size(pid, start);
+            }
+        }
+        self.overlay.focused = self.overlay.tracker.target;
+        self.overlay_sync(cx);
+    }
+
+    /// [`Self::overlay_watch_event`] for one foreground window (the harness).
     pub(super) fn overlay_focus_changed(
         &mut self,
         foreground: Option<Foreground>,
         cx: &mut Context<Self>,
     ) {
-        self.overlay.foreground = foreground;
-        // The overlay window itself in front (unlocked) keeps the game it covers; any other window replaces it, the
-        // app's own main window included (same process, another window).
-        let next = decision::next_focus_window(
-            self.overlay.focused.map(|focused| focused.pid),
-            foreground.map(|foreground| (foreground.hwnd, foreground.pid)),
-            self.overlay.hwnd,
-        );
-        self.overlay.focused = match (next, foreground) {
-            (Some(pid), Some(foreground)) if foreground.pid == pid => Some(foreground),
-            (Some(_), _) => self.overlay.focused,
-            (None, _) => None,
-        };
-        self.overlay_sync(cx);
+        match foreground {
+            Some(front) => self.overlay_watch_event(decision::Watch::Front(Some(front)), cx),
+            None => {
+                self.overlay.tracker.gone();
+                self.overlay.focused = None;
+                self.overlay_sync(cx);
+            }
+        }
     }
 
     /// The watcher runs while signed in, outside harness runs.
@@ -855,8 +915,8 @@ impl Root {
             && self.stores.current_user.is_some()
         {
             let updates = self.updates.clone();
-            match dc_overlay::platform::watch(move |foreground| {
-                let _ = updates.send(crate::net::Update::OverlayFocus(foreground));
+            match dc_overlay::platform::watch(move |event| {
+                let _ = updates.send(crate::net::Update::OverlayFocus(event));
             }) {
                 Ok(watcher) => self.overlay.watcher = Some(watcher),
                 Err(error) => tracing::warn!("overlay foreground watcher not started: {error}"),
@@ -870,6 +930,10 @@ impl Root {
             return;
         }
         self.overlay_watch();
+        // While the game is in front the follower runs, shown or not: a window that covered it may go, a move ends.
+        if self.overlay.tracker.in_front(self.overlay.hwnd) {
+            self.overlay_follow_cursor(cx);
+        }
         let target = self.overlay_target();
         match target {
             Some((_, rect)) => {
@@ -891,6 +955,10 @@ impl Root {
                         tracing::warn!(
                             "overlay: the window does not cover the game after three placements"
                         );
+                    }
+                    let frame = dc_overlay::platform::frame_of_window(hwnd);
+                    if frame != (0, 0, 0, 0) {
+                        tracing::warn!("overlay: the window still has a frame {frame:?}");
                     }
                 }
                 tracing::info!(
@@ -1115,8 +1183,8 @@ impl Root {
         )
     }
 
-    /// While the overlay is shown, the cursor is followed every 16 ms: locked, the window takes clicks only over a
-    /// zone. Never in a harness run.
+    /// While the game is in front, the cursor is followed every 16 ms: locked and shown, the window takes clicks only
+    /// over a zone. Never in a harness run.
     fn overlay_follow_cursor(&mut self, cx: &mut Context<Self>) {
         if self.overlay.follower || crate::storage::is_capture_run() {
             return;
@@ -1136,44 +1204,63 @@ impl Root {
         .detach();
     }
 
-    /// One look at the cursor; false once the overlay is hidden. Every 250 ms the game's window is looked at too: gone
-    /// (the game quit), or resized by itself (a resolution change), the decision is taken again; and the overlay's own
-    /// window is placed again when something (a DPI change) moved it off the game.
+    /// One look at the cursor; false once the game is no longer in front. Every [`dc_overlay::platform::POLL_MS`]
+    /// (the native module's timer) the game's window is looked at too: gone (the game quit), resized by itself (a
+    /// resolution change), or covered by another application's window, the decision is taken again; the overlay's own
+    /// window is put back on top, and placed again when something (a DPI change) moved it off the game.
     fn overlay_follow_step(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.overlay.shown.is_none() || self.overlay.failed {
+        if !self.overlay.tracker.in_front(self.overlay.hwnd) || self.overlay.failed {
             self.overlay.follower = false;
             return false;
         }
         let now = self.overlay_now();
-        if now - self.overlay.last_check >= 250. {
+        #[cfg(windows)]
+        let poll = f64::from(dc_overlay::platform::POLL_MS);
+        #[cfg(not(windows))]
+        let poll = 100.;
+        if now - self.overlay.last_check >= poll {
             self.overlay.last_check = now;
             #[cfg(windows)]
             if let Some(focused) = self.overlay.focused {
                 if !dc_overlay::platform::window_alive(focused.hwnd) {
                     tracing::info!("overlay: the game's window is gone");
                     self.overlay_focus_changed(None, cx);
-                } else if let Some(client) = dc_overlay::platform::client_rect_of(focused.hwnd)
-                    && client != focused.client
-                {
-                    let moved = Foreground { client, ..focused };
-                    self.overlay.focused = Some(moved);
-                    tracing::info!("overlay: the game's window moved or changed size");
+                } else {
+                    if let Some(client) = dc_overlay::platform::client_rect_of(focused.hwnd)
+                        && client != focused.client
+                    {
+                        let moved = Foreground { client, ..focused };
+                        self.overlay.focused = Some(moved);
+                        self.overlay.tracker.target = Some(moved);
+                        tracing::info!("overlay: the game's window moved or changed size");
+                    }
+                    let covered = dc_overlay::platform::covered(focused.hwnd);
+                    if covered != self.overlay.covered {
+                        self.overlay.covered = covered;
+                        tracing::info!(
+                            "overlay: another application's window {} the game",
+                            if covered { "is over" } else { "left" }
+                        );
+                    }
                 }
-                if let (Some(hwnd), Some((rect, _))) = (self.overlay.hwnd, self.overlay.shown)
-                    && dc_overlay::platform::client_rect_of(hwnd) != Some(rect)
-                {
-                    tracing::info!("overlay: the window was moved off the game, placed again");
-                    self.overlay.shown = None;
+                if let (Some(hwnd), Some((rect, _))) = (self.overlay.hwnd, self.overlay.shown) {
+                    if dc_overlay::platform::client_rect_of(hwnd) != Some(rect) {
+                        tracing::info!("overlay: the window was moved off the game, placed again");
+                        self.overlay.shown = None;
+                    } else {
+                        dc_overlay::platform::raise(hwnd);
+                    }
                 }
             }
             self.overlay_sync(cx);
-            if self.overlay.shown.is_none() {
+            if !self.overlay.tracker.in_front(self.overlay.hwnd) {
                 self.overlay.follower = false;
                 return false;
             }
         }
         #[cfg(windows)]
         if self.overlay.locked
+            && self.overlay.shown.is_some()
             && let Some(hwnd) = self.overlay.hwnd
             && let Some(((x, y), (width, height))) = dc_overlay::platform::cursor(hwnd)
             && width > 0.
@@ -2993,6 +3080,8 @@ impl Root {
                         height: size(1, 720),
                     },
                     fullscreen: decision::FullscreenType::BorderlessFullscreen,
+                    kind: decision::WindowKind::Normal,
+                    root: 0,
                 };
                 self.overlay.demo = Some(Demo {
                     foreground,

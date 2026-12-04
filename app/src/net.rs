@@ -31,8 +31,9 @@ pub enum Update {
     Rpc(dc_rpc::Event),
     /// One pass of the game scan (`games`).
     Games(Box<crate::games::GameScan>),
-    /// The foreground window changed (`dc_overlay::platform::watch`): the overlay follows the focused game.
-    OverlayFocus(Option<dc_overlay::decision::Foreground>),
+    /// The foreground window changed, or a window was moved (`dc_overlay::platform::watch`): the overlay follows the
+    /// focused game.
+    OverlayFocus(dc_overlay::decision::Watch),
     NotificationClicked(u64),
     Tray(crate::tray::Action),
     /// The updater's state changed (`updater::state`): the title bar button follows it.
