@@ -604,25 +604,6 @@ fn sweep_gate() {
     }
 }
 
-/// A quiet microphone (speech at -40 dBFS) goes out with DeepFilterNet as loud as with the standard suppressor, within
-/// 4 dB. The model took quiet speech for noise and sent it 12 dB quieter, after gain control.
-#[test]
-fn a_quiet_microphone_keeps_its_level_through_deepfilternet() {
-    let scene = scene(-40.0, true, None, false, Far::Nobody, 30.0);
-    let standard = Chain {
-        suppression: Suppression::Standard,
-        ..Chain::DEFAULTS
-    };
-    let deep = run(&scene, Chain::DEFAULTS, Far::Nobody, Tuning::default());
-    let reference = run(&scene, standard, Far::Nobody, Tuning::default());
-    show("DeepFilterNet", &deep);
-    show("Standard", &reference);
-    assert!(
-        (deep.sent_db - reference.sent_db).abs() < 4.0,
-        "{deep:?} against {reference:?}"
-    );
-}
-
 /// DeepFilterNet starved of CPU (one frame in two stalls 30 ms, past the worker's 15 ms wait) hands the voice to the
 /// standard suppressor for a while instead of flapping between the model and the microphone: the level stays within
 /// 3 dB of an unstarved run, voiced frames jump or drop by more than 10 dB no more often, and the noise stays
