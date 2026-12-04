@@ -41,6 +41,11 @@ const QUEUE_ALLOWANCE_MIN: Duration = Duration::from_millis(40);
 /// trip (`kDefaultRtt`, as none is measured) and the request interval as a margin. Our own rule: a request that
 /// crossed the keyframe in flight must not queue another one behind it.
 const KEYFRAME_SETTLE: Duration = Duration::from_millis(DEFAULT_RTT.as_millis() as u64 + 300);
+/// What a keyframe that left needs beyond the time packets now take to be reported back (`flight`) before a viewer
+/// that still asks has really missed it.
+const KEYFRAME_SETTLE_MARGIN: Duration = Duration::from_millis(300);
+/// The longest a keyframe that left is taken to still be on its way.
+const KEYFRAME_SETTLE_MAX: Duration = Duration::from_secs(4);
 
 /// When the sender takes the next picture from the capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +82,9 @@ pub(crate) struct VideoSender {
     /// The last packet of a keyframe still in the pacer, and when the last keyframe left.
     keyframe_queued: Option<u16>,
     keyframe_left: Option<Instant>,
+    /// How long the newest packet of the last transport-wide feedback took from leaving to being reported: the round
+    /// trip with the bottleneck's queue in it.
+    flight: Option<Duration>,
     /// Frames refused because the pacer's queue was full, for the log.
     pub dropped: u64,
     /// Retransmissions sent, for the log.
@@ -115,6 +123,42 @@ pub(crate) struct VideoSender {
     nacks: u64,
     plis: u64,
     last_timestamp: u32,
+    /// What became of the viewers' keyframe requests and repair requests, for the log.
+    pub keyframes: KeyframeTally,
+}
+
+/// The keyframe side of a sender, for the log: requests taken, answered and held back, and why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct KeyframeTally {
+    /// PLIs received, and NACKed packets no longer in the history (each such request asks for a keyframe).
+    pub plis: u64,
+    pub rtx_not_in_history: u64,
+    /// Requests that asked the encoder for a keyframe; held back because one was still leaving or had just left; held
+    /// back by the 300 ms rate limit.
+    pub honored: u64,
+    pub answered_already: u64,
+    pub rate_limited: u64,
+    /// Keyframes and pictures queued for the pacer.
+    pub queued: u64,
+    pub pictures: u64,
+}
+
+impl KeyframeTally {
+    pub fn since(&self, earlier: &Self) -> Self {
+        Self {
+            plis: self.plis.saturating_sub(earlier.plis),
+            rtx_not_in_history: self
+                .rtx_not_in_history
+                .saturating_sub(earlier.rtx_not_in_history),
+            honored: self.honored.saturating_sub(earlier.honored),
+            answered_already: self
+                .answered_already
+                .saturating_sub(earlier.answered_already),
+            rate_limited: self.rate_limited.saturating_sub(earlier.rate_limited),
+            queued: self.queued.saturating_sub(earlier.queued),
+            pictures: self.pictures.saturating_sub(earlier.pictures),
+        }
+    }
 }
 
 /// libwebrtc's `kLossUpdateInterval` (GoogCC, 1 s): how often the loss transport-wide feedback reports is handed to the
@@ -167,6 +211,10 @@ pub(crate) struct Estimation {
     pub target: u32,
     pub encoder_rate: u32,
     pub dropped_pictures: u64,
+    /// The last REMB and loss fraction (over 256) the rate control took, and how often each limit lowered the target.
+    pub last_remb: Option<u32>,
+    pub last_loss: Option<u8>,
+    pub cuts: super::send::RateCuts,
 }
 
 impl VideoSender {
@@ -193,6 +241,7 @@ impl VideoSender {
             last_keyframe: None,
             keyframe_queued: None,
             keyframe_left: None,
+            flight: None,
             dropped: 0,
             repairs: 0,
             delay: DelayBased::new(start, minimum, now),
@@ -220,6 +269,7 @@ impl VideoSender {
             nacks: 0,
             plis: 0,
             last_timestamp: 0,
+            keyframes: KeyframeTally::default(),
         };
         sender.rate.set_start(start);
         sender
@@ -355,6 +405,9 @@ impl VideoSender {
             target: self.rate.target,
             encoder_rate: self.encoder_bitrate(),
             dropped_pictures: self.dropped,
+            last_remb: self.rate.last_remb,
+            last_loss: self.rate.last_loss,
+            cuts: self.rate.cuts,
         }
     }
 
@@ -478,8 +531,10 @@ impl VideoSender {
             self.last_keyframe = Some(now);
             self.keyframe_queued = Some(self.sequence.wrapping_sub(1));
             self.keyframes_encoded += 1;
+            self.keyframes.queued += 1;
         }
         self.frames_encoded += 1;
+        self.keyframes.pictures += 1;
         Ok(true)
     }
 
@@ -659,6 +714,14 @@ impl VideoSender {
         self.nacks += feedback.nacks.len() as u64;
         self.rate.observe(feedback.loss, feedback.bitrate);
         for packets in transport_packets {
+            if let Some(newest) = packets
+                .iter()
+                .filter(|packet| packet.received.is_some())
+                .map(|packet| packet.sent)
+                .max()
+            {
+                self.flight = Some(now.saturating_duration_since(newest));
+            }
             self.expected += packets.len() as u64;
             self.lost += packets
                 .iter()
@@ -705,16 +768,32 @@ impl VideoSender {
             self.next_loss_update = now + LOSS_UPDATE;
         }
         let missing = self.history.request(&feedback.nacks, now);
-        // A keyframe still leaving, or one that left too recently for the viewer to have seen it, already answers.
+        self.keyframes.plis += u64::from(feedback.keyframe);
+        self.keyframes.rtx_not_in_history += u64::from(missing);
+        if !(feedback.keyframe || missing) {
+            return false;
+        }
+        // A keyframe still leaving, or one that left too recently for the viewer to have seen it, already answers. On a
+        // congested path the keyframe sits in the bottleneck's queue for seconds after it left; asking for another one
+        // then only queues more keyframes behind it, and the viewer never gets a whole one.
+        let settle = self.flight.map_or(KEYFRAME_SETTLE, |flight| {
+            (flight + KEYFRAME_SETTLE_MARGIN).clamp(KEYFRAME_SETTLE, KEYFRAME_SETTLE_MAX)
+        });
         let answered = self.keyframe_queued.is_some()
             || self
                 .keyframe_left
-                .is_some_and(|left| now.saturating_duration_since(left) < KEYFRAME_SETTLE);
-        if (feedback.keyframe || missing) && !answered && now >= self.next_keyframe {
-            self.next_keyframe = now + KEYFRAME_INTERVAL;
-            return true;
+                .is_some_and(|left| now.saturating_duration_since(left) < settle);
+        if answered {
+            self.keyframes.answered_already += 1;
+            return false;
         }
-        false
+        if now < self.next_keyframe {
+            self.keyframes.rate_limited += 1;
+            return false;
+        }
+        self.next_keyframe = now + KEYFRAME_INTERVAL;
+        self.keyframes.honored += 1;
+        true
     }
 
     /// The encoder's new rate ([`Self::encoder_bitrate`]) when rate control moved the target; also the probe
@@ -755,6 +834,17 @@ impl VideoSender {
     /// The pacer made no progress for half a second.
     pub fn stale(&self, now: Instant) -> bool {
         self.pacer.stale(now)
+    }
+
+    /// Packets in the pacer's queue and how long the oldest has waited, for the log.
+    pub fn queue_state(&self, now: Instant) -> (usize, Duration) {
+        self.pacer.state(now)
+    }
+
+    /// How long ago the last keyframe was queued.
+    pub fn since_keyframe(&self, now: Instant) -> Option<Duration> {
+        self.last_keyframe
+            .map(|at| now.saturating_duration_since(at))
     }
 }
 

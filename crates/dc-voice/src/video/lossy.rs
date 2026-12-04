@@ -437,6 +437,8 @@ pub(crate) struct Setup {
     /// Transport-wide feedback reports a packet that turned up after a message called it missing (libwebrtc's back
     /// window); `false` is the behaviour before, where it stayed lost.
     pub late_feedback: bool,
+    /// Independent loss, in percent, of every media datagram past the bottleneck (a lossy last mile).
+    pub loss: f64,
 }
 
 /// What the encoder makes.
@@ -476,6 +478,7 @@ const ORIGINAL: Setup = Setup {
     gate: Gate::Idle,
     reorder: None,
     late_feedback: true,
+    loss: 0.0,
 };
 /// As it is now: probing, the call's start rate, the screen share's pacing and the pacer clock.
 const NOW: Setup = Setup {
@@ -492,6 +495,7 @@ const NOW: Setup = Setup {
     gate: Gate::Intervals(2),
     reorder: None,
     late_feedback: true,
+    loss: 0.0,
 };
 
 /// What [`run_capacity`] saw.
@@ -678,6 +682,9 @@ pub(crate) fn run_capacity(phases: &[(u64, u32)], setup: Setup) -> LinkRun {
                     let departs = link_free.max(now_us) + wire.len() as f64 * 8e6 / capacity;
                     queue_us = queue_us.max(departs - now_us);
                     link_free = departs;
+                    if setup.loss > 0.0 && random.chance(setup.loss) {
+                        return Ok(());
+                    }
                     order += 1;
                     let held_back = setup
                         .reorder
@@ -1439,5 +1446,103 @@ fn packets_reordered_past_a_feedback_message_are_not_loss_to_the_sender() {
             "late packets reach the sender as received"
         );
         assert!(mean_from(&now, 20_000) >= mean_from(&before, 20_000));
+    }
+}
+
+#[test]
+fn a_congested_low_link_with_screen_keyframes_does_not_freeze() {
+    // The estimate held near its floor while screen keyframes (60 times a delta picture) crossed a lossy link of a
+    // few hundred kb/s. A keyframe sat in the bottleneck's queue for seconds after it left the pacer; every keyframe
+    // request in that time sent another one behind it, the viewer never got a whole one, and the picture froze for
+    // up to 23 s at a time (9 s at 1.2 Mb/s) with five seconds of delay. A keyframe now answers requests until the
+    // feedback shows it could have arrived. At 3 % loss most keyframes still lose a packet whose repair waits behind
+    // the keyframe in the bottleneck: gaps of up to 17 s are down to under 10 s there, not gone.
+    for (link, loss, longest) in [
+        (700_000u32, 1.0, 3_500),
+        (700_000, 3.0, 10_000),
+        (1_200_000, 1.0, 3_500),
+    ] {
+        let run = run_capacity(
+            &[(10, 9_000_000), (120, link)],
+            Setup {
+                pictures: Pictures::Cbr {
+                    key: 60.0,
+                    vbv: None,
+                },
+                loss,
+                ..NOW
+            },
+        );
+        let smooth = smoothness(&run, 15_000);
+        let shown = run.shown_at.iter().filter(|at| **at >= 15_000).count();
+        println!("{link} b/s, {loss}% loss: shown {shown} {smooth:?}");
+        assert!(
+            smooth.longest_gap_ms < longest,
+            "{link} {loss}%: {smooth:?}"
+        );
+        assert!(smooth.delay_p50_ms < 500, "{link} {loss}%: {smooth:?}");
+        assert!(shown > 3_000, "{link} {loss}%: {shown} pictures shown");
+    }
+}
+
+#[test]
+fn a_stable_link_with_random_loss_keeps_the_estimate_near_capacity() {
+    // 1 % random loss is below the loss-based control's 2 % threshold and must not pull the estimate down.
+    let run = run_capacity(
+        &[(10, 8_000_000), (120, 8_000_000)],
+        Setup {
+            pictures: Pictures::Cbr {
+                key: 8.5,
+                vbv: None,
+            },
+            loss: 1.0,
+            ..NOW
+        },
+    );
+    let late: Vec<u32> = run
+        .seconds
+        .iter()
+        .filter(|second| second.second >= 30)
+        .map(|second| second.target)
+        .collect();
+    let low = late.iter().copied().min().unwrap_or(0);
+    let mean = late.iter().map(|t| u64::from(*t)).sum::<u64>() / late.len().max(1) as u64;
+    assert!(low >= 4_000_000, "lowest target {low}");
+    assert!(mean >= 6_000_000, "mean target {mean}");
+}
+
+#[test]
+#[ignore = "prints how the estimate holds on a wide link with screen keyframes"]
+fn explore_wide_link_screen_keyframes() {
+    for (key, loss, factor) in [
+        (8.5, 1.0, 2.5),
+        (60.0, 0.0, 2.5),
+        (60.0, 1.0, 2.5),
+        (60.0, 1.0, 1.0),
+        (30.0, 1.0, 2.5),
+    ] {
+        let run = run_capacity(
+            &[(10, 8_000_000), (120, 8_000_000)],
+            Setup {
+                pictures: Pictures::Cbr { key, vbv: None },
+                loss,
+                pacing: Pacing {
+                    factor,
+                    ..SCREEN_PACING
+                },
+                ..NOW
+            },
+        );
+        let targets: Vec<u32> = run
+            .seconds
+            .iter()
+            .filter(|s| s.second % 10 == 9)
+            .map(|s| s.target / 1000)
+            .collect();
+        let smooth = smoothness(&run, 15_000);
+        println!(
+            "WIDE key {key}x loss {loss}% pacing {factor}: targets {targets:?} {smooth:?} overuses {}",
+            run.estimation.overuses
+        );
     }
 }
