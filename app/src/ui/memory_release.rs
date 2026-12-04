@@ -9,7 +9,7 @@
 //! atlas tiles go with the decoded pictures they hold.
 
 use super::Root;
-use gpui::{Context, Entity, Window, WindowVisibility};
+use gpui::{App, Context, Entity, Window, WindowVisibility};
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ pub(crate) enum Reason {
     /// The system suspends while the window is shown or hidden. Not watched yet.
     SuspendShown,
     SuspendHidden,
-    /// Under 10 % of physical memory available.
+    /// Under 10 % of physical memory available (`memory_pressure`).
     Moderate,
     /// Under 5 %.
     Critical,
@@ -206,6 +206,37 @@ pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
             .detach();
         })
         .detach();
+}
+
+/// Releases by the system's memory pressure (`memory_pressure`), in the main view `root_of` gives at the time. Started
+/// once for the process.
+pub(crate) fn watch_pressure(
+    root_of: impl Fn(&App) -> Option<Entity<Root>> + 'static,
+    cx: &mut App,
+) {
+    if !enabled() {
+        return;
+    }
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut levels = crate::memory_pressure::start();
+    cx.spawn(async move |cx| {
+        while let Some(level) = levels.recv().await {
+            let reason = match level {
+                crate::memory_pressure::Level::Moderate => Moderate,
+                crate::memory_pressure::Level::Critical => Critical,
+                crate::memory_pressure::Level::Normal => continue,
+            };
+            cx.update(|cx| {
+                if let Some(root) = root_of(cx) {
+                    root.update(cx, |root, cx| root.release_memory(reason, cx));
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 impl Root {

@@ -28,6 +28,7 @@ mod lottie;
 mod markup_preview;
 mod mem_report;
 mod mem_size;
+mod memory_pressure;
 mod mp4_info;
 mod net;
 mod notifications;
