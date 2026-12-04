@@ -425,6 +425,10 @@ fn run() -> Result<()> {
     #[cfg(feature = "capture")]
     perf::start_heap_profile();
     #[cfg(feature = "capture")]
+    if perf::legacy("counts") {
+        dc_state::unread::FIXED_TTL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(feature = "capture")]
     perf::checkpoint("main");
     // Read once by gpui's renderer. Set before any other thread exists.
     if std::env::var_os("GRAVECORD_TEXT_GAMMA").is_none() {

@@ -3405,6 +3405,14 @@ impl Stores {
         self.after_dispatch(name, data);
     }
 
+    /// Events that change only the counts of the guild they name (`guild_id`).
+    const GUILD_SCOPED: [&'static str; 4] = [
+        "MESSAGE_CREATE",
+        "MESSAGE_UPDATE",
+        "MESSAGE_DELETE",
+        "MESSAGE_DELETE_BULK",
+    ];
+
     /// Events that cannot change a guild's unread or mention counts.
     const COUNT_NEUTRAL: [&'static str; 12] = [
         "PRESENCE_UPDATE",
@@ -3466,7 +3474,16 @@ impl Stores {
             self.sync_thread_members();
         }
         if !Self::COUNT_NEUTRAL.contains(&name) {
-            self.invalidate_counts();
+            // A message of one server changes that server's counts and no other's.
+            match id(&data["guild_id"]) {
+                Some(guild) if Self::GUILD_SCOPED.contains(&name) => {
+                    self.counts_cache
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&guild);
+                }
+                _ => self.invalidate_counts(),
+            }
         }
     }
 
