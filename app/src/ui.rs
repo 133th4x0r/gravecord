@@ -467,6 +467,7 @@ mod uploads;
 mod user_activity_card;
 mod verification_gate;
 mod verify_email;
+mod video_health;
 mod video_player;
 mod video_stats;
 mod video_tiles;
