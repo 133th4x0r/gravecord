@@ -1194,7 +1194,13 @@ impl Root {
             .flex_1()
             .min_w(px(0.))
             .h_full()
+            .relative()
             .pt(px(1.))
+            // `.shop_Mqg79R`: the 1px top border over the page's own `--background-base-lower`.
+            .bg(color("--background-base-lower"))
+            .child(super::settings::client_theme::frame_border_overlay(
+                super::settings::client_theme::BorderOver::Painted,
+            ))
             .child(
                 div()
                     .parity("shop-page")
