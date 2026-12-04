@@ -204,6 +204,8 @@ pub(crate) struct Outcome {
     /// median gain, as a share; and the runs of them.
     pub dip_share: f64,
     pub dips: usize,
+    /// Voiced frames the processors left more than [`DIP_DB`] above the chain's usual gain (a level jump up).
+    pub surges: usize,
     /// Share of frames with no speech near (noise, clicks, the far end's echo) that the gate let out.
     pub noise_open: f64,
     /// What the processors left of the noise alone (before the gate), against the microphone, dB.
@@ -374,6 +376,7 @@ pub(crate) fn measure(
         opened_in_phrase |= is_open;
     }
     let (mut voiced_sent, mut dipped, mut dips, mut in_dip) = (0usize, 0usize, 0usize, false);
+    let mut surges = 0usize;
     let (mut sent_power, mut input_power, mut input_frames) = (0.0f64, 0.0f64, 0usize);
     let (mut quiet_frames, mut quiet_open) = (0usize, 0usize);
     let (mut quiet_in, mut quiet_out) = (0.0f64, 0.0f64);
@@ -395,6 +398,7 @@ pub(crate) fn measure(
         voiced_sent += 1;
         sent_power += power(&output[f * FRAME + lag..(f + 1) * FRAME + lag]);
         // Only frames well above the noise: a quiet tail may rightly be taken down to the noise floor.
+        surges += usize::from(out_db(f) - in_db(f) > gain_db + DIP_DB);
         if clean_db[f] > loudest - 20.0 && out_db(f) - in_db(f) < gain_db - DIP_DB {
             dipped += 1;
             dips += usize::from(!in_dip);
@@ -413,6 +417,7 @@ pub(crate) fn measure(
         onset_ms: onsets.iter().sum::<f64>() / onsets.len().max(1) as f64,
         dip_share: dipped as f64 / voiced_sent.max(1) as f64,
         dips,
+        surges,
         noise_open: quiet_open as f64 / quiet_frames.max(1) as f64,
         noise_left_db: db(quiet_out) - db(quiet_in),
         fallbacks,
@@ -422,7 +427,7 @@ pub(crate) fn measure(
 pub(crate) fn show(label: &str, o: &Outcome) {
     println!(
         "{label:<46} in {:+6.1} sent {:+6.1} gain {:+5.1} | open {:5.1}% drops {:3}/{:2} onset {:4.0}ms | \
-         dips {:3} ({:4.1}%) | noise open {:5.1}% left {:+6.1} | late {}",
+         dips {:3} ({:4.1}%) surges {:3} | noise open {:5.1}% left {:+6.1} | late {}",
         o.input_db,
         o.sent_db,
         o.gain_db,
@@ -432,6 +437,7 @@ pub(crate) fn show(label: &str, o: &Outcome) {
         o.onset_ms,
         o.dips,
         o.dip_share * 100.0,
+        o.surges,
         o.noise_open * 100.0,
         o.noise_left_db,
         o.fallbacks
@@ -592,6 +598,86 @@ fn sweep_gate() {
                         tuning.activation, tuning.history, tuning.trailing
                     ),
                     &outcome,
+                );
+            }
+        }
+    }
+}
+
+/// DeepFilterNet starved of CPU (one frame in two stalls 30 ms, past the worker's 15 ms wait) hands the voice to the
+/// standard suppressor for a while instead of flapping between the model and the microphone: the level stays within
+/// 3 dB of an unstarved run, voiced frames jump or drop by more than 10 dB no more often, and the noise stays
+/// suppressed. Before, every late frame switched to the microphone, level-matched but releasing to full level.
+#[test]
+fn a_starved_denoiser_keeps_the_level_steady() {
+    use crate::process::DEEP_STALL;
+    let scene = scene(-26.0, true, Some(-50.0), false, Far::Nobody, 15.0);
+    let steady = run(&scene, Chain::DEFAULTS, Far::Nobody, Tuning::default());
+    DEEP_STALL.with(|stall| stall.set((2, 30)));
+    let starved = run(&scene, Chain::DEFAULTS, Far::Nobody, Tuning::default());
+    DEEP_STALL.with(|stall| stall.set((0, 0)));
+    show("keeping up", &steady);
+    show("starved", &starved);
+    assert!(
+        (starved.sent_db - steady.sent_db).abs() < 3.0,
+        "{starved:?} against {steady:?}"
+    );
+    assert!(
+        starved.surges <= steady.surges + 2,
+        "{starved:?} against {steady:?}"
+    );
+    assert!(
+        starved.dip_share <= steady.dip_share + 0.03,
+        "{starved:?} against {steady:?}"
+    );
+    assert!(
+        starved.noise_left_db <= steady.noise_left_db + 6.0,
+        "{starved:?} against {steady:?}"
+    );
+    assert!(starved.fallbacks <= 5, "{starved:?}");
+}
+
+/// DeepFilterNet starved of CPU: the model thread stalls 30 ms on one frame in every `every` (never, 1 in 10, 1 in 2,
+/// always), over the defaults' chain.
+#[test]
+#[ignore = "measurement report; prints numbers"]
+fn sweep_overload() {
+    use crate::process::DEEP_STALL;
+    let seconds = 30.0;
+    for (noise, level) in [(None, -26.0), (Some(-50.0), -26.0), (Some(-50.0), -40.0)] {
+        let scene = scene(level, true, noise, false, Far::Nobody, seconds);
+        println!("=== speech {level} dBFS trailing off, background {noise:?}");
+        for every in [0u32, 10, 2, 1] {
+            DEEP_STALL.with(|stall| stall.set((every, 30)));
+            let outcome = run(&scene, Chain::DEFAULTS, Far::Nobody, Tuning::default());
+            show(&format!("stall 1 in {every}"), &outcome);
+        }
+        DEEP_STALL.with(|stall| stall.set((0, 0)));
+    }
+}
+
+/// The microphone's level against what goes out, with DeepFilterNet and without it, gain control and echo
+/// cancellation on.
+#[test]
+#[ignore = "measurement report; prints numbers"]
+fn sweep_microphone_level() {
+    let seconds = 30.0;
+    for noise in [None, Some(-60.0), Some(-50.0)] {
+        for level in [-50.0, -40.0, -33.0, -26.0, -12.0] {
+            let scene = scene(level, true, noise, false, Far::Nobody, seconds);
+            println!("=== speech {level} dBFS trailing off, background {noise:?}");
+            for suppression in [
+                Suppression::None,
+                Suppression::Standard,
+                Suppression::DeepFilterNet,
+            ] {
+                let chain = Chain {
+                    suppression,
+                    ..Chain::DEFAULTS
+                };
+                show(
+                    &format!("{suppression:?}"),
+                    &run(&scene, chain, Far::Nobody, Tuning::default()),
                 );
             }
         }
