@@ -2933,6 +2933,10 @@ impl Root {
                 ) {
                     self.spotify_presence_changed(cx);
                 }
+                // Module 348639 `ACTIVITY_USER_ACTION`: someone joining this account's game.
+                if name == "ACTIVITY_USER_ACTION" {
+                    self.overlay_user_action(&data, cx);
+                }
                 self.calls_after_dispatch(&name, !unseen, cx);
                 self.interaction_dispatched(&name, &data, cx);
                 if name == "READY" {
