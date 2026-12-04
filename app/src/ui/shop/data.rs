@@ -1043,6 +1043,8 @@ pub struct Filters {
     pub orbs_eligible: bool,
     /// The "Collabs" checkbox (`thirdPartyOnly`): sends `is_first_party=false`.
     pub collabs: bool,
+    /// The "Offer Eligible" page (`offerEligible`): sends `promotion_filter=true`.
+    pub offer_eligible: bool,
     /// Colour enum names such as `COLLECTIBLES_COLOR_PURPLE`.
     pub colors: Vec<String>,
     /// Theme enum names such as `COLLECTIBLES_THEME_ANIME`.
@@ -1100,6 +1102,9 @@ pub fn search_route(filters: &Filters, sort: Sort, offset: u32, limit: u32) -> S
     }
     if filters.collabs {
         query.push("is_first_party=false".to_owned());
+    }
+    if filters.offer_eligible {
+        query.push("promotion_filter=true".to_owned());
     }
     query.push(format!("offset={offset}"));
     query.push(format!("limit={limit}"));
@@ -2357,11 +2362,17 @@ mod tests {
             themes: vec!["COLLECTIBLES_THEME_ANIME".to_owned()],
             collabs: true,
             search: "dead pool".to_owned(),
+            offer_eligible: false,
         };
         assert_eq!(
             search_route(&filters, Sort::PriceLow, 0, 24),
             "/shop/search?item_types=AVATAR_DECORATION&item_types=NAMEPLATE&colors=COLLECTIBLES_COLOR_PURPLE&themes=COLLECTIBLES_THEME_ANIME&orbs_eligible=true&is_first_party=false&offset=0&limit=24&sort_type=price&sort_direction=asc&search=dead%20pool&published_collections_only=true"
         );
+        let offers = Filters {
+            offer_eligible: true,
+            ..Filters::default()
+        };
+        assert!(search_route(&offers, Sort::PriceLow, 0, 24).contains("promotion_filter=true"));
         assert!(!filters.is_empty());
         assert!(Filters::default().is_empty());
     }

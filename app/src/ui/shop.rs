@@ -202,6 +202,8 @@ pub(super) struct State {
     pub placeholder_wake: Option<f64>,
     /// Whether the editor's own placeholder was last cleared for the cycling one.
     pub search_placeholder_animated: Option<bool>,
+    /// `hasUnreadUpdate` of store 673125: a new or unclaimed Orb achievement, shown as the balance pill's dot.
+    pub orb_unread: bool,
 }
 
 impl State {
@@ -380,6 +382,10 @@ impl Root {
         self.shop_request("shop:home", data::shop_home_route("home"));
         self.shop_request("shop:orbs", data::shop_home_route("orbs"));
         self.shop_request("shop:balance", data::BALANCE_ROUTE.to_owned());
+        // Module 923138 reads the achievements' unread state only for the `2026-07-orbchievements` treatment.
+        if self.stores.experiments.variant(ORBCHIEVEMENTS_EXPERIMENT) == Some(1) {
+            self.shop_request("shop:orb-unread", ORB_UNREAD_ROUTE.to_owned());
+        }
         self.shop_request("shop:promotions", deals::promotions_route());
         self.shop_request("shop:sequenced", deals::SEQUENCED_OFFERS_ROUTE.to_owned());
         self.shop_request("shop:storefronts", data::STOREFRONT_CONFIG_ROUTE.to_owned());
@@ -587,6 +593,11 @@ impl Root {
             return;
         }
         if self.shop_game_servers_fetched(key, &body, cx) {
+            cx.notify();
+            return;
+        }
+        if key == "shop:orb-unread" {
+            self.shop.orb_unread = orb_unread(&body);
             cx.notify();
             return;
         }
@@ -1913,9 +1924,16 @@ impl Root {
     /// The balance pill: the Orbs mark and the amount, with the popout of module 986630 on hover.
     fn shop_balance_pill(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let amount = self.shop.balance.unwrap_or(0);
+        let unread = self.shop.orb_unread;
+        let label = dc_intl::format(
+            if unread { "AgMngw" } else { "zPaLL9" },
+            &[("balance", dc_intl::Arg::Num(amount as f64))],
+        );
         div()
             .id("shop-balance")
             .parity("shop-balance")
+            .aria_label(label)
+            .relative()
             .flex_none()
             .h(px(32.))
             .px(px(12.))
@@ -1932,6 +1950,28 @@ impl Root {
             }))
             .child(icon("shop_orb_18", 20., "--text-default"))
             .child(text(16., 20., 600., "--text-default").child(amount.to_string()))
+            // `.notificationBadge_0XT54_`: an 8px brand dot at top -1px, inset-inline-end -1px, ringed by a 2px
+            // outline of the page's background.
+            .when(unread, |pill| {
+                pill.child(
+                    div()
+                        .absolute()
+                        .top(px(-1. - 2.))
+                        .right(px(-1. - 2.))
+                        .size(px(8. + 4.))
+                        .rounded_full()
+                        .bg(color("--background-base-lower"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(color("--background-brand")),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -2057,18 +2097,21 @@ impl Root {
         let (left, entries): (f32, Vec<Row>) = match menu {
             Menu::Browse => (
                 179.,
-                [
-                    "Avatar Decorations",
-                    "Nameplates",
-                    "Profile Effects",
-                    "Profile Frames",
-                    "Bundles",
-                    "Collabs",
-                    "Shop All",
-                ]
-                .into_iter()
-                .map(|label| (label.to_owned(), None, false, Some(Tab::Browse), None, None))
-                .collect(),
+                // "Offer Eligible" leads while the account holds an earned targeted offer (module 513513 `ei`).
+                deals::offer_eligible(&self.shop.promotions)
+                    .then_some(OFFER_ELIGIBLE)
+                    .into_iter()
+                    .chain([
+                        "Avatar Decorations",
+                        "Nameplates",
+                        "Profile Effects",
+                        "Profile Frames",
+                        "Bundles",
+                        "Collabs",
+                        "Shop All",
+                    ])
+                    .map(|label| (label.to_owned(), None, false, Some(Tab::Browse), None, None))
+                    .collect(),
             ),
             Menu::GameShops => {
                 let games = self.shop.game_shops.clone();
@@ -2113,6 +2156,7 @@ impl Root {
             .into_iter()
             .map(|(label, icon_url, beta, tab, game, collection)| {
                 let art = icon_url.and_then(|url| self.shop_img_box(&url, 32., 32.));
+                let offer = menu == Menu::Browse && label == OFFER_ELIGIBLE;
                 let shown = if game.is_some() || collection.is_some() {
                     label.clone()
                 } else {
@@ -2158,6 +2202,14 @@ impl Root {
                     }))
                     .child(text(14., 18., 600., "--text-strong").child(shown))
                     .when(beta, |row| row.child(beta_badge()))
+                    // `trailingIndicator: {type: "icon", icon: TagIcon}`.
+                    .when(offer, |row| {
+                        row.child(div().flex_1()).child(div().ml(px(8.)).child(icon(
+                            "shop_tag",
+                            20.,
+                            "--interactive-text-default",
+                        )))
+                    })
                     .into_any_element()
             })
             .collect();
@@ -2235,6 +2287,8 @@ impl Root {
                 self.shop.filters.item_types.push(kind.to_owned());
             }
             self.shop.filters.collabs = label == "Collabs";
+            // `setOfferEligibleFilter`: the search sends `promotion_filter=true`.
+            self.shop.filters.offer_eligible = label == OFFER_ELIGIBLE;
             self.shop_default_sort();
         }
         if let Some(tab) = tab {
@@ -2465,6 +2519,21 @@ impl NavOption {
     }
 }
 
+/// The experiment that turns on Orb achievements (`Hy` of module 362862).
+const ORBCHIEVEMENTS_EXPERIMENT: &str = "2026-07-orbchievements";
+
+/// `ORB_USER_CHALLENGES_UNREAD_STATE`.
+const ORB_UNREAD_ROUTE: &str = "/users/@me/achievements/unread-state";
+
+/// Whether the unread state asks for the dot: a new achievement not yet seen, or one earned and not claimed
+/// (`hasUnreadUpdate` of store 673125 before the challenges themselves are loaded).
+fn orb_unread(body: &serde_json::Value) -> bool {
+    body["has_unread_new_achievement"] == true || body["has_unclaimed_achievements"] == true
+}
+
+/// The Browse entry of an earned targeted offer (`hY8Ft1`).
+const OFFER_ELIGIBLE: &str = "Offer Eligible";
+
 /// The icon of a promotion's tab (`s` of module 22007): `TagIcon`, `NitroWheelIcon` or `OrbsIcon`.
 fn nav_icon(name: Option<&str>) -> Option<&'static str> {
     match name? {
@@ -2501,6 +2570,19 @@ mod nagbar_tests {
         assert!(!shop_nagbar_visible(Tab::Featured, false, true));
         assert_eq!(dc_intl::t("WQdkbb"), "Terms apply.");
         assert!(!dc_intl::t("WAI6xu").is_empty());
+    }
+
+    #[test]
+    fn orb_pill_dot_follows_the_unread_state() {
+        use serde_json::json;
+        assert!(!orb_unread(&json!({})));
+        assert!(!orb_unread(&json!({
+            "has_unread_new_achievement": false,
+            "has_unclaimed_achievements": false
+        })));
+        assert!(orb_unread(&json!({ "has_unread_new_achievement": true })));
+        assert!(orb_unread(&json!({ "has_unclaimed_achievements": true })));
+        assert!(!orb_unread(&json!({ "fetch_failed": true })));
     }
 
     #[test]
