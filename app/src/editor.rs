@@ -1318,14 +1318,21 @@ impl EntityInputHandler for Editor {
         &mut self,
         range: Range<usize>,
         element_bounds: Bounds<Pixels>,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let bytes = self.buffer.range_from_utf16(&range);
         let position = self.laid.borrow().position(bytes.start)?;
-        Some(Bounds::new(
+        let bounds = Bounds::new(
             element_bounds.origin + position,
             size(px(2.), px(self.style.line_height)),
+        );
+        // The platform (the input method's cursor rectangle) works in the window's own pixels; the layout is divided
+        // by the UI zoom, so a zoomed window put the popup at the unzoomed spot.
+        let zoom = window.ui_zoom();
+        Some(Bounds::new(
+            point(bounds.origin.x * zoom, bounds.origin.y * zoom),
+            size(bounds.size.width * zoom, bounds.size.height * zoom),
         ))
     }
 
