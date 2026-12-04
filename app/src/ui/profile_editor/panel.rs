@@ -4,6 +4,7 @@
 
 use super::{Kind, Mode, Open, label, picker, servers, styles, text};
 use crate::parity::Parity;
+use crate::ui::settings::client_theme::solid;
 use crate::ui::{Root, color, icon, name_styles};
 use dc_state::User;
 use gpui::{
@@ -154,7 +155,7 @@ impl Root {
             .h_full()
             .flex_none()
             .rounded_l(px(radius))
-            .bg(color("--background-surface-high"))
+            .bg(solid("--background-surface-high"))
             .pt(px(geometry.system_bar))
             .relative()
             .when(geometry.panel_width > 241., |this| this.border_l_1())
@@ -510,7 +511,7 @@ impl Root {
                     .w(px(60.))
                     .h(px(88.))
                     .rounded(px(4.))
-                    .bg(color("--background-base-low"))
+                    .bg(solid("--background-base-low"))
                     .overflow_hidden()
                     .children(
                         skeleton
@@ -535,7 +536,7 @@ impl Root {
                     .top(px(20.))
                     .size(px(60.))
                     .rounded(px(4.))
-                    .bg(color("--background-base-low"))
+                    .bg(solid("--background-base-low"))
                     .overflow_hidden()
                     .children(
                         skeleton

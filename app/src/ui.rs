@@ -666,7 +666,11 @@ pub(crate) fn emoji_spans(text: &str) -> Option<Vec<Span>> {
 /// `--shadow-high` (`design/tokens/darker.json` vs `light.json`):
 /// `0 12px 24px 0 rgba(0, 0, 0, 0.24)` on dark themes, `0 12px 36px 0 rgba(0, 0, 0, 0.12)` on light.
 pub(crate) fn shadow_high() -> gpui::BoxShadow {
-    let light = theme() == Theme::Light;
+    shadow_high_in(theme() == Theme::Light)
+}
+
+/// `--shadow-high` as a surface with its own theme class (a themed profile card) resolves it.
+pub(crate) fn shadow_high_in(light: bool) -> gpui::BoxShadow {
     gpui::BoxShadow {
         color: gpui::hsla(0., 0., 0., if light { 0.12 } else { 0.24 }),
         offset: gpui::point(px(0.), px(12.)),
@@ -679,7 +683,11 @@ pub(crate) fn shadow_high() -> gpui::BoxShadow {
 /// `--shadow-medium` (`design/tokens/darker.json` vs `light.json`):
 /// `0 4px 8px 0 rgba(0, 0, 0, 0.16)` on dark themes, `0 4px 8px 0 rgba(0, 0, 0, 0.08)` on light.
 pub(crate) fn shadow_medium() -> gpui::BoxShadow {
-    let light = theme() == Theme::Light;
+    shadow_medium_in(theme() == Theme::Light)
+}
+
+/// `--shadow-medium` as a surface with its own theme class resolves it.
+pub(crate) fn shadow_medium_in(light: bool) -> gpui::BoxShadow {
     gpui::BoxShadow {
         color: gpui::hsla(0., 0., 0., if light { 0.08 } else { 0.16 }),
         offset: gpui::point(px(0.), px(4.)),
@@ -689,10 +697,26 @@ pub(crate) fn shadow_medium() -> gpui::BoxShadow {
     }
 }
 
+/// `--shadow-low` as a surface with its own theme class resolves it (`design/tokens/darker.json` vs `light.json`):
+/// `0 1px 4px 0 rgba(0, 0, 0, 0.14)` on dark themes, `0.08` on light.
+pub(crate) fn shadow_low_in(light: bool) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: gpui::hsla(0., 0., 0., if light { 0.08 } else { 0.14 }),
+        offset: gpui::point(px(0.), px(1.)),
+        blur_radius: px(4.),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
+
 /// `--shadow-border` (`design/tokens/darker.json` vs `light.json`):
 /// `0 0 0 1px rgba(255, 255, 255, 0.08)` on dark themes, `0 0 0 1px rgba(0, 0, 0, 0.08)` on light.
 pub(crate) fn shadow_border() -> gpui::BoxShadow {
-    let light = theme() == Theme::Light;
+    shadow_border_in(theme() == Theme::Light)
+}
+
+/// `--shadow-border` as a surface with its own theme class resolves it.
+pub(crate) fn shadow_border_in(light: bool) -> gpui::BoxShadow {
     gpui::BoxShadow {
         color: gpui::hsla(0., 0., if light { 0. } else { 1. }, 0.08),
         offset: gpui::point(px(0.), px(0.)),

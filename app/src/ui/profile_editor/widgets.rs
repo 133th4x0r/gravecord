@@ -17,6 +17,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::parity::Parity;
 use crate::ui::dm_profile;
+use crate::ui::settings::client_theme::solid;
 use crate::ui::{Root, color, icon};
 use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, IntoElement, Subscription, div, img, prelude::*,
@@ -568,7 +569,7 @@ fn cover(image: Option<std::sync::Arc<gpui::Image>>) -> Div {
         .rounded(px(8.))
         .overflow_hidden()
         .opacity(0.2)
-        .bg(color("--background-base-low"))
+        .bg(solid("--background-base-low"))
         .children(image.map(|image| {
             img(image)
                 .w(px(56.))
@@ -2245,7 +2246,7 @@ impl Root {
                             .min_h(px(96.))
                             .p(px(14.))
                             .rounded(px(12.))
-                            .bg(color("--background-surface-high"))
+                            .bg(solid("--background-surface-high"))
                             .hover(|style| style.bg(color("--background-mod-normal")))
                             .border_1()
                             .border_color(color("--border-subtle"))
@@ -2288,7 +2289,7 @@ impl Root {
                         .min_h(px(96.))
                         .p(px(14.))
                         .rounded(px(12.))
-                        .bg(color("--background-surface-high"))
+                        .bg(solid("--background-surface-high"))
                         .hover(|style| style.bg(color("--background-mod-normal")))
                         .border_1()
                         .border_color(color("--border-subtle"))
@@ -2395,7 +2396,7 @@ impl Root {
                             .h(px(96.))
                             .p(px(14.))
                             .rounded(px(12.))
-                            .bg(color("--background-surface-high"))
+                            .bg(solid("--background-surface-high"))
                             .hover(|style| style.bg(color("--background-mod-normal")))
                             .border_1()
                             .border_color(color("--border-subtle"))
@@ -2447,7 +2448,7 @@ impl Root {
                         .w_full()
                         .p(px(20.))
                         .rounded(px(12.))
-                        .bg(color("--background-surface-high"))
+                        .bg(solid("--background-surface-high"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()
@@ -2481,7 +2482,7 @@ impl Root {
                         .w_full()
                         .p(px(18.))
                         .rounded(px(12.))
-                        .bg(color("--background-surface-high"))
+                        .bg(solid("--background-surface-high"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()
@@ -2513,7 +2514,7 @@ impl Root {
                             div()
                                 .p(px(12.))
                                 .rounded(px(8.))
-                                .bg(color("--background-base-lowest"))
+                                .bg(solid("--background-base-lowest"))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
                                 .text_size(px(13.))
@@ -2670,7 +2671,7 @@ impl Root {
             .h(px(480.))
             .rounded(px(16.))
             .overflow_hidden()
-            .bg(color("--background-base-lower"))
+            .bg(solid("--background-base-lower"))
             .border_1()
             .border_color(color("--border-subtle"))
             .flex()
@@ -3164,7 +3165,7 @@ pub(super) fn render_clip_gallery_media(
         .h(px(70.))
         .rounded(px(8.))
         .overflow_hidden()
-        .bg(color("--background-base-lowest"))
+        .bg(solid("--background-base-lowest"))
         .children(thumb.map(|image| {
             gpui::img(image)
                 .size_full()

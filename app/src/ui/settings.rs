@@ -2869,7 +2869,7 @@ impl Root {
                                     .min_w(px(300.))
                                     .max_w(px(728.))
                                     .ml(px(nudge))
-                                    .my(px(64.))
+                                    .my(px(panel_margin_block(viewport_width)))
                                     .px(px(16.))
                                     // `panel_nNq2Vb` clips what the Theme fieldset's min-content width pushes
                                     // past its right edge (the 200% captures).
@@ -3344,6 +3344,15 @@ fn panel_inner_width(viewport_width: f32) -> f32 {
 /// (max-width: 1080px)` of `modal__F9ieB`: no border, no radius, no margin).
 pub(super) const FULL_WINDOW_MODAL: f32 = 1080.;
 
+/// `margin-block` of `panel_nNq2Vb`: `var(--space-64)`, `var(--space-80)` while the window is 1080px wide or less.
+fn panel_margin_block(viewport_width: f32) -> f32 {
+    if viewport_width <= FULL_WINDOW_MODAL {
+        80.
+    } else {
+        64.
+    }
+}
+
 /// `--custom-viewport-padding` of `modal__F9ieB`: 40, and the 32px top bar more above 1600 CSS pixels.
 fn modal_padding(viewport_width: f32) -> f32 {
     if viewport_width > 1600. { 72. } else { 40. }
@@ -3396,7 +3405,19 @@ fn mask_phone(phone: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{age_gated_article, devices, mask_email, mask_phone, run_ranges, scroll_thumb};
+    use super::{
+        age_gated_article, devices, mask_email, mask_phone, panel_margin_block, run_ranges,
+        scroll_thumb,
+    };
+
+    /// `.panel_nNq2Vb` keeps 64px above and below, 80px from a 1080px wide window down.
+    #[test]
+    fn the_panel_margin_follows_the_window_width() {
+        assert_eq!(panel_margin_block(1280.), 64.);
+        assert_eq!(panel_margin_block(1081.), 64.);
+        assert_eq!(panel_margin_block(1080.), 80.);
+        assert_eq!(panel_margin_block(800.), 80.);
+    }
 
     /// The Members table's sideways bar: 844 of 1000 shows 712 of thumb, at the start and at the end.
     #[test]

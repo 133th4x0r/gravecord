@@ -7,6 +7,7 @@
 //! The open FAQ answer's height is estimated. The three "Learn more" links (header, Nitro banner, FAQ answer) open the `GUILD_BOOSTING_FAQ` article.
 
 use super::Root;
+use super::client_theme::solid;
 use crate::ui::nitro::{oklab, rgb};
 use crate::ui::{color, icon};
 use dc_state::Id;
@@ -179,7 +180,7 @@ impl Root {
             .rounded(px(8.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-surface-high"))
+            .bg(solid("--background-surface-high"))
             .child(
                 at(13., 12.)
                     .size(px(40.))
@@ -446,7 +447,7 @@ impl Root {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-surface-high"))
+                        .bg(solid("--background-surface-high"))
                         .child(
                             at(14., 13.)
                                 .size(px(40.))
@@ -576,7 +577,7 @@ impl Root {
                             .rounded(px(8.))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-surface-high"))
+                            .bg(solid("--background-surface-high"))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -711,7 +712,7 @@ impl Root {
                     .rounded(px(16.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-surface-high"))
+                    .bg(solid("--background-surface-high"))
                     .child(at(0., 62.).w(px(340.)).flex().justify_center().child(text(
                         dc_intl::tr(label),
                         14.,
@@ -752,7 +753,7 @@ impl Root {
                     } else {
                         "--border-subtle"
                     }))
-                    .bg(color(if expanded {
+                    .bg(solid(if expanded {
                         "--background-surface-highest"
                     } else {
                         "--background-surface-high"

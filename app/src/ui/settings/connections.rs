@@ -7,6 +7,7 @@
 
 use super::actions::Dialog;
 use super::button;
+use super::client_theme::solid;
 use crate::net::Request;
 use crate::ui::tooltip::{Body, Side, Tip};
 use crate::ui::{Root, color};
@@ -396,7 +397,7 @@ fn card(id: SharedString) -> gpui::Stateful<gpui::Div> {
         .gap(px(16.))
         .p(px(16.))
         .rounded(px(8.))
-        .bg(color("--background-surface-high"))
+        .bg(solid("--background-surface-high"))
         .border_1()
         .border_color(color("--border-subtle"))
 }
@@ -489,7 +490,7 @@ impl Root {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .when(in_dialog, |tile| {
-                    tile.bg(color("--background-base-lower"))
+                    tile.bg(solid("--background-base-lower"))
                         .hover(|style| style.bg(color("--background-mod-normal")))
                 })
                 .when(!in_dialog, |tile| {
