@@ -1298,7 +1298,8 @@ pub struct Root {
     /// The member list beside a group DM: on by default.
     group_members: bool,
     friends_tab: friends::FriendsTab,
-    skin_tone: u8,
+    /// The tone kept on this machine, used while the account has none (`picker::resolve_tone`).
+    skin_tone_fallback: u8,
     skin_menu: bool,
     search: Option<search::Search>,
     search_filters: Option<search_filters::SearchFilters>,
@@ -2058,7 +2059,7 @@ impl Root {
             dm_mutual_friends_open: false,
             group_members: true,
             friends_tab: friends::FriendsTab::default(),
-            skin_tone: picker::stored_tone(),
+            skin_tone_fallback: picker::stored_tone(),
             skin_menu: false,
             search: None,
             search_filters: None,
@@ -7430,6 +7431,24 @@ impl Root {
     }
 
     fn typing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.typing_row(None, cx)
+    }
+
+    /// The footer row above the composer (`.inTextChannel_U9Tvvz.base_U9Tvvz`): the typing line and, after it, the
+    /// slowmode notice, sharing one row so a long typing line is cut before the notice.
+    fn typing_row(
+        &self,
+        slowmode: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let typing = self.typing_line(cx);
+        if typing.is_none() && slowmode.is_none() {
+            return None;
+        }
+        Some(slowmode::typing_row_layout(typing, slowmode).into_any_element())
+    }
+
+    fn typing_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.channel?;
         // Not in the pinned client: TypingTweaks' list and line (`plugin_hooks/typing_tweaks.rs`).
         let tweaks = self.typing_tweaks_users(channel);
@@ -7475,12 +7494,14 @@ impl Root {
         // `--space-md + --space-8` after them (the capture `pt-activities` computes it to 24px).
         Some(
             div()
-                .absolute()
-                .left(px(16.))
-                .top(px(-24.))
-                .h(px(24.))
                 .opacity(opacity)
+                // `.typingDots_U9Tvvz`: `display: flex; flex: 1 1 auto; overflow: hidden; align-items: center`. The basis
+                // is zero here: the official line swaps a name list that does not fit for the short "Multiple people"
+                // sentence, so the notice never gives up width to the names; a line cut at the notice is the same outcome.
                 .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
                 .items_center()
                 .text_size(px(12.))
                 .line_height(px(16.))
@@ -7488,6 +7509,7 @@ impl Root {
                 .text_color(color("--text-subtle"))
                 .child(
                     div()
+                        .flex_none()
                         .ml(px(8.))
                         .child(typing_avatar::chat_dots(typing_avatar::css_dots(
                             &self.stores.experiments,
@@ -7501,18 +7523,12 @@ impl Root {
                         .min_w(px(0.))
                         .overflow_hidden()
                         .text_ellipsis()
-                        .flex()
                         .whitespace_nowrap()
                         .map(|this| match tweaks {
-                            Some(users) => this.children(self.typing_tweaks_line(&users, runs, cx)),
-                            None => this.children(runs.into_iter().map(|(text, tag)| {
-                                div()
-                                    .when(tag.as_deref() == Some("$b"), |this| {
-                                        this.font_weight(FontWeight(600.))
-                                            .text_color(color("--text-default"))
-                                    })
-                                    .child(text)
-                            })),
+                            Some(users) => this
+                                .flex()
+                                .children(self.typing_tweaks_line(&users, runs, cx)),
+                            None => this.child(slowmode::typing_text(runs)),
                         }),
                 )
                 .into_any_element(),
@@ -15624,36 +15640,19 @@ impl Root {
                     div()
                         .id("reply-bar-jump")
                         // `text_rE8-46` in the `1fr` column of `replyBar_rE8-46`: `overflow: hidden;
-                        // text-overflow: ellipsis; white-space: nowrap`, so a long name is cut before the buttons.
+                        // text-overflow: ellipsis; white-space: nowrap`: the whole line is one run of text, so the
+                        // ellipsis comes at its end, before the buttons.
                         .flex_1()
                         .min_w(px(0.))
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
+                        .truncate()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.jump_to_message(&jump_target, cx);
                         }))
-                        .children(
-                            dc_intl::format_runs(
-                                "8E4GxS",
-                                &[("userHook", author_name.as_str().into())],
-                            )
-                            .into_iter()
-                            .map(|(text, tag)| {
-                                div()
-                                    .whitespace_nowrap()
-                                    // The name run takes the ellipsis; the words around it keep their width.
-                                    .when(tag.is_some(), |this| {
-                                        this.min_w(px(0.))
-                                            .truncate()
-                                            .font_weight(FontWeight(600.))
-                                            .text_color(author_color)
-                                    })
-                                    .when(tag.is_none(), |this| this.flex_none())
-                                    .child(text)
-                            }),
-                        ),
+                        .child(thread_side::reply_label(
+                            author_name.as_str(),
+                            Some(author_color.into()),
+                        )),
                 )
                 .children((!own).then(|| {
                     div()
@@ -16274,8 +16273,7 @@ impl Root {
             .mt(px(-16.))
             .px(px(8.))
             .pb(px(8.))
-            .children(self.typing_bar(cx))
-            .children(self.slowmode_notice(cx))
+            .children(self.typing_row(self.slowmode_notice(cx), cx))
             .children(self.find_reply_navigator_bar(cx))
             .children(self.guide_channel_action_bar(false, cx))
             .child(self.regions.composer_probe())

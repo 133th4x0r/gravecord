@@ -112,7 +112,11 @@ impl Root {
                 ));
             }
             let thread = guild.threads.iter().find(|known| known.id == channel)?;
-            let bypass = match guild.channels.iter().find(|known| known.id == thread.parent_id) {
+            let bypass = match guild
+                .channels
+                .iter()
+                .find(|known| known.id == thread.parent_id)
+            {
                 Some(parent) => dc_state::permissions::can_in_channel(
                     guild,
                     parent,
@@ -304,10 +308,12 @@ impl Root {
                     .child(label),
             );
         Some(
+            // `.cooldownWrapper_bbCgC2`: a flex sibling of the typing text in the footer row, `margin-inline-start:
+            // auto; overflow: hidden`; the row (`typing_row`) places it.
             div()
-                .absolute()
-                .right_0()
-                .top(px(-23.))
+                .flex()
+                .ml_auto()
+                .overflow_hidden()
                 .child(self.with_tip(
                     "slowmode",
                     tooltip::Tip::body(
@@ -320,6 +326,50 @@ impl Root {
                 .into_any_element(),
         )
     }
+}
+
+/// The footer row above the composer (`.inTextChannel_U9Tvvz.base_U9Tvvz`): `inset-inline: 0`, 24px high, a flex row
+/// with `padding-inline-start: --space-md`. The typing line (`flex: 1 1 auto; overflow: hidden`) comes first and the
+/// slowmode notice after it (`margin-inline-start: auto`), so the typing text is cut before the notice.
+pub(super) fn typing_row_layout(
+    typing: Option<AnyElement>,
+    notice: Option<AnyElement>,
+) -> gpui::Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(-24.))
+        .h(px(24.))
+        .pl(px(16.))
+        .flex()
+        .items_center()
+        .children(typing)
+        .children(notice)
+}
+
+/// The typing sentence as one run of text (`.text_U9Tvvz > strong`: `--text-default`, semibold), so the ellipsis
+/// comes at the end of the whole line.
+pub(super) fn typing_text(runs: Vec<(String, Option<Box<str>>)>) -> gpui::StyledText {
+    let mut text = String::new();
+    let mut bold = Vec::new();
+    for (run, tag) in runs {
+        let start = text.len();
+        text.push_str(&run);
+        if tag.as_deref() == Some("$b") {
+            bold.push(start..text.len());
+        }
+    }
+    gpui::StyledText::new(text).with_highlights(bold.into_iter().map(|range| {
+        (
+            range,
+            gpui::HighlightStyle {
+                font_weight: Some(FontWeight(600.)),
+                color: Some(color("--text-default").into()),
+                ..Default::default()
+            },
+        )
+    }))
 }
 
 #[cfg(test)]
@@ -359,5 +409,127 @@ mod tests {
             interval_text(3661),
             "Slowmode is enabled. Members can send one message every 1 hour 1 minute 1 second"
         );
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod layout_tests {
+    use super::{typing_row_layout, typing_text};
+    use gpui::{
+        AnyElement, Bounds, Context, IntoElement, Pixels, Render, Window, canvas, div, prelude::*,
+        px, size,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    type Probe = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+    fn probe(slot: Probe) -> impl IntoElement {
+        canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| {})
+            .absolute()
+            .inset_0()
+    }
+
+    struct Footer {
+        typing: &'static str,
+        text: Probe,
+        notice: Probe,
+        row: Probe,
+    }
+
+    impl Render for Footer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let typing: AnyElement = div()
+                .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .items_center()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .child(
+                    div()
+                        .relative()
+                        .ml(px(24.))
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(typing_text(vec![
+                            (self.typing.to_owned(), Some("$b".into())),
+                            (" are typing...".to_owned(), None),
+                        ]))
+                        .child(probe(self.text.clone())),
+                )
+                .into_any_element();
+            let notice: AnyElement = div()
+                .flex()
+                .ml_auto()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .py(px(3.))
+                        .pl(px(8.))
+                        .pr(px(16.))
+                        .w(px(120.))
+                        .child("Slowmode is enabled.")
+                        .child(probe(self.notice.clone())),
+                )
+                .into_any_element();
+            div().relative().w(px(500.)).h(px(40.)).pt(px(24.)).child(
+                typing_row_layout(Some(typing), Some(notice))
+                    .top(px(0.))
+                    .child(probe(self.row.clone())),
+            )
+        }
+    }
+
+    fn footer(
+        cx: &mut gpui::TestAppContext,
+        typing: &'static str,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>) {
+        let (text, notice, row) = (Probe::default(), Probe::default(), Probe::default());
+        let view = Footer {
+            typing,
+            text: text.clone(),
+            notice: notice.clone(),
+            row: row.clone(),
+        };
+        cx.open_window(size(px(500.), px(60.)), |_, _| view);
+        cx.run_until_parked();
+        (
+            text.get().expect("typing text laid out"),
+            notice.get().expect("notice laid out"),
+            row.get().expect("row laid out"),
+        )
+    }
+
+    #[gpui::test]
+    fn a_long_typing_line_is_cut_before_the_slowmode_notice(cx: &mut gpui::TestAppContext) {
+        let long = "Anıl, Ayşe, Bartholomew Alexander Montgomery-Fitzgerald and a great many more people are typing for a long time";
+        let (text, notice, row) = footer(cx, long);
+        assert_eq!(row.size.width, px(500.), "the row spans the footer");
+        assert_eq!(row.size.height, px(24.));
+        assert_eq!(
+            notice.right(),
+            row.right(),
+            "the notice keeps the right edge"
+        );
+        assert!(
+            text.right() <= notice.left(),
+            "the typing text ends before the notice: {text:?} against {notice:?}"
+        );
+        assert_eq!(
+            text.size.height,
+            px(16.),
+            "the typing text stays on one line"
+        );
+    }
+
+    #[gpui::test]
+    fn a_short_typing_line_leaves_the_notice_at_the_right_edge(cx: &mut gpui::TestAppContext) {
+        let (text, notice, row) = footer(cx, "Anıl is typing...");
+        assert!(text.right() < notice.left());
+        assert_eq!(notice.right(), row.right());
+        assert_eq!(text.left(), row.left() + px(16.) + px(24.));
     }
 }
