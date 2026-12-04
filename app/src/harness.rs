@@ -494,10 +494,16 @@ pub async fn run(
                 });
                 let _ = writeln!(output, "{note:?}");
             }
-            // Capture only: `profile-popout <user id>` opens that person's popout as if their name at 400,80 was pressed.
-            ["profile-popout", user] => {
+            // Capture only: `profile-popout <user id> [x y width height]` opens that person's popout as if their name
+            // at those bounds (400,80 40x20 when left out) was pressed.
+            ["profile-popout", user, rest @ ..] => {
                 let user = user.parse::<u64>().unwrap_or(0);
-                let note = root.update(cx, |root, cx| root.script_profile_popout(user, cx));
+                let bounds: Vec<f32> = rest.iter().filter_map(|value| value.parse().ok()).collect();
+                let anchor = match bounds.as_slice() {
+                    [x, y, width, height] => Some((*x, *y, *width, *height)),
+                    _ => None,
+                };
+                let note = root.update(cx, |root, cx| root.script_profile_popout(user, anchor, cx));
                 let _ = writeln!(output, "{note}");
             }
             // Capture only: `menu-run <row label with _ for spaces>` runs a row of the open message menu.
