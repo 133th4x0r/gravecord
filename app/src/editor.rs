@@ -8,14 +8,15 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString, Size, Style,
-    Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point, prelude::*,
-    px, size,
+    MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString, Size, Style, Task, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point, prelude::*, px, size,
 };
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
+#[path = "editor_drag.rs"]
+mod drag;
 #[path = "editor_rich.rs"]
 mod rich;
 use rich::Line;
@@ -178,6 +179,8 @@ struct Laid {
     /// Each paragraph with the byte offset it starts at.
     lines: Vec<(Line, usize)>,
     bounds: Option<Bounds<Pixels>>,
+    /// The clip the text was painted in: the part of it a scrolling box shows.
+    view: Option<Bounds<Pixels>>,
     /// A masked field (a password) shows one bullet per character: the real text, to map offsets into the bullets.
     masked_text: Option<String>,
 }
@@ -335,7 +338,7 @@ pub struct Editor {
     ellipsis_placeholder: bool,
     style: Rc<EditorStyle>,
     laid: Rc<RefCell<Laid>>,
-    dragging: bool,
+    drag: drag::Drag,
     /// A text area: Enter starts a new line instead of submitting.
     enter_inserts_newline: bool,
     /// `Edited` also follows deleting, pasting, cutting and undoing, not only typing.
@@ -396,7 +399,7 @@ impl Editor {
             ellipsis_placeholder: false,
             style: Rc::new(style),
             laid: Rc::default(),
-            dragging: false,
+            drag: drag::Drag::default(),
             enter_inserts_newline: false,
             reports_all_edits: false,
             masked: false,
@@ -1095,7 +1098,7 @@ impl Editor {
             .void_at_window_point(event.position)
             .is_some_and(|(_, look)| look.prevent_selection)
         {
-            self.dragging = false;
+            self.drag.end();
             cx.notify();
             return;
         }
@@ -1105,13 +1108,13 @@ impl Editor {
             2 => {
                 self.buffer.select_word_at(at);
                 self.settle();
-                self.dragging = false;
+                self.drag.begin(drag::Unit::Word, self.buffer.selection());
                 cx.notify();
                 return;
             }
             count if count >= 3 => {
                 self.buffer.select_line_at(at);
-                self.dragging = false;
+                self.drag.begin(drag::Unit::Line, self.buffer.selection());
                 cx.notify();
                 return;
             }
@@ -1122,26 +1125,8 @@ impl Editor {
         } else {
             self.buffer.set_caret(at);
         }
-        self.dragging = true;
+        self.drag.begin(drag::Unit::Char, at..at);
         cx.notify();
-    }
-
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // A release outside the field never reaches `on_mouse_up`: a move with the button up ends the drag, so the
-        // selection stays where the button was let go, as Blink's does.
-        if self.dragging && event.pressed_button != Some(MouseButton::Left) {
-            self.dragging = false;
-        }
-        if self.dragging {
-            let at = self.index_for_window_point(event.position);
-            self.buffer.select_to(at);
-            self.settle();
-            cx.notify();
-        }
-    }
-
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.dragging = false;
     }
 
     fn void_at_window_point(
@@ -1293,8 +1278,6 @@ impl Render for Editor {
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|_, event: &MouseUpEvent, _, cx| {
@@ -1754,8 +1737,10 @@ impl Element for EditorElement {
             laid.lines = lines;
             laid.masked_text = masked.then(|| self.editor.read(cx).buffer.text().to_owned());
             laid.bounds = Some(bounds);
+            laid.view = Some(window.content_mask().bounds);
             laid.line_height = px(style.line_height);
         }
+        drag::paint_listeners(&self.editor, window, cx);
         let focused = focus.is_focused(window);
         let active = window.is_window_active();
         let caret_shown = {
