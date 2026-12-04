@@ -3918,6 +3918,12 @@ impl Root {
                 if crate::net::is_fetch_failure(&body) {
                     self.live_batch_failed(&key);
                 }
+                if key == nitro::OUTBOUND_PROMOTIONS_KEY {
+                    // `ACTIVE_PROMOTIONS_FETCH_SUCCESS` or `_FAIL` (module 412260): the read has settled either way,
+                    // which the Shop button's marketing waits for (module 352373).
+                    self.shop.promotions_settled = true;
+                    regions::wake_kinds(cx, &[regions::Kind::Sidebar]);
+                }
                 if self.fetch_failed(&key, &body, cx) {
                     if key.starts_with(onboarding_prompts::FETCH_PREFIX) {
                         self.onboarding_prompts_failed(&key, cx);
@@ -4671,6 +4677,7 @@ impl Root {
         }
         self.quests_ensure_balance();
         // `POST_CONNECTION_OPEN` of `CollectiblesMarketingManager` (module 596339).
+        self.shop_entry_marketing_fetch();
         self.maybe_open_frames_announcement();
     }
 

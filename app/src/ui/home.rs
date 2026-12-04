@@ -1198,10 +1198,11 @@ impl Root {
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| this.open_shop(cx)))
                                         .relative()
-                                        // The NEW pill is gone once the page is open (the Shop capture has none).
-                                        .when(
-                                            !shop_selected && !quests_selected,
-                                            |row| {
+                                        // `fN` of module 596339: the marketing's badge, until the Shop is
+                                        // selected or its version is dismissed (module 352373).
+                                        .when_some(
+                                            self.shop_button_badge(),
+                                            |row, label| {
                                                 row.child(
                                                     div()
                                                         .parity("shop-new-badge")
@@ -1221,7 +1222,7 @@ impl Root {
                                                         .text_color(color(
                                                             "--badge-expressive-text",
                                                         ))
-                                                        .child(dc_intl::tr("NEW")),
+                                                        .child(label),
                                                 )
                                             },
                                         )
