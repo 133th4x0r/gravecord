@@ -2504,7 +2504,9 @@ impl Root {
                 this.child(self.tile_media(media, person, layout))
             })
             .when(person.hidden, |this| {
-                this.child(self.hidden_stream_content(layout, is_focus, cx))
+                // `selected` is the strip's copy of the focused participant (module 163432); the focused tile
+                // itself is drawn `focused` with `selected` false (module 699707), so it keeps Watch Stream.
+                this.child(self.hidden_stream_content(layout, false, cx))
             })
             .when(person.ended, |this| {
                 this.child(if self.video.ended_failed {
@@ -2528,7 +2530,9 @@ impl Root {
                 this.children(
                     self.stream_preview_image(guild, channel, user_id)
                         .map(|picture| {
-                            div().absolute().inset_0().child(
+                            // `absoluteFill_7NOr2f streamPreviewOpacity_7NOr2f` around `image_hELJz2`
+                            // (`object-fit: contain`, no blur) over the tile's `--primary-700`.
+                            div().absolute().inset_0().opacity(0.15).child(
                                 img(picture)
                                     .w(px(layout.tile_width))
                                     .h(px(layout.tile_height))
@@ -2997,10 +3001,13 @@ impl Root {
             .into_any_element()
     }
 
-    /// `Watch Stream` over a stream nobody here watches yet (module 555148: a secondary button; `Watch` under 175px).
+    /// `Watch Stream` over a stream nobody here watches yet (module 555148: a secondary button, `sm` under 195px and
+    /// `md` from there; `Watch` under 175px).
     fn watch_overlay(&self, owner: u64, width: f32, cx: &mut Context<Self>) -> AnyElement {
         // The call being drawn (`call_view` sets it first), so the popped-out window watches in its own call.
         let (guild, channel) = self.vv.shown_call;
+        let small = width < 195.;
+        let height = if small { 32. } else { 40. };
         div()
             .absolute()
             .inset_0()
@@ -3010,8 +3017,8 @@ impl Root {
             .child(
                 div()
                     .id(SharedString::from(format!("vstream-watch-{owner}")))
-                    .h(px(40.))
-                    .px(px(16.))
+                    .h(px(height))
+                    .px(px(if small { 12. } else { 16. }))
                     .rounded(px(8.))
                     .border_1()
                     .border_color(mid("--control-secondary-border-default"))
@@ -3020,8 +3027,8 @@ impl Root {
                     .items_center()
                     .cursor_pointer()
                     .hover(|style| style.bg(mid("--control-secondary-background-hover")))
-                    .text_size(px(16.))
-                    .line_height(px(20.))
+                    .text_size(px(if small { 14. } else { 16. }))
+                    .line_height(px(if small { 18. } else { 20. }))
                     .font_weight(FontWeight(500.))
                     .text_color(mid("--control-secondary-text-default"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -3044,7 +3051,7 @@ impl Root {
                             .id(SharedString::from(format!(
                                 "vstream-watch-multiple-{owner}"
                             )))
-                            .size(px(40.))
+                            .size(px(height))
                             .rounded(px(8.))
                             .border_1()
                             .border_color(mid("--control-secondary-border-default"))
