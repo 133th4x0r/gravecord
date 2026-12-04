@@ -183,6 +183,31 @@ pub(crate) fn scene(
     }
 }
 
+/// A very quiet microphone as a call log shows one (speech RMS per five seconds between -42 and -60 dBFS, the room
+/// near -78 dBFS): the recorded speech in sentences trailing off, each sentence at its own level between -45 and
+/// -60 dBFS, from the first frame of the call.
+pub(crate) fn quiet_call_scene(seconds: f32) -> Scene {
+    const SENTENCE_DB: [f32; 12] = [
+        -48.0, -55.0, -60.0, -50.0, -57.0, -45.0, -52.0, -59.0, -47.0, -54.0, -58.0, -46.0,
+    ];
+    let mut base = scene(-50.0, true, None, false, Far::Nobody, seconds);
+    let period = 163_200 + 76_800;
+    for (n, sample) in base.clean.iter_mut().enumerate() {
+        let level = SENTENCE_DB[(n / period) % SENTENCE_DB.len()];
+        *sample *= 10f32.powf((level + 50.0) / 20.0);
+    }
+    let len = base.clean.len();
+    let room = background(len, -78.0, 23);
+    let mut rng = Lcg(3);
+    base.mic = base
+        .clean
+        .iter()
+        .zip(&room)
+        .map(|(s, n)| s + n + rng.next() * 0.000_06)
+        .collect();
+    base
+}
+
 /// What came out of one run, after the warm-up.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Outcome {
@@ -212,6 +237,18 @@ pub(crate) struct Outcome {
     pub noise_left_db: f64,
     /// Frames the denoiser did not hand back in time.
     pub fallbacks: u64,
+    /// Level of what the gate let out over voiced frames in the first five seconds (the call's start), dBFS.
+    pub first_db: f64,
+    /// The sent level per five seconds (as the call's tally counts it) after the first five: lowest, highest.
+    pub window_low_db: f64,
+    pub window_high_db: f64,
+}
+
+impl Outcome {
+    /// How far the sent level per five seconds wandered after the call's start, dB.
+    pub(crate) fn spread_db(&self) -> f64 {
+        self.window_high_db - self.window_low_db
+    }
 }
 
 /// Runs the scene through the worker's chain, the gate tuned by `tuning`.
@@ -407,7 +444,26 @@ pub(crate) fn measure(
             in_dip = false;
         }
     }
+    // Five-second windows from the call's start: the level of the voiced frames the gate let out in each.
+    let window_db = |w: usize| -> Option<f64> {
+        let span = w * 250..((w + 1) * 250).min(frames);
+        let sent: Vec<usize> = span.filter(|f| voiced[*f] && open_at(*f)).collect();
+        (sent.len() >= 25).then(|| {
+            db(sent
+                .iter()
+                .map(|f| power(&output[f * FRAME + lag..(f + 1) * FRAME + lag]))
+                .sum::<f64>()
+                / sent.len() as f64)
+        })
+    };
+    let first_db = window_db(0).unwrap_or(-100.0);
+    let later: Vec<f64> = (1..frames / 250).filter_map(window_db).collect();
+    let window_low_db = later.iter().copied().fold(f64::INFINITY, f64::min);
+    let window_high_db = later.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     Outcome {
+        first_db,
+        window_low_db,
+        window_high_db,
         input_db: db(input_power / input_frames.max(1) as f64),
         sent_db: db(sent_power / voiced_sent.max(1) as f64),
         gain_db,
@@ -427,7 +483,7 @@ pub(crate) fn measure(
 pub(crate) fn show(label: &str, o: &Outcome) {
     println!(
         "{label:<46} in {:+6.1} sent {:+6.1} gain {:+5.1} | open {:5.1}% drops {:3}/{:2} onset {:4.0}ms | \
-         dips {:3} ({:4.1}%) surges {:3} | noise open {:5.1}% left {:+6.1} | late {}",
+         dips {:3} ({:4.1}%) surges {:3} | noise open {:5.1}% left {:+6.1} | late {} | first {:+6.1} per 5 s {:+6.1}..{:+6.1} ({:4.1})",
         o.input_db,
         o.sent_db,
         o.gain_db,
@@ -440,7 +496,11 @@ pub(crate) fn show(label: &str, o: &Outcome) {
         o.surges,
         o.noise_open * 100.0,
         o.noise_left_db,
-        o.fallbacks
+        o.fallbacks,
+        o.first_db,
+        o.window_low_db,
+        o.window_high_db,
+        o.spread_db()
     );
 }
 
@@ -680,6 +740,41 @@ fn sweep_microphone_level() {
                     &run(&scene, chain, Far::Nobody, Tuning::default()),
                 );
             }
+        }
+    }
+}
+
+/// The very quiet microphone of a call log (`quiet_call_scene`) and the bench's levels, with each suppression choice
+/// and the defaults otherwise: what goes out, from the call's start.
+#[test]
+#[ignore = "measurement report; prints numbers"]
+fn sweep_quiet_microphone() {
+    let scenes: Vec<(String, Scene)> =
+        std::iter::once(("quiet call profile".to_string(), quiet_call_scene(60.0)))
+            .chain(
+                [None, Some(-60.0), Some(-50.0)]
+                    .into_iter()
+                    .flat_map(|noise| {
+                        [-50.0, -40.0, -26.0, -12.0].into_iter().map(move |level| {
+                            (
+                                format!("speech {level} dBFS, background {noise:?}"),
+                                scene(level, true, noise, false, Far::Nobody, 30.0),
+                            )
+                        })
+                    }),
+            )
+            .collect();
+    for (name, scene) in &scenes {
+        println!("=== {name}");
+        for suppression in [Suppression::Standard, Suppression::DeepFilterNet] {
+            let chain = Chain {
+                suppression,
+                ..Chain::DEFAULTS
+            };
+            show(
+                &format!("{suppression:?}"),
+                &run(scene, chain, Far::Nobody, Tuning::default()),
+            );
         }
     }
 }
