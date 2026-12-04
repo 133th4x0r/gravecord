@@ -93,6 +93,9 @@ const MODAL_H: f32 = 380.;
 const SLOT: (f32, f32, f32, f32) = (49., 268.5, 302., 78.);
 /// The header's gradient band behind the graphic.
 const HEADER_H: f32 = 160.;
+/// The `tip_anchors` keys the slot's box and the modal's layer record their painted bounds under.
+const SLOT_ANCHOR: &str = "rest-captcha-slot";
+const LAYER_ANCHOR: &str = "rest-captcha-layer";
 /// Module 198725's graphic (`/assets/a1c385fb82c39bab.svg`).
 const GRAPHIC: &str = "a1c385fb82c39bab.svg";
 
@@ -136,10 +139,25 @@ pub(super) fn solve_in(refused_after_app: bool, runtime: bool, service: &str) ->
     }
 }
 
-/// Whether a refusal answers a token solved in the app: the refusal carries a note ([`invalid_retry_note`]) and the
-/// last token from the app went with this request.
-fn refused_after_app(retry_note: bool, app_key: Option<&str>, key: &str) -> bool {
-    retry_note && app_key == Some(key)
+/// Whether a challenge answers a token solved in the app: the last token from the app went with this request, and the
+/// server asks again, whether it lists `invalid-response` or only `captcha-required`.
+fn refused_after_app(app_key: Option<&str>, key: &str) -> bool {
+    app_key == Some(key)
+}
+
+/// A box in the window's logical pixels: `(x, y, width, height)`.
+type Rect = (f32, f32, f32, f32);
+
+/// Where the surface goes, from the painted bounds of the modal's slot and of the layer (the window), each `(x, y,
+/// w, h)`: over the slot (hCaptcha's 302 x 76 frame and its border, one pixel out from the slot's box), or over the
+/// whole layer while the challenge is open, with the slot's place in it for the page's `slotAt`.
+fn surface_bounds(slot: Rect, layer: Rect, challenge_open: bool) -> (Rect, Option<(f32, f32)>) {
+    let (x, y) = (slot.0 + 1., slot.1 + 1.);
+    if challenge_open {
+        (layer, Some((x - layer.0, y - layer.1)))
+    } else {
+        ((x, y, SLOT.2, SLOT.3), None)
+    }
 }
 
 /// The surface's deadlines: one reload for a script that never arrives, then a failure for a widget never shown.
@@ -151,14 +169,6 @@ fn host_watch(elapsed: Duration, script: bool, rendered: bool, reloaded: bool) -
     } else {
         HostWatch::Wait
     }
-}
-
-/// The modal's slot in the window (left, top), for a modal centred in a `width` x `height` viewport.
-fn slot_origin(width: f32, height: f32) -> (f32, f32) {
-    (
-        (width - MODAL_W) / 2. + SLOT.0,
-        (height - MODAL_H) / 2. + SLOT.1,
-    )
 }
 
 /// The same request again, with the solved token and the challenge's rqtoken and session id.
@@ -400,7 +410,12 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let app_key = self.rest_captcha_app_key.take();
-        let refused = refused_after_app(retry_note.is_some(), app_key.as_deref(), &pending.key);
+        let refused = refused_after_app(app_key.as_deref(), &pending.key);
+        {
+            let mut anchors = self.tip_anchors.borrow_mut();
+            anchors.remove(SLOT_ANCHOR);
+            anchors.remove(LAYER_ANCHOR);
+        }
         let runtime = live() && !matches!(dc_webhost::runtime(), Runtime::Missing);
         let place = solve_in(refused, runtime || !live(), &challenge.service);
         tracing::debug!(
@@ -437,28 +452,39 @@ impl Root {
         if !live() {
             return;
         }
+        // Where the last frame painted the slot and the layer; nothing is placed before the modal was painted once.
+        let painted = {
+            let anchors = self.tip_anchors.borrow();
+            let as_tuple = |bounds: &gpui::Bounds<gpui::Pixels>| {
+                (
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                )
+            };
+            anchors
+                .get(SLOT_ANCHOR)
+                .map(as_tuple)
+                .zip(anchors.get(LAYER_ANCHOR).map(as_tuple))
+        };
         let Some(state) = self.rest_captcha.as_mut() else {
             return;
         };
         if state.solve_in != SolveIn::App || state.host_failed {
             return;
         }
-        let viewport = window.viewport_size();
-        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let slot = slot_origin(width, height);
-        let bounds = if state.challenge_open {
-            (0., 0., width, height)
-        } else {
-            (slot.0, slot.1, SLOT.2, SLOT.3)
+        let Some((slot, layer)) = painted else {
+            return;
         };
+        let (bounds, slot_at) = surface_bounds(slot, layer, state.challenge_open);
         let bounds = Placement::whole(Area::logical(bounds, window.scale_factor()));
         if let Some(host) = &state.host {
             if state.host_bounds != bounds {
                 host.set_placement(bounds);
-                host.evaluate(&if state.challenge_open {
-                    format!("slotAt({},{})", slot.0, slot.1)
-                } else {
-                    "slotAt()".to_owned()
+                host.evaluate(&match slot_at {
+                    Some((x, y)) => format!("slotAt({x},{y})"),
+                    None => "slotAt()".to_owned(),
                 });
                 state.host_bounds = bounds;
             }
@@ -570,6 +596,12 @@ impl Root {
                     return false;
                 }
             }
+        }
+        // The surface is made by a frame after the modal was painted: ask for one until it is.
+        if self.rest_captcha.as_ref().is_some_and(|state| {
+            state.solve_in == SolveIn::App && state.host.is_none() && !state.host_failed
+        }) {
+            cx.notify();
         }
         self.rest_captcha.is_some()
     }
@@ -710,6 +742,10 @@ impl Root {
         );
         let browser_action = |id: &'static str, label: &'static str| {
             text_button(id, label).on_click(cx.listener(|this, _, _, cx| {
+                // Opening it again starts over: the last page's note goes.
+                if let Some(state) = this.rest_captcha.as_mut() {
+                    state.retry_note = None;
+                }
                 this.rest_captcha_in_browser(cx);
             }))
         };
@@ -728,6 +764,7 @@ impl Root {
             .text_center()
             .text_size(px(14.))
             .line_height(px(18.))
+            .child(self.anchor_probe(SLOT_ANCHOR))
             .when(in_browser, |slot| {
                 slot.text_color(color(if note.is_some() {
                     "--text-feedback-critical"
@@ -847,6 +884,7 @@ impl Root {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.cancel_rest_captcha(cx);
                     }))
+                    .child(self.anchor_probe(LAYER_ANCHOR))
                     .child(panel),
             )
             .with_priority(105)
@@ -1016,16 +1054,15 @@ mod tests {
     #[test]
     fn a_refusal_counts_against_the_app_only_for_the_request_it_solved() {
         let key = "quest-claim:1";
-        assert!(refused_after_app(true, Some(key), key));
+        assert!(refused_after_app(Some(key), key));
         assert!(
-            !refused_after_app(false, Some(key), key),
-            "a first challenge"
+            !refused_after_app(None, key),
+            "a first challenge, or the browser solved the last one"
         );
-        assert!(
-            !refused_after_app(true, None, key),
-            "the browser solved the last one"
-        );
-        assert!(!refused_after_app(true, Some("quest-enroll:2"), key));
+        assert!(!refused_after_app(Some("quest-enroll:2"), key));
+        // A refused app token, whatever codes the new challenge lists, sends the next try to the browser.
+        let place = solve_in(refused_after_app(Some(key), key), true, "hcaptcha");
+        assert_eq!(place, SolveIn::Browser);
     }
 
     #[test]
@@ -1044,7 +1081,7 @@ mod tests {
         let (challenge, invalid) = parse_captcha_response(&body).expect("challenge");
         let note = invalid_retry_note(invalid);
         let pending = pending();
-        let refused = refused_after_app(note.is_some(), None, &pending.key);
+        let refused = refused_after_app(None, &pending.key);
         let place = solve_in(refused, true, &challenge.service);
         let state = RestCaptchaState::new(challenge, pending, place, note);
         assert_eq!(state.solve_in, SolveIn::App);
@@ -1160,8 +1197,23 @@ mod tests {
     }
 
     #[test]
-    fn the_slot_sits_where_the_centred_modal_puts_it() {
-        assert_eq!(slot_origin(1280., 720.), (489., 438.5));
-        assert_eq!(slot_origin(MODAL_W, MODAL_H), (SLOT.0, SLOT.1));
+    fn the_surface_covers_the_slot_or_the_whole_layer_during_a_challenge() {
+        // A 1280 x 720 window: the centred modal's slot box is painted at 488, 437.5.
+        let slot = (488., 437.5, SLOT.2, SLOT.3 - 2.);
+        let layer = (0., 0., 1280., 720.);
+        assert_eq!(
+            surface_bounds(slot, layer, false),
+            ((489., 438.5, 302., 78.), None)
+        );
+        assert_eq!(
+            surface_bounds(slot, layer, true),
+            (layer, Some((489., 438.5)))
+        );
+        // A layer that does not start at the window's corner: `slotAt` is relative to it.
+        let offset = (0., 32., 1280., 688.);
+        assert_eq!(
+            surface_bounds((488., 437.5, 302., 76.), offset, true).1,
+            Some((489., 406.5))
+        );
     }
 }
