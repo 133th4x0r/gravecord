@@ -1969,7 +1969,7 @@ impl Root {
             .map(|open| (open.nav.clone(), open.nav_spring.clone()))
             .unwrap_or_default();
         let shadow = nav_scroll.offset().y < px(-12.);
-        let base: gpui::Hsla = color("--background-base-lower").into();
+        let base: gpui::Hsla = client_theme::solid("--background-base-lower").into();
         let profile_card = self.settings_profile(cx);
         let query = self.settings_query(cx);
         // The search keeps the items whose panel matches, and the section labels above them (module 122088).
@@ -2028,7 +2028,7 @@ impl Root {
             .pl(px(12.))
             .border_r_1()
             .border_color(color("--border-muted"))
-            .bg(color("--background-base-lower"))
+            .bg(client_theme::solid("--background-base-lower"))
             .flex()
             .flex_col()
             .child(
