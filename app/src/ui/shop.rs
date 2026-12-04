@@ -10,13 +10,16 @@ pub(crate) mod checkout;
 pub(crate) mod checkout_review;
 pub(in crate::ui) mod collections;
 pub(super) mod data;
+mod deals;
+mod deals_view;
 mod editor_wishlist;
 mod featured;
-mod game_servers;
 pub(crate) mod game_server_success;
+mod game_servers;
 pub(in crate::ui) mod game_shop;
 pub(crate) mod gift_cta;
 mod modal;
+mod search_hint;
 
 use super::discover::{gutter_scrollbar, text};
 use super::{Root, color, editor_style, icon};
@@ -171,6 +174,34 @@ pub(super) struct State {
     /// Scroll handle for the Browse tab floating filter panel.
     pub filter_scroll: ScrollHandle,
     pub game_servers: game_servers::GameServersState,
+    /// `GET /storefront/promotions` for the collectibles storefront (`StorefrontPromotionStore`).
+    pub promotions: Vec<deals::Promotion>,
+    /// `GET /collectibles-collection-sequenced-offers` (`CollectiblesSequencedOffersStore`), and whether it answered.
+    pub sequenced: Option<deals::SequencedOffers>,
+    pub sequenced_fetched: bool,
+    /// The end of the hero countdown that last ran out: hidden until the promotions change (module 643306).
+    pub promotion_ended: Option<i64>,
+    /// `CollectiblesSequencedOfferRevealStore`, read from storage on first use.
+    pub reveals: Option<deals::Reveals>,
+    /// The calendar row already scrolled to its first day.
+    pub deals_scrolled: Option<String>,
+    pub countdown_ticking: bool,
+    /// The calendar day the pointer is over.
+    pub hover_tile: Option<i64>,
+    /// The search words of this visit (`searchSuggestions`), the one in the field (`placeholderIndex`), when it
+    /// appeared on the motion clock, and whether it came back from focus (`isResumed`).
+    pub suggestions: Vec<&'static str>,
+    pub placeholder_index: usize,
+    pub placeholder_since: Option<f64>,
+    pub placeholder_resumed: bool,
+    /// The field's focus at the last frame, the row picked with the arrows, and Escape having closed the list.
+    pub search_was_focused: bool,
+    pub suggest_selected: Option<usize>,
+    pub suggest_dismissed: bool,
+    /// The pending wake for the next moving part of the placeholder.
+    pub placeholder_wake: Option<f64>,
+    /// Whether the editor's own placeholder was last cleared for the cycling one.
+    pub search_placeholder_animated: Option<bool>,
 }
 
 impl State {
@@ -235,7 +266,9 @@ impl State {
             }
         } else if self.pointer_in_trigger.is_none()
             && self.pointer_in_menu.is_none()
-            && self.menu_open.is_some_and(|open| open == menu || open != Menu::Balance)
+            && self
+                .menu_open
+                .is_some_and(|open| open == menu || open != Menu::Balance)
         {
             self.menu_open = None;
             return true;
@@ -330,6 +363,16 @@ impl Root {
         self.shop.scroll.set_offset(point(px(0.), px(0.)));
         self.shop.opened_at = Some(std::time::Instant::now());
         self.shop.feed_visible = FEED_FIRST;
+        // Captures draw the same words every run.
+        #[cfg(feature = "capture")]
+        let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(0);
+        #[cfg(not(feature = "capture"))]
+        let mut rng = rand::rng();
+        self.shop.suggestions = search_hint::sample(&mut rng);
+        self.shop.placeholder_index = 0;
+        self.shop.placeholder_since = None;
+        self.shop.placeholder_resumed = false;
+        self.shop.suggest_selected = None;
         tracing::debug!(
             cached = self.fetched.contains_key("shop:home"),
             "shop opened"
@@ -337,6 +380,8 @@ impl Root {
         self.shop_request("shop:home", data::shop_home_route("home"));
         self.shop_request("shop:orbs", data::shop_home_route("orbs"));
         self.shop_request("shop:balance", data::BALANCE_ROUTE.to_owned());
+        self.shop_request("shop:promotions", deals::promotions_route());
+        self.shop_request("shop:sequenced", deals::SEQUENCED_OFFERS_ROUTE.to_owned());
         self.shop_request("shop:storefronts", data::STOREFRONT_CONFIG_ROUTE.to_owned());
         self.shop_request(
             "shop:purchases",
@@ -542,6 +587,31 @@ impl Root {
             return;
         }
         if self.shop_game_servers_fetched(key, &body, cx) {
+            cx.notify();
+            return;
+        }
+        if key == "shop:sequenced" {
+            // A failed read leaves the calendar out (`COLLECTIBLES_SEQUENCED_OFFERS_FETCH_FAILURE`).
+            self.shop.sequenced_fetched = true;
+            self.shop.sequenced = if body["fetch_failed"] == true {
+                None
+            } else {
+                deals::parse_sequenced_offers(&body)
+            };
+            cx.notify();
+            return;
+        }
+        if key == "shop:promotions" {
+            if body["fetch_failed"] != true {
+                let promotions = deals::parse_promotions(&body);
+                // A new answer shows a promotion again once its end changed (module 643306).
+                if self.shop.promotion_ended.is_some()
+                    && promotions.first().and_then(|p| p.ends_at) != self.shop.promotion_ended
+                {
+                    self.shop.promotion_ended = None;
+                }
+                self.shop.promotions = promotions;
+            }
             cx.notify();
             return;
         }
@@ -906,7 +976,11 @@ impl Root {
         });
         let events = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
             match event {
-                EditorEvent::Edited => {}
+                // `es`: typing reopens the list and drops the arrow selection.
+                EditorEvent::Edited => {
+                    this.shop.suggest_dismissed = false;
+                    this.shop.suggest_selected = None;
+                }
                 EditorEvent::Cancel => {
                     editor.update(cx, |editor, _| editor.set_text(""));
                     this.shop_search("", cx);
@@ -1299,21 +1373,35 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(32.));
+        // The promotion's collection page selects the promotion's tab instead of Browse.
+        let on_promotion = deals::nav_tab(&self.shop.promotions).is_some_and(|promotion| {
+            self.shop.tab == Tab::Browse
+                && self.shop.collection.as_deref() == Some(promotion.collection_id.as_str())
+        });
         for option in &visible {
+            let (label, active) = match &option.promotion {
+                Some(promotion) => (SharedString::from(promotion.title.clone()), on_promotion),
+                None => (
+                    SharedString::from(dc_intl::tr(option.label)),
+                    !on_promotion && option.tab.is_some_and(|tab| tab == self.shop.tab),
+                ),
+            };
             nav = nav.child(self.shop_nav_item(
                 option.id,
-                dc_intl::tr(option.label),
-                option.tab.is_some_and(|tab| tab == self.shop.tab),
+                label,
+                active,
                 option.menu,
+                option.promotion.as_ref(),
                 cx,
             ));
         }
         if !overflow.is_empty() {
             nav = nav.child(self.shop_nav_item(
                 "more",
-                dc_intl::tr("More"),
+                dc_intl::tr("More").into(),
                 false,
                 Some(Menu::More),
+                None,
                 cx,
             ));
         }
@@ -1368,11 +1456,14 @@ impl Root {
     fn shop_nav_item(
         &mut self,
         id: &'static str,
-        label: &'static str,
+        label: SharedString,
         active: bool,
         menu: Option<Menu>,
+        promotion: Option<&deals::NavTab>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let collection = promotion.map(|promotion| promotion.collection_id.clone());
+        let leading = promotion.and_then(|promotion| nav_icon(promotion.icon.as_deref()));
         let open = menu.is_some() && self.shop.menu_open == menu;
         let tab = match id {
             "featured" => Some(Tab::Featured),
@@ -1382,7 +1473,7 @@ impl Root {
             _ => None,
         };
         let beta = id == "game-servers";
-        let live = tab.is_some() || menu.is_some();
+        let live = tab.is_some() || menu.is_some() || collection.is_some();
         div()
             .id(SharedString::from(format!("shop-nav-{id}")))
             .group(SharedString::from(format!("shop-nav-{id}")))
@@ -1392,6 +1483,10 @@ impl Root {
             .flex()
             .items_center()
             .when(live, |item| item.cursor_pointer())
+            .when_some(leading, |item, name| {
+                item.child(icon(name, 18., "--text-default"))
+                    .child(div().w(px(4.)))
+            })
             .child(
                 text(16., 20., 500., "--text-default")
                     .flex()
@@ -1433,7 +1528,9 @@ impl Root {
                 }
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(tab) = tab {
+                if let Some(collection) = &collection {
+                    this.shop_open_collection(collection, cx);
+                } else if let Some(tab) = tab {
                     this.shop_set_tab(tab, cx);
                 } else if let Some(menu) = menu {
                     this.shop.toggle_menu(menu);
@@ -1442,7 +1539,9 @@ impl Root {
             }))
     }
 
-    /// `searchBar`: 182 by 32 with the 12px magnifier in a 22px box.
+    /// `searchBar`: 256 by 32 (`--custom-search-bar-width`; 182 without the upgraded search) with the 12px magnifier
+    /// in a 22px box, the cycling "Shop for {option}" over the empty field, and the "Popular Searches" list under it
+    /// while the empty field has focus (`w` of module 513513).
     fn shop_search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(editor) = self.shop.search.clone() else {
             return div().into_any_element();
@@ -1450,10 +1549,73 @@ impl Root {
         let focused = editor.read(cx).focus_handle(cx).is_focused(window);
         let filled = !editor.read(cx).text().is_empty();
         let border = if focused { 2. } else { 1. };
+        let upgraded = self.shop_upgraded_search();
+        let width = if upgraded {
+            search_hint::WIDE
+        } else {
+            search_hint::DEFAULT
+        };
+        let animated =
+            upgraded && !crate::ui::motion::reduced() && !self.shop.suggestions.is_empty();
+        if self.shop.search_placeholder_animated != Some(animated) {
+            self.shop.search_placeholder_animated = Some(animated);
+            let placeholder = if animated { "" } else { dc_intl::t("arz34K") };
+            editor.update(cx, |editor, _| {
+                editor.set_placeholder(placeholder.to_owned())
+            });
+        }
+        if focused != self.shop.search_was_focused {
+            self.shop.search_was_focused = focused;
+            if focused {
+                // `ea`: focus resumes the option in place and reopens the list.
+                self.shop.placeholder_resumed = true;
+                self.shop.suggest_dismissed = false;
+                self.shop.suggest_selected = None;
+            }
+        }
+        let placeholder =
+            (animated && !filled).then(|| self.shop_search_placeholder(focused, border, cx));
+        let list_open = animated && focused && !filled && !self.shop.suggest_dismissed;
+        let suggestions = list_open.then(|| self.shop_search_suggestions(border, cx));
         div()
             .parity_with_border("shop-search", border)
+            .relative()
             .flex_none()
-            .w(px(182.))
+            .w(px(width))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.shop.suggest_dismissed {
+                        this.shop.suggest_dismissed = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(list_open, |field| {
+                field.capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    let count = this.shop.suggestions.len();
+                    match event.keystroke.key.as_str() {
+                        key @ ("up" | "down") => {
+                            this.shop.suggest_selected = search_hint::step_selection(
+                                this.shop.suggest_selected,
+                                key == "down",
+                                count,
+                            );
+                        }
+                        "escape" => {
+                            this.shop.suggest_dismissed = true;
+                            this.shop.suggest_selected = None;
+                        }
+                        "enter" => match this.shop.suggest_selected {
+                            Some(at) => this.shop_pick_suggestion(at, cx),
+                            None => return,
+                        },
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+            })
             .h(px(32.))
             .border(px(border))
             .border_color(color(if focused {
@@ -1505,7 +1667,222 @@ impl Root {
                         .child(icon("discover_clear", 12., "--interactive-text-default")),
                 )
             })
+            .children(placeholder)
+            .children(suggestions)
             .into_any_element()
+    }
+
+    /// `H` of module 513513 (`animatedPlaceholder_AV6l5m`): "Shop for {option}" in the placeholder colour, 31px from the
+    /// field's left (`--control-item-height-sm` less 1), 12px from its right, centred. The option fades in and out over
+    /// its 7 seconds and a shine crosses it at 4s; with focus it stands still.
+    fn shop_search_placeholder(
+        &mut self,
+        focused: bool,
+        border: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let frozen = crate::ui::motion::is_frozen();
+        let now = crate::ui::motion::now();
+        let mut opacity = 1.;
+        let mut shine = None;
+        if focused || frozen {
+            self.shop.placeholder_since = None;
+        } else {
+            let since = *self.shop.placeholder_since.get_or_insert(now);
+            let mut t = now - since;
+            let count = self.shop.suggestions.len().max(1);
+            if t >= search_hint::CYCLE_MS {
+                let steps = (t / search_hint::CYCLE_MS).floor();
+                self.shop.placeholder_index =
+                    (self.shop.placeholder_index + steps as usize) % count;
+                self.shop.placeholder_since = Some(since + steps * search_hint::CYCLE_MS);
+                self.shop.placeholder_resumed = false;
+                t -= steps * search_hint::CYCLE_MS;
+            }
+            let resumed = self.shop.placeholder_resumed;
+            opacity = search_hint::option_opacity(t, resumed);
+            shine = search_hint::shine_position(t);
+            match search_hint::next_motion(t, resumed) {
+                None => crate::ui::motion::keep_animating_here(),
+                Some(wait) => self.shop_placeholder_wake(now + wait, cx),
+            }
+        }
+        let option = self
+            .shop
+            .suggestions
+            .get(self.shop.placeholder_index)
+            .map(|key| dc_intl::t(key))
+            .unwrap_or_default();
+        let whole = dc_intl::format("bRwRwX", &[("option", dc_intl::Arg::Str("\u{0}".into()))]);
+        let (before, after) = whole.split_once('\u{0}').unwrap_or((whole.as_str(), ""));
+        let placeholder = color("--input-placeholder-text-default");
+        let option_text: AnyElement = match shine {
+            // `animatedPlaceholderShine_AV6l5m`: the gradient's highlight and peak over the placeholder colour, sampled
+            // at each character's middle.
+            Some(position) => {
+                let light = super::theme() == dc_tokens::Theme::Light;
+                let colors = if light {
+                    let brand = color("--control-primary-background-default");
+                    [placeholder, brand, brand]
+                } else {
+                    [placeholder, color("--text-default"), color("--text-strong")]
+                };
+                let chars = option.chars().count().max(1) as f32;
+                let highlights: Vec<_> = option
+                    .char_indices()
+                    .enumerate()
+                    .map(|(index, (at, ch))| {
+                        let x = (index as f32 + 0.5) / chars;
+                        let tint = search_hint::shine_color(x, position, colors);
+                        (
+                            at..at + ch.len_utf8(),
+                            gpui::HighlightStyle {
+                                color: Some(tint.into()),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect();
+                gpui::StyledText::new(option.to_owned())
+                    .with_highlights(highlights)
+                    .into_any_element()
+            }
+            None => option.to_owned().into_any_element(),
+        };
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            // Insets count from inside the border.
+            .left(px(31. - border))
+            .right(px(12. - border))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(14.))
+            .line_height(px(18.))
+            .text_color(placeholder)
+            .child(before.to_owned())
+            .child(div().flex_none().opacity(opacity).child(option_text))
+            .when(!after.is_empty(), |row| row.child(after.to_owned()))
+            .into_any_element()
+    }
+
+    /// Redraws the field when the placeholder next moves, on the motion clock's `at`.
+    fn shop_placeholder_wake(&mut self, at: f64, cx: &mut Context<Self>) {
+        if self
+            .shop
+            .placeholder_wake
+            .is_some_and(|pending| pending <= at)
+        {
+            return;
+        }
+        self.shop.placeholder_wake = Some(at);
+        let wait = (at - crate::ui::motion::now()).max(0.);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(wait.ceil() as u64 + 1))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.shop.placeholder_wake == Some(at) {
+                    this.shop.placeholder_wake = None;
+                    if this.shop_active() {
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `F` of module 513513: 8px under the field, its right edge on the field's, the field's width; "Popular
+    /// Searches" (`body-xs/semibold`, `text-subtle`) over the words (`body-sm/medium`, `text-strong`), 4px apart.
+    fn shop_search_suggestions(&mut self, border: f32, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.shop.suggest_selected;
+        let rows: Vec<AnyElement> = self
+            .shop
+            .suggestions
+            .iter()
+            .enumerate()
+            .map(|(at, key)| {
+                div()
+                    .id(SharedString::from(format!(
+                        "collectibles-search-suggestions-{at}"
+                    )))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .when(selected == Some(at), |row| {
+                        row.bg(color("--background-mod-subtle"))
+                    })
+                    .hover(|row| row.bg(color("--background-mod-subtle")))
+                    .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                        if *inside && this.shop.suggest_selected != Some(at) {
+                            this.shop.suggest_selected = Some(at);
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.shop_pick_suggestion(at, cx)))
+                    .child(text(14., 18., 500., "--text-strong").child(dc_intl::t(key)))
+                    .into_any_element()
+            })
+            .collect();
+        deferred(
+            div()
+                .id("collectibles-search-suggestions")
+                .occlude()
+                .absolute()
+                .top(px(32. + 8. - border))
+                .right(px(-border))
+                .w(px(search_hint::WIDE))
+                .p(px(8.))
+                .rounded(px(8.))
+                .bg(color("--background-surface-high"))
+                .border(px(1.))
+                .border_color(color("--border-subtle"))
+                .shadow(vec![super::shadow_high()])
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                // `onMouseDown: preventDefault` keeps the focus in the field; a press anywhere else blurs it, which
+                // closes the list (a press in the field opens it again).
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.shop.suggest_dismissed = true;
+                    this.shop.suggest_selected = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .child(text(12., 16., 600., "--text-subtle").child(dc_intl::t("eYMbUC"))),
+                )
+                .child(div().flex().flex_col().gap(px(4.)).children(rows)),
+        )
+        .with_priority(2)
+        .into_any_element()
+    }
+
+    fn shop_upgraded_search(&self) -> bool {
+        search_hint::upgraded(self.stores.experiments.variant(search_hint::EXPERIMENT))
+    }
+
+    /// `en`: the word goes into the field and runs as a search.
+    fn shop_pick_suggestion(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(word) = self.shop.suggestions.get(at).map(|key| dc_intl::t(key)) else {
+            return;
+        };
+        if let Some(editor) = self.shop.search.clone() {
+            editor.update(cx, |editor, _| editor.set_text(word));
+        }
+        self.shop.suggest_selected = None;
+        self.shop_search(word, cx);
     }
 
     /// The 32px wishlist button: it opens the current user's `FullProfileModal` on `Tab::Wishlist`.
@@ -1560,7 +1937,7 @@ impl Root {
 
     /// The header options in order (`useCollectiblesShopNavigationMenuOptions` of module 685491): Featured, Browse, the
     /// Orbs Shop, the Game Shops menu once a storefront lists itself, and Game Servers.
-    fn shop_nav_options(&self) -> Vec<NavOption> {
+    fn shop_nav_options(&self, window: &Window) -> Vec<NavOption> {
         let mut options = vec![
             NavOption::page("featured", "Featured", Tab::Featured, 62.17),
             NavOption::menu("browse", "Browse", Menu::Browse, 72.95, Some(Tab::Browse)),
@@ -1581,15 +1958,51 @@ impl Root {
             tab: Some(Tab::GameServers),
             menu: None,
             width: 148.70,
+            promotion: None,
         });
+        // The promotion's tab: its icon (`size: "sm"`, 18px) 4px from the `body-md/medium` title.
+        if let Some(promotion) = deals::nav_tab(&self.shop.promotions) {
+            let icon = nav_icon(promotion.icon.as_deref()).map_or(0., |_| 18. + 4.);
+            let mut font = gpui::font(super::SANS);
+            font.features = super::kerning();
+            font.weight = gpui::FontWeight(500.);
+            let run = gpui::TextRun {
+                len: promotion.title.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let title = window.text_system().shape_line(
+                crate::inline::one_line(&promotion.title),
+                px(16.),
+                &[run],
+                None,
+            );
+            options.push(NavOption {
+                id: "promotion",
+                label: "",
+                tab: None,
+                menu: None,
+                width: icon + f32::from(title.width),
+                promotion: Some(promotion.clone()),
+            });
+        }
         options
     }
 
     /// The options that stay in the row and the ones that moved into More: the row is as wide as the window minus
-    /// the sidebars and the toolbar (513.5 at 1280), the gap between options 32.
+    /// the sidebars and the toolbar (439.5 at 1280), the gap between options 32.
     fn shop_nav_split(&self, window: &Window) -> (Vec<NavOption>, Vec<NavOption>) {
-        let options = self.shop_nav_options();
-        let row = f32::from(window.viewport_size().width) - 766.5;
+        let options = self.shop_nav_options(window);
+        // 766.5 is the rest of the 1280 window beside a 182px search bar; the wider bar takes its extra width.
+        let search = if self.shop_upgraded_search() {
+            search_hint::WIDE
+        } else {
+            search_hint::DEFAULT
+        };
+        let row = f32::from(window.viewport_size().width) - 766.5 - (search - search_hint::DEFAULT);
         let widths: Vec<f32> = options.iter().map(|option| option.width).collect();
         let last = data::last_visible(&widths, NAV_MORE_WIDTH, 32., row);
         if last + 1 >= options.len() {
@@ -1632,7 +2045,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // What a row shows and does: its label, the icon in front of it, a beta badge, the tab it opens.
-        type Row = (String, Option<String>, bool, Option<Tab>, Option<String>);
+        // A promotion's tab in More opens its collection.
+        type Row = (
+            String,
+            Option<String>,
+            bool,
+            Option<Tab>,
+            Option<String>,
+            Option<String>,
+        );
         let (left, entries): (f32, Vec<Row>) = match menu {
             Menu::Browse => (
                 179.,
@@ -1646,7 +2067,7 @@ impl Root {
                     "Shop All",
                 ]
                 .into_iter()
-                .map(|label| (label.to_owned(), None, false, Some(Tab::Browse), None))
+                .map(|label| (label.to_owned(), None, false, Some(Tab::Browse), None, None))
                 .collect(),
             ),
             Menu::GameShops => {
@@ -1655,7 +2076,7 @@ impl Root {
                     self.shop_nav_left(window, "game-shops"),
                     games
                         .into_iter()
-                        .map(|game| (game.name, game.icon, false, None, Some(game.id)))
+                        .map(|game| (game.name, game.icon, false, None, Some(game.id), None))
                         .collect(),
                 )
             }
@@ -1666,12 +2087,21 @@ impl Root {
                     overflow
                         .into_iter()
                         .map(|option| {
+                            let collection = option
+                                .promotion
+                                .as_ref()
+                                .map(|promotion| promotion.collection_id.clone());
+                            let label = match &option.promotion {
+                                Some(promotion) => promotion.title.clone(),
+                                None => option.label.to_owned(),
+                            };
                             (
-                                option.label.to_owned(),
+                                label,
                                 None,
                                 option.id == "game-servers",
                                 option.tab,
                                 None,
+                                collection,
                             )
                         })
                         .collect(),
@@ -1681,9 +2111,9 @@ impl Root {
         };
         let rows: Vec<AnyElement> = entries
             .into_iter()
-            .map(|(label, icon_url, beta, tab, game)| {
+            .map(|(label, icon_url, beta, tab, game, collection)| {
                 let art = icon_url.and_then(|url| self.shop_img_box(&url, 32., 32.));
-                let shown = if game.is_some() {
+                let shown = if game.is_some() || collection.is_some() {
                     label.clone()
                 } else {
                     dc_intl::tr(&label).to_owned()
@@ -1697,17 +2127,28 @@ impl Root {
                     .items_center()
                     .gap(px(8.))
                     // A Game Shops row opens that game's storefront page; Game Servers opens Tab::GameServers.
-                    .when(tab.is_some() || game.is_some(), |row| {
-                        row.cursor_pointer()
-                            .hover(|row| row.bg(color("--background-mod-subtle")))
-                            .on_click(cx.listener(move |this, _, _, cx| match &game {
-                                Some(app) => {
-                                    this.shop.close_menu();
-                                    this.shop_open_game_shop(app, 0, cx);
-                                }
-                                None => this.shop_menu_choose(menu, &label, tab, cx),
-                            }))
-                    })
+                    .when(
+                        tab.is_some() || game.is_some() || collection.is_some(),
+                        |row| {
+                            row.cursor_pointer()
+                                .hover(|row| row.bg(color("--background-mod-subtle")))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    match (&game, &collection) {
+                                        (Some(app), _) => {
+                                            this.shop.close_menu();
+                                            this.shop_open_game_shop(app, 0, cx);
+                                        }
+                                        (None, Some(collection)) => {
+                                            this.shop.close_menu();
+                                            this.shop_open_collection(collection, cx);
+                                        }
+                                        (None, None) => {
+                                            this.shop_menu_choose(menu, &label, tab, cx)
+                                        }
+                                    }
+                                }))
+                        },
+                    )
                     .children(art.map(|art| {
                         img(art)
                             .size(px(18.))
@@ -1830,12 +2271,12 @@ impl Root {
                                 .items_center()
                                 .gap(px(8.))
                                 .child(icon("shop_orb_18", 20., "--text-strong"))
-                                .child(
-                                    text(16., 20., 600., "--text-strong").child(dc_intl::format(
+                                .child(text(16., 20., 600., "--text-strong").child(
+                                    dc_intl::format(
                                         "UDwsvL",
                                         &[("orbsCount", amount.to_string().into())],
-                                    )),
-                                ),
+                                    ),
+                                )),
                         )
                         .child(
                             text(14., 18., 400., "--text-default").child(
@@ -1990,6 +2431,8 @@ struct NavOption {
     tab: Option<Tab>,
     menu: Option<Menu>,
     width: f32,
+    /// The promotion's own tab, titled by the promotion.
+    promotion: Option<deals::NavTab>,
 }
 
 impl NavOption {
@@ -2000,6 +2443,7 @@ impl NavOption {
             tab: Some(tab),
             menu: None,
             width,
+            promotion: None,
         }
     }
 
@@ -2016,7 +2460,18 @@ impl NavOption {
             tab,
             menu: Some(menu),
             width,
+            promotion: None,
         }
+    }
+}
+
+/// The icon of a promotion's tab (`s` of module 22007): `TagIcon`, `NitroWheelIcon` or `OrbsIcon`.
+fn nav_icon(name: Option<&str>) -> Option<&'static str> {
+    match name? {
+        "TAG" => Some("shop_tag"),
+        "NITRO" => Some("nitro_wheel"),
+        "ORBS" => Some("shop_orb_18"),
+        _ => None,
     }
 }
 

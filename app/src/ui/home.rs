@@ -957,7 +957,12 @@ impl Root {
                                     .home_link(
                                         "nitro",
                                         "home_nitro",
-                                        dc_intl::tr("Nitro"),
+                                        // "Nitro Home" on full Nitro (`YE(user, TIER_2)`, an exact match).
+                                        if self.premium() == dc_state::premium::PremiumType::Nitro {
+                                            dc_intl::t("4gwVVn")
+                                        } else {
+                                            dc_intl::t("Ipxkog")
+                                        },
                                         nitro_selected,
                                     )
                                     .cursor_pointer()
