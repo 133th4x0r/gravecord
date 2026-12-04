@@ -2115,6 +2115,15 @@ fn paced(
         .detach();
 }
 
+/// Redraws the main view alone (none of its regions) on the next tick of the shared frame clock: for something the
+/// main view paints by itself frame by frame.
+pub(crate) fn wake_main_paced(window: &mut gpui::Window, cx: &mut gpui::App) {
+    if is_frozen() {
+        return;
+    }
+    paced(window, cx, super::regions::wake_main);
+}
+
 /// The time from `now` to the next tick of the grid that starts at `epoch` and steps by the display's refresh
 /// interval (16.67 ms when unknown, never under 4 ms).
 fn until_tick(

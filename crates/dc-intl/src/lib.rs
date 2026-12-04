@@ -391,13 +391,20 @@ pub fn preload() {
 
 /// Every locale the loaders know, en-US first.
 pub fn locales() -> impl Iterator<Item = &'static str> {
-    let mut seen: Vec<&'static str> = vec![DEFAULT_LOCALE];
-    for (locale, _, _) in chunks::CHUNKS {
-        if !seen.contains(locale) {
-            seen.push(locale);
-        }
-    }
-    seen.into_iter()
+    // Listed once: the interface asks for its locale every frame.
+    static LOCALES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    LOCALES
+        .get_or_init(|| {
+            let mut seen: Vec<&'static str> = vec![DEFAULT_LOCALE];
+            for (locale, _, _) in chunks::CHUNKS {
+                if !seen.contains(locale) {
+                    seen.push(locale);
+                }
+            }
+            seen
+        })
+        .iter()
+        .copied()
 }
 
 fn known(code: &str) -> Option<&'static str> {
@@ -455,6 +462,9 @@ fn current() -> (&'static str, Option<&'static Catalog>) {
 
 /// `intl.setLocale`: a locale the loader does not know falls back to en-US. True when the locale changed.
 pub fn set_locale(code: &str) -> bool {
+    if state().read().is_ok_and(|state| state.locale == code) {
+        return false;
+    }
     let code = known(code).unwrap_or(DEFAULT_LOCALE);
     let catalog = installed()
         .read()
