@@ -195,26 +195,7 @@ pub async fn run(
                     )
                 });
             }
-            // `window size <w> <h>`: sets the content size of the window (the harness cannot drag an edge), as a
-            // resize by hand does. `window size` alone prints the current one.
-            ["window", "size", rest @ ..] => {
-                let want = match rest {
-                    [w, h] => w.parse::<f32>().ok().zip(h.parse::<f32>().ok()),
-                    _ => None,
-                };
-                let now = cx.update(|cx| {
-                    window
-                        .update(cx, |_, window, _| {
-                            if let Some((w, h)) = want {
-                                window.resize(gpui::size(gpui::px(w), gpui::px(h)));
-                            }
-                            let size = window.viewport_size();
-                            (f32::from(size.width), f32::from(size.height))
-                        })
-                        .unwrap_or_default()
-                });
-                let _ = writeln!(output, "window size: {} x {}", now.0, now.1);
-            }
+            words if window_step(words, window, cx, &mut output) => {}
             ["native", "move", x, y] => {
                 if let Some(position) = at(x, y) {
                     let result = native::move_pointer(window, position, cx).await;
@@ -2528,48 +2509,6 @@ pub async fn run(
             // its top-left corner at a screen point, as a drag of the title bar does.
             // `window minimized-size` posts a second `WM_SIZE` with `SIZE_MINIMIZED` to the window, as Windows can send
             // one more while it is minimized: the window must still draw after `window restore`.
-            ["window", "minimized-size"] => {
-                let result = window.update(cx, |_, window, _| native::post_minimized_size(window));
-                let _ = writeln!(output, "window: minimized-size {result:?}");
-            }
-            // `render health`: the platform's frame counters and the main window's state (`ui::render_health`).
-            // `render fail-draws <n>` / `render fail-textures <n>` make the next draws, or the next path and blur
-            // textures, fail; `render recreate-devices` recreates the graphics devices as after a lost device.
-            #[cfg(windows)]
-            ["render", rest @ ..] => {
-                use gpui_platform::render_testing;
-                let count = |text: &str| text.parse::<u64>().ok();
-                let done = match rest {
-                    ["fail-draws", n] => count(n).map(render_testing::fail_next_draws).is_some(),
-                    ["fail-textures", n] => count(n)
-                        .map(render_testing::fail_next_path_textures)
-                        .is_some(),
-                    ["recreate-devices"] => {
-                        render_testing::recreate_devices();
-                        true
-                    }
-                    _ => false,
-                };
-                let state = cx.update(|cx| crate::ui::render_health::window_state(window, cx));
-                let health = gpui_platform::render_health();
-                let _ = writeln!(
-                    output,
-                    "render: {} {state:?} {}",
-                    if done { "ok" } else { "health" },
-                    crate::ui::render_health::describe(&health)
-                );
-            }
-            ["window", "iconic"] => {
-                let result =
-                    window.update(cx, |_, window, _| native::minimize_or_restore(window, true));
-                let _ = writeln!(output, "window: iconic {result:?}");
-            }
-            ["window", "restore"] => {
-                let result = window.update(cx, |_, window, _| {
-                    native::minimize_or_restore(window, false)
-                });
-                let _ = writeln!(output, "window: restore {result:?}");
-            }
             ["window", "move", x, y] => {
                 let result = match (x.parse::<i32>(), y.parse::<i32>()) {
                     (Ok(x), Ok(y)) => window
@@ -3729,4 +3668,112 @@ pub async fn run(
         cx.background_executor().timer(STEP_GAP).await;
     }
     let _ = std::fs::write(log, output);
+}
+
+/// Runs the steps of `script` that need only the window: `wait`, `window size`, `window iconic`, `window restore`,
+/// `window minimized-size` and `render`. A capture of the login screen has no main view for the other steps.
+pub async fn run_window_steps(
+    script: &str,
+    window: AnyWindowHandle,
+    log: PathBuf,
+    cx: &mut AsyncApp,
+) {
+    let mut output = String::new();
+    for step in script
+        .split(';')
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
+    {
+        let words: Vec<&str> = step.split_whitespace().collect();
+        match words.as_slice() {
+            ["wait", ms] => {
+                let ms = ms.parse().unwrap_or(0);
+                cx.background_executor()
+                    .timer(Duration::from_millis(ms))
+                    .await;
+            }
+            words if window_step(words, window, cx, &mut output) => {}
+            other => {
+                let _ = writeln!(output, "step needs the main view: {other:?}");
+            }
+        }
+        let _ = std::fs::write(&log, &output);
+        cx.background_executor().timer(STEP_GAP).await;
+    }
+    let _ = std::fs::write(log, output);
+}
+
+/// The steps that drive the window itself; false for any other step.
+fn window_step(
+    words: &[&str],
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    output: &mut String,
+) -> bool {
+    match words {
+        // `window size <w> <h>`: sets the content size of the window (the harness cannot drag an edge), as a
+        // resize by hand does. `window size` alone prints the current one.
+        ["window", "size", rest @ ..] => {
+            let want = match rest {
+                [w, h] => w.parse::<f32>().ok().zip(h.parse::<f32>().ok()),
+                _ => None,
+            };
+            let now = cx.update(|cx| {
+                window
+                    .update(cx, |_, window, _| {
+                        if let Some((w, h)) = want {
+                            window.resize(gpui::size(gpui::px(w), gpui::px(h)));
+                        }
+                        let size = window.viewport_size();
+                        (f32::from(size.width), f32::from(size.height))
+                    })
+                    .unwrap_or_default()
+            });
+            let _ = writeln!(output, "window size: {} x {}", now.0, now.1);
+        }
+        ["window", "minimized-size"] => {
+            let result = window.update(cx, |_, window, _| native::post_minimized_size(window));
+            let _ = writeln!(output, "window: minimized-size {result:?}");
+        }
+        // `render health`: the platform's frame counters and the main window's state (`ui::render_health`).
+        // `render fail-draws <n>` / `render fail-textures <n>` make the next draws, or the next path and blur
+        // textures, fail; `render recreate-devices` recreates the graphics devices as after a lost device.
+        #[cfg(windows)]
+        ["render", rest @ ..] => {
+            use gpui_platform::render_testing;
+            let count = |text: &str| text.parse::<u64>().ok();
+            let done = match rest {
+                ["fail-draws", n] => count(n).map(render_testing::fail_next_draws).is_some(),
+                ["fail-textures", n] => count(n)
+                    .map(render_testing::fail_next_path_textures)
+                    .is_some(),
+                ["recreate-devices"] => {
+                    render_testing::recreate_devices();
+                    true
+                }
+                _ => false,
+            };
+            let state = cx.update(|cx| crate::ui::render_health::window_state(window, cx));
+            let health = gpui_platform::render_health();
+            let _ = writeln!(
+                output,
+                "render: {} {state:?} {}",
+                if done { "ok" } else { "health" },
+                crate::ui::render_health::describe(&health)
+            );
+        }
+        ["window", "iconic"] => {
+            let result =
+                window.update(cx, |_, window, _| native::minimize_or_restore(window, true));
+            let _ = writeln!(output, "window: iconic {result:?}");
+        }
+        ["window", "restore"] => {
+            let result = window.update(cx, |_, window, _| {
+                native::minimize_or_restore(window, false)
+            });
+            let _ = writeln!(output, "window: restore {result:?}");
+        }
+        _ => return false,
+    }
+    true
 }

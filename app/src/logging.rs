@@ -146,7 +146,47 @@ fn ours(target: &str) -> bool {
 /// (a draw that failed, a lost graphics device and its recovery), and the informational lines of the Windows
 /// platform (sleep and resume, display and session changes, devices recreated). Without it these went nowhere, so a
 /// window that stopped drawing left no trace in the log.
-struct PlatformLog;
+struct PlatformLog {
+    sites: Mutex<SiteLimit>,
+}
+
+static PLATFORM_LOG: PlatformLog = PlatformLog {
+    sites: Mutex::new(SiteLimit::new()),
+};
+
+/// At most one line per call site every `SITE_EVERY`: some platform errors repeat at every input event while the
+/// desktop is locked (the cursor position cannot be read there), and would fill the file.
+const SITE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// When each call site last wrote a line, and how many it held back since.
+struct SiteLimit {
+    sites: Vec<(String, std::time::Instant, u64)>,
+}
+
+impl SiteLimit {
+    const MAX_SITES: usize = 64;
+
+    const fn new() -> Self {
+        Self { sites: Vec::new() }
+    }
+
+    /// `Some(held back)` when `site` may write a line at `now`, `None` when it is held back.
+    fn allow(&mut self, site: &str, now: std::time::Instant) -> Option<u64> {
+        if let Some(entry) = self.sites.iter_mut().find(|entry| entry.0 == site) {
+            if now.duration_since(entry.1) < SITE_EVERY {
+                entry.2 += 1;
+                return None;
+            }
+            entry.1 = now;
+            return Some(std::mem::take(&mut entry.2));
+        }
+        if self.sites.len() >= Self::MAX_SITES {
+            self.sites.remove(0);
+        }
+        self.sites.push((site.to_owned(), now, 0));
+        Some(0)
+    }
+}
 
 /// The targets whose informational lines are kept; everything else passes at warning and above.
 fn platform_info_kept(target: &str) -> bool {
@@ -164,8 +204,23 @@ impl log::Log for PlatformLog {
             return;
         }
         let target = record.target();
+        let site = format!(
+            "{}:{}",
+            record.file().unwrap_or(target),
+            record.line().unwrap_or(0)
+        );
+        let held = match self.sites.lock() {
+            Ok(mut sites) => sites.allow(&site, std::time::Instant::now()),
+            Err(_) => Some(0),
+        };
+        let Some(held) = held else {
+            return;
+        };
         // A platform error can quote an address or a path with an id in it (an avatar's, say): ids are cut out.
-        let text = record.args().to_string();
+        let mut text = record.args().to_string();
+        if held > 0 {
+            text.push_str(&format!(" ({held} more like it not logged)"));
+        }
         let message = without_ids(&text);
         match record.level() {
             log::Level::Error => {
@@ -218,7 +273,7 @@ fn without_ids(text: &str) -> std::borrow::Cow<'_, str> {
 
 /// Installs the global subscriber. Nothing is written until a file is open.
 pub fn init(command_line: Option<File>) {
-    if log::set_logger(&PlatformLog).is_ok() {
+    if log::set_logger(&PLATFORM_LOG).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
     if let Ok(mut sinks) = SINKS.lock() {
@@ -382,12 +437,25 @@ mod tests {
     fn platform_warnings_pass_and_only_the_windows_platform_says_more() {
         use log::Log;
         let at = |level, target| {
-            PlatformLog.enabled(&log::Metadata::builder().level(level).target(target).build())
+            PLATFORM_LOG.enabled(&log::Metadata::builder().level(level).target(target).build())
         };
         assert!(at(log::Level::Error, "gpui::window"));
         assert!(at(log::Level::Warn, "gpui_windows::window"));
         assert!(at(log::Level::Info, "gpui_windows::platform"));
         assert!(!at(log::Level::Info, "gpui::window"));
         assert!(!at(log::Level::Debug, "gpui_windows::events"));
+    }
+
+    #[test]
+    fn a_repeating_platform_line_is_written_once_per_interval_with_the_count_held_back() {
+        let start = std::time::Instant::now();
+        let mut limit = SiteLimit::new();
+        assert_eq!(limit.allow("window.rs:10", start), Some(0));
+        assert_eq!(limit.allow("window.rs:10", start + SITE_EVERY / 2), None);
+        assert_eq!(limit.allow("window.rs:10", start + SITE_EVERY / 2), None);
+        // Another call site is not held back by the first.
+        assert_eq!(limit.allow("events.rs:20", start + SITE_EVERY / 2), Some(0));
+        assert_eq!(limit.allow("window.rs:10", start + SITE_EVERY), Some(2));
+        assert_eq!(limit.allow("window.rs:10", start + SITE_EVERY), None);
     }
 }

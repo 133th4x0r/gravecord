@@ -6133,7 +6133,7 @@ index 55f18b5..9fe3928 100644
          gpui::profiler::save_task_timing();
      }
 diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index 4dd0c38..07589c7 100644
+index 4dd0c38..8139e6a 100644
 --- a/crates/gpui_windows/src/events.rs
 +++ b/crates/gpui_windows/src/events.rs
 @@ -226,9 +226,12 @@ impl WindowsWindowInner {
@@ -6268,7 +6268,7 @@ index 4dd0c38..07589c7 100644
          None
      }
  
-@@ -1358,16 +1382,44 @@ impl WindowsWindowInner {
+@@ -1358,16 +1382,48 @@ impl WindowsWindowInner {
              }
              // Validate the region so a nested message pump doesn't keep
              // re-dispatching WM_PAINT for the still-invalid region in a busy
@@ -6297,10 +6297,14 @@ index 4dd0c38..07589c7 100644
 +            None => None,
 +        };
 +        let Some(mut request_frame) = request_frame else {
++            // Paints before the first frame request are those of a window still being opened.
++            if iconic || !crate::health::any_frame_requested() {
++                return None;
++            }
 +            static LOG: crate::health::RateLimit =
 +                crate::health::RateLimit::new(std::time::Duration::from_secs(60));
 +            let missing = crate::health::missing_frame_callback();
-+            if !iconic && LOG.allow().is_some() {
++            if LOG.allow().is_some() {
 +                log::warn!(
 +                    "a shown window has no frame callback to draw with ({missing} paints so far)"
 +                );
@@ -6318,7 +6322,7 @@ index 4dd0c38..07589c7 100644
  
          let events = self.state.direct_manipulation.drain_events();
          if !events.is_empty() {
-@@ -1379,7 +1431,19 @@ impl WindowsWindowInner {
+@@ -1379,7 +1435,19 @@ impl WindowsWindowInner {
              }
          }
  
@@ -6339,7 +6343,7 @@ index 4dd0c38..07589c7 100644
          if force_render {
              // Re-enable drawing after a device loss recovery. The forced render
              // will rebuild the scene with fresh atlas textures.
-@@ -1397,6 +1461,7 @@ impl WindowsWindowInner {
+@@ -1397,6 +1465,7 @@ impl WindowsWindowInner {
          });
  
          self.state.callbacks.request_frame.set(Some(request_frame));
@@ -6739,10 +6743,10 @@ index e7a45a0..0bea8ab 100644
  pub(crate) use system_notifications::*;
 diff --git a/crates/gpui_windows/src/health.rs b/crates/gpui_windows/src/health.rs
 new file mode 100644
-index 0000000..a529594
+index 0000000..cedbc62
 --- /dev/null
 +++ b/crates/gpui_windows/src/health.rs
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,260 @@
 +//! Counters that say whether windows are still being drawn, for the app's periodic health line and its stall
 +//! watchdog: how many frames were asked for and presented, how many draws failed and why, whether the vsync thread
 +//! still ticks, and how device recoveries went. Every update is a relaxed atomic (or a short lock on a failure path),
@@ -6803,6 +6807,11 @@ index 0000000..a529594
 +/// A draw was skipped because the renderer waits for its device to be recreated.
 +pub(crate) fn draw_skipped_device_lost() {
 +    DRAWS_SKIPPED_DEVICE_LOST.fetch_add(1, Ordering::Relaxed);
++}
++
++/// Whether any window has run a frame request yet.
++pub(crate) fn any_frame_requested() -> bool {
++    FRAMES_REQUESTED.load(Ordering::Relaxed) > 0
 +}
 +
 +/// A paint arrived while the window had no frame callback to run.

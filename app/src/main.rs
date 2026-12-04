@@ -821,6 +821,8 @@ fn run() -> Result<()> {
                         let log = capture.path.with_extension("log");
                         if let Some(root) = root.clone() {
                             harness::run(script, window.into(), root, log, cx).await;
+                        } else {
+                            harness::run_window_steps(script, window.into(), log, cx).await;
                         }
                     }
                     #[cfg(feature = "capture")]
