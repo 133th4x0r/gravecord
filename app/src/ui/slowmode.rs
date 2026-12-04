@@ -372,9 +372,149 @@ pub(super) fn typing_text(runs: Vec<(String, Option<Box<str>>)>) -> gpui::Styled
     }))
 }
 
+/// Module 620014 `X`: the typing sentence's string for `count` people. One, two and three name them (`lJ9sZX`,
+/// `rB0CUa`, `StKThj`), more read "Several people" (`Q8lUnE`); while one to three names do not fit the row, it reads
+/// "Multiple people" (`qD/0qZ`).
+pub(super) fn typing_key(count: usize, overflow: bool) -> Option<&'static str> {
+    match count {
+        0 => None,
+        1..=3 if overflow => Some("qD/0qZ"),
+        1 => Some("lJ9sZX"),
+        2 => Some("rB0CUa"),
+        3 => Some("StKThj"),
+        _ => Some("Q8lUnE"),
+    }
+}
+
+/// The sentence of [`typing_key`] with the names filled in, the names in bold runs.
+pub(super) fn typing_runs(
+    names: &[String],
+    overflow: bool,
+) -> Option<Vec<(String, Option<Box<str>>)>> {
+    let key = typing_key(names.len(), overflow)?;
+    let args: Vec<(&str, dc_intl::Arg)> = ["a", "b", "c"]
+        .into_iter()
+        .zip(names)
+        .map(|(name, value)| (name, value.into()))
+        .collect();
+    Some(dc_intl::format_runs(key, &args))
+}
+
+/// `scrollWidth + 56 > width` of 620014's resize check: the hidden full sentence and the 56px of the dots and the
+/// gaps against the `typingDots` box.
+pub(super) fn typing_overflows(text_width: f32, box_width: f32) -> bool {
+    text_width + 56. > box_width
+}
+
+thread_local! {
+    /// The last resize check of the typing row (620014's `x` state).
+    static TYPING_OVERFLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the typing row's names overflowed at its last layout.
+pub(super) fn typing_overflow() -> bool {
+    TYPING_OVERFLOW.with(std::cell::Cell::get)
+}
+
+/// The row is gone: the next one starts unmeasured, as a newly mounted 620014 does.
+pub(super) fn typing_overflow_reset() {
+    TYPING_OVERFLOW.with(|known| known.set(false));
+}
+
+/// The resize observer of the `typingDots` box: measures the full sentence (`runs`, bold names at 600) in the row's
+/// text style against the box and redraws when the outcome changes.
+pub(super) fn typing_measure(runs: Vec<(String, Option<Box<str>>)>) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, _| {
+            let style = window.text_style();
+            let base = style.font();
+            let mut text = String::new();
+            let mut spans = Vec::new();
+            for (run, tag) in &runs {
+                if run.is_empty() {
+                    continue;
+                }
+                text.push_str(run);
+                let mut font = base.clone();
+                if tag.as_deref() == Some("$b") {
+                    font.weight = FontWeight(600.);
+                }
+                spans.push(gpui::TextRun {
+                    len: run.len(),
+                    font,
+                    color: style.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+            }
+            let size = style.font_size.to_pixels(window.rem_size());
+            let width = window
+                .text_system()
+                .shape_line(crate::inline::one_line(&text), size, &spans, None)
+                .width;
+            let overflow = typing_overflows(f32::from(width), f32::from(bounds.size.width));
+            if TYPING_OVERFLOW.with(|known| known.replace(overflow)) != overflow {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typing_strings_follow_the_count_and_the_fit() {
+        let names = |count: usize| -> Vec<String> {
+            ["Ann", "Bo", "Cy", "Di"][..count]
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect()
+        };
+        let text = |count: usize, overflow: bool| -> Option<String> {
+            typing_runs(&names(count), overflow)
+                .map(|runs| runs.into_iter().map(|(run, _)| run).collect())
+        };
+        assert_eq!(text(0, false), None);
+        assert_eq!(text(0, true), None);
+        assert_eq!(text(1, false).as_deref(), Some("Ann is typing..."));
+        assert_eq!(text(2, false).as_deref(), Some("Ann and Bo are typing..."));
+        assert_eq!(
+            text(3, false).as_deref(),
+            Some("Ann, Bo, and Cy are typing...")
+        );
+        assert_eq!(
+            text(4, false).as_deref(),
+            Some("Several people are typing...")
+        );
+        for count in 1..=3 {
+            assert_eq!(
+                text(count, true).as_deref(),
+                Some("Multiple people are typing...")
+            );
+        }
+        // Past three the sentence is already short: the fit does not change it.
+        assert_eq!(
+            text(4, true).as_deref(),
+            Some("Several people are typing...")
+        );
+        let bold: Vec<String> = typing_runs(&names(2), false)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, tag)| tag.as_deref() == Some("$b"))
+            .map(|(run, _)| run)
+            .collect();
+        assert_eq!(bold, ["Ann", "Bo"]);
+        assert!(typing_overflows(145., 200.));
+        assert!(!typing_overflows(144., 200.));
+    }
+
     #[test]
     fn countdown_formats_remaining_seconds_and_permission_override() {
         assert_eq!(cooldown_label(0, false), "Slowmode is enabled.");
