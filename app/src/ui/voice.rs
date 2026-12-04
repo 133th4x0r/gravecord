@@ -639,7 +639,7 @@ impl Root {
         // The layout chosen in a call is that call's: the next one starts with its chat, its people and the grid.
         self.dmc.no_chat = false;
         self.vv.members_hidden = false;
-        self.vv.hovered_controls.clear();
+        self.call_controls_moved();
         self.vv.focus.tile = None;
         // The popped-out window and what was dragged belong to the call, whether or not the main window draws.
         self.call_popout_frame(cx);

@@ -57,6 +57,7 @@ mod blocked;
 mod boost_apply;
 mod boost_purchase;
 mod call_background;
+mod call_idle;
 mod call_menus;
 mod call_popout;
 mod call_volume;

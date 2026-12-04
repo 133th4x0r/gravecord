@@ -21,8 +21,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// `el.Ay` `timeout: 2e3`: the bar and header leave after this long without the pointer.
-const IDLE: Duration = Duration::from_millis(2000);
 /// The "Invite to Voice" row leaves a call by itself after this long (module 220995).
 pub(super) const INVITE_ROW_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -210,12 +208,12 @@ enum TileColor {
 pub(super) struct State {
     /// Channels whose chat is docked at the right.
     pub chat_open: HashSet<Id>,
-    pub last_move: Instant,
-    /// The pointer left the call area (`onForceIdle`).
-    pub forced_idle: bool,
+    /// The idle state of the call (module 461782).
+    pub idle: super::call_idle::CallIdle,
     /// A task is waiting for the idle time to run out.
     watching: bool,
-    /// Identifiers of call control regions the pointer is currently over.
+    /// Identifiers of call control regions the pointer is over; each holds the idle off (`interact-hover` of
+    /// module 447404).
     pub hovered_controls: HashSet<&'static str>,
     /// A task redraws every second for the call timer.
     ticking: bool,
@@ -288,8 +286,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             chat_open: HashSet::new(),
-            last_move: Instant::now(),
-            forced_idle: false,
+            idle: super::call_idle::CallIdle::new(super::call_idle::IDLE_TIMEOUT, Instant::now()),
             watching: false,
             ticking: false,
             menu: None,
@@ -647,8 +644,12 @@ impl Root {
         if self.channel != Some(channel) {
             self.select(guild, Some(channel));
             self.request_images();
+            // The call view mounts with its own idle state.
+            self.vv.hovered_controls.clear();
+            self.vv.idle.mount(Instant::now());
+        } else {
+            self.vv.idle.active(Instant::now());
         }
-        self.vv.last_move = Instant::now();
         self.vv.menu = None;
         self.start_voice_tick(cx);
         cx.notify();
@@ -686,53 +687,135 @@ impl Root {
         .detach();
     }
 
-    /// The pointer moved over the view: the bar shows, and a redraw is due when the two seconds are over.
+    /// `onActive` of the call's root (module 156652, a move or a press): the controls show, and the view goes idle
+    /// two seconds later unless something holds it off.
     pub(super) fn voice_view_moved(&mut self, cx: &mut Context<Self>) {
-        let was_idle = self.vv.last_move.elapsed() >= IDLE || self.vv.forced_idle;
-        self.vv.forced_idle = false;
-        self.vv.last_move = Instant::now();
-        if was_idle {
+        if self.vv.idle.active(Instant::now()) {
             cx.notify();
         }
-        if self.vv.watching {
+        self.watch_call_idle(cx);
+    }
+
+    /// Redraws once the idle timer runs out, sleeping until its deadline (moved on by every `onActive`). The pointer
+    /// resting over the call then hides as well (`cursor: none`).
+    pub(super) fn watch_call_idle(&mut self, cx: &mut Context<Self>) {
+        if self.vv.watching || self.vv.idle.deadline().is_none() {
             return;
         }
         self.vv.watching = true;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                let Ok(done) = this.update(cx, |this, cx| {
-                    let done = this.vv.last_move.elapsed() >= IDLE;
-                    if done {
+                let Ok(wait) = this.update(cx, |this, _| {
+                    let deadline = this.vv.idle.deadline();
+                    if deadline.is_none() {
                         this.vv.watching = false;
-                        cx.notify();
                     }
-                    done
+                    deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()))
                 }) else {
                     return;
                 };
-                if done {
+                let Some(wait) = wait else {
                     return;
+                };
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
                 }
+                let Ok(()) = this.update(cx, |this, cx| {
+                    let now = Instant::now();
+                    if this
+                        .vv
+                        .idle
+                        .deadline()
+                        .is_some_and(|deadline| now >= deadline)
+                        && this.vv.idle.idle(now)
+                    {
+                        if this.call_idle_hides_pointer() {
+                            super::call_idle::hide_pointer_until_move();
+                        }
+                        cx.notify();
+                    }
+                }) else {
+                    return;
+                };
             }
         })
         .detach();
     }
 
-    /// `onMouseLeave: onForceIdle` of the call's root (module 156652): the pointer left the call area, so it is idle at
-    /// once unless something holds the idle off.
-    pub(super) fn voice_view_left(&mut self, cx: &mut Context<Self>) {
-        let hovered = !self.vv.hovered_controls.is_empty();
-        self.vv.hovered_controls.clear();
-        if !self.vv.forced_idle || hovered {
-            self.vv.forced_idle = true;
-            cx.notify();
+    /// `.root_rTsZa_.idle_rTsZa_{cursor:none}` (stylesheet 770583) applies where the idle class does (module 540462:
+    /// `idle && inCall && layout !== MINIMUM`): a call drawn on screen with its controls able to fade.
+    fn call_idle_hides_pointer(&self) -> bool {
+        let Some(call) = self.call.as_ref() else {
+            return false;
+        };
+        if self.vv.fullscreen || self.vv.popout.is_some() {
+            return true;
         }
+        // A server's voice channel open in the main area, or a direct message's call with video (its voice-only
+        // layout keeps the controls, as the `MINIMUM` layout does).
+        self.channel == Some(call.channel) && (call.guild != 0 || self.dmc.video)
     }
 
-    fn set_control_hover(&mut self, id: &'static str, inside: bool, cx: &mut Context<Self>) {
+    /// `onMouseLeave: onForceIdle` of the call's root (module 156652): the pointer left the call area, so it is idle at
+    /// once unless something holds the idle off. The controls under the pointer were left with it.
+    pub(super) fn voice_view_left(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        for id in std::mem::take(&mut self.vv.hovered_controls) {
+            self.vv.idle.allow(id, now);
+        }
+        self.sync_call_idle_holds(now);
+        self.vv.idle.force_idle();
+        cx.notify();
+    }
+
+    /// The call's controls are drawn somewhere else (Full Screen on or off, the popped-out window opening or
+    /// closing): what was under the pointer no longer is, as the browser's `mouseleave` after a layout change has
+    /// it, and the press that did it counts as activity. A control the pointer is over in the new place says so on
+    /// the next frame.
+    pub(super) fn call_controls_moved(&mut self) {
+        let hovered = std::mem::take(&mut self.vv.hovered_controls);
+        self.vv.idle.controls_moved(hovered, Instant::now());
+    }
+
+    /// Harness `call fullscreen`: the bar's Full Screen.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_call_fullscreen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        if self.call.is_none() {
+            return "call fullscreen: not in a call".to_owned();
+        }
+        self.toggle_call_fullscreen(window, cx);
+        format!("call fullscreen: {}", self.vv.fullscreen)
+    }
+
+    /// Harness `call idle`: the idle state and what holds it off.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_call_idle(&self) -> String {
+        let now = Instant::now();
+        let shown = self.controls_shown();
+        format!(
+            "{} holds={:?} hovered={:?} deadline_ms={:?}",
+            if shown { "shown" } else { "idle" },
+            self.vv.idle.holds(),
+            self.vv.hovered_controls.iter().collect::<Vec<_>>(),
+            self.vv
+                .idle
+                .deadline()
+                .map(|deadline| deadline.saturating_duration_since(now).as_millis()),
+        )
+    }
+
+    /// The pointer entered or left a control region of the call (`interact-hover` of module 447404).
+    pub(super) fn set_control_hover(
+        &mut self,
+        id: &'static str,
+        inside: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
         let changed = if inside {
             self.vv.hovered_controls.insert(id)
         } else {
@@ -740,11 +823,40 @@ impl Root {
         };
         if changed {
             if inside {
-                self.vv.forced_idle = false;
-                self.vv.last_move = Instant::now();
+                self.vv.idle.prevent(id);
+            } else {
+                self.vv.idle.allow(id, now);
+                self.watch_call_idle(cx);
             }
             cx.notify();
         }
+    }
+
+    /// The holds that follow what is open rather than a pointer event: the call's menus (`onPreventIdle("menu")`), a
+    /// popout of the call bar or the soundboard tip (`"popup"`, modules 246356 and 222643), the zoom controls hovered
+    /// or dragged (`"interact"`, module 117029), and a focused search of the header (`:focus-within`). Each one's end
+    /// starts the full idle time again.
+    fn sync_call_idle_holds(&self, now: Instant) {
+        let idle = &self.vv.idle;
+        idle.hold("menu", self.vv.menu.is_some(), now);
+        idle.hold(
+            "audio-menu",
+            self.audio_menu.as_ref().is_some_and(|menu| menu.call),
+            now,
+        );
+        idle.hold("popup", self.panel.popout.is_some(), now);
+        idle.hold("soundboard-tip", self.vv.soundboard_nux_up.get(), now);
+        idle.hold(
+            "interact",
+            self.stream_zoom.box_hover || self.stream_zoom.held(),
+            now,
+        );
+        idle.hold(
+            "focus",
+            self.search.as_ref().is_some_and(|search| search.focused)
+                || self.search_filters.is_some(),
+            now,
+        );
     }
 
     /// How far the idle fade has gone back in, 1 shown and 0 idle: one value for the header, the bar and the
@@ -773,17 +885,9 @@ impl Root {
         if self.dmc.pin_controls {
             return true;
         }
-        // The zoom controls hold the idle off while hovered or pressed (`onPreventIdle("interact")`, 117029).
-        (self.vv.last_move.elapsed() < IDLE && !self.vv.forced_idle)
-            || self.search.as_ref().is_some_and(|search| search.focused)
-            || self.search_filters.is_some()
-            || !self.vv.hovered_controls.is_empty()
-            || self.vv.menu.is_some()
-            || self.audio_menu.as_ref().is_some_and(|menu| menu.call)
-            || self.panel.popout.is_some()
-            || self.vv.soundboard_nux_up.get()
-            || self.stream_zoom.box_hover
-            || self.stream_zoom.held()
+        let now = Instant::now();
+        self.sync_call_idle_holds(now);
+        !self.vv.idle.idle(now)
     }
 
     pub(super) fn user_of(&self, id: Id) -> User {
@@ -1323,6 +1427,10 @@ impl Root {
         }
         self.vv.fullscreen = !self.vv.fullscreen;
         self.vv.menu = None;
+        // The call is drawn in another layer now: the bar button that was pressed is no longer under the pointer,
+        // so its hover stops holding the idle off and the view fades two seconds later.
+        self.call_controls_moved();
+        self.watch_call_idle(cx);
         if window.is_fullscreen() != self.vv.fullscreen {
             window.toggle_fullscreen();
         }
@@ -1363,12 +1471,14 @@ impl Root {
             // of a DM call ended), so the document leaves fullscreen and the layout goes back to the one before.
             self.vv.fullscreen = false;
             self.vv.menu = None;
+            self.call_controls_moved();
             if window.is_fullscreen() {
                 window.toggle_fullscreen();
             }
             cx.notify();
             return None;
         }
+        self.watch_call_idle(cx);
         let body = self
             .stage_fullscreen_body(guild, channel, width, cx)
             .unwrap_or_else(|| self.call_view(guild, channel, width, height, cx));
@@ -1475,6 +1585,8 @@ impl Root {
         // `FULL_SCREEN` and `NO_CHAT` (the popped-out window is always one of them) have no external header.
         let no_external_header = self.vv.fullscreen || self.dmc.no_chat || self.vv.popout_render;
         let shown = self.controls_shown();
+        // A hold that ended while drawing (a menu closed) starts the idle time again: a redraw is due at its end.
+        self.watch_call_idle(cx);
         let everyone = self.participants(guild, channel);
         self.vv.shown_call = (guild, channel);
         // A stream nobody here watches shows its preview behind Watch Stream; one that ended is forgotten.
@@ -1595,6 +1707,14 @@ impl Root {
         if activity_stage {
             self.activities.stage_seen = true;
         }
+        let members_toggle = (!activity_stage)
+            .then_some(focused)
+            .flatten()
+            .and_then(|index| self.focus_members_toggle(&people, index, width, height, shown, cx));
+        // The toggle went with the focus while the pointer was on it: nothing reports that it left.
+        if members_toggle.is_none() && self.vv.hovered_controls.remove("call-members-toggle") {
+            self.vv.idle.allow("call-members-toggle", Instant::now());
+        }
         let grid = if activity_stage {
             // Module 12830 (`VoiceChannelAppSurface`): 16:9 embedded app stage over `--black`.
             self.render_voice_channel_app_surface(
@@ -1640,9 +1760,7 @@ impl Root {
                     .child(fade(true))
                     .child(fade(false)),
             )
-            .children((!activity_stage).then_some(focused).flatten().and_then(|index| {
-                self.focus_members_toggle(&people, index, width, height, shown, cx)
-            }))
+            .children(members_toggle)
             .when(own_header(guild, no_external_header), |this| {
                 // `q` of module 416528: with the non-video participants hidden, the header counts the users.
                 let members = (!show_non_video).then_some(user_count);
@@ -3007,6 +3125,7 @@ impl Root {
             }))
             .child(icon("voice_view_chat", 24., "--interactive-icon-default"));
         div()
+            .id("call-header")
             .absolute()
             .top_0()
             .left_0()
@@ -3015,6 +3134,11 @@ impl Root {
             .px(px(16.))
             .flex()
             .items_center()
+            // `renderHeader` of module 540462 wraps the header in module 447404: the pointer over it holds the idle
+            // off (`interact-hover`).
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                this.set_control_hover("call-header", *inside, cx);
+            }))
             // `topControls_rTsZa_` while idle: opacity 0 and 8px up, `.2s ease-in-out` (stylesheet 770583).
             .opacity(self.call_idle_t(shown))
             .mt(px(-8. * (1. - self.call_idle_t(shown))))
