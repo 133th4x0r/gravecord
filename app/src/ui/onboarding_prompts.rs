@@ -315,6 +315,9 @@ pub(super) struct Store {
     save_guild: Option<Id>,
     /// The server whose Channels & Roles Customize tab was drawn last, for its mount and unmount effects.
     pub mounted: Option<Id>,
+    /// `MemberVerificationFormStore` (60175) as the onboarding flow reads it: each server's join form
+    /// (`version`, `form_fields`), an empty one after a failed fetch.
+    pub verification_forms: HashMap<Id, Value>,
 }
 
 impl Store {
@@ -325,6 +328,11 @@ impl Store {
                 .fetched_at
                 .get(&guild)
                 .is_none_or(|at| now - at > REFETCH_MS)
+    }
+
+    /// `isLoading` of 591552 for one server.
+    pub(super) fn is_loading(&self, guild: Id) -> bool {
+        self.loading.contains(&guild)
     }
 
     pub(super) fn fetch_started(&mut self, guild: Id) {

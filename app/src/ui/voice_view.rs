@@ -96,10 +96,10 @@ fn fullscreen_holds(guild: Id, video: bool) -> bool {
 }
 
 /// Whether the call view draws its own header (module 540462 `viewProperties`): a server's call always does; a direct
-/// message's draws its own (module 681281) in Full Screen, where the conversation's header is not on screen. Its
-/// `NO_CHAT` layout and the popped-out window, where `useExternalHeader` is false as well, are left as they are.
-fn own_header(guild: Id, fullscreen: bool) -> bool {
-    guild != 0 || fullscreen
+/// message's keeps the conversation's header in `MINIMUM` and `NORMAL` (`useExternalHeader`) and draws its own (module
+/// 681281) in `FULL_SCREEN` and `NO_CHAT`, the layouts the popped-out window is forced into.
+fn own_header(guild: Id, no_external_header: bool) -> bool {
+    guild != 0 || no_external_header
 }
 
 /// The glyph of the call bar's Full Screen button: `FullscreenExitIcon` while the call is full screen,
@@ -1472,7 +1472,8 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let outside = self.vv.outside;
-        let fullscreen = self.vv.fullscreen && !self.vv.popout_render;
+        // `FULL_SCREEN` and `NO_CHAT` (the popped-out window is always one of them) have no external header.
+        let no_external_header = self.vv.fullscreen || self.dmc.no_chat || self.vv.popout_render;
         let shown = self.controls_shown();
         let everyone = self.participants(guild, channel);
         self.vv.shown_call = (guild, channel);
@@ -1642,7 +1643,7 @@ impl Root {
             .children((!activity_stage).then_some(focused).flatten().and_then(|index| {
                 self.focus_members_toggle(&people, index, width, height, shown, cx)
             }))
-            .when(own_header(guild, fullscreen), |this| {
+            .when(own_header(guild, no_external_header), |this| {
                 // `q` of module 416528: with the non-video participants hidden, the header counts the users.
                 let members = (!show_non_video).then_some(user_count);
                 this.child(self.call_header(channel, shown, focus_head, members, cx))
@@ -5616,7 +5617,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dm_call_draws_its_own_header_in_full_screen() {
+    fn a_dm_call_draws_its_own_header_without_the_conversations() {
         assert!(!own_header(0, false));
         assert!(own_header(0, true));
         assert!(own_header(42, false));

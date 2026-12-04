@@ -2905,6 +2905,13 @@ impl Root {
                 if matches!(name.as_str(), "READY" | "GUILD_DELETE") {
                     self.request_geo_restricted_icons();
                 }
+                if name == "GUILD_DELETE"
+                    && let Some(guild) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                {
+                    self.soundboard.guild_delete(guild);
+                    // `MemberVerificationFormStore` (60175) forgets the server's form.
+                    self.onboarding_prompts.verification_forms.remove(&guild);
+                }
                 if name == "GUILD_MEMBER_UPDATE" {
                     self.guide_member_updated(&data, cx);
                 }
@@ -3373,6 +3380,14 @@ impl Root {
                 }
                 if let Some(rest) = key.strip_prefix(member_onboarding::SUBMIT_KEY) {
                     self.onboarding_submit_answered(rest, &body, cx);
+                    return;
+                }
+                if let Some(rest) = key.strip_prefix(member_onboarding::FORM_KEY) {
+                    self.onboarding_form_answered(rest, &body, cx);
+                    return;
+                }
+                if let Some(rest) = key.strip_prefix(member_onboarding::RULES_KEY) {
+                    self.onboarding_rules_answered(rest, cx);
                     return;
                 }
                 if let Some(rest) = key.strip_prefix(onboarding_prompts::SAVE_KEY) {
@@ -4303,6 +4318,7 @@ impl Root {
                 self.fetched.insert(key.clone(), body);
                 if key.starts_with(onboarding_prompts::FETCH_PREFIX) {
                     self.onboarding_prompts_fetched(&key);
+                    self.onboarding_cover_wait(cx);
                 }
                 if key.starts_with(badge_modal::CATALOG_PREFIX) {
                     self.badge_catalog_fetched(&key);

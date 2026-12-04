@@ -648,6 +648,12 @@ impl TopSoundboardSoundStore {
         self.is_fetching.remove(&guild);
     }
 
+    /// `LOGOUT`: back to the initial state, nothing being fetched.
+    fn logout(&mut self) {
+        self.top_soundboard_sounds_by_guild_id.clear();
+        self.is_fetching.clear();
+    }
+
     fn persist(&self) {
         let stored: HashMap<String, &Vec<String>> = self
             .top_soundboard_sounds_by_guild_id
@@ -923,6 +929,27 @@ impl Board {
             .unwrap_or_default()
     }
 
+    /// `LOGOUT` in `SoundboardStore` and `TopSoundboardSoundStore` (modules 209932 and 125831): every server's sounds,
+    /// the top sounds, what is playing and the played-sound history go, and the defaults and servers are fetched
+    /// again; favourites stay (they come with the settings).
+    fn logout(&mut self) {
+        self.defaults.clear();
+        self.guilds.clear();
+        self.top_sounds.clear();
+        self.playing.clear();
+        self.user_playing.clear();
+        self.usage_counts.clear();
+        self.defaults_requested = false;
+        self.requested.clear();
+        self.top_store.logout();
+    }
+
+    /// `GUILD_DELETE` in `SoundboardStore`: the server's sounds and its top sounds go.
+    pub(super) fn guild_delete(&mut self, guild: Id) {
+        self.guilds.remove(&guild);
+        self.top_sounds.remove(&guild);
+    }
+
     /// `TOP_SOUNDBOARD_SOUNDS_FETCH_SUCCESS` in both stores; true when the persisted ids changed.
     fn top_sounds_fetched(
         &mut self,
@@ -1144,6 +1171,12 @@ impl Root {
             .collect();
         self.request_sound_images(&known);
         cx.notify();
+    }
+
+    /// `LOGOUT` for the soundboard's stores; the persisted top sounds are emptied too.
+    pub(super) fn soundboard_logout(&mut self) {
+        self.soundboard.logout();
+        self.soundboard.top_store.persist();
     }
 
     /// The defaults, and every server's sounds once per session (op 31).
@@ -3710,6 +3743,46 @@ mod tests {
             with_top_sounds(vec![favorite], Some((8, "Other")), &sounds, &top).len(),
             1
         );
+    }
+
+    /// Modules 209932 and 125831: `GUILD_DELETE` drops that server's sounds and top sounds only; `LOGOUT` empties both
+    /// stores and lets the next picker fetch again, keeping the favourites.
+    #[test]
+    fn guild_delete_and_logout_clear_the_top_sounds() {
+        let now = Instant::now();
+        let mut board = Board {
+            favorites: vec!["1".to_owned()],
+            ..Default::default()
+        };
+        for guild in [7, 8] {
+            board.replace(
+                guild,
+                vec![sound(&guild.to_string(), &guild.to_string(), "s")],
+            );
+            board.top_sounds_fetched(guild, vec![(guild.to_string(), 1)], now);
+        }
+        board.guild_delete(7);
+        assert!(!board.guilds.contains_key(&7));
+        assert!(board.get_top_soundboard_sounds_metadata(7).is_none());
+        assert!(board.guilds.contains_key(&8));
+        assert!(board.get_top_soundboard_sounds_metadata(8).is_some());
+        // The persisted ids outlive a deleted server, as 125831 has no GUILD_DELETE handler.
+        assert_eq!(
+            board.get_top_soundboard_sound_ids(Some(7)),
+            ["7".to_owned()]
+        );
+
+        board.top_store.fetch(9);
+        board.defaults_requested = true;
+        board.requested.insert(8);
+        board.logout();
+        assert!(board.guilds.is_empty());
+        assert!(board.get_top_soundboard_sounds_metadata(8).is_none());
+        assert!(board.get_top_soundboard_sound_ids(Some(7)).is_empty());
+        assert!(board.get_top_soundboard_sound_ids(Some(8)).is_empty());
+        assert!(!board.top_store.get_is_fetching(9));
+        assert!(!board.defaults_requested && board.requested.is_empty());
+        assert_eq!(board.favorites, ["1".to_owned()]);
     }
 
     /// Module 453997: favourites first, then the call's server's sounds, then the defaults; a favourite of another
