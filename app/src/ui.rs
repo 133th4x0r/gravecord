@@ -99,6 +99,7 @@ mod departure;
 mod destructive;
 mod dm;
 mod dm_profile;
+mod ds;
 mod elapsed;
 mod embed;
 #[cfg(feature = "capture")]
@@ -272,7 +273,6 @@ mod now_playing_menu;
 mod oauth;
 mod oauth_spec;
 mod official_messages;
-mod onboarding_flow;
 mod onboarding_prompts;
 mod overlay;
 mod overlay_chat;
@@ -941,6 +941,8 @@ pub struct Root {
     channel_browser_open: bool,
     channel_browser: Option<channel_browser::Browser>,
     onboarding_flow: Option<member_onboarding::OnboardingFlow>,
+    /// The design-system combobox that has the focus.
+    combobox: Option<ds::combobox::Focused>,
     onboarding_prompts: onboarding_prompts::Store,
     hovered_nameplate: Option<Id>,
     /// The pointer is over the bottom-left user panel row (renders animated nameplate + username roll).
@@ -1084,8 +1086,6 @@ pub struct Root {
     soundmoji_popout: Option<soundmoji::SoundmojiContext>,
     /// Server Shop storefront modal (module 38137, `server_shop`).
     server_shop_modal: Option<server_shop::ServerShopModal>,
-    /// Member-facing Server Onboarding 4-step flow (module 215764, `onboarding_flow`).
-    onboarding_flow_modal: Option<onboarding_flow::OnboardingFlowModal>,
     /// Share Nitro Trial Friend Picker & Reminder modal (module 581846, `nitro_referral`).
     nitro_referral_modal: Option<nitro_referral::NitroReferralModal>,
     /// Shop Checkout Review modal (module 582695, `shop::checkout_review`).
@@ -1855,6 +1855,7 @@ impl Root {
             channel_browser_open: false,
             channel_browser: None,
             onboarding_flow: None,
+            combobox: None,
             onboarding_prompts: Default::default(),
             hovered_nameplate: None,
             account_panel_hovered: false,
@@ -1944,7 +1945,6 @@ impl Root {
             shop_gift_cta_modal: None,
             soundmoji_popout: None,
             server_shop_modal: None,
-            onboarding_flow_modal: None,
             nitro_referral_modal: None,
             shop_checkout_review_modal: None,
             join_request_modal: None,
@@ -3387,7 +3387,7 @@ impl Root {
                     return;
                 }
                 if let Some(rest) = key.strip_prefix(member_onboarding::RULES_KEY) {
-                    self.onboarding_rules_answered(rest, cx);
+                    self.onboarding_rules_answered(rest, &body, cx);
                     return;
                 }
                 if let Some(rest) = key.strip_prefix(onboarding_prompts::SAVE_KEY) {
@@ -3876,6 +3876,9 @@ impl Root {
                     self.live_batch_failed(&key);
                 }
                 if self.fetch_failed(&key, &body, cx) {
+                    if key.starts_with(onboarding_prompts::FETCH_PREFIX) {
+                        self.onboarding_prompts_failed(&key, cx);
+                    }
                     // Retrying is driven by each key's own request guard (`retry_failed_fetch`).
                     cx.notify();
                     return;
@@ -4323,7 +4326,10 @@ impl Root {
                 if key.starts_with(badge_modal::CATALOG_PREFIX) {
                     self.badge_catalog_fetched(&key);
                 }
-                if key.starts_with("invite:") {
+                if let Some(code) = key.strip_prefix("invite:") {
+                    if let Some(invite) = self.fetched.get(&key).cloned() {
+                        self.onboarding_invite_seen(code, &invite);
+                    }
                     self.invite_fetched(&key);
                     self.invite_click_resolved(&key, cx);
                 }
@@ -4903,7 +4909,6 @@ impl Root {
             self.shop_gift_cta_modal.is_some(),
             self.soundmoji_popout.is_some(),
             self.server_shop_modal.is_some(),
-            self.onboarding_flow_modal.is_some(),
             self.nitro_referral_modal.is_some(),
             self.shop_checkout_review_modal.is_some(),
             self.join_request_modal.is_some(),
@@ -5129,10 +5134,6 @@ impl Root {
         }
         if self.age_verification_modal.is_some() {
             self.close_age_verification_modal();
-            return true;
-        }
-        if self.onboarding_flow_modal.is_some() {
-            self.close_onboarding_flow();
             return true;
         }
         if self.server_shop_modal.is_some() {
@@ -19319,7 +19320,6 @@ impl Render for Root {
             .children(self.shop_gift_cta_modal_layer(cx))
             .children(self.soundmoji_popout_layer(cx))
             .children(self.server_shop_modal_layer(cx))
-            .children(self.onboarding_flow_modal_layer(cx))
             .children(self.nitro_referral_modal_layer(cx))
             .children(self.shop_checkout_review_layer(cx))
             .children(self.join_request_modal_layer(cx))
@@ -20247,7 +20247,8 @@ impl Root {
 impl Root {
     /// Closes the open floating select list, if any, so Escape dismisses only the list and not its modal.
     fn close_floating_select(&mut self) -> bool {
-        self.close_gift_friend_select()
+        self.close_combobox_list()
+            || self.close_gift_friend_select()
             || self.close_payment_picker_select()
             || self.close_pick_guild_select()
             || self.close_monetization_team_select()

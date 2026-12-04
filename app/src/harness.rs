@@ -1722,11 +1722,16 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_server_shop(&arg, cx));
                 let _ = writeln!(output, "{line}");
             }
-            // `onboarding-flow [cover|connections|prompt|rules]`: Member-facing Server Onboarding flow (215764).
+            // `onboarding-flow [cover|connections|prompt|dropdown|dropdown-open|rules]`: the member onboarding flow
+            // (215764) of the open server on that step (`ui/member_onboarding.rs`), in memory.
             ["onboarding-flow", rest @ ..] => {
                 let arg = rest.join(" ");
-                let line = root.update(cx, |root, cx| root.script_onboarding_flow(&arg, cx));
-                let _ = writeln!(output, "{line}");
+                let line = cx.update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        root.update(cx, |root, cx| root.script_onboarding_flow(&arg, window, cx))
+                    })
+                });
+                let _ = writeln!(output, "{line:?}");
             }
             // `nitro-referral [select|remind|sent|error|rowerr|bannererr]`: Share Nitro Trial Friend Picker (581846).
             ["nitro-referral", rest @ ..] => {
