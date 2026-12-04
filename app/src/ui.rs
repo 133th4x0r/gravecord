@@ -335,6 +335,7 @@ mod scrollbar;
 mod smooth_scroll;
 mod safety_notice;
 mod safety_tools;
+mod save_as;
 mod saved;
 mod screening;
 mod search;
@@ -1356,6 +1357,8 @@ pub struct Root {
     file_expanded: Option<dc_state::Attachment>,
     /// The lines of the open whole-file dialog (`file_text.rs`).
     file_viewer: RefCell<Option<file_text::ViewerList>>,
+    /// The Save As dialog; tests answer it themselves.
+    save_prompt: Rc<dyn save_as::SavePrompt>,
     /// How many bytes of each text attachment its preview leaves out, by `texts` key.
     text_bytes_left: HashMap<String, u64>,
     view_reactions: Option<reactions_modal::ViewReactions>,
@@ -2119,6 +2122,7 @@ impl Root {
             file_language: HashMap::new(),
             file_expanded: None,
             file_viewer: RefCell::new(None),
+            save_prompt: Rc::new(save_as::NativeSavePrompt::new(cx.to_async())),
             text_bytes_left: HashMap::new(),
             view_reactions: None,
             polls: poll::PollUi::default(),
@@ -4027,12 +4031,9 @@ impl Root {
                     self.soundboard_fetched(&key, &body, cx);
                     return;
                 }
-                if key == lightbox::SAVED_KEY {
-                    self.lightbox_saved(&body, cx);
-                    return;
-                }
-                if key.starts_with(file_actions::DOWNLOAD_KEY_PREFIX) {
-                    self.attachment_downloaded(&key, &body, cx);
+                if key.starts_with(save_as::DONE_PREFIX) {
+                    let ok = body["ok"].as_bool() == Some(true);
+                    self.save_finished(&key, ok, cx);
                     return;
                 }
                 if key == "voice-logs-upload" {

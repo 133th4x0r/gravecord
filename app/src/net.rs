@@ -602,12 +602,12 @@ pub enum Request {
         limit: u64,
         user_ids: Vec<u64>,
     },
-    /// Saves a file (a CDN URL, no authorization) into the user's Downloads folder under a free name.
-    Download {
+    /// Saves a file (a CDN URL, no authorization) at the path chosen in Save As, replacing a file there (the dialog
+    /// asked first). The outcome comes back as `Update::Fetched { key: done, body: {"ok": bool} }`.
+    SaveTo {
         url: String,
-        filename: String,
-        /// When set, the outcome comes back as `Update::Fetched { key, body: {"ok": bool} }`.
-        done: Option<String>,
+        path: std::path::PathBuf,
+        done: String,
     },
     /// Not in the pinned client: DownloadAllAttachments (`app/src/ui/plugin_hooks/download_all.rs`). Each file is
     /// fetched from its first source that answers (four at a time); one file is saved as it is, several as a stored
@@ -1449,7 +1449,7 @@ impl Request {
             Request::RestWithContext { .. } => "RestWithContext",
             Request::SoundboardSounds { .. } => "SoundboardSounds",
             Request::GuildMembers { .. } => "GuildMembers",
-            Request::Download { .. } => "Download",
+            Request::SaveTo { .. } => "SaveTo",
             Request::DownloadAll { .. } => "DownloadAll",
             Request::BearerGet { .. } => "BearerGet",
             Request::Interaction { .. } => "Interaction",
@@ -1560,7 +1560,7 @@ impl Request {
             | Request::Save { .. }
             | Request::GuildSettings { .. }
             | Request::DmSettings { .. }
-            | Request::Download { .. }
+            | Request::SaveTo { .. }
             | Request::DownloadAll { .. }
             | Request::Interaction { .. }
             | Request::Pin { .. } => Inert::Deny,
@@ -3354,23 +3354,21 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body: report });
                 });
             }
-            Request::Download {
-                url,
-                filename,
-                done,
-            } => {
+            Request::SaveTo { url, path, done } => {
                 let updates = updates.clone();
                 tokio::spawn(async move {
-                    let saved = save_download(&url, &filename).await;
-                    if let Some(key) = done {
-                        let _ = updates.send(Update::Fetched {
-                            key,
-                            body: json!({
-                                "ok": saved.is_some(),
-                                "filename": saved,
-                            }),
-                        });
+                    let fetched = dc_http::download::get(&url, dc_http::download::Fetch::default())
+                        .await
+                        .map(|file| file.bytes)
+                        .map_err(|error| error.to_string());
+                    let saved = write_saved(&path, fetched);
+                    if let Err(error) = &saved {
+                        warn!("save failed: {error}");
                     }
+                    let _ = updates.send(Update::Fetched {
+                        key: done,
+                        body: json!({"ok": saved.is_ok()}),
+                    });
                 });
             }
             Request::DownloadAll {
@@ -4823,31 +4821,10 @@ pub fn is_fetch_failure(body: &Value) -> bool {
     body["fetch_failed"] == true
 }
 
-/// Fetches `url` and writes it into the Downloads folder under a free name; returns the saved file name on success.
-async fn save_download(url: &str, filename: &str) -> Option<String> {
-    let folder = crate::storage::home_dir().map(|home| home.join("Downloads"))?;
-    let _ = std::fs::create_dir_all(&folder);
-    let bytes = match dc_http::download::get(url, dc_http::download::Fetch::default()).await {
-        Ok(file) => file.bytes,
-        Err(error) => {
-            warn!("download failed: {error}");
-            return None;
-        }
-    };
-    let target = free_name(&folder, filename, |path| path.exists());
-    match std::fs::write(&target, &bytes) {
-        Ok(()) => {
-            let name = target
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| filename.to_owned());
-            Some(name)
-        }
-        Err(error) => {
-            warn!("download not saved: {error}");
-            None
-        }
-    }
+/// Writes a fetched body at the path Save As returned, replacing what is there.
+fn write_saved(path: &std::path::Path, fetched: Result<Vec<u8>, String>) -> Result<(), String> {
+    let bytes = fetched?;
+    std::fs::write(path, bytes).map_err(|error| error.to_string())
 }
 
 /// The first source of a file that answers with success.
@@ -6048,6 +6025,26 @@ mod tests {
             "/guilds/1/welcome-screen",
             404
         ));
+    }
+
+    /// Save As writes the body at the chosen path, replacing an older file, and writes nothing when the fetch failed.
+    #[test]
+    fn save_to_writes_the_chosen_path_only_after_a_fetch() {
+        let dir = std::env::temp_dir().join(format!("gv-save-to-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes.txt");
+        std::fs::write(&path, b"old").unwrap();
+        super::write_saved(&path, Ok(b"new body".to_vec())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new body");
+
+        let missing = dir.join("never.txt");
+        assert!(super::write_saved(&missing, Err("404".into())).is_err());
+        assert!(!missing.exists());
+
+        let unwritable = dir.join("no-such-folder").join("a.txt");
+        assert!(super::write_saved(&unwritable, Ok(vec![1])).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// DownloadAllAttachments' path: first source that answers, the stored ZIP of what came, one file alone.
