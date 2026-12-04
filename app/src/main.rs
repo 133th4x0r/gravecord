@@ -16,6 +16,7 @@ mod fonts;
 mod games;
 #[cfg(feature = "capture")]
 mod harness;
+mod heap_trim;
 mod idle;
 mod inert;
 mod inline;
@@ -417,6 +418,7 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<()> {
     start_trace::init();
+    heap_trim::start();
     dc_proto::replay::set_stage_hook(start_trace::mark_ago);
     #[cfg(feature = "capture")]
     replay_switches();
