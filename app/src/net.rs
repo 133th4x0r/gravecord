@@ -2617,6 +2617,7 @@ fn dispatch_rest_request(
             None
         };
         let method_name = method.to_string();
+        let expected_method = method.clone();
         let outcome = match (captcha.as_ref(), context.as_ref()) {
             (Some(headers), Some(ctx)) => {
                 client
@@ -2657,7 +2658,9 @@ fn dispatch_rest_request(
                 let captcha_keys: Option<Vec<&str>> = body["captcha_key"]
                     .as_array()
                     .map(|arr| arr.iter().filter_map(Value::as_str).collect());
-                if let Some(code) = body["code"].as_u64() {
+                if expected_empty_reply(&expected_method, &route, status.as_u16()) {
+                    debug!("{} found nothing: {status}", dc_http::redact::url(&route));
+                } else if let Some(code) = body["code"].as_u64() {
                     warn!(
                         "{} failed: {status} (code {code}, msg={safe_msg:?})",
                         dc_http::redact::url(&route)
@@ -3499,7 +3502,20 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             let _ = updates.send(Update::Fetched { key, body });
                         }
                         Err(error) => {
-                            warn!("fetch failed: {error}");
+                            let empty = matches!(
+                                &error,
+                                dc_http::Error::Status { status, .. }
+                                    if expected_empty_reply(
+                                        &reqwest::Method::GET,
+                                        &route,
+                                        status.as_u16(),
+                                    )
+                            );
+                            if empty {
+                                debug!("fetch found nothing: {error}");
+                            } else {
+                                warn!("fetch failed: {error}");
+                            }
                             let body = fetch_failure(&key, &error);
                             let _ = updates.send(Update::Fetched { key, body });
                         }
@@ -4659,6 +4675,29 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
 /// The body of an `Update::Fetched` for a failed `Request::Fetch`, one shape for every key: `fetch_failed` marks
 /// it, `status` is the HTTP status (0 for a transport error), `body` the response. The invite lookup and the two
 /// feeds that read their own flags keep them beside it.
+/// A 404 the official client takes as an empty result and does not report: a user with no note
+/// (`USER_NOTE_UPDATE` with no note), a guild with no welcome screen, an application command index that is not
+/// there, and the saved messages of an account without them (`SAVED_MESSAGES_UPDATE` with nothing).
+pub(crate) fn expected_empty_reply(method: &reqwest::Method, route: &str, status: u16) -> bool {
+    if status != 404 || method != reqwest::Method::GET {
+        return false;
+    }
+    let path = route.split('?').next().unwrap_or(route);
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    matches!(
+        segments.as_slice(),
+        ["users", "@me", "notes", _]
+            | ["users", "@me", "saved-messages"]
+            | ["users", "@me", "application-command-index"]
+            | ["guilds", _, "welcome-screen"]
+            | [
+                "guilds" | "channels" | "applications",
+                _,
+                "application-command-index"
+            ]
+    )
+}
+
 pub(crate) fn fetch_failure(key: &str, error: &dc_http::Error) -> Value {
     let (status, body) = match error {
         dc_http::Error::Status { status, body, .. } => (status.as_u16(), body.clone()),
@@ -5988,6 +6027,29 @@ async fn song_spotlight_http(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_notes_screens_and_indexes_are_not_failures() {
+        use super::expected_empty_reply as empty;
+        let get = reqwest::Method::GET;
+        assert!(empty(&get, "/users/@me/notes/1", 404));
+        assert!(empty(&get, "/guilds/1/welcome-screen", 404));
+        assert!(empty(&get, "/channels/1/application-command-index", 404));
+        assert!(empty(&get, "/guilds/1/application-command-index", 404));
+        assert!(empty(
+            &get,
+            "/users/@me/saved-messages?bookmark_ids=true",
+            404
+        ));
+        assert!(!empty(&get, "/users/@me/notes/1", 500));
+        assert!(!empty(&get, "/users/@me/notes/1", 403));
+        assert!(!empty(&get, "/channels/1/messages", 404));
+        assert!(!empty(
+            &reqwest::Method::PATCH,
+            "/guilds/1/welcome-screen",
+            404
+        ));
+    }
+
     /// DownloadAllAttachments' path: first source that answers, the stored ZIP of what came, one file alone.
     #[test]
     fn download_all_saves_what_answered_as_a_zip_or_one_file() {
