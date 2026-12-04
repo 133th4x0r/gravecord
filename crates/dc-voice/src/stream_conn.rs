@@ -128,6 +128,9 @@ pub enum StreamEvent {
     Live { privacy_code: Option<String> },
     /// A JPEG thumbnail of the stream (at most 512 x 288) for `POST /streams/<key>/preview`.
     Preview { jpeg: Vec<u8> },
+    /// The watched stream's owner announced its video (op 12 on the stream connection): its picture has a stream id
+    /// now (`RTC_CONNECTION_VIDEO` of module 803301), though no frame may have arrived yet.
+    Video,
     /// What the watched stream says it sends at most (`max_resolution`, `max_framerate` of its op 12): the height,
     /// `None` for the source's own, and the frames per second.
     Quality { height: Option<u32>, fps: u32 },
@@ -1836,6 +1839,7 @@ pub(crate) async fn run(
                             Some(VoiceOp::Video) => {
                                 let remote = signal::remote_video(data)?;
                                 if !sending && remote.user == owner {
+                                    let _ = events.send(StreamEvent::Video);
                                     if let Some((height, fps)) = remote.quality {
                                         let _ = events.send(StreamEvent::Quality { height, fps });
                                     }

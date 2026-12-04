@@ -194,6 +194,9 @@ struct Live {
     remote_quality: Option<(Option<u32>, u32)>,
     /// Module 773262: DAVE MLS stream epoch authenticator (`StreamEvent::Live { privacy_code }`).
     privacy_code: Option<String>,
+    /// The watched picture has a stream id (`StreamEvent::Video`, `RTC_CONNECTION_VIDEO`): the tile waits for its
+    /// first frame behind the spinner rather than blank.
+    video_known: bool,
 }
 
 static STREAM_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -850,6 +853,7 @@ impl Root {
                 started: Some(started),
                 remote_quality: None,
                 privacy_code: None,
+                video_known: false,
             },
         );
         info!("stream: create");
@@ -1130,6 +1134,7 @@ impl Root {
                 started: None,
                 remote_quality: watch.then_some((Some(1440), 60)),
                 privacy_code: None,
+                video_known: false,
             },
         );
         if watch {
@@ -1347,6 +1352,7 @@ impl Root {
                 started: None,
                 remote_quality: None,
                 privacy_code: None,
+                video_known: false,
             },
         );
         // The Stream Volume and Mute of this owner, as last chosen.
@@ -1454,6 +1460,25 @@ impl Root {
                 .and_then(|started| started.icon.clone()),
             viewer_ids: live.last.viewer_ids.clone(),
         })
+    }
+
+    /// `getActiveStreamForUser` of module 616356 as a stream tile reads it: `Some` for a stream this client sends or
+    /// watches, and for one whose Watch Stream was pressed while voice still connects (`watchStream` of module 401843
+    /// dispatches `STREAM_WATCH` at once, which sets it `CONNECTING`). The value: its picture has a stream id yet
+    /// (always for our own).
+    pub(super) fn stream_watch_progress(&self, owner: u64) -> Option<bool> {
+        if let Some((_, live)) = self
+            .video
+            .streams
+            .iter()
+            .find(|(key, _)| key.owner() == owner)
+        {
+            return Some(live.last.role == Role::Send || live.video_known);
+        }
+        self.video
+            .pending_watch
+            .filter(|(pending, _)| *pending == owner)
+            .map(|_| false)
     }
 
     /// The stream we send, if any.
@@ -1683,6 +1708,7 @@ impl Root {
                     live.controls = live.controls.renew();
                     live.generation = STREAM_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
                     live.remote_quality = None;
+                    live.video_known = false;
                     info!("stream: server named again, reconnecting");
                 } else {
                     info!("stream: both dispatches in, connecting");
@@ -1738,6 +1764,13 @@ impl Root {
         else {
             return;
         };
+        if matches!(event, StreamEvent::Video) {
+            if !live.video_known {
+                live.video_known = true;
+                cx.notify();
+            }
+            return;
+        }
         if let StreamEvent::Quality { height, fps } = event {
             live.remote_quality = Some((height, fps));
             cx.notify();
@@ -1759,6 +1792,7 @@ impl Root {
             live.controls = live.controls.renew();
             live.generation = STREAM_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
             live.remote_quality = None;
+            live.video_known = false;
             let generation = live.generation;
             info!(
                 ?reason,

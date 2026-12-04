@@ -192,6 +192,57 @@ pub(super) fn spinner() -> AnyElement {
         .into_any_element()
 }
 
+/// Where a stream tile stands on the way to its picture (`StreamTile` of module 555148, the same in live-1204).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StreamTilePhase {
+    /// Not watched (no active stream): the preview at `streamPreviewOpacity_7NOr2f` and Watch Stream.
+    Preview,
+    /// `STREAM_WATCH` made it `CONNECTING`, but the picture has no stream id yet: the video wrapper alone, empty.
+    Connecting,
+    /// The picture has a stream id and no frame yet: module 259264's empty preview and spinner.
+    Loading,
+    /// Frames.
+    Picture,
+}
+
+/// The phase of a stream tile from what [`Root::stream_watch_progress`] says (`None` while not watched, else whether
+/// the picture has a stream id) and whether a frame is drawn. The press on Watch Stream leaves `Preview` at once:
+/// `STREAM_WATCH` is dispatched before anything is sent.
+pub(super) fn stream_tile_phase(progress: Option<bool>, picture: bool) -> StreamTilePhase {
+    match progress {
+        None => StreamTilePhase::Preview,
+        Some(_) if picture => StreamTilePhase::Picture,
+        Some(false) => StreamTilePhase::Connecting,
+        Some(true) => StreamTilePhase::Loading,
+    }
+}
+
+/// Module 259264 while it waits for a first frame with no preview passed (the tiles pass none): `wrapper_rfWwnu`
+/// (`--black`), the 16:9 `emptyPreview_rfWwnu` across it (`linear-gradient(120deg, --primary-730, --primary-660)` at
+/// .6, centred by `margin: auto`), and the spinner in the middle.
+fn stream_loading(width: f32, height: f32) -> AnyElement {
+    let box_height = (width * 9. / 16.).min(height);
+    div()
+        .absolute()
+        .inset_0()
+        .bg(mid("--black"))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(px(box_height))
+                .opacity(0.6)
+                .bg(linear_gradient(
+                    120.,
+                    linear_color_stop(mid("--primary-730"), 0.),
+                    linear_color_stop(mid("--primary-660"), 1.),
+                )),
+        )
+        .child(spinner())
+        .into_any_element()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Menu {
     More,
@@ -844,6 +895,23 @@ impl Root {
         }
         self.toggle_call_fullscreen(window, cx);
         format!("call fullscreen: {}", self.vv.fullscreen)
+    }
+
+    /// Harness `callsim tile <peer>`: the phase of `owner`'s stream tile in the call shown.
+    #[cfg(feature = "capture")]
+    pub(crate) fn stream_tile_phase_name(&self, owner: u64) -> &'static str {
+        let (guild, channel) = self.vv.shown_call;
+        let picture = self
+            .participants(guild, channel)
+            .iter()
+            .find(|person| person.tile.user == owner && person.tile.kind == TileKind::Stream)
+            .is_some_and(|person| matches!(self.tile_media_for(person), TileMedia::Video(_)));
+        match stream_tile_phase(self.stream_watch_progress(owner), picture) {
+            StreamTilePhase::Preview => "preview",
+            StreamTilePhase::Connecting => "connecting",
+            StreamTilePhase::Loading => "loading",
+            StreamTilePhase::Picture => "picture",
+        }
     }
 
     /// Harness `call idle`: the idle state and what holds it off.
@@ -2181,9 +2249,16 @@ impl Root {
         let outside = self.vv.outside;
         let media = self.tile_media_for(person);
         let video = matches!(media, TileMedia::Video(_));
-        let waiting = stream_tile && stream.is_none() && !person.hidden && !person.ended;
+        let phase = stream_tile_phase(
+            stream_tile
+                .then(|| self.stream_watch_progress(user_id))
+                .flatten(),
+            video,
+        );
+        let waiting =
+            stream_tile && phase == StreamTilePhase::Preview && !person.hidden && !person.ended;
         let loading = if stream_tile {
-            stream.is_some() && !video
+            phase == StreamTilePhase::Loading
         } else {
             video_tiles::shows_video(&person.tile) && !video
         };
@@ -2442,7 +2517,11 @@ impl Root {
                 this.child(self.camera_failed_content(user_id, layout.tile_width, is_focus, cx))
             })
             .when(loading && !person.hidden && !camera_failed, |this| {
-                this.child(spinner())
+                this.child(if stream_tile {
+                    stream_loading(layout.tile_width, layout.tile_height)
+                } else {
+                    spinner()
+                })
             })
             .when(waiting, |this| {
                 let (guild, channel) = self.vv.shown_call;
@@ -5776,6 +5855,20 @@ fn focus_toggle_top(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stream_tile_leaves_its_preview_when_watch_stream_is_pressed() {
+        use super::{StreamTilePhase as Phase, stream_tile_phase as phase};
+        // Not watched: preview and Watch Stream, whatever is drawn.
+        assert_eq!(phase(None, false), Phase::Preview);
+        // The press (`STREAM_WATCH`, or a watch waiting for voice): connecting at once, before any reply.
+        assert_eq!(phase(Some(false), false), Phase::Connecting);
+        // The picture's stream id came (`RTC_CONNECTION_VIDEO`): the spinner until a frame.
+        assert_eq!(phase(Some(true), false), Phase::Loading);
+        assert_eq!(phase(Some(true), true), Phase::Picture);
+        // A frame drawn before the id was noted is still the picture.
+        assert_eq!(phase(Some(false), true), Phase::Picture);
+    }
+
     /// The end state of a double click on a tile, run the way this view gets it: the first press as a click, the
     /// second as the double click.
     fn double_click(fullscreen: bool, selected: bool) -> (bool, bool) {
