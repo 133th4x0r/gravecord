@@ -1107,7 +1107,7 @@ impl Root {
                 let loading_avatar = picture.is_none();
                 let presence = user
                     .as_ref()
-                    .and_then(|user| self.stores.presences.get(&user.id).cloned())
+                    .and_then(|user| self.stores.known_status(user.id).cloned())
                     .unwrap_or_else(|| "offline".to_owned());
                 let icon = div()
                     .relative()

@@ -2743,6 +2743,8 @@ impl Root {
                     self.row_heights.remove(&RowKey::Message { id, head: true });
                     self.row_heights.remove(&RowKey::Message { id, head: false });
                 }
+                // Nothing on screen reads what this event changes: the stores take it without a redraw.
+                let unseen = self.dispatch_unseen(&name, &data);
                 self.stores.dispatch(&name, &data);
                 plugin_hooks::unread_count_badge::dispatch_event(&name, &data, &self.stores);
                 self.incoming_arrival_after(incoming_arrival);
@@ -2854,7 +2856,7 @@ impl Root {
                 ) {
                     self.spotify_presence_changed(cx);
                 }
-                self.calls_after_dispatch(&name, cx);
+                self.calls_after_dispatch(&name, !unseen, cx);
                 self.interaction_dispatched(&name, &data, cx);
                 if name == "READY" {
                     self.voice_after_dispatch(&name, cx);
@@ -3182,12 +3184,23 @@ impl Root {
                     self.select(joined, None);
                 }
                 if name == "TYPING_START" {
-                    // Redraw when the notice runs out.
+                    // Redraw when the notice runs out, if anything has shown that channel's typing by then.
+                    let channel = data["channel_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok());
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(TYPING_DURATION).await;
-                        let _ = this.update(cx, |_, cx| cx.notify());
+                        let _ = this.update(cx, |this, cx| {
+                            if this.typing_expiry_shows(channel) {
+                                cx.notify();
+                            }
+                        });
                     })
                     .detach();
+                }
+                // Nothing on screen read what changed: no redraw at the end of the update either.
+                if unseen {
+                    return;
                 }
             }
             Update::Messages {
