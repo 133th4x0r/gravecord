@@ -238,6 +238,7 @@ mod guild_guide;
 mod guild_navigation;
 mod guild_stack;
 pub(crate) mod hover_bar;
+mod hover_popout;
 pub(crate) mod image_cache;
 mod image_crop;
 pub(crate) mod image_fit;
@@ -1706,6 +1707,8 @@ pub struct Root {
     header_popout: Option<message_header::HeaderPopout>,
     /// The voice hover cards (modules 75604 and 772800).
     voice_hover: voice_badge::VoiceHover,
+    /// The hover-opened popout the pointer can reach (modules 421773 and 502572).
+    hover_popout: hover_popout::HoverPopout,
     /// Module 687340 (`ChannelTabsStore`): open channel tabs (max 25, pin/unpin, active focus).
     channel_tabs: context_menu::ChannelTabsState,
     /// Module 698405 (`LurkerJoinPopout`): join-server CTA popout for lurked guilds.
@@ -2347,6 +2350,7 @@ impl Root {
             role_popout: None,
             header_popout: None,
             voice_hover: Default::default(),
+            hover_popout: Default::default(),
             channel_tabs: context_menu::ChannelTabsState::default(),
             lurker_popout: None,
             copied_code: HashSet::new(),
@@ -4893,6 +4897,7 @@ impl Root {
         self.account_panel_hovered = false;
         self.group_header_hover = false;
         self.hovered_welcome = false;
+        self.hover_popout.dismiss();
     }
 
     pub(in crate::ui) fn overlay_modal_count(&self) -> usize {
