@@ -17021,6 +17021,8 @@ impl Render for Root {
         self.upload_area_frame(cx);
         #[cfg(feature = "capture")]
         let _build = crate::perf::Timer::build();
+        // What the main view reads is its own, never a region's left from an earlier build.
+        motion::leave_view();
         // The motion clock for this frame; reduced motion as module 775602 decides it.
         motion::begin_frame(motion::decide_reduced(
             self.pref_on("sync_reduced_motion", true),
