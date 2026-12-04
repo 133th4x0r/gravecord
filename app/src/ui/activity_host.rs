@@ -52,17 +52,31 @@ fn pip_bounds(window: &Window) -> (f32, f32, f32, f32) {
     )
 }
 
+/// A user as the SDK commands carry one (module 639621): `flags` and `public_flags` are both the public flags,
+/// `premium_type` is always 0.
 fn user_json(user: &dc_state::User) -> Value {
+    // 574165: a decoration needs its SKU and its asset.
+    let decoration = user
+        .avatar_decoration
+        .as_deref()
+        .and_then(|decoration| {
+            Some(json!({
+                "asset": decoration.asset.as_deref()?,
+                "sku_id": decoration.sku_id.to_string(),
+                "expires_at": decoration.expires_at,
+            }))
+        })
+        .unwrap_or(Value::Null);
     json!({
         "id": user.id.to_string(),
         "username": user.username,
         "discriminator": user.discriminator,
         "global_name": user.global_name,
         "avatar": user.avatar,
-        "avatar_decoration_data": null,
+        "avatar_decoration_data": decoration,
         "bot": user.bot,
-        "flags": 0,
-        "public_flags": 0,
+        "flags": user.public_flags,
+        "public_flags": user.public_flags,
         "premium_type": 0,
     })
 }
@@ -770,13 +784,15 @@ impl Root {
 
         Some(sdk::Context {
             application_id: running.application_id.clone(),
+            application_name: running.name.clone(),
+            party_privacy: crate::rpc::party_privacy(),
             origin: super::activity_launch::activity_origin(&running.application_id),
             frame_id: running.frame_id.clone(),
             user: user_json(me),
             channel_id: running.instance.channel_id.clone(),
             guild_id: running.instance.guild_id.clone(),
             participants,
-            locale: "en-US".to_owned(),
+            locale: dc_intl::locale().to_owned(),
             cdn_host: "cdn.discordapp.com".to_owned(),
             api_endpoint: "//discord.com/api".to_owned(),
             custom_id: None,
@@ -984,6 +1000,8 @@ impl Root {
                         .as_u64()
                         .map(|op| if op == 0 { "HANDSHAKE" } else { "" }))
                         && !cmd.is_empty()
+                        // Every console line of a ready page arrives as CAPTURE_LOG.
+                        && cmd != "CAPTURE_LOG"
                         && host.seen.len() < 40
                     {
                         host.seen.push(cmd.to_owned());
@@ -1880,6 +1898,34 @@ mod tests {
         pip_expand_aria_label, pip_mute_label, pip_open_label, select_activity_pip_participant,
         voice_app_surface_status_copy,
     };
+
+    #[test]
+    fn the_sdk_user_carries_the_public_flags_and_the_decoration_like_module_639621() {
+        let user = dc_state::User {
+            id: 9,
+            username: "me".into(),
+            discriminator: "0".into(),
+            public_flags: 64,
+            flags: 1 << 20,
+            avatar_decoration: Some(Box::new(dc_state::collectibles::AvatarDecoration {
+                sku_id: 77,
+                asset: Some("a_deco".into()),
+                expires_at: None,
+            })),
+            ..Default::default()
+        };
+        let value = super::user_json(&user);
+        assert_eq!(value["flags"], 64);
+        assert_eq!(value["public_flags"], 64);
+        assert_eq!(value["premium_type"], 0);
+        assert_eq!(
+            value["avatar_decoration_data"],
+            serde_json::json!({"asset": "a_deco", "sku_id": "77", "expires_at": null})
+        );
+        assert!(value["avatar"].is_null());
+        let plain = super::user_json(&dc_state::User::default());
+        assert!(plain["avatar_decoration_data"].is_null());
+    }
 
     #[test]
     fn the_counter_reads_like_the_official_one() {
