@@ -16,6 +16,7 @@ use gpui::{
 use motion::Transitions as _;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1096,8 +1097,8 @@ impl Root {
     /// One question (`er` of 215764): "Question {n} of {count}" (`body-sm/medium`, `text-muted`), Required after a
     /// dot (`headerSeparator_8Ei6w_`, `text-brand`), the title (`title_8Ei6w_`, `heading-xl/semibold`) and the options
     /// two by two (`promptOptions_8Ei6w_`) in the scroller (`scrollerContent_8Ei6w_`), the buttons under it.
-    /// GAP: a DROPDOWN question (`el`, the multi-select of module 839447) shows the option buttons of `er`; the
-    /// answers and what they send are the same.
+    /// A DROPDOWN question (`el`) has the same header, title and buttons with the combobox of module 839447 in place
+    /// of the options.
     fn onboarding_prompt_step(
         &self,
         guild: &Guild,
@@ -1121,27 +1122,43 @@ impl Root {
         let unanswered = answered.is_empty();
         let blocked = unanswered && prompt.required;
         let prompt_id = prompt.id;
-        let rows = prompt.options.len().div_ceil(2).max(1) as u16;
-        let mut grid = div()
-            .grid()
-            .grid_cols(2)
-            .grid_rows(rows)
-            .gap(px(12.))
-            .mb(px(24.));
-        for option in &prompt.options {
-            let option_id = option.id;
-            grid = grid.child(self.onboarding_option_button(
-                option,
-                answered.contains(&option.id),
+        let options: AnyElement = if prompt.kind == super::onboarding_prompts::DROPDOWN {
+            self.onboarding_question_dropdown(
+                format!("onboarding-flow-dropdown:{prompt_id}"),
+                prompt,
+                &answered,
                 false,
-                move |this, selected, cx| {
+                Rc::new(move |this, option, selected, cx| {
                     this.onboarding_prompts
-                        .select_option(guild_id, prompt_id, option_id, selected);
+                        .select_option(guild_id, prompt_id, option, selected);
                     cx.notify();
-                },
+                }),
                 cx,
-            ));
-        }
+            )
+        } else {
+            let rows = prompt.options.len().div_ceil(2).max(1) as u16;
+            let mut grid = div()
+                .grid()
+                .grid_cols(2)
+                .grid_rows(rows)
+                .gap(px(12.))
+                .mb(px(24.));
+            for option in &prompt.options {
+                let option_id = option.id;
+                grid = grid.child(self.onboarding_option_button(
+                    option,
+                    answered.contains(&option.id),
+                    false,
+                    move |this, selected, cx| {
+                        this.onboarding_prompts
+                            .select_option(guild_id, prompt_id, option_id, selected);
+                        cx.notify();
+                    },
+                    cx,
+                ));
+            }
+            grid.into_any_element()
+        };
         let help = self.onboarding_flow_help(guild, prompt, &answered);
         let header = div()
             .flex()
@@ -1199,7 +1216,7 @@ impl Root {
                     .text_color(color("--text-strong"))
                     .child(prompt.title.clone()),
             )
-            .child(grid);
+            .child(options);
         let back = prompt_has_back(index, connections).then(|| {
             Self::onboarding_back_button("onboarding-flow-back")
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1451,6 +1468,7 @@ impl Root {
         };
         flow.step = step;
         let guild = flow.guild_id;
+        self.drop_combobox();
         match step {
             FlowStep::Prompt(_) => {
                 if self.stores.guild(guild).is_some_and(fetches_form) {
