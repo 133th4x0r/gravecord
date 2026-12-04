@@ -838,6 +838,7 @@ impl Root {
             || self.oauth_open()
             || self.voice_dialog_open()
             || self.quick_switcher.is_some()
+            || self.rest_captcha.is_some()
     }
 
     /// The call view's stage in window coordinates, as the last frame painted it.
