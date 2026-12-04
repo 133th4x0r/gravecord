@@ -7470,6 +7470,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let typing = self.typing_line(cx);
+        if typing.is_none() {
+            slowmode::typing_overflow_reset();
+        }
         if typing.is_none() && slowmode.is_none() {
             return None;
         }
@@ -7505,17 +7508,13 @@ impl Root {
             })
             .map(|user| self.guild_display_name(&user))
             .collect();
-        // Module 620014 `X`: one, two and three names (`lJ9sZX`, `rB0CUa`, `StKThj`), else "Several people"
-        // (`Q8lUnE`); the names in bold.
-        let runs = match names.as_slice() {
-            [] => return None,
-            [a] => dc_intl::format_runs("lJ9sZX", &[("a", a.into())]),
-            [a, b] => dc_intl::format_runs("rB0CUa", &[("a", a.into()), ("b", b.into())]),
-            [a, b, c] => dc_intl::format_runs(
-                "StKThj",
-                &[("a", a.into()), ("b", b.into()), ("c", c.into())],
-            ),
-            _ => dc_intl::format_runs("Q8lUnE", &[]),
+        // Module 620014 `X`: one, two and three names, else "Several people"; the names in bold. The full sentence is
+        // measured against the row and one to three names that do not fit read "Multiple people".
+        let full = slowmode::typing_runs(&names, false)?;
+        let runs = if tweaks.is_none() && slowmode::typing_overflow() {
+            slowmode::typing_runs(&names, true)?
+        } else {
+            full.clone()
         };
         // `.inTextChannel_U9Tvvz.base_U9Tvvz`: `--space-md` (16) in, `--text-subtle`; `typingDots_U9Tvvz` 8px in; the
         // dots are module 128539's CSS dots under the experiment, else module 863610's (`typing_avatar`); the text
@@ -7524,8 +7523,9 @@ impl Root {
             div()
                 .opacity(opacity)
                 // `.typingDots_U9Tvvz`: `display: flex; flex: 1 1 auto; overflow: hidden; align-items: center`. The basis
-                // is zero here: the official line swaps a name list that does not fit for the short "Multiple people"
-                // sentence, so the notice never gives up width to the names; a line cut at the notice is the same outcome.
+                // is zero here: a name list that does not fit becomes the short "Multiple people" sentence, so the
+                // notice never gives up width to the names.
+                .relative()
                 .flex()
                 .flex_1()
                 .min_w(px(0.))
@@ -7535,6 +7535,9 @@ impl Root {
                 .line_height(px(16.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-subtle"))
+                .when(tweaks.is_none(), |row| {
+                    row.child(slowmode::typing_measure(full))
+                })
                 .child(
                     div()
                         .flex_none()
