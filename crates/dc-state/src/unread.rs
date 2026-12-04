@@ -378,12 +378,14 @@ fn add_mentions(counts: &mut Counts, stores: &Stores, channel: Id) {
     }
 }
 
-/// How long a cached answer held against the clock before it knew when the clock changes it (`FIXED_TTL`, for
-/// measuring the change). What callers change directly is caught by `stamp`; what only events change (roles, the
-/// member, the guild) by the cache being cleared on them; what the clock changes by `clock_edge`.
+/// The longest a cached answer is kept. What callers change directly is caught by `stamp`; what only events change
+/// (roles, the member, the guild) by the cache being cleared on them; what the clock changes by `clock_edge`. Read
+/// states are changed in place by many callers (local acks, jumps, mark-read) and are not in `stamp`, so an answer
+/// never outlives this.
 const COUNTS_TTL_MS: i64 = 250;
 
-/// Makes a cached answer last `COUNTS_TTL_MS` again whatever the clock does (a before for measurements).
+/// Makes a cached answer last `COUNTS_TTL_MS` whatever the clock does, ignoring `clock_edge` (a before for
+/// measurements).
 pub static FIXED_TTL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The first moment after `now_ms` at which the clock alone can change the guild's counts: a mute of the guild, a
@@ -457,7 +459,7 @@ pub fn guild_counts(stores: &Stores, guild: &Guild, now: DateTime<Utc>) -> Count
     }
     drop(cache);
     let counts = guild_counts_uncached(stores, guild, now);
-    let until_ms = clock_edge(stores, guild, now_ms);
+    let until_ms = clock_edge(stores, guild, now_ms).min(now_ms.saturating_add(COUNTS_TTL_MS));
     stores
         .counts_cache
         .lock()
@@ -768,7 +770,7 @@ mod tests {
             assert_eq!(cached, guild_counts_uncached(&stores, &guild, at), "{at}");
             assert_eq!(cached.unread, at > end, "{at}");
         }
-        // Nothing pending: the answer holds until something else changes it.
+        // Nothing pending on the clock.
         assert_eq!(
             clock_edge(
                 &stores,
@@ -777,6 +779,23 @@ mod tests {
             ),
             i64::MAX
         );
+    }
+    #[test]
+    fn a_read_state_changed_in_place_shows_within_the_cache_lifetime() {
+        let mut stores = setup();
+        message(&mut stores, "20", json!([]));
+        let guild = stores.guilds[0].clone();
+        let start = Utc::now();
+        assert!(guild_counts(&stores, &guild, start).unread);
+        // A local ack writes the read state without any event or anything `stamp` reads.
+        let latest = stores.read_states.latest[&20];
+        stores.read_states.ack_local(20, latest, false);
+        let later = start + chrono::Duration::milliseconds(COUNTS_TTL_MS);
+        assert_eq!(
+            guild_counts(&stores, &guild, later),
+            guild_counts_uncached(&stores, &guild, later)
+        );
+        assert!(!guild_counts(&stores, &guild, later).unread);
     }
     #[test]
     fn low_importance_mentions_promote_on_a_direct_ping() {
