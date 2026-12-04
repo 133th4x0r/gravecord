@@ -2128,6 +2128,15 @@ mod tests {
     }
 
     #[test]
+    fn the_high_contrast_badge_content_is_new_until_dismissed() {
+        // ACCESSIBILITY_HIGH_CONTRAST_MODE_NEW_BADGE (module 554146).
+        assert!(!content_dismissed(&[], 583));
+        let (_, settings) = dismiss_content(&[], 583);
+        assert!(content_dismissed(&settings, 583));
+        assert!(!content_dismissed(&settings, 584));
+    }
+
+    #[test]
     fn choosing_the_default_tone_is_an_empty_value_not_an_absent_one() {
         let (_, toned) = set_diversity_surrogate(&[], DIVERSITY_SURROGATES[4]);
         let (patch, cleared) = set_diversity_surrogate(&toned, "");
