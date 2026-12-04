@@ -6,6 +6,7 @@
 use super::text;
 use crate::editor::{Editor, EditorEvent};
 use crate::parity::Parity;
+use crate::ui::settings::client_theme::solid;
 use crate::ui::{Root, color};
 use gpui::{
     AnyElement, Bounds, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -312,12 +313,12 @@ impl Root {
                 // GAP: the role popout's inner spacing is the profile capture's; it has no DOM capture of its own.
                 .when(role, |this| {
                     this.rounded(px(4.))
-                        .bg(color("--background-base-low"))
+                        .bg(solid("--background-base-low"))
                         .gap(px(16.))
                 })
                 .when(!role, |this| {
                     this.rounded(px(8.))
-                        .bg(color("--background-surface-high"))
+                        .bg(solid("--background-surface-high"))
                         .gap(px(16.))
                 })
                 // The profile capture: `wrapper_aD5zqo` 174px tall, the 150px box with the 8px hue bar 8px under it,

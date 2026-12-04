@@ -12,6 +12,7 @@
 //! as en-US writes them whatever the locale, since the locale's currency patterns are not in the compiled ICU data.
 
 use super::Root;
+use super::client_theme::solid;
 use crate::parity::Parity;
 use crate::ui::nitro::{oklab, rgb};
 use crate::ui::{color, icon, tooltip};
@@ -472,7 +473,7 @@ impl Root {
             .rounded(px(16.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-surface-high"))
+            .bg(solid("--background-surface-high"))
             .py(px(32.))
             .px(px(24.))
             .flex()
@@ -959,7 +960,7 @@ impl Root {
                 .max_w(px(1000.))
                 .p(px(8.))
                 .rounded(px(4.))
-                .bg(color("--background-base-lower"))
+                .bg(solid("--background-base-lower"))
                 .flex()
                 .items_center()
                 .child(div().flex_none().mr(px(6.)).child(icon(
