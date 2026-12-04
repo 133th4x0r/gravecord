@@ -437,8 +437,9 @@ impl Root {
     /// then one button per platform, 44px squares 8px apart.
     pub(super) fn connection_grid(&self, cx: &mut Context<Self>) -> AnyElement {
         let tiles = self.connection_tiles(false, cx);
+        // `baseSettingWrapper_4Z2WJy`: 8px above and below.
         div()
-            .pt(px(8.))
+            .py(px(8.))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -537,6 +538,8 @@ impl Root {
                     button,
                     cx,
                 )
+                // `wrapper_jn4e52` stands 45px tall around the 44px button in the settings grid.
+                .when(!in_dialog, |wrapper| wrapper.h(px(45.)).flex_none())
                 .into_any_element(),
             );
         }
@@ -558,6 +561,8 @@ impl Root {
                     button,
                     cx,
                 )
+                // `wrapper_jn4e52` stands 45px tall around the 44px button in the settings grid.
+                .when(!in_dialog, |wrapper| wrapper.h(px(45.)).flex_none())
                 .into_any_element(),
             );
         }
@@ -692,14 +697,10 @@ impl Root {
             .collect();
         if rows.is_empty() {
             // `hh.SG` with `WenGZ2` and `aoLS84`.
-            // 10px more room under the grid than the apps list has under its description (captured positions).
-            return div()
-                .mt(px(10.))
-                .child(empty_state(
-                    dc_intl::tr("No Connections"),
-                    dc_intl::tr("Connect your accounts to unlock special Discord integrations"),
-                ))
-                .into_any_element();
+            return empty_state(
+                dc_intl::tr("No Connections"),
+                dc_intl::tr("Connect your accounts to unlock special Discord integrations"),
+            );
         }
         // `connectionList_yX-kzH`: a grid 24px apart, the count heading first.
         div()
