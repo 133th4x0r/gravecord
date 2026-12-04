@@ -164,10 +164,10 @@ impl Root {
                 return prod.name;
             }
             match sku_id {
-                "978380684370378762" => "Nitro Basic".to_owned(),
-                "521846918637420545" => "Nitro Classic".to_owned(),
-                "521847234246082599" => "Nitro".to_owned(),
-                "590663762298667008" => "Server Boost".to_owned(),
+                "978380684370378762" => dc_intl::tr("Nitro Basic").to_owned(),
+                "521846918637420545" => dc_intl::tr("Nitro Classic").to_owned(),
+                "521847234246082599" => dc_intl::tr("Nitro").to_owned(),
+                "590663762298667008" => dc_intl::tr("Server Boost").to_owned(),
                 _ => "Discord Gift".to_owned(),
             }
         };
@@ -432,7 +432,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
-                                    .child("Copy")
+                                    .child(dc_intl::tr("Copy"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             code_copy.clone(),
@@ -461,7 +461,7 @@ impl Root {
                                             .text_size(px(12.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--white"))
-                                            .child("Send")
+                                            .child(dc_intl::tr("Send"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.gift_ready_modal =
                                                     Some(GiftReadyModal::for_gift(
@@ -498,7 +498,7 @@ impl Root {
                                             .text_color(color(
                                                 "--control-critical-secondary-text-default",
                                             ))
-                                            .child("Revoke")
+                                            .child(dc_intl::tr("Revoke"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let _ = this.requests.send(Request::Rest {
                                                     key: Some(format!(
@@ -578,7 +578,7 @@ impl Root {
                             .text_size(px(12.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--white"))
-                            .child("Claim")
+                            .child(dc_intl::tr("Claim"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.partner_reward_modal = Some(PartnerRewardState {
                                     promo_id: promo_id.clone(),
@@ -802,7 +802,11 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
-                                    .child(if copied { "Copied" } else { "Copy" })
+                                    .child(if copied {
+                                        dc_intl::tr("Copied")
+                                    } else {
+                                        dc_intl::tr("Copy")
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             code_copy.clone(),

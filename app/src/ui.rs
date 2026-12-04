@@ -10557,7 +10557,7 @@ impl Root {
                 .get(&format!("coded-app:{app_id}"))
                 .and_then(|v| v["name"].as_str())
                 .filter(|s| !s.is_empty())
-                .map(|name| format!("Linked to {name}"))
+                .map(|name| dc_intl::t!("xdHk1z", applicationName = name))
                 .unwrap_or_else(|| "Linked to Lobby".to_owned());
             div()
                 .id(SharedString::from(format!("header-linked-lobby-{id}")))
@@ -15903,30 +15903,34 @@ impl Root {
                                 menu_row(
                                     "composer-gift-nitro",
                                     "nitro_wheel",
-                                    "Gift Nitro".to_owned(),
+                                    dc_intl::tr("Gift Nitro").to_owned(),
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.gift_menu_open = false;
-                                    this.open_purchase(true, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.gift_menu_open = false;
+                                        this.open_purchase(true, cx);
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
                                     "composer-gift-shop",
                                     "shop",
-                                    "Gift a Shop Item".to_owned(),
+                                    dc_intl::tr("Gift a Shop Item").to_owned(),
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.gift_menu_open = false;
-                                    this.open_shop(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.gift_menu_open = false;
+                                        this.open_shop(cx);
+                                    },
+                                )),
                             )
                             .when_some(dm_wishlist_peer, |col, (uid, name)| {
                                 col.child(
                                     menu_row(
                                         "composer-gift-wishlist",
                                         "golive_heart",
-                                        format!("{name}'s Wishlist"),
+                                        dc_intl::t!("YcL/Vr", username = name.as_str()),
                                     )
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| {

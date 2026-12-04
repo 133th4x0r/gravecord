@@ -1070,7 +1070,7 @@ impl Root {
                                         div()
                                             .font_weight(FontWeight(500.))
                                             .text_color(color("--text-strong"))
-                                            .child("Wumpus"),
+                                            .child(dc_intl::tr("Wumpus")),
                                     )
                                     .child(
                                         div()
