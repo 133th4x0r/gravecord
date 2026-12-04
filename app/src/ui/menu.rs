@@ -3166,6 +3166,8 @@ impl Root {
             .quick_reactions()
             .into_iter()
             .chain(self.hover_bar_reactions())
+            // Add Reaction's submenu lists up to twelve more: favourites, then the frecent ones.
+            .chain(self.priority_reactions().into_iter().take(12))
             .collect();
         for item in wanted {
             self.request_quick_reaction_item(&item);
