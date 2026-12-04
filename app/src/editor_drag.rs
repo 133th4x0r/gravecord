@@ -2,9 +2,9 @@
 //! button is let go, as a native field (and Blink's) does: the listeners are window-wide while the drag lasts, so a
 //! pointer outside the field keeps extending the selection and a release outside ends it.
 //!
-//! Outside the field the pointer is clamped onto the text: above the visible text it reaches the start of the text
-//! (or the first visible row, when rows are scrolled out above), under it the end (or the last visible row), and beside
-//! it the nearest place on the pointer's row. While the pointer is held past an edge with rows hidden beyond it, the
+//! Outside the text the pointer is clamped onto it: in the box's padding it reads as on the nearest row, above the box
+//! it reaches the start of the text (or the first visible row, when rows are scrolled out above), under it the end (or
+//! the last visible row), and beside it the nearest place on the pointer's row. While the pointer is held past an edge with rows hidden beyond it, the
 //! selection keeps growing one row at a time and the scrolling box follows the caret (`ui::caret_follow`).
 
 use super::{Editor, Laid, Line};
@@ -34,6 +34,8 @@ pub(super) struct Drag {
     /// Auto-scroll distance gathered towards the next row.
     carry: Pixels,
     ticking: bool,
+    /// Whether the window has been seen active during the drag: only a change to inactive ends it.
+    seen_active: bool,
 }
 
 impl Drag {
@@ -43,6 +45,18 @@ impl Drag {
         self.anchor = anchor;
         self.pointer = None;
         self.carry = px(0.);
+        self.seen_active = false;
+    }
+
+    /// Whether the drag has to end now: the window went inactive during it, or the field lost focus.
+    fn lost(&mut self, window_active: bool, focused: bool) -> bool {
+        if !self.active {
+            return false;
+        }
+        if window_active {
+            self.seen_active = true;
+        }
+        (self.seen_active && !window_active) || !focused
     }
 
     pub(super) fn end(&mut self) {
@@ -83,21 +97,42 @@ fn hidden_below(text: Bounds<Pixels>, shown: Bounds<Pixels>) -> bool {
     text.bottom() > shown.bottom() + px(0.5)
 }
 
-/// Where `pointer` (window coordinates) lands in a text laid out at `text`, of which `shown` is visible.
+/// The field's box around the visible text `shown`: the clip `view` it is painted in, at most one row past the text
+/// above and below (a field with no clipping box of its own reads its row's height as its padding).
+pub(super) fn field_box(
+    shown: Bounds<Pixels>,
+    view: Bounds<Pixels>,
+    line_height: Pixels,
+) -> Bounds<Pixels> {
+    let top = view.top().max(shown.top() - line_height).min(shown.top());
+    let bottom = view
+        .bottom()
+        .min(shown.bottom() + line_height)
+        .max(shown.bottom());
+    Bounds::new(
+        point(shown.left(), top),
+        gpui::size(shown.size.width, bottom - top),
+    )
+}
+
+/// Where `pointer` (window coordinates) lands in a text laid out at `text`, of which `shown` is visible inside the
+/// field's box `boxed`. Between the box's edge and the text (its padding) the pointer reads as on the nearest visible
+/// row; past the box it reaches the start or end of the text, unless rows are scrolled out that way.
 pub(super) fn target(
     pointer: Point<Pixels>,
     text: Bounds<Pixels>,
     shown: Bounds<Pixels>,
+    boxed: Bounds<Pixels>,
 ) -> Target {
     let x = pointer.x - text.left();
     if pointer.y < shown.top() {
-        if hidden_above(text, shown) {
+        if hidden_above(text, shown) || pointer.y >= boxed.top() {
             Target::At(point(x, shown.top() - text.top()))
         } else {
             Target::Start
         }
     } else if pointer.y >= shown.bottom() {
-        if hidden_below(text, shown) {
+        if hidden_below(text, shown) || pointer.y < boxed.bottom() {
             Target::At(point(x, shown.bottom() - text.top() - px(1.)))
         } else {
             Target::End
@@ -281,7 +316,8 @@ impl Laid {
     /// The offset a drag reaches with the pointer at `pointer` (window coordinates); `len` is the text's length.
     fn drag_index(&self, pointer: Point<Pixels>, len: usize) -> Option<usize> {
         let (text, shown) = self.shown()?;
-        Some(match target(pointer, text, shown) {
+        let boxed = field_box(shown, self.view.unwrap_or(text), self.line_height());
+        Some(match target(pointer, text, shown, boxed) {
             Target::Start => 0,
             Target::End => len,
             Target::At(at) => self.index_clamped(at),
@@ -358,7 +394,10 @@ impl Editor {
 
     /// One auto-scroll tick while the pointer is held past an edge; false once the drag or the hold is over.
     fn autoscroll_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.drag.active && (!window.is_window_active() || !self.focus.is_focused(window)) {
+        if self
+            .drag
+            .lost(window.is_window_active(), self.focus.is_focused(window))
+        {
             self.drag.end();
         }
         let delta = match (self.drag.active, self.drag.pointer) {
@@ -393,12 +432,13 @@ impl Editor {
 /// the left button no longer down (released while the window had no capture), a blurred window or a field that lost
 /// focus end it too.
 pub(super) fn paint_listeners(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
-    let lost = {
-        let editor = editor.read(cx);
-        editor.drag.active && (!window.is_window_active() || !editor.focus.is_focused(window))
-    };
-    if lost {
-        editor.update(cx, |editor, _| editor.drag.end());
+    if editor.read(cx).drag.active {
+        let active = window.is_window_active();
+        editor.update(cx, |editor, _| {
+            if editor.drag.lost(active, editor.focus.is_focused(window)) {
+                editor.drag.end();
+            }
+        });
     }
     window.on_mouse_event({
         let editor = editor.clone();
@@ -528,26 +568,55 @@ mod tests {
     #[test]
     fn targets_outside_the_visible_text() {
         let text = bounds(100., 100., 200., 66.);
-        // Nothing scrolled out: above is the start, under is the end, beside is the pointer's row.
-        assert_eq!(target(point(px(150.), px(20.)), text, text), Target::Start);
-        assert_eq!(target(point(px(150.), px(500.)), text, text), Target::End);
+        // A box with 17px of padding above and under the text, as the composer's.
+        let boxed = field_box(text, bounds(80., 83., 240., 100.), px(22.));
+        assert_eq!(boxed, bounds(100., 83., 200., 100.));
+        // Nothing scrolled out: past the box above is the start, under it the end, beside is the pointer's row.
         assert_eq!(
-            target(point(px(10.), px(130.)), text, text),
+            target(point(px(150.), px(20.)), text, text, boxed),
+            Target::Start
+        );
+        assert_eq!(
+            target(point(px(150.), px(500.)), text, text, boxed),
+            Target::End
+        );
+        assert_eq!(
+            target(point(px(10.), px(130.)), text, text, boxed),
             Target::At(point(px(-90.), px(30.)))
         );
         assert_eq!(
-            target(point(px(900.), px(165.)), text, text),
+            target(point(px(900.), px(165.)), text, text, boxed),
             Target::At(point(px(800.), px(65.)))
+        );
+        // In the padding: the first or last row, at the pointer's x.
+        assert_eq!(
+            target(point(px(150.), px(90.)), text, text, boxed),
+            Target::At(point(px(50.), px(0.)))
+        );
+        assert_eq!(
+            target(point(px(150.), px(175.)), text, text, boxed),
+            Target::At(point(px(50.), px(65.)))
+        );
+        // No clipping box of its own: one row of room above and under.
+        let open = field_box(text, bounds(0., 0., 2000., 2000.), px(22.));
+        assert_eq!(open, bounds(100., 78., 200., 110.));
+        assert_eq!(
+            target(point(px(150.), px(77.)), text, text, open),
+            Target::Start
+        );
+        assert_eq!(
+            target(point(px(150.), px(79.)), text, text, open),
+            Target::At(point(px(50.), px(0.)))
         );
         // Rows hidden above and below a 22px window onto the middle row: the edge rows that show.
         let shown = visible(text, bounds(0., 122., 1000., 22.));
         assert_eq!(shown, bounds(100., 122., 200., 22.));
         assert_eq!(
-            target(point(px(150.), px(20.)), text, shown),
+            target(point(px(150.), px(20.)), text, shown, shown),
             Target::At(point(px(50.), px(22.)))
         );
         assert_eq!(
-            target(point(px(150.), px(500.)), text, shown),
+            target(point(px(150.), px(500.)), text, shown, shown),
             Target::At(point(px(50.), px(43.)))
         );
         // A clip that misses the text leaves the whole text.
@@ -594,6 +663,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_window_going_inactive_during_the_drag_ends_it() {
+        let mut drag = Drag::default();
+        drag.begin(Unit::Char, 0..0);
+        // Pressed in a window that is not active (a non-activating one): the drag goes on.
+        assert!(!drag.lost(false, true));
+        assert!(!drag.lost(true, true));
+        // Active, then blurred: it ends.
+        assert!(drag.lost(false, true));
+        drag.begin(Unit::Char, 0..0);
+        assert!(drag.lost(true, false));
+        drag.end();
+        assert!(!drag.lost(false, false));
+    }
+
+    #[test]
     fn word_and_line_drags_keep_the_pressed_unit() {
         // "hello big world": the word pressed on is 6..10 ("big ").
         assert_eq!(extend_by_unit(6..10, 8, 6..10), (6, 10));
@@ -626,12 +710,23 @@ mod dispatch_tests {
     struct Host(Entity<Editor>);
 
     impl gpui::Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-            use gpui::{ParentElement, Styled};
-            gpui::div()
-                .size_full()
-                .p(px(60.))
-                .child(gpui::div().w(px(300.)).child(self.0.clone()))
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement, ParentElement, Styled};
+            // A clipping box whose padding above and under the text belongs to the field, as the composer's.
+            gpui::div().size_full().p(px(60.)).child(
+                gpui::div()
+                    .w(px(300.))
+                    .py(px(17.))
+                    .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|host, event: &gpui::MouseDownEvent, window, cx| {
+                            host.0
+                                .update(cx, |editor, cx| editor.on_mouse_down(event, window, cx));
+                        }),
+                    )
+                    .child(self.0.clone()),
+            )
         }
     }
 
@@ -718,6 +813,22 @@ mod dispatch_tests {
         assert_eq!(selection(&editor, cx), ("first line".len()..second, false));
         drag(cx, point(field.left(), field.bottom() + px(30.)));
         assert_eq!(selection(&editor, cx), ("first line".len()..second, false));
+    }
+
+    #[gpui::test]
+    fn a_press_in_the_padding_stays_a_click(cx: &mut gpui::TestAppContext) {
+        let (editor, field, cx) = host(cx, "some text");
+        press(cx, point(field.left() + px(0.5), field.top() - px(8.)), 1);
+        assert_eq!(selection(&editor, cx), (0..0, true));
+        // A jitter inside the padding leaves the caret collapsed.
+        drag(cx, point(field.left() + px(0.5), field.top() - px(7.)));
+        assert_eq!(selection(&editor, cx), (0..0, true));
+        // Under the box: the end of the text.
+        drag(cx, point(field.left() + px(0.5), field.bottom() + px(30.)));
+        assert_eq!(selection(&editor, cx), (0.."some text".len(), true));
+        // Back in the padding under the text: the last row at the pointer's x.
+        drag(cx, point(field.left() + px(0.5), field.bottom() + px(8.)));
+        assert_eq!(selection(&editor, cx), (0..0, true));
     }
 
     #[gpui::test]
