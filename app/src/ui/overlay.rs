@@ -26,7 +26,7 @@
 //! the window only on the harness's hidden desktop, and `overlay shot` renders it to a picture.
 
 use super::motion::{Spring, SpringConfig};
-use super::{Root, avatar_source, color, icon, kerning};
+use super::{Root, avatar_source, color, kerning};
 use dc_overlay::decision::{self, Foreground, OverlayMethod, Rect};
 use dc_overlay::layout::{self, Layout};
 use dc_overlay::notify::{self, Kind, Options, Priority, Queue};
@@ -36,8 +36,8 @@ use dc_state::Id;
 use dc_state::running_games::Game;
 use dc_tokens::Theme;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FontWeight, IntoElement, Pixels, Render, Rgba,
-    SharedString, WeakEntity, Window, WindowHandle, canvas, div, img, prelude::*, px, rgba, svg,
+    AnyElement, Bounds, Context, Entity, FontWeight, IntoElement, Pixels, Render, Rgba, WeakEntity,
+    Window, WindowHandle, canvas, div, img, prelude::*, px, rgba, svg,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -2134,294 +2134,107 @@ impl Root {
         cx.notify();
     }
 
-    /// Module 907357 (`OverlayActivityWidget` + `OverlayFriendsPlayingList`, `.container_DKsPd0` 300px Onyx):
-    /// renders current user's active game card + `"Invite Friends"` (`6Qgrev`) and friend rows
-    /// (`y9eo7a`, `"Ask to Join"` `OKsSCR`, `"Invite to Join"` `3fRySx` / `"Message this person..."` `XHxDIV`,
-    /// sending `UVBA9g` `"Want to play {gameName}?"` or `DwAcMz` `"Want to play?"`).
+    /// `tm` of module 907357 (`container_DKsPd0`): unlocked, the own activity of the focused game (`xl(altId ?? id)`)
+    /// as the profile's activity card with Invite Friends (`6Qgrev`) when it is joinable, then the friends playing it
+    /// without the header, at most 12. Without content inventory entries the widget needs the own activity.
     fn overlay_activity_content(&self, locked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if locked {
             return None;
         }
-        let me_id = self.stores.me().map(|u| u.id);
-        let my_game = me_id
-            .and_then(|id| self.stores.presence.get(id, None))
-            .and_then(|p| {
-                p.activities
-                    .iter()
-                    .find(|a| a["type"].as_u64() == Some(0))
-                    .and_then(|a| a["name"].as_str())
-                    .map(str::to_owned)
-            })
-            .or_else(|| self.overlay.demo.as_ref().and_then(|d| d.game.name.clone()));
-
-        let now = self.overlay_now();
-        let mut friends: Vec<(Id, String, Option<String>, bool, bool)> = self
-            .stores
-            .relationships
+        let gaming_id = self.overlay_focused_game().and_then(|(_, game)| game.id)?;
+        let me = self.stores.current_user.as_ref()?.id;
+        let own = self.overlay_own_activities();
+        let index = own
             .iter()
-            .filter(|(_, kind)| **kind == super::friends::RELATIONSHIP_FRIEND)
-            .filter_map(|(&uid, _)| {
-                let user = self.stores.users.get(&uid)?;
-                let presence = self.stores.presence.get(uid, None);
-                let act = presence
-                    .and_then(|p| p.activities.iter().find(|a| a["type"].as_u64() == Some(0)));
-                let streaming = presence
-                    .is_some_and(|p| p.activities.iter().any(|a| a["type"].as_u64() == Some(1)));
-                let can_ask_join = act.is_some_and(|a| a["party"]["id"].is_string());
-                let game_match = my_game.as_deref().is_some_and(|g| {
-                    act.and_then(|a| a["name"].as_str())
-                        .is_some_and(|name| name.eq_ignore_ascii_case(g))
-                });
-                if !game_match && act.is_none() {
-                    return None;
-                }
-                let (av_key, av_url) = avatar_source(user);
-                if !self.images.contains_key(&av_key) {
-                    self.want_image(av_key.clone(), av_url, cx);
-                }
-                Some((
-                    uid,
-                    user.display_name().to_owned(),
-                    Some(av_key),
-                    streaming,
-                    can_ask_join,
-                ))
-            })
-            .take(12)
-            .collect();
-        friends.sort_by(|a, b| a.1.cmp(&b.1));
-
-        if my_game.is_none() && friends.is_empty() {
-            return None;
-        }
-        let game_name = my_game.unwrap_or_default();
-        let invite_rows: Vec<AnyElement> = friends
+            .position(|activity| activity["application_id"].as_str() == Some(gaming_id.as_str()))?;
+        let joinable = nudge::joinable_activity(&own, Some(&gaming_id)).cloned();
+        // `activityCard_DKsPd0`: transparent, no padding, filling the row.
+        let card = self
+            .live_activity_cards_picked(
+                me,
+                super::live_activity::Surface::Popout,
+                onyx("--text-strong").into(),
+                onyx("--text-muted").into(),
+                Some(&[(index, false)]),
+                cx,
+            )
             .into_iter()
-            .map(|(uid, name, av_key, streaming, can_ask_join)| {
-                let av = av_key.and_then(|k| self.images.get(&k).cloned());
-                let sent_at = self.overlay.activity_invite_sent.get(&uid).copied();
-                let redirect_ready = sent_at.is_some_and(|at| now - at >= 2000.);
-                let sent = sent_at.is_some();
-                let game_for_msg = game_name.clone();
-                div()
-                    .id(SharedString::from(format!("overlay-activity-friend-{uid}")))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .size(px(32.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(color("--background-mod-subtle"))
-                            .overflow_hidden()
-                            .children(
-                                av.map(|img_data| img(img_data).size(px(32.)).rounded_full()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .mx(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--text-strong"))
-                                    .child(name),
-                            )
-                            .when(streaming, |row| {
-                                row.child(
-                                    div()
-                                        .px(px(6.))
-                                        .h(px(16.))
-                                        .rounded(px(8.))
-                                        .bg(color("--status-danger"))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(10.))
-                                        .font_weight(FontWeight(700.))
-                                        .text_color(color("--white"))
-                                        .child("LIVE"),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .when(can_ask_join, |btns| {
-                                btns.child(
-                                    div()
-                                        .id(SharedString::from(format!("overlay-ask-join-{uid}")))
-                                        .aria_label(dc_intl::t("OKsSCR"))
-                                        .size(px(28.))
-                                        .rounded(px(6.))
-                                        .bg(color("--control-secondary-background-default"))
-                                        .hover(|s| {
-                                            s.bg(color("--control-secondary-background-hover"))
-                                        })
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(icon("user_play", 14., "--text-strong")),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("overlay-invite-play-{uid}")))
-                                    .aria_label(if sent {
-                                        dc_intl::t("3fRySx")
-                                    } else {
-                                        dc_intl::t("XHxDIV")
-                                    })
-                                    .size(px(28.))
-                                    .rounded(px(6.))
-                                    .bg(if sent {
-                                        color("--status-positive")
-                                    } else {
-                                        color("--control-secondary-background-default")
-                                    })
-                                    .hover(|s| {
-                                        s.bg(if sent {
-                                            color("--status-positive")
-                                        } else {
-                                            color("--control-secondary-background-hover")
-                                        })
-                                    })
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(
-                                        if redirect_ready {
-                                            "members_nav"
-                                        } else if sent {
-                                            "select_check"
-                                        } else {
-                                            "user_plus"
-                                        },
-                                        14.,
-                                        "--white",
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if redirect_ready {
-                                            this.open_dm_with(uid, cx);
-                                        } else {
-                                            let ts = this.overlay_now();
-                                            this.overlay.activity_invite_sent.insert(uid, ts);
-                                            let content = if game_for_msg.is_empty() {
-                                                dc_intl::t("DwAcMz").to_owned()
-                                            } else {
-                                                dc_intl::format(
-                                                    "UVBA9g",
-                                                    &[("gameName", game_for_msg.as_str().into())],
-                                                )
-                                            };
-                                            if let Some(dm) = this
-                                                .stores
-                                                .private_channels
-                                                .iter()
-                                                .find(|c| {
-                                                    c.kind == 1
-                                                        && c.recipients.len() == 1
-                                                        && c.recipients[0] == uid
-                                                })
-                                                .map(|c| c.id)
-                                            {
-                                                let _ =
-                                                    this.requests.send(crate::net::Request::Rest {
-                                                        key: None,
-                                                        method: reqwest::Method::POST,
-                                                        route: format!("/channels/{dm}/messages"),
-                                                        body: Some(serde_json::json!({
-                                                            "content": content,
-                                                        })),
-                                                    });
-                                            }
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-
+            .next();
+        // `inviteFriendsButton_DKsPd0`: 12 px above, 68 px in; a small secondary button opening the invite popout.
+        let invite = joinable.map(|activity| {
+            div()
+                .id("overlay-activity-invite")
+                .mt(px(12.))
+                .ml(px(68.))
+                .h(px(32.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .self_start()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(onyx("--control-secondary-border-default"))
+                .bg(onyx("--control-secondary-background-default"))
+                .text_color(onyx("--control-secondary-text-default"))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(500.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.overlay_open_invite_popout(&activity, cx);
+                    cx.notify();
+                }))
+                .child(dc_intl::t("6Qgrev"))
+        });
+        let list = self.overlay_friends_playing(&gaming_id, 12, false, cx);
         Some(
             div()
                 .id("overlay-activity-widget")
-                .w(px(300.))
+                .flex_1()
+                .size_full()
+                .max_w(px(300.))
                 .p(px(12.))
                 .rounded(px(8.))
                 .bg(rgba(0x131318f2))
                 .border_1()
-                .border_color(color("--border-subtle"))
+                .border_color(onyx("--border-subtle"))
                 .flex()
                 .flex_col()
-                .gap(px(12.))
-                .when(!game_name.is_empty(), |card| {
-                    card.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--text-strong"))
-                                    .child(game_name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .px(px(10.))
-                                    .h(px(28.))
-                                    .rounded(px(6.))
-                                    .bg(color("--control-primary-background-default"))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
-                                    .child(dc_intl::t("6Qgrev")),
-                            ),
-                    )
-                })
-                .when(!invite_rows.is_empty(), |card| {
-                    card.child(
-                        div()
-                            .pt(px(12.))
-                            .border_t_1()
-                            .border_color(color("--background-mod-strong"))
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--text-default"))
-                                    .child(dc_intl::t("y9eo7a")),
-                            )
-                            .children(invite_rows),
-                    )
-                })
+                .children(card.map(|card| div().flex_1().child(card)))
+                .children(invite)
+                // `contentInventoryContainer_DKsPd0`: a line above, 12 px either side.
+                .children(list.map(|list| {
+                    div()
+                        .mt(px(12.))
+                        .pt(px(12.))
+                        .border_t_1()
+                        .border_color(onyx("--background-mod-strong"))
+                        .child(list)
+                }))
                 .into_any_element(),
         )
+    }
+
+    /// `qf(activity, false, POPOUT)` from the overlay: unlocked, the activity invite modal drawn in the overlay.
+    pub(super) fn overlay_open_invite_popout(&mut self, activity: &Value, cx: &mut Context<Self>) {
+        if self.overlay.locked {
+            self.overlay_toggle_lock(cx);
+        }
+        self.overlay.modals = true;
+        self.open_activity_invite_modal(
+            activity["application_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            activity["name"].as_str().unwrap_or_default().to_owned(),
+            activity["party"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            false,
+            cx,
+        );
     }
 
     /// A message the desktop notification announces (`MESSAGE_CREATE` with `lx`): a text toast, its expiry externally
@@ -2768,23 +2581,7 @@ impl Root {
             }
             Intent::Invite(activity) => {
                 dismiss(self);
-                if self.overlay.locked {
-                    self.overlay_toggle_lock(cx);
-                }
-                self.overlay.modals = true;
-                self.open_activity_invite_modal(
-                    activity["application_id"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    activity["name"].as_str().unwrap_or_default().to_owned(),
-                    activity["party"]["id"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    false,
-                    cx,
-                );
+                self.overlay_open_invite_popout(&activity, cx);
             }
             Intent::Join {
                 user,
@@ -3911,6 +3708,17 @@ impl Root {
                                 }
                             }),
                         )
+                        // `onContextMenu` (`tE` of module 192692): the background menu at the pointer.
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                this.overlay.pointer =
+                                    (f32::from(event.position.x), f32::from(event.position.y));
+                                this.overlay.menu = None;
+                                this.overlay_open_menu(dc_overlay::menus::Menu::Background);
+                                cx.notify();
+                            }),
+                        )
                     }),
             )
             .children(widgets)
@@ -4417,7 +4225,11 @@ impl Root {
                     "video" => dc_overlay::menus::Menu::Video,
                     "golive" => dc_overlay::menus::Menu::GoLive,
                     "notifications" => dc_overlay::menus::Menu::Notifications,
-                    _ => return "overlay menu voice|notifications|video|golive <x> <y>".to_owned(),
+                    "background" => dc_overlay::menus::Menu::Background,
+                    _ => {
+                        return "overlay menu voice|notifications|video|golive|background <x> <y>"
+                            .to_owned();
+                    }
                 };
                 self.overlay.menu = None;
                 self.overlay_open_menu(menu);

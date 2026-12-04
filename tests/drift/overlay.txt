@@ -14,3 +14,4 @@ overlay-user-joining | wait 4000; overlay demo; wait 10000; overlay notify join;
 overlay-now-playing | wait 4000; overlay demo; wait 10000; overlay notify playing; wait 800; settle 1500; overlay shot @overlay/now-playing
 overlay-text-hint | wait 4000; overlay demo; wait 10000; overlay notify text; wait 800; settle 1500; overlay shot @overlay/text-hint
 overlay-inline-reply | wait 4000; overlay demo; wait 10000; overlay notify reply; wait 800; overlay toggle; wait 800; settle 1500; overlay shot @overlay/inline-reply
+overlay-background-menu | wait 4000; overlay demo; wait 1500; overlay toggle; wait 800; overlay menu background 400 300; wait 800; settle 1500; overlay shot @overlay/background-menu

@@ -1151,6 +1151,7 @@ impl Root {
         &self,
         gaming_id: &str,
         max: usize,
+        header: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let mut friends: Vec<(dc_state::Id, serde_json::Value)> = self
@@ -1201,16 +1202,19 @@ impl Root {
                 .flex()
                 .flex_col()
                 .w_full()
-                // `contentInventoryHeader_DKsPd0`: `body-xs/medium` in `--text-default`, 8 px under it.
-                .child(
-                    div()
-                        .pb(px(8.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight(500.))
-                        .text_color(onyx("--text-default"))
-                        .child(dc_intl::t("y9eo7a")),
-                )
+                // `contentInventoryHeader_DKsPd0`: `body-xs/medium` in `--text-default`, 8 px under it (not in the
+                // activity widget, `hideHeader`).
+                .when(header, |this| {
+                    this.child(
+                        div()
+                            .pb(px(8.))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(onyx("--text-default"))
+                            .child(dc_intl::t("y9eo7a")),
+                    )
+                })
                 .children(rows)
                 .into_any_element(),
         )
@@ -1389,7 +1393,7 @@ impl Root {
         match footer {
             // `container_Dc13fP`: a line above, 12 px either side of it, the list's rows (module 907357 `ru`).
             Footer::FriendsPlaying { gaming_id } => {
-                let list = self.overlay_friends_playing(gaming_id, 5, cx)?;
+                let list = self.overlay_friends_playing(gaming_id, 5, true, cx)?;
                 Some(
                     div()
                         .w_full()
