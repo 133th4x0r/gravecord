@@ -19565,10 +19565,10 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
 /// The status of a 20px avatar (`svg-mask-avatar-status-round-20`): a 6px dot at (14, 14) in a 10px hole.
 fn status_dot_small(status: &str, ring: &str) -> impl IntoElement {
     let tint = match status {
-        "dnd" => "--icon-status-dnd",
-        "idle" => "--icon-status-idle",
-        "invisible" | "offline" => "--icon-status-offline",
-        _ => "--icon-status-online",
+        "dnd" => "--red-new-46",
+        "idle" => "--yellow-new-30",
+        "invisible" | "offline" => "--neutral-34",
+        _ => "--green-new-38",
     };
     div()
         .absolute()
@@ -19608,9 +19608,9 @@ fn status_dot_40(status: &str, ring: &str) -> impl IntoElement {
 pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> AnyElement {
     if mobile && matches!(status, "online" | "idle" | "dnd") {
         let tint = match status {
-            "idle" => "--icon-status-idle",
-            "dnd" => "--icon-status-dnd",
-            _ => "--icon-status-online",
+            "idle" => "--yellow-new-30",
+            "dnd" => "--red-new-46",
+            _ => "--green-new-38",
         };
         div()
             .absolute()
@@ -19664,12 +19664,12 @@ fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoEl
 /// The dot itself, `dot` px: the dnd bar, offline hole and idle bite cut in the ring colour.
 fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
     let tint = match status {
-        "dnd" => "--icon-status-dnd",
-        "idle" => "--icon-status-idle",
-        "invisible" | "offline" => "--icon-status-offline",
+        "dnd" => "--red-new-46",
+        "idle" => "--yellow-new-30",
+        "invisible" | "offline" => "--neutral-34",
         // `PLATFORM_TWITCH` (module 935154).
         "streaming" => "--platform-twitch",
-        _ => "--icon-status-online",
+        _ => "--green-new-38",
     };
     // Not in the pinned client: ColorSighted keeps the colour without the shapes cut in it (`plugin_hooks.rs`).
     let status = if plugin_hooks::color_sighted() {
@@ -19790,10 +19790,10 @@ fn header_time(
 /// The status of an 80px avatar (`svg-mask-avatar-status-round-80`): a 16px dot at (60, 60) in a 24px hole.
 fn status_dot_large(status: &str, ring: &str) -> impl IntoElement {
     let tint = match status {
-        "dnd" => "--icon-status-dnd",
-        "idle" => "--icon-status-idle",
-        "invisible" | "offline" => "--icon-status-offline",
-        _ => "--icon-status-online",
+        "dnd" => "--red-new-46",
+        "idle" => "--yellow-new-30",
+        "invisible" | "offline" => "--neutral-34",
+        _ => "--green-new-38",
     };
     div()
         .absolute()
