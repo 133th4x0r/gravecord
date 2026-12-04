@@ -334,6 +334,10 @@ impl Root {
                 .zip(engine.capture_quality)
                 .map(|(capture, quality)| (&capture.game, quality, ended)),
             starting: engine.capture_starting,
+            exclusive_fullscreen: !engine.test_game
+                && game
+                    .as_ref()
+                    .is_some_and(|game| crate::clips_capture::exclusive_fullscreen(game.window)),
         });
         if let Some(why) = plan.stop
             && let Some(capture) = engine.capture.take()

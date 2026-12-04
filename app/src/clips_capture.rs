@@ -102,6 +102,23 @@ pub fn settings_for(
     })
 }
 
+/// Whether `window` is a Direct3D game in exclusive fullscreen: the shell reports one running and it is the
+/// foreground window. The official capturer stops its window capture then ("Stopping graphics capture (window) since
+/// exclusive fullscreen mode detected!" in `discord_media`), so the clip path does not capture such a window.
+#[cfg(windows)]
+pub fn exclusive_fullscreen(window: u64) -> bool {
+    use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    if window == TEST_WINDOW {
+        return false;
+    }
+    // SAFETY: plain queries.
+    unsafe {
+        SHQueryUserNotificationState().is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
+            && GetForegroundWindow().0 as usize as u64 == window
+    }
+}
+
 /// How long after a game is first detected its window capture starts: `handleClipsInitOnGamesChange` of module
 /// 516130 fires the clips init `setTimeout(..., 3e4)` after a `RUNNING_GAMES_CHANGE` that added the visible game, and
 /// at once for a game that was already running.
@@ -139,6 +156,8 @@ pub struct Situation<'a> {
     pub running: Option<Running<'a>>,
     /// A start is already underway.
     pub starting: bool,
+    /// The game's window is in exclusive fullscreen ([`exclusive_fullscreen`]).
+    pub exclusive_fullscreen: bool,
 }
 
 /// What to do about the capture.
@@ -168,6 +187,8 @@ pub fn plan(s: &Situation) -> Plan {
             stop = Some("the game changed".to_owned());
         } else if *quality != s.quality {
             stop = Some("the quality changed".to_owned());
+        } else if s.exclusive_fullscreen {
+            stop = Some("the game went exclusive fullscreen".to_owned());
         }
         if stop.is_some() {
             running = false;
@@ -175,7 +196,11 @@ pub fn plan(s: &Situation) -> Plan {
     }
     Plan {
         stop,
-        start: wanted && !running && !s.starting && s.game_age >= s.delay,
+        start: wanted
+            && !running
+            && !s.starting
+            && !s.exclusive_fullscreen
+            && s.game_age >= s.delay,
     }
 }
 
@@ -414,7 +439,34 @@ mod tests {
             quality: (1080, 60, 75),
             running: None,
             starting: false,
+            exclusive_fullscreen: false,
         }
+    }
+
+    #[test]
+    fn an_exclusive_fullscreen_game_is_not_captured_and_a_running_capture_stops() {
+        let game = game(7);
+        let mut s = base(&game);
+        s.exclusive_fullscreen = true;
+        assert_eq!(
+            plan(&s),
+            Plan {
+                stop: None,
+                start: false
+            }
+        );
+        s.running = Some((&game, s.quality, None));
+        assert_eq!(
+            plan(&s),
+            Plan {
+                stop: Some("the game went exclusive fullscreen".to_owned()),
+                start: false
+            }
+        );
+        // Back to a window or borderless: it starts again.
+        s.running = None;
+        s.exclusive_fullscreen = false;
+        assert!(plan(&s).start);
     }
 
     #[test]
