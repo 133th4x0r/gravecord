@@ -10,6 +10,8 @@ pub(crate) mod checkout;
 pub(crate) mod checkout_review;
 pub(in crate::ui) mod collections;
 pub(super) mod data;
+mod deals;
+mod deals_view;
 mod editor_wishlist;
 mod featured;
 mod game_servers;
@@ -171,6 +173,20 @@ pub(super) struct State {
     /// Scroll handle for the Browse tab floating filter panel.
     pub filter_scroll: ScrollHandle,
     pub game_servers: game_servers::GameServersState,
+    /// `GET /storefront/promotions` for the collectibles storefront (`StorefrontPromotionStore`).
+    pub promotions: Vec<deals::Promotion>,
+    /// `GET /collectibles-collection-sequenced-offers` (`CollectiblesSequencedOffersStore`), and whether it answered.
+    pub sequenced: Option<deals::SequencedOffers>,
+    pub sequenced_fetched: bool,
+    /// The end of the hero countdown that last ran out: hidden until the promotions change (module 643306).
+    pub promotion_ended: Option<i64>,
+    /// `CollectiblesSequencedOfferRevealStore`, read from storage on first use.
+    pub reveals: Option<deals::Reveals>,
+    /// The calendar row already scrolled to its first day.
+    pub deals_scrolled: Option<String>,
+    pub countdown_ticking: bool,
+    /// The calendar day the pointer is over.
+    pub hover_tile: Option<i64>,
 }
 
 impl State {
@@ -337,6 +353,8 @@ impl Root {
         self.shop_request("shop:home", data::shop_home_route("home"));
         self.shop_request("shop:orbs", data::shop_home_route("orbs"));
         self.shop_request("shop:balance", data::BALANCE_ROUTE.to_owned());
+        self.shop_request("shop:promotions", deals::promotions_route());
+        self.shop_request("shop:sequenced", deals::SEQUENCED_OFFERS_ROUTE.to_owned());
         self.shop_request("shop:storefronts", data::STOREFRONT_CONFIG_ROUTE.to_owned());
         self.shop_request(
             "shop:purchases",
@@ -537,6 +555,31 @@ impl Root {
                     .unwrap_or("Failed to claim item.")
                     .to_owned();
                 self.put_app_toast(msg, false, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if key == "shop:sequenced" {
+            // A failed read leaves the calendar out (`COLLECTIBLES_SEQUENCED_OFFERS_FETCH_FAILURE`).
+            self.shop.sequenced_fetched = true;
+            self.shop.sequenced = if body["fetch_failed"] == true {
+                None
+            } else {
+                deals::parse_sequenced_offers(&body)
+            };
+            cx.notify();
+            return;
+        }
+        if key == "shop:promotions" {
+            if body["fetch_failed"] != true {
+                let promotions = deals::parse_promotions(&body);
+                // A new answer shows a promotion again once its end changed (module 643306).
+                if self.shop.promotion_ended.is_some()
+                    && promotions.first().and_then(|p| p.ends_at) != self.shop.promotion_ended
+                {
+                    self.shop.promotion_ended = None;
+                }
+                self.shop.promotions = promotions;
             }
             cx.notify();
             return;

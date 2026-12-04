@@ -578,7 +578,21 @@ impl Root {
                 .find(|entry| entry.sku_id == hero.category)
                 .and_then(|entry| entry.hero_logo_url.clone())
         });
-        // `heroHeaderLogo_XBXDcd`: at most 90 tall (or the configured height) and 540 wide, its own proportions.
+        // Module 686471 takes the hero over while the collection has a live sale or sequenced offer: its countdown
+        // banner replaces the button and, with the calendar, the day row replaces the cards.
+        let promotion = if orbs {
+            None
+        } else {
+            self.shop_hero_promotion(hero)
+        };
+        let calendar = if promotion.is_some() {
+            self.shop_daily_deals(hero, section, window, cx)
+        } else {
+            None
+        };
+        let with_calendar = matches!(calendar, Some(Some(_)));
+        // `heroHeaderLogo_XBXDcd`: at most 90 tall (or the configured height) and 540 wide, its own proportions;
+        // no gap below it over the calendar.
         let logo = logo_url.and_then(|url| {
             let (aspect, image) = self.shop_img_aspect(&url)?;
             let max_height = hero.logo_max_height.unwrap_or(90.);
@@ -587,7 +601,7 @@ impl Root {
                 img(image)
                     .w(px(height * aspect))
                     .h(px(height))
-                    .mb(px(12.))
+                    .when(!with_calendar, |logo| logo.mb(px(12.)))
                     .object_fit(ObjectFit::Contain),
             )
         });
@@ -684,16 +698,59 @@ impl Root {
             );
         }
         left = left.child(names);
-        let header = div()
-            .parity("shop-hero-header")
-            .w_full()
-            .h(px(header_height + 3.))
-            .pt(px(3.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(left)
-            .child(div().flex().justify_end().child(button));
+        let header = match &promotion {
+            None => div()
+                .parity("shop-hero-header")
+                .w_full()
+                .h(px(header_height + 3.))
+                .pt(px(3.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(left)
+                .child(div().flex().justify_end().child(button)),
+            Some(promotion) => {
+                let collection_name = self
+                    .shop
+                    .home
+                    .categories
+                    .iter()
+                    .find(|entry| entry.sku_id == hero.category)
+                    .map(|entry| entry.name.clone())
+                    .unwrap_or_default();
+                let banner =
+                    self.shop_countdown_banner(promotion, &collection_name, &hero.category, cx);
+                // `collectionSaleHeroHeader_XBXDcd`: wraps, 16px between rows, 19px above and 16px below, at least
+                // 223 tall (`max(18vw, 130px) - 32px` when responsive); over the calendar none of that but 41px
+                // above and 23px in from the left, and 10px between the logo and the countdown.
+                let left = left.h_auto().gap(px(if with_calendar { 10. } else { 16. }));
+                let (left, right) = if promotion.left {
+                    (left.child(banner), None)
+                } else {
+                    (left, Some(div().flex().justify_end().child(banner)))
+                };
+                let header = div()
+                    .parity("shop-hero-header")
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_y(px(16.))
+                    .child(left)
+                    .children(right);
+                if with_calendar {
+                    header.pt(px(41.)).pl(px(23.))
+                } else {
+                    let min = if hero.responsive {
+                        (0.18 * vw).max(130.) - 32.
+                    } else {
+                        223.
+                    };
+                    header.min_h(px(min)).pt(px(19.)).pb(px(16.))
+                }
+            }
+        };
         // Module 60140 (`HP8LNG` "Featured products"): filter out SKUs without a category / absent,
         // showing 4 skeleton cards while resolving.
         let _featured_label = dc_intl::t("HP8LNG");
@@ -708,7 +765,10 @@ impl Root {
             })
             .cloned()
             .collect();
-        let cards: AnyElement = if valid_skus.is_empty() && !hero.skus.is_empty() {
+        let calendar_loading = matches!(calendar, Some(None));
+        let cards: AnyElement = if let Some(Some(calendar)) = calendar {
+            calendar
+        } else if calendar_loading || (valid_skus.is_empty() && !hero.skus.is_empty()) {
             let skeletons: Vec<AnyElement> = (0..4)
                 .map(|index| skeleton_card(index, Some(CARD), window))
                 .collect();
@@ -863,16 +923,41 @@ impl Root {
             .filter(|sku| !self.shop.absent.contains(*sku))
             .cloned()
             .collect();
+        let items: Vec<AnyElement> = skus
+            .iter()
+            .map(|sku| self.shop_card(sku, Some(CARD), window, cx))
+            .collect();
+        self.shop_scroll_row(key, items, width, with_background, 0., window, cx)
+    }
+
+    /// A sideways row of 246px items 24px apart (module 151869) with its arrows and edge fades. `inset` widens the
+    /// scroller past the row on every side and pads the items back in by as much, so glows and lifted cards are not
+    /// clipped (`sequencedOfferScroller_XBXDcd`: `margin: -20px`, items padded 20px).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn shop_scroll_row(
+        &mut self,
+        key: &str,
+        items: Vec<AnyElement>,
+        width: f32,
+        with_background: bool,
+        inset: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let handle = self.shop.shelves.entry(key.to_owned()).or_default().clone();
         self.shop_glide_step(key, &handle, window);
         // The row is as wide as its cards: the scroller measures its overflow from its direct child, so a row that only
         // filled the viewport would leave the arrows and the sideways wheel nothing to move.
-        let count = skus.len();
-        let row_width = count as f32 * CARD + count.saturating_sub(1) as f32 * GAP;
-        let mut row = div().flex().gap(px(GAP)).flex_none().w(px(row_width));
-        for sku in &skus {
-            row = row.child(self.shop_card(sku, Some(CARD), window, cx));
-        }
+        let count = items.len();
+        let row_width = count as f32 * CARD + count.saturating_sub(1) as f32 * GAP + 2. * inset;
+        let row = div()
+            .flex()
+            .gap(px(GAP))
+            .flex_none()
+            .w(px(row_width))
+            .p(px(inset))
+            .children(items);
+        let width = width + 2. * inset;
         let max = f32::from(handle.max_offset().x);
         let offset = -f32::from(handle.offset().x);
         // `showActions`: the content is wider than the row.
@@ -914,9 +999,9 @@ impl Root {
                     if at_left { "left" } else { "right" }
                 )))
                 .absolute()
-                .top(px((CARD - 40.) / 2.))
-                .when(at_left, |arrow| arrow.left(px(8.)))
-                .when(!at_left, |arrow| arrow.right(px(8.)))
+                .top(px(inset + (CARD - 40.) / 2.))
+                .when(at_left, |arrow| arrow.left(px(inset + 8.)))
+                .when(!at_left, |arrow| arrow.right(px(inset + 8.)))
                 .size(px(40.))
                 .rounded(px(8.))
                 .bg(gpui::rgba(0x0000008f))
@@ -955,7 +1040,8 @@ impl Root {
         div()
             .relative()
             .w(px(width))
-            .h(px(CARD))
+            .h(px(CARD + 2. * inset))
+            .when(inset > 0., |row| row.m(px(-inset)))
             .child(
                 div()
                     .id(id)
