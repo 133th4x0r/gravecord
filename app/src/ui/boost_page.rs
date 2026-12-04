@@ -1602,7 +1602,7 @@ impl Root {
                             .child(
                                 text(16., 20., 500., "--text-muted")
                                     .text_center()
-                                    .child(line),
+                                    .child(dc_intl::tr(line)),
                             )
                     })),
             );
@@ -1674,7 +1674,7 @@ impl Root {
                                                     .text_size(px(16.))
                                                     .line_height(px(20.))
                                                     .font_weight(FontWeight(600.))
-                                                    .child(*question),
+                                                    .child(dc_intl::tr(question)),
                                             )
                                             .child(
                                                 icon(
@@ -1700,7 +1700,9 @@ impl Root {
                                                 .font_weight(FontWeight(500.))
                                                 .text_color(color("--text-muted"))
                                                 .child(match link {
-                                                    None => gpui::StyledText::new(*answer),
+                                                    None => {
+                                                        gpui::StyledText::new(dc_intl::tr(answer))
+                                                    }
                                                     Some((text, rest)) => {
                                                         let start = answer.len();
                                                         gpui::StyledText::new(format!(
@@ -1945,7 +1947,7 @@ impl Root {
                                                     } else {
                                                         rgba(0x94959cff)
                                                     })
-                                                    .child(*title),
+                                                    .child(dc_intl::tr(title)),
                                             )
                                             .child(
                                                 div()
@@ -1964,7 +1966,7 @@ impl Root {
                                                     .child(
                                                         div()
                                                             .text_color(color("--text-default"))
-                                                            .child(*count),
+                                                            .child(dc_intl::tr(count)),
                                                     ),
                                             ),
                                     )
@@ -1982,7 +1984,7 @@ impl Root {
                                                     .child(icon(art, 20., "--text-muted"))
                                                     .child(
                                                         text(16., 20., 500., "--text-default")
-                                                            .child(*line),
+                                                            .child(dc_intl::tr(line)),
                                                     )
                                             }))
                                             .child(
@@ -2012,14 +2014,18 @@ impl Root {
                 .child(content)
         };
         // `heading-lg/semibold` (20/24) and `body-sm/medium` (14/18).
-        let head = |title: &'static str, sub: &'static str| {
+        let head = |title: &'static str, boosts: u32| {
             cell(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
                     .child(text(20., 24., 600., "--text-strong").child(title))
-                    .child(text(14., 18., 500., "--text-muted").child(sub))
+                    // `pob/cL`: "No Boosts", "{n} Boosts".
+                    .child(
+                        text(14., 18., 500., "--text-muted")
+                            .child(dc_intl::t!("pob/cL", subscriptions = boosts)),
+                    )
                     .into_any_element(),
             )
         };
@@ -2037,10 +2043,10 @@ impl Root {
                     .px(px(16.))
                     .child(text(20., 24., 600., "--text-strong").child(dc_intl::tr("Perks"))),
             )
-            .child(head(dc_intl::tr("Unboosted"), "No Boosts"))
-            .child(head(dc_intl::tr("Level 1"), "2 Boosts"))
-            .child(head(dc_intl::tr("Level 2"), "7 Boosts"))
-            .child(head(dc_intl::tr("Level 3"), "14 Boosts"));
+            .child(head(dc_intl::tr("Unboosted"), 0))
+            .child(head(dc_intl::tr("Level 1"), 2))
+            .child(head(dc_intl::tr("Level 2"), 7))
+            .child(head(dc_intl::tr("Level 3"), 14));
         let rows = TABLE.iter().enumerate().map(|(index, (label, cells))| {
             let last = index == TABLE.len() - 1;
             let has_icon = cells.iter().any(|cell| !matches!(cell, Cell::Text(_)));
@@ -2060,7 +2066,7 @@ impl Root {
                         .flex_1()
                         .min_w(px(0.))
                         .px(px(16.))
-                        .child(text(16., 20., 400., "--text-muted").child(*label)),
+                        .child(text(16., 20., 400., "--text-muted").child(dc_intl::tr(label))),
                 )
                 .children(cells.iter().enumerate().map(|(tier, value)| {
                     let content: AnyElement = match value {
@@ -2074,7 +2080,7 @@ impl Root {
                                 "--text-strong"
                             },
                         )
-                        .child(*value)
+                        .child(dc_intl::tr(value))
                         .into_any_element(),
                         Cell::Yes => {
                             icon("checkmark_large", 24., "--text-strong").into_any_element()
@@ -3331,7 +3337,7 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-default"))
-                                .child(*label),
+                                .child(dc_intl::tr(label)),
                         )
                 }));
             let level_confirm = div()
@@ -3539,7 +3545,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-default"))
-                            .child(*label),
+                            .child(dc_intl::tr(label)),
                     )
             }));
 

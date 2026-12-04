@@ -657,13 +657,17 @@ impl Root {
                 && let Some(pct) = discount["amount"].as_u64()
             {
                 let num_months = discount["user_usage_limit"].as_u64().unwrap_or(1).max(1) as u32;
-                let base_cents = self
-                    .plan_price(sku_id, false)
-                    .map(|p| p.amount)
-                    .unwrap_or(999);
+                let base = self.plan_price(sku_id, false);
+                let base_cents = base.as_ref().map_or(999, |p| p.amount);
                 let disc_cents =
                     base_cents.saturating_mul((100u64.saturating_sub(pct)) as i64) / 100;
-                let discounted_price = format!("${:.2}", disc_cents as f64 / 100.);
+                // In the plan's own currency, as the regular price is.
+                let discounted_price = match &base {
+                    Some(p) => {
+                        dc_state::premium::format_currency(disc_cents, p.exponent, &p.currency)
+                    }
+                    None => dc_state::premium::format_currency(disc_cents, 2, "usd"),
+                };
                 return Some(NitroTermsKind::EligibleDiscount {
                     num_months,
                     discounted_price,
