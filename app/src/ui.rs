@@ -1298,7 +1298,8 @@ pub struct Root {
     /// The member list beside a group DM: on by default.
     group_members: bool,
     friends_tab: friends::FriendsTab,
-    skin_tone: u8,
+    /// The tone kept on this machine, used while the account has none (`picker::resolve_tone`).
+    skin_tone_fallback: u8,
     skin_menu: bool,
     search: Option<search::Search>,
     search_filters: Option<search_filters::SearchFilters>,
@@ -2058,7 +2059,7 @@ impl Root {
             dm_mutual_friends_open: false,
             group_members: true,
             friends_tab: friends::FriendsTab::default(),
-            skin_tone: picker::stored_tone(),
+            skin_tone_fallback: picker::stored_tone(),
             skin_menu: false,
             search: None,
             search_filters: None,
