@@ -803,24 +803,50 @@ impl Root {
     ) -> AnyElement {
         let group = gpui::SharedString::from(format!("overlay-toast-{id}"));
         let clickable = toast.click.is_some();
-        let icon_box = toast.icon.as_ref().map(|key| {
-            div()
-                .flex_none()
-                .size(px(40.))
-                .mr(px(12.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(2.))
-                .children(if let Some(name) = key.strip_prefix("icon:") {
-                    Some(icon(name, 24., onyx("--text-default")).into_any_element())
-                } else {
-                    self.images
-                        .get(key)
-                        .cloned()
-                        .map(|image| img(image).size(px(40.)).rounded_full().into_any_element())
-                })
-        });
+        // `game:{id}`: the welcome nudge's game (`er` of module 348639), nothing while its application is unknown.
+        let game = toast
+            .icon
+            .as_deref()
+            .and_then(|key| key.strip_prefix("game:"))
+            .map(|id| {
+                let picture = self.overlay_game_icon(Some(id));
+                if picture.is_none() {
+                    self.overlay_want_game_icon(id, cx);
+                }
+                picture
+            });
+        let icon_box = toast
+            .icon
+            .as_ref()
+            .filter(|_| !matches!(game, Some(None)))
+            .map(|key| {
+                div()
+                    .flex_none()
+                    .size(px(40.))
+                    .mr(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(2.))
+                    .children(if let Some(name) = key.strip_prefix("icon:") {
+                        Some(icon(name, 24., onyx("--text-default")).into_any_element())
+                    } else if let Some(Some(image)) = &game {
+                        // Module 263577 `V` at size 40: at most 40 px wide and 40 px tall, contained, `--radius-xs`.
+                        Some(
+                            img(image.clone())
+                                .max_w(px(40.))
+                                .h(px(40.))
+                                .object_fit(gpui::ObjectFit::Contain)
+                                .rounded(px(4.))
+                                .into_any_element(),
+                        )
+                    } else {
+                        self.images
+                            .get(key)
+                            .cloned()
+                            .map(|image| img(image).size(px(40.)).rounded_full().into_any_element())
+                    })
+            });
         let button = |label: String, confirm: bool, action: ToastAction| {
             let (background, border, text) = if confirm {
                 (

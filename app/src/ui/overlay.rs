@@ -437,6 +437,14 @@ pub(super) struct Row {
     pub deaf: bool,
     pub server_deaf: bool,
     pub video: bool,
+    /// Muted for this client only (`isLocalMute`); never for this account.
+    pub local_mute: bool,
+    /// Video turned off for this client only (`isLocalVideoDisabled`); never for this account.
+    pub video_disabled: bool,
+    /// Watching the stream this client watches (`isWatching`: a viewer of it, not its owner).
+    pub watching: bool,
+    /// Streaming in this guild (`isStreaming`: `getStreamForUser`).
+    pub streaming: bool,
     /// This account (`M`): it never shows the joined pill.
     pub current: bool,
 }
@@ -637,6 +645,18 @@ impl Root {
             && !self.images.contains_key(&url)
         {
             self.request_image(url.clone(), url);
+        }
+    }
+
+    /// The picture of [`Self::overlay_game_icon`] asked for from a frame, once the application has arrived.
+    pub(in crate::ui) fn overlay_want_game_icon(&self, id: &str, cx: &mut Context<Self>) {
+        if let Some(url) = self
+            .fetched
+            .get(&format!("presence-app:{id}"))
+            .and_then(|body| game_icon_url(id, body))
+            && !self.images.contains_key(&url)
+        {
+            self.want_image(url.clone(), url, cx);
         }
     }
 
@@ -1057,6 +1077,10 @@ impl Root {
             return;
         }
         self.overlay.mounted = pid;
+        // The welcome nudge's icon: the application and its picture are asked for during the mount delay.
+        if let Some(id) = self.overlay_focused_game().and_then(|(_, game)| game.id) {
+            self.overlay_request_game_icon(&id);
+        }
         let now = self.overlay_now();
         self.overlay.notices.tidy_text(0, now);
         cx.spawn(async move |this, cx| {
@@ -1498,17 +1522,21 @@ impl Root {
         .detach();
     }
 
-    /// `OVERLAY_MOUNTED`'s welcome nudge: "Use Discord from the overlay while playing", "Press {keybind} to show",
-    /// eight seconds, urgent. Off with the Welcome switch. Its Invite and Go Live buttons need the game's gaming id
+    /// `OVERLAY_MOUNTED`'s welcome nudge: the game's icon, "Use Discord from the overlay while playing", "Press
+    /// {keybind} to show", eight seconds, urgent. Off with the Welcome switch. Its Invite and Go Live buttons need the game's gaming id
     /// and Go Live, which this client does not have for a detected game: neither is drawn.
     fn overlay_welcome(&mut self, cx: &mut Context<Self>) {
         if self.overlay_notification_disabled(store::WELCOME_GENERAL) {
             return;
         }
         let hint = self.overlay_keybind_hint_text("z8/sgJ");
+        let game = self.overlay_focused_game().and_then(|(_, game)| game.id);
+        if let Some(id) = &game {
+            self.overlay_request_game_icon(id);
+        }
         let toast = Toast {
             kind: ToastKind::Welcome,
-            icon: None,
+            icon: welcome_icon(game.as_deref()),
             title: Some(dc_intl::t("KWDIrh").to_owned()),
             body: None,
             hint: Some(hint),
@@ -2311,17 +2339,28 @@ pub(super) fn overlay_admin_warning_needed(
     is_windows && visible_game_elevated && !self_elevated
 }
 
+/// The welcome nudge's icon key (`icon` of module 348639's `OVERLAY_MOUNTED` nudge): the game's application icon,
+/// drawn by `overlay_toast` once the application and its picture have arrived. A game without an application id has
+/// none, as `er` draws nothing for an unknown application.
+pub(super) fn welcome_icon(application: Option<&str>) -> Option<String> {
+    application
+        .filter(|id| id.parse::<u64>().is_ok())
+        .map(|id| format!("game:{id}"))
+}
+
 // ----- drawing the voice widget -----
 
-/// The voice icons of a row (`Kc`, module 293277): the microphone (server or local mute shows the deny icon), then
-/// the headphones (server deafened: the deny icon), then the camera.
+/// The voice icons of a row (`Kc`, module 293277, as module 502812 passes it): the microphone when muted (a server
+/// or local mute shows the deny icon), then the headphones (server deafened: the deny icon), then the camera (turned
+/// off for this client: the slashed camera), then the eye of a viewer of the watched stream. The LIVE badge follows
+/// them (see [`voice_row`]).
 pub(super) fn voice_icons(row: &Row) -> Vec<&'static str> {
     let mut icons = Vec::new();
     if row.mute || row.server_mute {
-        icons.push(if row.server_mute {
-            "overlay_server_muted"
+        icons.push(if row.server_mute || row.local_mute {
+            super::voice_marks::MIC_DENY
         } else {
-            "voice_member_muted"
+            super::voice_marks::MIC_SLASH
         });
     }
     if row.deaf || row.server_deaf {
@@ -2332,7 +2371,14 @@ pub(super) fn voice_icons(row: &Row) -> Vec<&'static str> {
         });
     }
     if row.video {
-        icons.push("voice_member_camera");
+        icons.push(if row.video_disabled {
+            "overlay_video_slash"
+        } else {
+            "voice_member_camera"
+        });
+    }
+    if row.watching {
+        icons.push("clips_eye");
     }
     icons
 }
@@ -2390,7 +2436,8 @@ fn voice_row(
     let opacity = voice::row_opacity(look.locked, row.speaking, just);
     let name_shown = voice::name_shown(look.locked || look.preview, look.names, row.speaking);
     let icons = voice_icons(row);
-    let icon_row = (!icons.is_empty()).then(|| {
+    let live = row.streaming;
+    let icon_row = (!icons.is_empty() || live).then(|| {
         div()
             .flex()
             .gap(px(voice::ICON_GAP))
@@ -2403,6 +2450,8 @@ fn voice_row(
                     .text_color(gpui::white())
                     .opacity(0.5)
             }))
+            // `isStreaming`: module 402216's round LIVE badge, without the icons' class.
+            .when(live, |this| this.child(super::voice_invite::live_pill()))
     });
     let name = div()
         .whitespace_nowrap()
@@ -2693,8 +2742,28 @@ impl Root {
             self.overlay.connected = (Some(channel), HashMap::new());
             self.overlay.rows_mounted.clear();
         }
+        // The streams this client watches, with their viewers (`getCurrentUserActiveStream` / `getViewerIds`).
+        let watched: Vec<(Id, Vec<Id>)> = states
+            .iter()
+            .filter_map(|state| {
+                let info = self.video_stream_of(state.user_id)?;
+                (info.role == dc_voice::streams::Role::Watch)
+                    .then_some((state.user_id, info.viewer_ids))
+            })
+            .collect();
         let mut rows = Vec::new();
         for state in &states {
+            let current = Some(state.user_id) == me;
+            let local_mute = !current
+                && self
+                    .context
+                    .mix
+                    .get(&state.user_id)
+                    .is_some_and(|mix| mix.1);
+            let video_disabled = !current && super::call_menus::video_disabled(state.user_id);
+            let watching = watched.iter().any(|(owner, viewers)| {
+                *owner != state.user_id && viewers.contains(&state.user_id)
+            });
             let user = self
                 .stores
                 .users
@@ -2730,12 +2799,17 @@ impl Root {
                     avatar: self.images.get(&key).cloned(),
                     speaking: self.speaking.contains(&state.user_id)
                         || self.soundboard.user_playing(state.user_id),
-                    mute: state.self_mute,
+                    // `isVoiceMuted()`: also deafened and a raised hand.
+                    mute: super::voice_marks::Marks::of(state, false).mute,
                     server_mute: state.mute || state.suppress,
                     deaf: state.self_deaf,
                     server_deaf: state.deaf,
                     video: state.self_video,
-                    current: Some(state.user_id) == me,
+                    local_mute,
+                    video_disabled,
+                    watching,
+                    streaming: state.self_stream,
+                    current,
                 },
             ));
         }
@@ -3474,6 +3548,10 @@ mod tests {
             deaf: false,
             server_deaf: false,
             video: false,
+            local_mute: false,
+            video_disabled: false,
+            watching: false,
+            streaming: false,
             current: false,
         }
     }
@@ -3580,6 +3658,35 @@ mod tests {
         server_deaf.server_deaf = true;
         assert_eq!(voice_icons(&server_deaf), ["overlay_server_deafened"]);
         assert!(voice_icons(&row(4)).is_empty());
+    }
+
+    #[test]
+    fn the_welcome_nudge_shows_the_game_application_icon() {
+        assert_eq!(
+            welcome_icon(Some("1402418491272986635")).as_deref(),
+            Some("game:1402418491272986635")
+        );
+        assert_eq!(welcome_icon(Some("minecraft")), None);
+        assert_eq!(welcome_icon(None), None);
+    }
+
+    #[test]
+    fn local_choices_and_watching_add_the_official_icons() {
+        // Muted for me only and not muted: no icon, as `Kc` draws the microphone only for `mute`.
+        let mut local = row(1);
+        local.local_mute = true;
+        assert!(voice_icons(&local).is_empty());
+        local.mute = true;
+        assert_eq!(voice_icons(&local), ["overlay_server_muted"]);
+        let mut camera = row(2);
+        camera.video = true;
+        camera.video_disabled = true;
+        camera.watching = true;
+        assert_eq!(voice_icons(&camera), ["overlay_video_slash", "clips_eye"]);
+        // The LIVE badge is drawn after the icons, not as one of them.
+        let mut live = row(3);
+        live.streaming = true;
+        assert!(voice_icons(&live).is_empty());
     }
 
     #[test]
