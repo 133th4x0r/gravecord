@@ -161,7 +161,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .bg(solid("--background-base-lower"))
+                    .bg(super::settings::client_theme::header_bar_background())
                     .child(icon("members_nav", 20., "--channels-default"))
                     .child(
                         div()

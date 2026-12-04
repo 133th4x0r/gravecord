@@ -10884,7 +10884,7 @@ impl Root {
                 // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
                 this.border_b_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(settings::client_theme::header_bar_background())
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
             .pr(px(8.))

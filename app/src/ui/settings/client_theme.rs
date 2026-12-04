@@ -387,6 +387,25 @@ pub(in crate::ui) fn app_frame_layer() -> Option<Rgba> {
     ))
 }
 
+/// A header bar's background, `.themed_ybUK7Z` (436803): `--background-gradient-lower` in a dark theme,
+/// `--background-gradient-lowest` in a light one (a chat's own header points that at `--background-gradient-chat`,
+/// 264141, the same value under a client theme). Under `.custom-client-theme` (419070) both are the window's gradient
+/// under `0.51 + amount * 0.4 * 0.85`, darker than the chat surface below the header in a dark theme. Without a colour
+/// theme, `--__header-bar-background`: `--background-base-lower`.
+pub(in crate::ui) fn header_bar_background() -> Rgba {
+    match active() {
+        Some(swatch) => layer(
+            header_bar_opacity(custom_mix_amount().unwrap_or(1.)),
+            is_light(swatch),
+        ),
+        None => color("--background-base-lower"),
+    }
+}
+
+fn header_bar_opacity(amount: f32) -> f32 {
+    0.51 + amount * 0.4 * 0.85
+}
+
 fn border_surface(over: BorderOver) -> Option<Rgba> {
     let themed = active().is_some();
     match over {
@@ -1567,6 +1586,20 @@ mod tests {
             assert_eq!(shades[1].x + shades[1].w, shades[2].x);
             assert_eq!(shades[2].x + shades[2].w, 375.);
         }
+    }
+
+    #[test]
+    fn a_header_bar_lies_under_the_lower_layer_not_the_chat_one() {
+        // A custom theme of #5865f2 at base mix 74: the official Friends header is (29,33,79), the chat surface under
+        // it (32,37,88).
+        let amount = (30. + 0.7 * (100. - 74.)) / 100.;
+        // `layer` keeps the opacity as an 8-bit alpha.
+        let over = |opacity: f32| {
+            let alpha = (opacity * 255.).round() / 255.;
+            [88., 101., 242.].map(|c: f32| (c * (1. - alpha)).round() as u8)
+        };
+        assert_eq!(over(header_bar_opacity(amount)), [29, 33, 79]);
+        assert_eq!(over(0.48 + amount * 0.4 * 0.8), [32, 37, 88]);
     }
 
     #[test]
