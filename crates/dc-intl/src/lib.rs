@@ -502,6 +502,16 @@ pub fn install(code: &str, jsons: &[&str]) -> Result<(), String> {
 /// `MessageLoader.get`: the locale's message, else en-US's, else none.
 fn message(key: &str) -> Option<(&'static str, &'static Message)> {
     let (locale, catalog) = current();
+    message_in(locale, catalog, key)
+}
+
+/// [`message`] for a given locale and its catalog. A key the locale's catalog lacks (one of `en-US.newer.json`, which
+/// only en-US has) resolves to the en-US message.
+fn message_in(
+    locale: &'static str,
+    catalog: Option<&'static Catalog>,
+    key: &str,
+) -> Option<(&'static str, &'static Message)> {
     if let Some(found) = catalog.and_then(|catalog| catalog.get(key)) {
         return Some((locale, found));
     }
