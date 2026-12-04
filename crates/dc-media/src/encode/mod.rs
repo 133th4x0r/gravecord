@@ -443,6 +443,48 @@ impl Encoder {
         self.encode_software(yuv, chroma, force_keyframe, at)
     }
 
+    /// Opens the running encoder again (a fresh session starts a new reference chain with a keyframe), or with
+    /// `software` hands the stream to openh264. For an encoder that stopped answering keyframe requests.
+    pub(crate) fn restart(&mut self, software: bool) -> Result<()> {
+        self.oversized_keyframe = true;
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.hardware.is_some() {
+            if software {
+                self.fall_back()?;
+                self.oversized_keyframe = true;
+                return Ok(());
+            }
+            // Release the scarce session before opening its replacement.
+            self.hardware = None;
+            self.empty_run = 0;
+            self.reopened_at = Some(std::time::Instant::now());
+            match hw::Encoder::new_with_gop(self.current_config(), self.gop_override) {
+                Ok(hardware) => {
+                    self.hardware = Some(hardware);
+                    self.last_output = std::time::Instant::now();
+                    self.oversized_keyframe = true;
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "hardware H.264 encoder did not reopen ({error}); using openh264"
+                    );
+                    self.fall_back()?;
+                    self.oversized_keyframe = true;
+                    return Ok(());
+                }
+            }
+        }
+        let _ = software;
+        self.bitrate = self.target;
+        self.software = Some(software_encoder(
+            self.config,
+            self.bitrate,
+            self.gop_override,
+        )?);
+        Ok(())
+    }
+
     /// The configuration a reopened encoder starts with: the caller's target, paced again once pictures arrive.
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     fn current_config(&mut self) -> Config {
@@ -981,6 +1023,29 @@ pub(crate) mod tests {
         assert!(!encoder.set_bitrate(2_100_000).unwrap());
         assert!(encoder.set_bitrate(1_000_000).unwrap());
         assert!(!encoder.set_bitrate(1_000_000).unwrap());
+    }
+
+    #[test]
+    fn a_restarted_encoder_answers_with_a_keyframe() {
+        let mut encoder = Encoder::software(config(64, 64)).unwrap();
+        let yuv = vec![128u8; 64 * 64 * 3 / 2];
+        let first = encoder
+            .encode(&yuv, Chroma::Planar, false)
+            .unwrap()
+            .unwrap();
+        assert!(first.keyframe);
+        let delta = encoder.encode(&yuv, Chroma::Planar, false).unwrap();
+        assert!(delta.is_none_or(|output| !output.keyframe));
+        encoder.restart(true).unwrap();
+        assert_eq!(encoder.backend(), Backend::Software);
+        let after = encoder
+            .encode(&yuv, Chroma::Planar, false)
+            .unwrap()
+            .unwrap();
+        assert!(
+            after.keyframe,
+            "the first picture after a restart starts a new chain"
+        );
     }
 
     #[test]
