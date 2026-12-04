@@ -1,8 +1,8 @@
 //! EcoQoS for the process while it is in the background: Windows runs a throttled process on its efficiency cores at
 //! lower clocks. The official client sets it with `SetProcessInformation(ProcessPowerThrottling)` as its window state
 //! changes. Here it is on while no window of the client is focused and nothing plays in real time: no voice connection
-//! (the audio threads must never be throttled) and no video playing. Otherwise it is explicitly off, so Windows does
-//! not throttle a call on its own either.
+//! (the audio threads must never be throttled) and no video that can be seen or heard (`VideoHub::media_playing`).
+//! Otherwise it is explicitly off, so Windows does not throttle a call on its own either.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

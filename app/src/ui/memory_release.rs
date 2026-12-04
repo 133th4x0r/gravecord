@@ -164,6 +164,8 @@ const HIDDEN_PURGE_AFTER: Duration = Duration::from_secs(300);
 thread_local! {
     /// Counts the main window's hides, so a purge timer from an earlier hide does nothing.
     static HIDES: Cell<u64> = const { Cell::new(0) };
+    /// The main window is shown: neither minimised nor hidden to the tray.
+    static SHOWN: Cell<bool> = const { Cell::new(true) };
 }
 
 /// No window of the client is focused.
@@ -191,6 +193,7 @@ pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
             };
             let hide = HIDES.get() + 1;
             HIDES.set(hide);
+            SHOWN.set(visibility != WindowVisibility::Hidden);
             root.update(cx, |root, cx| root.update_power_mode(cx));
             if visibility != WindowVisibility::Hidden {
                 return;
@@ -304,7 +307,7 @@ impl Root {
         let mode = crate::power::mode(
             !client_unfocused(cx),
             self.call.is_some(),
-            self.video_hub.borrow().fullscreen_or_lightbox_playing(),
+            self.video_hub.borrow().media_playing(SHOWN.get()),
         );
         crate::power::apply(mode);
     }
