@@ -37,6 +37,7 @@ mod parity;
 #[cfg(feature = "capture")]
 mod perf;
 mod plugins;
+mod power;
 mod provenance;
 mod relaunch;
 mod release_key;

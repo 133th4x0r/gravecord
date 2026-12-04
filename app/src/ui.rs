@@ -19724,6 +19724,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             }
             // Once focus has settled: it may only have moved to another window of the client.
             cx.defer_in(window, move |this, _, cx| {
+                this.update_power_mode(cx);
                 if !active && memory_release::client_unfocused(cx) {
                     this.release_memory(memory_release::Reason::Unfocused, cx);
                 }

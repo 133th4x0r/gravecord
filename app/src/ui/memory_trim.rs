@@ -71,6 +71,7 @@ impl Root {
     /// Releases what the surfaces hold that no view is using.
     fn trim_memory(&mut self, cx: &mut gpui::App) {
         self.trim_memory_with(false, cx);
+        self.update_power_mode(cx);
     }
 
     /// The timer's pass with the encoded pictures held to their pressure budgets, then the stores that are fetched

@@ -191,6 +191,7 @@ pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
             };
             let hide = HIDES.get() + 1;
             HIDES.set(hide);
+            root.update(cx, |root, cx| root.update_power_mode(cx));
             if visibility != WindowVisibility::Hidden {
                 return;
             }
@@ -294,6 +295,16 @@ impl Root {
             }
             crate::heap_trim::wake();
         });
+    }
+
+    /// EcoQoS while the client is in the background with nothing playing in real time (`crate::power`).
+    pub(crate) fn update_power_mode(&self, cx: &App) {
+        let mode = crate::power::mode(
+            !client_unfocused(cx),
+            self.call.is_some(),
+            self.video_hub.borrow().fullscreen_or_lightbox_playing(),
+        );
+        crate::power::apply(mode);
     }
 }
 

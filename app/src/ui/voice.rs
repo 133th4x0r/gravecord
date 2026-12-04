@@ -302,6 +302,7 @@ impl Root {
         }
         self.sync_dm_call_idle_timer(cx);
         self.status_while_active_sync(cx);
+        self.update_power_mode(cx);
         cx.notify();
     }
 
@@ -497,6 +498,7 @@ impl Root {
             ever_multi: true,
             used_background: false,
         });
+        self.update_power_mode(cx);
         self.start_voice_tick(cx);
         self.sync_dm_call_idle_timer(cx);
     }

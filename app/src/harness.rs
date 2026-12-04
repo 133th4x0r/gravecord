@@ -2863,6 +2863,10 @@ pub async fn run(
             ["perf", "heaptrim"] => {
                 let _ = writeln!(output, "perf heaptrim: {}", crate::heap_trim::stats());
             }
+            // `perf power`: the process's EcoQoS state as Windows reports it.
+            ["perf", "power"] => {
+                let _ = writeln!(output, "perf power: {}", crate::power::describe());
+            }
             // `perf memreport <label>`: the memory report (`--mem-report`) now, labelled.
             ["perf", "memreport", label @ ..] => {
                 let label = label.join(" ");
