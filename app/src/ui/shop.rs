@@ -179,6 +179,9 @@ pub(super) struct State {
     /// `GET /collectibles-collection-sequenced-offers` (`CollectiblesSequencedOffersStore`), and whether it answered.
     pub sequenced: Option<deals::SequencedOffers>,
     pub sequenced_fetched: bool,
+    /// The last daily-deals decision written to the log: the calendar read, an offer returned, the offer
+    /// matching the hero, and the experiment gate passing.
+    pub daily_deals_logged: Option<(bool, bool, bool, bool)>,
     /// The end of the hero countdown that last ran out: hidden until the promotions change (module 643306).
     pub promotion_ended: Option<i64>,
     /// `CollectiblesSequencedOfferRevealStore`, read from storage on first use.

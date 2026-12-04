@@ -282,10 +282,32 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Option<AnyElement>> {
-        if self.stores.experiments.variant(deals::CAROUSEL_EXPERIMENT) != Some(1) {
+        let collection = hero.category.clone();
+        let gate = self.stores.experiments.variant(deals::CAROUSEL_EXPERIMENT) == Some(1);
+        let decision = (
+            self.shop.sequenced_fetched,
+            self.shop.sequenced.is_some(),
+            self.shop
+                .sequenced
+                .as_ref()
+                .and_then(|offers| offers.collection_id.as_deref())
+                == Some(collection.as_str()),
+            gate,
+        );
+        if self.shop.daily_deals_logged != Some(decision) {
+            self.shop.daily_deals_logged = Some(decision);
+            let (fetched, returned, matches_hero, gate) = decision;
+            tracing::debug!(
+                fetched,
+                returned,
+                matches_hero,
+                gate,
+                "shop daily deals: sequenced offer and experiment gate"
+            );
+        }
+        if !gate {
             return None;
         }
-        let collection = hero.category.clone();
         let now = now_ms();
         let open = deals::open_position(&self.shop.promotions, &collection, now);
         let offers = match &self.shop.sequenced {
