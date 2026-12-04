@@ -455,6 +455,39 @@ pub(crate) fn style_of_dm_profile(profile_width: f32) -> StyleRefinement {
         .h_full()
 }
 
+/// The bottom fade of the chat as (height, where it turns solid), by module 891522's choice of class: `chatGradient`
+/// (16px, solid at its bottom) without the typing row, `chatTypingGradientAtBottom` (32px, solid from 8px) with it
+/// at the bottom of the channel, `chatTypingGradientNotAtBottom` (96px, solid from 72px) with it while scrolled up.
+/// The masks of a colour theme (`gradientDefault`, `typingGradientAtBottom`, `typingGradientNotAtBottom`) have the
+/// same extents.
+pub(crate) fn chat_fade_extent(typing_gradient: bool, at_bottom: bool) -> (f32, f32) {
+    match (typing_gradient, at_bottom) {
+        (false, _) => (16., 16.),
+        (true, true) => (32., 8.),
+        (true, false) => (96., 72.),
+    }
+}
+
+impl Root {
+    /// `messagesTypingGradient` of module 699344: someone else is typing in the open channel (blocked and ignored
+    /// people left out, module 620014 `rj`) or it has slowmode. The activity invite education and the legacy game
+    /// invite banner, the other two terms, are not drawn by this client.
+    pub(super) fn messages_typing_gradient(&self) -> bool {
+        let Some(channel) = self.channel else {
+            return false;
+        };
+        let slowmode = self
+            .current_channel()
+            .is_some_and(|channel| channel.rate_limit_per_user > 0);
+        slowmode
+            || self
+                .stores
+                .typing_users(channel, std::time::Instant::now())
+                .into_iter()
+                .any(|user| !self.is_blocked(user) && !self.stores.is_ignored(user))
+    }
+}
+
 impl Root {
     /// Builds the area `kind` with the main view's own function for it.
     pub(super) fn render_region(
@@ -512,21 +545,41 @@ impl Root {
                 .size_full();
                 // Module 891522 `lQ` while the first page loads (`chat_skeleton.rs`).
                 let skeleton = self.chat_skeleton(f32::from(window.viewport_size().height));
-                let fade_to = super::settings::client_theme::solid("--background-base-lower");
-                let fade_from = gpui::Rgba { a: 0., ..fade_to };
-                // Vanilla `chatGradient`: pointer-transparent bottom fade over the last rows above the composer.
-                let bottom_fade = div()
-                    .parity("chat-bottom-gradient")
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(40.))
-                    .bg(gpui::linear_gradient(
-                        180.,
-                        gpui::linear_color_stop(fade_from, 0.),
-                        gpui::linear_color_stop(fade_to, 0.65),
-                    ));
+                let (height, solid_at) =
+                    chat_fade_extent(self.messages_typing_gradient(), self.is_at_bottom());
+                let bottom_fade = match super::settings::client_theme::fade_cover(
+                    "--background-base-lower",
+                    solid_at,
+                ) {
+                    // Under a colour theme the scroller itself is masked (`gradientDefault_8AE1Qq`,
+                    // `typingGradient*`): the rows fade into the surface behind them, scrollbar included.
+                    Some(cover) => div()
+                        .parity("chat-bottom-gradient")
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(height))
+                        .child(cover),
+                    // `chatGradientBase_8AE1Qq` (module 33176): 16px in from the right, clear to
+                    // `--background-base-lower` at `solid_at` and solid below it.
+                    None => {
+                        let fade_to = super::color("--background-base-lower");
+                        let fade_from = gpui::Rgba { a: 0., ..fade_to };
+                        div()
+                            .parity("chat-bottom-gradient")
+                            .absolute()
+                            .left_0()
+                            .right(px(16.))
+                            .bottom_0()
+                            .h(px(height))
+                            .bg(gpui::linear_gradient(
+                                180.,
+                                gpui::linear_color_stop(fade_from, 0.),
+                                gpui::linear_color_stop(fade_to, solid_at / height),
+                            ))
+                    }
+                };
                 div()
                     .parity("messages")
                     .relative()
@@ -737,5 +790,18 @@ mod tests {
         MAIN_WINDOW.set(None);
         MOUNTED.with(|m| m.borrow_mut().clear());
         SWEPT_RENDERED.with(|r| r.borrow_mut().clear());
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    /// The three classes of module 33176: 16px clear to solid, and the typing row's 32px (solid from 8) and 96px
+    /// (solid from 72).
+    #[test]
+    fn chat_fade_follows_the_typing_row_and_the_scroll() {
+        assert_eq!(super::chat_fade_extent(false, true), (16., 16.));
+        assert_eq!(super::chat_fade_extent(false, false), (16., 16.));
+        assert_eq!(super::chat_fade_extent(true, true), (32., 8.));
+        assert_eq!(super::chat_fade_extent(true, false), (96., 72.));
     }
 }

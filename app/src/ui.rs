@@ -874,6 +874,8 @@ pub struct Root {
     reapply_after_remove: Option<Id>,
     slowmode: dc_state::slowmode::SlowmodeStore,
     slowmode_ticking: bool,
+    /// The typing state the chat's bottom fade was last drawn for (`messages_typing_gradient`).
+    chat_fade_typing: std::cell::Cell<bool>,
     presence_ticking: bool,
     nameplates: Rc<RefCell<nameplates::Cache>>,
     profile_effects: Rc<RefCell<profile_effects::Cache>>,
@@ -1794,6 +1796,7 @@ impl Root {
             reapply_after_remove: None,
             slowmode: Default::default(),
             slowmode_ticking: false,
+            chat_fade_typing: std::cell::Cell::new(false),
             presence_ticking: false,
             nameplates: Default::default(),
             profile_effects: Default::default(),
@@ -3185,10 +3188,14 @@ impl Root {
                     self.select(joined, None);
                 }
                 if name == "TYPING_START" {
+                    self.wake_chat_fade(cx);
                     // Redraw when the notice runs out.
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(TYPING_DURATION).await;
-                        let _ = this.update(cx, |_, cx| cx.notify());
+                        let _ = this.update(cx, |this, cx| {
+                            this.wake_chat_fade(cx);
+                            cx.notify()
+                        });
                     })
                     .detach();
                 }
@@ -7398,6 +7405,15 @@ impl Root {
         row.into_any_element()
     }
 
+    /// The messages area is a cached region: redraw it when the typing row comes or goes, so its bottom fade
+    /// changes height with it.
+    fn wake_chat_fade(&self, cx: &mut Context<Self>) {
+        let typing = self.messages_typing_gradient();
+        if self.chat_fade_typing.replace(typing) != typing {
+            regions::wake_kinds(cx, &[regions::Kind::Messages]);
+        }
+    }
+
     fn typing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.channel?;
         // Not in the pinned client: TypingTweaks' list and line (`plugin_hooks/typing_tweaks.rs`).
@@ -9496,7 +9512,8 @@ impl Root {
                     .border_l_1()
                     .border_t_1()
                     .rounded_tl(px(12.))
-                    .border_color(color("--background-mod-subtle")),
+                    // `.sidebarList_pog62O`: start and top borders in `--app-frame-border`.
+                    .border_color(color("--app-frame-border")),
             )
             .child(div().flex_none().h(px(1.)))
             .when(banner_visible, |sidebar| {
@@ -9552,9 +9569,10 @@ impl Root {
                     .flex_none()
                     .h(px(49.))
                     .when(show_header_border, |header| {
+                        // `.header_XH4OpX`: `border-bottom: 1px solid var(--border-subtle)`.
                         header
                             .border_b_1()
-                            .border_color(color("--background-mod-subtle"))
+                            .border_color(color("--border-subtle"))
                     })
                     .when_some(header_bg, |header, bg| {
                         header.child(
@@ -10765,8 +10783,9 @@ impl Root {
             .flex_none()
             .h(px(49.))
             .when(!in_call_area, |this| {
+                // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
                 this.border_b_1()
-                    .border_color(color("--background-mod-subtle"))
+                    .border_color(color("--border-subtle"))
                     .bg(color("--background-base-lower"))
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
@@ -18687,9 +18706,11 @@ impl Render for Root {
                                         .when(plugin_hooks::dragify::allow_chat_body_drop(), |chat| {
                                             plugin_hooks::dragify::attach_drop_handlers(chat, cx)
                                         })
-                                        // `.chat_z_gUBg`: a 1px top border.
+                                        // `.chat_z_gUBg[data-has-border=true]`: a 1px `--app-frame-border` top
+                                        // border; only a voice channel showing its call goes without, and that is
+                                        // `voice_view`, not this column.
                                         .border_t_1()
-                                        .border_color(color("--background-mod-subtle"))
+                                        .border_color(color("--app-frame-border"))
                                         // `.chat_z_gUBg.threadSidebarOpen_z_gUBg`: a 1px right border with a 12px
                                         // top-right corner, then the thread sidebar's 8px resize handle
                                         // (`resizeHandle_FrbQJp`) before the panel.
