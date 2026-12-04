@@ -78,6 +78,11 @@ pub enum EditorEvent {
     Edited,
 }
 
+thread_local! {
+    /// The focused field's origin and caret last reported to the input method.
+    static IME_SPOT: std::cell::Cell<Option<(Point<Pixels>, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 pub struct EditorStyle {
     pub font: Font,
     pub size: f32,
@@ -1816,6 +1821,17 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
+        // The input method places its windows (a candidate list, KDE's press-and-hold accents) at the caret it was
+        // last told about; nothing told it, so it used a stale spot. Report the caret whenever it moves in the focused
+        // field (gpui asks `bounds_for_range` on the next frame).
+        if focus.is_focused(window) {
+            let caret = self.editor.read(cx).buffer.caret();
+            let spot = (bounds.origin, caret);
+            let moved = IME_SPOT.with(|last| last.replace(Some(spot)) != Some(spot));
+            if moved {
+                window.invalidate_character_coordinates();
+            }
+        }
 
         let lines = shape(self.editor.read(cx), Some(bounds.size.width), window);
         // `text-align: end`: everything below is drawn from an origin moved right by the free width.
