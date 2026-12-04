@@ -137,7 +137,11 @@ impl Render for OverlayView {
                 }
                 root.overlay.scale = window.scale_factor();
                 root.overlay_capture_apply();
-                match guarded(|| root.overlay_body(width, height, window, cx)) {
+                let built = guarded(|| root.overlay_body(width, height, window, cx));
+                // The pictures this frame drew without having them are asked for here: the main window may not be
+                // drawing while a game is in front, and its frames are where the misses are otherwise sent.
+                root.flush_image_demands(cx);
+                match built {
                     // The widgets' button tooltips (module 968898) are drawn in this window.
                     Some(body) => Some((
                         div()
@@ -1725,7 +1729,10 @@ impl Root {
                 if !game_match && act.is_none() {
                     return None;
                 }
-                let (av_key, _) = avatar_source(user);
+                let (av_key, av_url) = avatar_source(user);
+                if !self.images.contains_key(&av_key) {
+                    self.want_image(av_key.clone(), av_url, cx);
+                }
                 Some((
                     uid,
                     user.display_name().to_owned(),
