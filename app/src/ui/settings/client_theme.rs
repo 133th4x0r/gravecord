@@ -348,22 +348,75 @@ pub(in crate::ui) fn token_cover(name: &str, radius: f32) -> Option<AnyElement> 
     cover_with(radius, 0., opacity, opacity)
 }
 
-/// The 1px top border of a page beside the channel list, `border-top: 1px solid var(--app-frame-border)` of
-/// `.chat_z_gUBg[data-has-border=true]` (264141) and `.container_zrUwGA` (599618), with the page's own background
-/// under it: `--background-gradient-chat` (the window's gradient under the chat layer, 419070) while a colour theme is
-/// on, `--background-base-lowest` otherwise. The border alone is translucent; over the bare window gradient it came out
-/// as a bright line under the title bar. The border is a fill of its own over the background: the quad shader mirrors
-/// a pixel about the quad's centre to pick its border, so a 1px quad's single row reads the bottom border (none).
-pub(in crate::ui) fn frame_border_row() -> gpui::Div {
+/// What a page's 1px top border (`border-top: 1px solid var(--app-frame-border)`) lies on. The border alone is
+/// translucent, and under a colour theme nothing covers the window's gradient in the content column: over it, the
+/// border came out as a bright line under the title bar.
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum BorderOver {
+    /// The element's own background, already painted under the row.
+    Painted,
+    /// The chat's surface (`.chat_z_gUBg`, 264141; `.container_zrUwGA`, 599618): `--background-gradient-chat`, else
+    /// `--background-base-lowest`.
+    Chat,
+    /// The chat's surface on a page whose own colour is `--background-base-lower` without a theme
+    /// (`.container_nMe-a6`, dda4d7: `background-color: var(--background-gradient-chat, var(--background-base-lower))`).
+    ChatOnLower,
+    /// No background of the page: the window's own, `.bg_Fd0FEH` (555956):
+    /// `var(--background-gradient-app-frame, var(--background-base-lowest))` (`.container_I4BhVZ`, 228393).
+    Frame,
+}
+
+/// `--custom-background-gradient-higher-opacity`, the app frame's (`--custom-background-gradient-opacity-app-frame`)
+/// of `.custom-client-theme` (419070): dark `0.42 + amount * 0.4 * 0.7`, light `0.325 + amount * 0.5 * 0.65`.
+fn frame_opacity(light: bool, amount: f32) -> f32 {
+    if light {
+        0.325 + amount * 0.5 * 0.65
+    } else {
+        0.42 + amount * 0.4 * 0.7
+    }
+}
+
+/// `--background-gradient-app-frame` over the bare window gradient while a colour theme is on: what the window shows
+/// where no surface of a page lies (`.bg_Fd0FEH`, 555956). `None` without a colour theme.
+pub(in crate::ui) fn app_frame_layer() -> Option<Rgba> {
+    let swatch = active()?;
+    let light = is_light(swatch);
+    Some(layer(
+        frame_opacity(light, custom_mix_amount().unwrap_or(1.)),
+        light,
+    ))
+}
+
+fn border_surface(over: BorderOver) -> Option<Rgba> {
+    let themed = active().is_some();
+    match over {
+        BorderOver::Painted => None,
+        BorderOver::Chat if themed => Some(color("--background-base-lower")),
+        BorderOver::Chat => Some(color("--background-base-lowest")),
+        BorderOver::ChatOnLower => Some(color("--background-base-lower")),
+        BorderOver::Frame => app_frame_layer().or_else(|| Some(color("--background-base-lowest"))),
+    }
+}
+
+/// The 1px top border of a page beside the channel list as a row in the flow, over `over`. The border is a fill of
+/// its own over the background: the quad shader mirrors a pixel about the quad's centre to pick its border, so a 1px
+/// quad's single row reads the bottom border (none).
+pub(in crate::ui) fn frame_border_row(over: BorderOver) -> gpui::Div {
     div()
         .flex_none()
         .h(px(1.))
-        .bg(color(if active().is_some() {
-            "--background-base-lower"
-        } else {
-            "--background-base-lowest"
-        }))
+        .when_some(border_surface(over), |row, surface| row.bg(surface))
         .child(div().size_full().bg(color("--app-frame-border")))
+}
+
+/// The same border laid over the top row of a positioned parent (its padding box), for a page that keeps the row as
+/// 1px of top padding.
+pub(in crate::ui) fn frame_border_overlay(over: BorderOver) -> gpui::Div {
+    frame_border_row(over)
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
 }
 
 /// `.custom-theme-background .panels_pog62O { border-color: var(--app-frame-border) }`: the user panel's border while
@@ -550,10 +603,11 @@ fn backdrop_shades(
     light: bool,
     amount: f32,
 ) -> [Shade; 3] {
-    let (frame, side) = if light {
-        (0.325 + amount * 0.5 * 0.65, 0.42 + amount * 0.4 * 0.7)
+    let frame = frame_opacity(light, amount);
+    let side = if light {
+        0.42 + amount * 0.4 * 0.7
     } else {
-        (0.42 + amount * 0.4 * 0.7, 0.45 + amount * 0.4 * 0.75)
+        0.45 + amount * 0.4 * 0.75
     };
     let below_title = (height - title_h).max(0.);
     [

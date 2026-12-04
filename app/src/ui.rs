@@ -18825,7 +18825,7 @@ impl Render for Root {
                                         .when(!themed, |chat| chat.border_t_1())
                                         .border_color(color("--app-frame-border"))
                                         .when(themed, |chat| {
-                                            chat.child(settings::client_theme::frame_border_row())
+                                            chat.child(settings::client_theme::frame_border_row(settings::client_theme::BorderOver::Chat))
                                         })
                                         // `.chat_z_gUBg.threadSidebarOpen_z_gUBg`: a 1px right border with a 12px
                                         // top-right corner, then the thread sidebar's 8px resize handle
