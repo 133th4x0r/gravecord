@@ -3747,6 +3747,9 @@ fn window_step(
                 ["fail-textures", n] => count(n)
                     .map(render_testing::fail_next_path_textures)
                     .is_some(),
+                ["fail-recreate", n] => count(n)
+                    .map(render_testing::fail_next_renderer_recreations)
+                    .is_some(),
                 ["recreate-devices"] => {
                     render_testing::recreate_devices();
                     true

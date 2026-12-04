@@ -5076,7 +5076,7 @@ index 622c1cb..8ae6180 100644
      }
  
 diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 4cce3e0..4542dbe 100644
+index 4cce3e0..402e7e3 100644
 --- a/crates/gpui_windows/src/directx_renderer.rs
 +++ b/crates/gpui_windows/src/directx_renderer.rs
 @@ -29,6 +29,14 @@ const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -5218,7 +5218,18 @@ index 4cce3e0..4542dbe 100644
  
          unsafe {
              #[cfg(debug_assertions)]
-@@ -335,8 +378,13 @@ impl DirectXRenderer {
+@@ -286,6 +329,10 @@ impl DirectXRenderer {
+             self.devices.take();
+         }
+ 
++        #[cfg(feature = "test-support")]
++        if crate::health::testing::take(&crate::health::testing::FAIL_RENDERER_RECREATIONS) {
++            anyhow::bail!("renderer recreation failed on purpose (test hook)");
++        }
+         let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
+             .context("Recreating DirectX devices")?;
+         let resources = DirectXResources::new(
+@@ -335,8 +382,13 @@ impl DirectXRenderer {
          if self.skip_draws {
              // skip drawing this frame, we just recovered from a device lost event
              // and so likely do not have the textures anymore that are required for drawing
@@ -5232,7 +5243,7 @@ index 4cce3e0..4542dbe 100644
          self.render(scene, background_appearance)?;
          self.present()
      }
-@@ -368,6 +416,9 @@ impl DirectXRenderer {
+@@ -368,6 +420,9 @@ impl DirectXRenderer {
                  .map(|annotation| Annotation::new(annotation, HSTRING::from(batch.label())));
              match batch {
                  PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
@@ -5242,7 +5253,7 @@ index 4cce3e0..4542dbe 100644
                  PrimitiveBatch::Quads(range) => self.draw_quads(range.start, range.len()),
                  PrimitiveBatch::Paths(range) => {
                      let paths = &scene.paths[range];
-@@ -389,9 +440,10 @@ impl DirectXRenderer {
+@@ -389,9 +444,10 @@ impl DirectXRenderer {
              .with_context(|| {
                  format!(
                      "scene too large:\
@@ -5254,7 +5265,7 @@ index 4cce3e0..4542dbe 100644
                      scene.quads.len(),
                      scene.underlines.len(),
                      scene.monochrome_sprites.len(),
-@@ -596,6 +648,224 @@ impl DirectXRenderer {
+@@ -596,6 +652,224 @@ impl DirectXRenderer {
          )
      }
  
@@ -5479,7 +5490,7 @@ index 4cce3e0..4542dbe 100644
      fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
          if len == 0 {
              return Ok(());
-@@ -618,18 +888,26 @@ impl DirectXRenderer {
+@@ -618,18 +892,26 @@ impl DirectXRenderer {
          }
  
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -5515,7 +5526,7 @@ index 4cce3e0..4542dbe 100644
          }
  
          // Collect all vertices and sprites for a single draw call
-@@ -660,9 +938,9 @@ impl DirectXRenderer {
+@@ -660,9 +942,9 @@ impl DirectXRenderer {
          // Resolve MSAA to non-MSAA intermediate texture
          unsafe {
              devices.device_context.ResolveSubresource(
@@ -5527,7 +5538,7 @@ index 4cce3e0..4542dbe 100644
                  0,
                  RENDER_TARGET_FORMAT,
              );
-@@ -704,6 +982,10 @@ impl DirectXRenderer {
+@@ -704,6 +986,10 @@ impl DirectXRenderer {
  
          let devices = self.devices.as_ref().context("devices missing")?;
          let resources = self.resources.as_ref().context("resources missing")?;
@@ -5538,7 +5549,7 @@ index 4cce3e0..4542dbe 100644
          self.pipelines.path_sprite_pipeline.update_buffer(
              &devices.device,
              &devices.device_context,
-@@ -713,7 +995,7 @@ impl DirectXRenderer {
+@@ -713,7 +999,7 @@ impl DirectXRenderer {
          // Draw the sprites with the path texture
          self.pipelines.path_sprite_pipeline.draw_with_texture(
              &devices.device_context,
@@ -5547,7 +5558,7 @@ index 4cce3e0..4542dbe 100644
              slice::from_ref(&self.globals.sampler),
              sprites.len() as u32,
          )
-@@ -857,8 +1139,14 @@ impl DirectXRenderer {
+@@ -857,8 +1143,14 @@ impl DirectXRenderer {
              let render_params: IDWriteRenderingParams1 =
                  factory.CreateRenderingParams().unwrap().cast().unwrap();
              FontInfo {
@@ -5564,7 +5575,7 @@ index 4cce3e0..4542dbe 100644
                  subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
                  is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
              }
-@@ -866,7 +1154,10 @@ impl DirectXRenderer {
+@@ -866,7 +1158,10 @@ impl DirectXRenderer {
      }
  
      pub(crate) fn mark_drawable(&mut self) {
@@ -5576,7 +5587,7 @@ index 4cce3e0..4542dbe 100644
      }
  }
  
-@@ -889,29 +1180,53 @@ impl DirectXResources {
+@@ -889,29 +1184,53 @@ impl DirectXResources {
              )?
          };
  
@@ -5643,7 +5654,7 @@ index 4cce3e0..4542dbe 100644
      #[inline]
      fn recreate_resources(
          &mut self,
-@@ -919,21 +1234,13 @@ impl DirectXResources {
+@@ -919,21 +1238,13 @@ impl DirectXResources {
          width: u32,
          height: u32,
      ) -> Result<()> {
@@ -5670,7 +5681,7 @@ index 4cce3e0..4542dbe 100644
          self.viewport = viewport;
          Ok(())
      }
-@@ -948,6 +1255,13 @@ impl DirectXRenderPipelines {
+@@ -948,6 +1259,13 @@ impl DirectXRenderPipelines {
              4,
              create_blend_state(device)?,
          )?;
@@ -5684,7 +5695,7 @@ index 4cce3e0..4542dbe 100644
          let quad_pipeline = PipelineState::new(
              device,
              "quad_pipeline",
-@@ -1000,6 +1314,7 @@ impl DirectXRenderPipelines {
+@@ -1000,6 +1318,7 @@ impl DirectXRenderPipelines {
  
          Ok(Self {
              shadow_pipeline,
@@ -5692,7 +5703,7 @@ index 4cce3e0..4542dbe 100644
              quad_pipeline,
              path_rasterization_pipeline,
              path_sprite_pipeline,
-@@ -1057,10 +1372,29 @@ impl DirectXGlobalElements {
+@@ -1057,10 +1376,29 @@ impl DirectXGlobalElements {
              output
          };
  
@@ -5722,7 +5733,7 @@ index 4cce3e0..4542dbe 100644
          })
      }
  }
-@@ -1281,6 +1615,23 @@ struct PathSprite {
+@@ -1281,6 +1619,23 @@ struct PathSprite {
      bounds: Bounds<ScaledPixels>,
  }
  
@@ -5746,7 +5757,7 @@ index 4cce3e0..4542dbe 100644
  impl Drop for DirectXRenderer {
      fn drop(&mut self) {
          #[cfg(debug_assertions)]
-@@ -1359,20 +1710,12 @@ fn create_resources(
+@@ -1359,20 +1714,12 @@ fn create_resources(
      width: u32,
      height: u32,
  ) -> Result<(
@@ -5767,7 +5778,7 @@ index 4cce3e0..4542dbe 100644
      let viewport = D3D11_VIEWPORT {
          TopLeftX: 0.0,
          TopLeftY: 0.0,
-@@ -1381,15 +1724,7 @@ fn create_resources(
+@@ -1381,15 +1728,7 @@ fn create_resources(
          MinDepth: 0.0,
          MaxDepth: 1.0,
      };
@@ -5784,7 +5795,7 @@ index 4cce3e0..4542dbe 100644
  }
  
  #[inline]
-@@ -1403,6 +1738,16 @@ fn create_render_target_and_its_view(
+@@ -1403,6 +1742,16 @@ fn create_render_target_and_its_view(
      Ok((render_target, render_target_view))
  }
  
@@ -5801,7 +5812,7 @@ index 4cce3e0..4542dbe 100644
  #[inline]
  fn create_path_intermediate_texture(
      device: &ID3D11Device,
-@@ -1436,6 +1781,20 @@ fn create_path_intermediate_texture(
+@@ -1436,6 +1785,20 @@ fn create_path_intermediate_texture(
      Ok((texture, Some(shader_resource_view.unwrap())))
  }
  
@@ -5822,7 +5833,7 @@ index 4cce3e0..4542dbe 100644
  #[inline]
  fn create_path_intermediate_msaa_texture_and_view(
      device: &ID3D11Device,
-@@ -1490,6 +1849,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
+@@ -1490,6 +1853,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
      Ok(())
  }
  
@@ -5841,7 +5852,7 @@ index 4cce3e0..4542dbe 100644
  // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
  #[inline]
  fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
-@@ -1710,6 +2081,7 @@ pub(crate) mod shader_resources {
+@@ -1710,6 +2085,7 @@ pub(crate) mod shader_resources {
      pub(crate) enum ShaderModule {
          Quad,
          Shadow,
@@ -5849,7 +5860,7 @@ index 4cce3e0..4542dbe 100644
          Underline,
          PathRasterization,
          PathSprite,
-@@ -1765,6 +2137,10 @@ pub(crate) mod shader_resources {
+@@ -1765,6 +2141,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => SHADOW_VERTEX_BYTES,
                      ShaderTarget::Fragment => SHADOW_FRAGMENT_BYTES,
                  },
@@ -5860,7 +5871,7 @@ index 4cce3e0..4542dbe 100644
                  ShaderModule::Underline => match target {
                      ShaderTarget::Vertex => UNDERLINE_VERTEX_BYTES,
                      ShaderTarget::Fragment => UNDERLINE_FRAGMENT_BYTES,
-@@ -1863,6 +2239,7 @@ pub(crate) mod shader_resources {
+@@ -1863,6 +2243,7 @@ pub(crate) mod shader_resources {
              match self {
                  ShaderModule::Quad => "quad",
                  ShaderModule::Shadow => "shadow",
@@ -5868,7 +5879,7 @@ index 4cce3e0..4542dbe 100644
                  ShaderModule::Underline => "underline",
                  ShaderModule::PathRasterization => "path_rasterization",
                  ShaderModule::PathSprite => "path_sprite",
-@@ -2056,3 +2433,251 @@ mod dxgi {
+@@ -2056,3 +2437,251 @@ mod dxgi {
          ))
      }
  }
@@ -6743,10 +6754,10 @@ index e7a45a0..0bea8ab 100644
  pub(crate) use system_notifications::*;
 diff --git a/crates/gpui_windows/src/health.rs b/crates/gpui_windows/src/health.rs
 new file mode 100644
-index 0000000..cedbc62
+index 0000000..9f5b447
 --- /dev/null
 +++ b/crates/gpui_windows/src/health.rs
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,267 @@
 +//! Counters that say whether windows are still being drawn, for the app's periodic health line and its stall
 +//! watchdog: how many frames were asked for and presented, how many draws failed and why, whether the vsync thread
 +//! still ticks, and how device recoveries went. Every update is a relaxed atomic (or a short lock on a failure path),
@@ -6967,6 +6978,13 @@ index 0000000..cedbc62
 +    pub(crate) static FAIL_DRAWS: AtomicU64 = AtomicU64::new(0);
 +    pub(crate) static FAIL_PATH_TEXTURES: AtomicU64 = AtomicU64::new(0);
 +    pub(crate) static RECREATE_DEVICES: AtomicBool = AtomicBool::new(false);
++    pub(crate) static FAIL_RENDERER_RECREATIONS: AtomicU64 = AtomicU64::new(0);
++
++    /// The next `count` attempts of a window's renderer to recreate itself on new devices fail after it has let go of
++    /// the old ones, as with a driver that refuses new devices for a while. A recovery makes five attempts.
++    pub fn fail_next_renderer_recreations(count: u64) {
++        FAIL_RENDERER_RECREATIONS.store(count, Ordering::Relaxed);
++    }
 +
 +    /// The next `count` draws fail before presenting.
 +    pub fn fail_next_draws(count: u64) {

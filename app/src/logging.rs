@@ -209,9 +209,15 @@ impl log::Log for PlatformLog {
             record.file().unwrap_or(target),
             record.line().unwrap_or(0)
         );
-        let held = match self.sites.lock() {
-            Ok(mut sites) => sites.allow(&site, std::time::Instant::now()),
-            Err(_) => Some(0),
+        // Informational lines (sleep and resume, display and session changes) are rare and each one matters: only
+        // warnings and errors are held back.
+        let held = if record.level() > log::Level::Warn {
+            Some(0)
+        } else {
+            match self.sites.lock() {
+                Ok(mut sites) => sites.allow(&site, std::time::Instant::now()),
+                Err(_) => Some(0),
+            }
         };
         let Some(held) = held else {
             return;
