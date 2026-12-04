@@ -1141,6 +1141,11 @@ fn is_settings_write(request: &Request) -> bool {
 /// (`signed-in`), so a check stops instead of signing in again and again with a dead token.
 static LOGIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The gateway connection as the health line reports it (`ui::render_health`): 0 not yet connected, 1 connected
+/// (READY or RESUMED seen), 2 reconnecting or closed. And how many dispatches it has delivered.
+pub static GATEWAY_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub static GATEWAY_DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub(crate) fn login_refused() -> bool {
     LOGIN_REFUSED.load(std::sync::atomic::Ordering::Relaxed)
@@ -2791,8 +2796,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         disconnected = false;
                         ever_ready = true;
                     }
+                    GATEWAY_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let _ = forward.send(Update::Dispatch { name, data });
                     if connected {
+                        GATEWAY_STATE.store(1, std::sync::atomic::Ordering::Relaxed);
                         let _ = forward.send(Update::GatewayConnected(true));
                     }
                 }
@@ -2804,6 +2811,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 Event::Reconnecting { delay } => {
                     warn!("gateway reconnecting in {delay:?}");
                     disconnected = true;
+                    GATEWAY_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
                     let _ = forward.send(Update::GatewayConnected(false));
                 }
                 Event::Connected => crate::start_trace::mark("gw_hello"),
@@ -2812,6 +2820,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 }
                 Event::Closed { .. } => {
                     disconnected = true;
+                    GATEWAY_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
                     let _ = forward.send(Update::GatewayConnected(false));
                 }
             }

@@ -418,7 +418,7 @@ fn foreground_window_is_opaque(
 /// other-monitor windows continue updating normally.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn main_window_video_occluded(hwnd_raw: usize) -> bool {
+pub(super) fn main_window_video_occluded(hwnd_raw: usize) -> bool {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -490,7 +490,7 @@ fn main_window_video_occluded(_hwnd_raw: usize) -> bool {
 }
 
 #[cfg(windows)]
-fn raw_hwnd_of(window: &gpui::Window) -> usize {
+pub(super) fn raw_hwnd_of(window: &gpui::Window) -> usize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window)
         .ok()
