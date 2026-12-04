@@ -552,6 +552,10 @@ fn run() -> Result<()> {
         && !storage::is_capture_run()
         && matches!(start, shell::Start::Token(_));
 
+    // The memory before any window or graphics device exists, so the report can tell what they add.
+    if let Some(path) = mem_report::requested_path() {
+        mem_report::write(&path, &[], false, "before the window");
+    }
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {

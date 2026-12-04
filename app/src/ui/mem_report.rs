@@ -6,24 +6,31 @@ use crate::mem_report::{Accuracy, Row};
 use crate::mem_size::Size;
 use gpui::{App, Entity};
 use std::mem::size_of;
+use std::time::Duration;
 
-/// Starts writing the report every [`crate::mem_report::PERIOD`] when it was asked for (`--mem-report`), for as long
-/// as the view exists.
+/// Starts writing the report when it was asked for (`--mem-report`): once when the main view is built, after 5 and
+/// 20 seconds, then every [`crate::mem_report::PERIOD`], for as long as the view exists.
 pub(crate) fn start(root: &Entity<Root>, cx: &mut App) {
     let Some(path) = crate::mem_report::requested_path() else {
         return;
     };
     let root = root.downgrade();
     cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(crate::mem_report::PERIOD)
-                .await;
+        let stages = [
+            (Duration::ZERO, "main view built"),
+            (Duration::from_secs(5), "5 s later"),
+            (Duration::from_secs(15), "20 s later"),
+        ];
+        let periodic = std::iter::repeat((crate::mem_report::PERIOD, "periodic"));
+        for (wait, stage) in stages.into_iter().chain(periodic) {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
             let Ok(rows) = root.update(cx, |root, cx| root.mem_report_rows(cx)) else {
                 break;
             };
             let unfocused = cx.update(|cx| super::voice_video::client_unfocused(cx));
-            crate::mem_report::write(&path, &rows, unfocused);
+            crate::mem_report::write(&path, &rows, unfocused, stage);
         }
     })
     .detach();
