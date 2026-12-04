@@ -89,6 +89,8 @@ pub mod sound;
 mod speech_lab;
 #[cfg(test)]
 mod level_lab;
+#[cfg(test)]
+mod capture_lab;
 mod stream_conn;
 pub mod streams;
 mod transport_cc;

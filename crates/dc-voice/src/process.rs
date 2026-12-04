@@ -265,6 +265,38 @@ const DEEP_DEFAULT_DELAY: usize = 1440;
 /// How long the worker waits for a frame back: the model takes a few milliseconds of its 20.
 const DEEP_WAIT: Duration = Duration::from_millis(15);
 
+/// How DeepFilterNet is run: its attenuation limit, and the local SNR thresholds (dB) below which it treats a hop
+/// as noise only (and applies its full attenuation), above which it leaves a hop as it is, and above which it skips
+/// its second (deep filtering) stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DeepTuning {
+    pub atten_lim_db: f32,
+    pub min_db_thresh: f32,
+    pub max_db_erb_thresh: f32,
+    pub max_db_df_thresh: f32,
+}
+
+impl DeepTuning {
+    pub(crate) const CALL: DeepTuning = DeepTuning {
+        atten_lim_db: 18.0,
+        min_db_thresh: -10.0,
+        max_db_erb_thresh: 30.0,
+        max_db_df_thresh: 20.0,
+    };
+}
+
+/// The bench's override of [`DeepTuning::CALL`] for the next model loaded.
+#[cfg(test)]
+pub(crate) static DEEP_TUNING: std::sync::Mutex<Option<DeepTuning>> = std::sync::Mutex::new(None);
+
+fn deep_tuning() -> DeepTuning {
+    #[cfg(test)]
+    if let Some(tuning) = *DEEP_TUNING.lock().unwrap_or_else(|e| e.into_inner()) {
+        return tuning;
+    }
+    DeepTuning::CALL
+}
+
 /// Frames DeepFilterNet did not hand back in time, process-wide (the call's debug log and the level lab).
 pub(crate) static DEEP_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
@@ -281,8 +313,15 @@ impl Deep {
             .name("dc-voice-denoise".into())
             .spawn(move || {
                 let _unthrottled = dc_media::throttle::Guard::acquire();
+                let tuning = deep_tuning();
                 // Retain some of a consonant even if the model classifies it as noise.
-                let params = df::tract::RuntimeParams::default_with_ch(1).with_atten_lim(18.0);
+                let params = df::tract::RuntimeParams::default_with_ch(1)
+                    .with_atten_lim(tuning.atten_lim_db)
+                    .with_thresholds(
+                        tuning.min_db_thresh,
+                        tuning.max_db_erb_thresh,
+                        tuning.max_db_df_thresh,
+                    );
                 // The bundled DeepFilterNet 3 model (`default-model`); a bad archive panics here, which drops the
                 // channels and leaves the microphone as it is.
                 let mut model =
