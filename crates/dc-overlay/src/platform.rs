@@ -16,7 +16,9 @@
 //! - `WS_EX_TOPMOST`, placed with `HWND_TOPMOST` and `SWP_NOACTIVATE`.
 //! - `WS_EX_LAYERED | WS_EX_TRANSPARENT` while locked: clicks go through to the game. `WS_EX_NOACTIVATE` keeps it from
 //!   taking the focus. Unlocked, both go and the window takes input.
-//! - `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`: our own screen share and the clip recorder never show it.
+//! - Capturable by default, as the official overlay is. `WDA_EXCLUDEFROMCAPTURE` (see [`exclude_from_capture`]) only
+//!   while this account streams a window or a game (module 48345) or Streamer Mode hides Discord from captures
+//!   (module 926935).
 //!
 //! Nothing here reads input or another process's memory: only window positions, styles and the owning process id.
 
@@ -44,15 +46,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ALTTABINFO, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
     EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_SWITCHEND, GA_ROOT,
     GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetAltTabInfoW, GetAncestor, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    KillTimer, LWA_ALPHA, MSG, PostThreadMessageW, RealGetWindowClassW, SW_HIDE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_TIMER,
-    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME,
+    GetForegroundWindow, GetMessageW, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, KillTimer, LWA_ALPHA, MSG, PostThreadMessageW, RealGetWindowClassW, SW_HIDE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_TIMER, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// The name of the desktop this thread draws on (`Default` for the user's own).
@@ -494,8 +496,8 @@ fn frameless(window: HWND) {
     }
 }
 
-/// Gives the window the overlay's styles for the lock state (no frame, see [`frameless_style`]) and keeps it out of
-/// screen captures.
+/// Gives the window the overlay's styles for the lock state (no frame, see [`frameless_style`]). Capture is left to
+/// [`exclude_from_capture`].
 pub fn style(window: isize, locked: bool) {
     let window = hwnd(window);
     frameless(window);
@@ -505,8 +507,22 @@ pub fn style(window: isize, locked: bool) {
         SetWindowLongPtrW(window, GWL_EXSTYLE, overlay_styles(current, locked));
         // A layered window needs its attributes once: fully opaque, the picture's own alpha does the rest.
         SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA);
-        SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
     }
+}
+
+/// `setWindowContentProtection`: `WDA_EXCLUDEFROMCAPTURE` leaves the window out of screenshots and screen captures,
+/// `WDA_NONE` lets them see it. Returns whether Windows took the change.
+pub fn exclude_from_capture(window: isize, on: bool) -> bool {
+    let affinity = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    // SAFETY: an affinity change on a window this process created; a stale handle only fails.
+    unsafe { SetWindowDisplayAffinity(hwnd(window), affinity) != 0 }
+}
+
+/// The window's display affinity now (`WDA_NONE` is 0), `None` when it cannot be read.
+pub fn capture_affinity(window: isize) -> Option<u32> {
+    let mut affinity = 0u32;
+    // SAFETY: reads into a local.
+    (unsafe { GetWindowDisplayAffinity(hwnd(window), &mut affinity) } != 0).then_some(affinity)
 }
 
 /// The window rectangle whose client area is `client`, for a window whose frame adds `frame` (left, top, right,
@@ -747,6 +763,8 @@ mod tests {
         assert_eq!(class_name(hwnd(0x7fff_fff0)), "");
         assert!(!alt_tab(hwnd(0x7fff_fff0)));
         assert_eq!(describe(ptr::null_mut()), None);
+        assert!(!exclude_from_capture(0x7fff_fff0, true));
+        assert_eq!(capture_affinity(0x7fff_fff0), None);
     }
 
     #[test]

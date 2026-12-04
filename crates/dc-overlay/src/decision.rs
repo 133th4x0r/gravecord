@@ -423,9 +423,25 @@ pub fn current_game_scope(
     }
 }
 
+/// Whether the overlay window is left out of screen captures. Module 48345 (`OverlayContentProtectionManagerV3`)
+/// turns the overlay's own protection on when this account starts a stream of a game (`pid`) or of a window
+/// (`sourceId` starting with "window") and off when no stream is left; module 926935 adds the global one, Streamer
+/// Mode's Hide Discord Window from Screen Capture. A display stream alone leaves the overlay capturable.
+pub fn capture_excluded(streaming_window_or_game: bool, streamer_protection: bool) -> bool {
+    streaming_window_or_game || streamer_protection
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_overlay_is_capturable_unless_a_window_is_streamed_or_streamer_mode_hides_it() {
+        assert!(!capture_excluded(false, false));
+        assert!(capture_excluded(true, false));
+        assert!(capture_excluded(false, true));
+        assert!(capture_excluded(true, true));
+    }
 
     const ON: Global = Global {
         oop: true,

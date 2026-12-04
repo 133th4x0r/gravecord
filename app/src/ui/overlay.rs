@@ -18,7 +18,9 @@
 //!   (module 237984 `Vz`); moved while unlocked and stored as fractions of the window (`dc_overlay::drag`).
 //! - The notifications widget lists `OverlayNotificationsStore`'s queue (`dc_overlay::notify`): the welcome nudge a
 //!   second after the overlay is mounted, text messages a desktop notification would announce, and calls that ring.
-//! - Kept out of screen captures (`WDA_EXCLUDEFROMCAPTURE`), out of the taskbar and Alt+Tab (`WS_EX_TOOLWINDOW`).
+//! - Screenshots and screen captures see it, as they see the official overlay, except while this account streams a
+//!   window or a game, or Streamer Mode hides Discord from captures (`dc_overlay::decision::capture_excluded`).
+//!   Out of the taskbar and Alt+Tab (`WS_EX_TOOLWINDOW`).
 //!
 //! A harness run never starts the foreground watcher, the cursor follower or the keybind (`kb_sync_hooks`); it opens
 //! the window only on the harness's hidden desktop, and `overlay shot` renders it to a picture.
@@ -134,6 +136,7 @@ impl Render for OverlayView {
                     return None;
                 }
                 root.overlay.scale = window.scale_factor();
+                root.overlay_capture_apply();
                 match guarded(|| root.overlay_body(width, height, window, cx)) {
                     // The widgets' button tooltips (module 968898) are drawn in this window.
                     Some(body) => Some((
@@ -268,6 +271,8 @@ pub(super) struct Overlay {
     pub(super) sync_dirty: bool,
     window: Option<WindowHandle<OverlayView>>,
     hwnd: Option<isize>,
+    /// The capture affinity last set on the window (`None`: not set since it was made).
+    capture_excluded: Option<bool>,
     opening: bool,
     /// Where the window is shown now, and with which lock state its styles were set.
     pub(super) shown: Option<(Rect, bool)>,
@@ -358,6 +363,7 @@ impl Default for Overlay {
             sync_dirty: false,
             window: None,
             hwnd: None,
+            capture_excluded: None,
             opening: false,
             shown: None,
             #[cfg(windows)]
@@ -679,6 +685,7 @@ impl Root {
             self.overlay.crashed = None;
             self.overlay.window = None;
             self.overlay.hwnd = None;
+            self.overlay.capture_excluded = None;
             self.overlay.shown = None;
             return None;
         }
@@ -924,12 +931,42 @@ impl Root {
         }
     }
 
+    /// Whether the overlay window should be left out of captures now (`dc_overlay::decision::capture_excluded`): our
+    /// own stream of a window, or Streamer Mode's content protection. A harness run never changes the real window.
+    fn overlay_capture_wanted(&self) -> bool {
+        if crate::storage::is_capture_run() {
+            return false;
+        }
+        let window_stream = self.own_started().is_some_and(|started| {
+            matches!(started.info.id, dc_media::screen::SourceId::Window(_))
+        });
+        decision::capture_excluded(window_stream, self.streamer_content_protection())
+    }
+
+    /// Sets the window's capture affinity when it differs from what was last set.
+    fn overlay_capture_apply(&mut self) {
+        let Some(_hwnd) = self.overlay.hwnd else {
+            return;
+        };
+        let wanted = self.overlay_capture_wanted();
+        if self.overlay.capture_excluded == Some(wanted) {
+            return;
+        }
+        self.overlay.capture_excluded = Some(wanted);
+        #[cfg(windows)]
+        if !dc_overlay::platform::exclude_from_capture(_hwnd, wanted) {
+            tracing::warn!("overlay: the capture affinity was not taken (excluded={wanted})");
+        }
+        tracing::info!("overlay: excluded from captures={wanted}");
+    }
+
     /// Brings the window in line with the decision: opened, placed and styled, or hidden (and locked again).
     pub(super) fn overlay_sync(&mut self, cx: &mut Context<Self>) {
         if !gate() || self.overlay.failed {
             return;
         }
         self.overlay_watch();
+        self.overlay_capture_apply();
         // While the game is in front the follower runs, shown or not: a window that covered it may go, a move ends.
         if self.overlay.tracker.in_front(self.overlay.hwnd) {
             self.overlay_follow_cursor(cx);
@@ -1098,6 +1135,7 @@ impl Root {
                     Ok(handle) => {
                         root.overlay.window = Some(handle);
                         root.overlay.hwnd = hwnd;
+                        root.overlay.capture_excluded = None;
                         root.overlay.shown = None;
                         root.overlay_sync(cx);
                     }
