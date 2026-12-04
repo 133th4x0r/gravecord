@@ -723,7 +723,7 @@ pub enum Block {
         banner: Option<String>,
         logo: Option<String>,
     },
-    /// Social Layer / Game Promotion banner block (`type == 9`, module 504262 `In Game Items`).
+    /// Social Layer / Game Promotion banner block (`type == 9`, `SOCIAL_LAYER_STOREFRONT_PROMOTIONAL_BANNER`).
     SocialLayerPromoBanner {
         application_id: String,
         header_text: String,
@@ -732,7 +732,8 @@ pub enum Block {
         gradient_angle: Option<f32>,
         sku_ids: Vec<String>,
         end_time: Option<String>,
-        cta_type: i64,
+        /// `ctaType`: `"storefront"` (the default), `"nitro"` or `"none"`.
+        cta_type: String,
         logo_url: Option<String>,
         terms_url: Option<String>,
         background_image_url: Option<String>,
@@ -858,7 +859,10 @@ fn parse_block(block: &serde_json::Value) -> Option<Block> {
             gradient_angle: block["gradient_angle"].as_f64().map(|v| v as f32),
             sku_ids: ids(&block["sku_ids"]),
             end_time: string(block, "end_time"),
-            cta_type: block["cta_type"].as_i64().unwrap_or(0),
+            cta_type: block["cta_type"]
+                .as_str()
+                .unwrap_or("storefront")
+                .to_owned(),
             logo_url: string(block, "logo_url"),
             terms_url: string(block, "terms_url"),
             background_image_url: string(block, "background_image_url"),
