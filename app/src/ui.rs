@@ -273,6 +273,7 @@ mod oauth;
 mod oauth_spec;
 mod official_messages;
 mod onboarding_flow;
+mod onboarding_prompts;
 mod overlay;
 mod overlay_chat;
 mod overlay_panel;
@@ -873,6 +874,8 @@ pub struct Root {
     reapply_after_remove: Option<Id>,
     slowmode: dc_state::slowmode::SlowmodeStore,
     slowmode_ticking: bool,
+    /// The typing state the chat's bottom fade was last drawn for (`messages_typing_gradient`).
+    chat_fade_typing: std::cell::Cell<bool>,
     presence_ticking: bool,
     nameplates: Rc<RefCell<nameplates::Cache>>,
     profile_effects: Rc<RefCell<profile_effects::Cache>>,
@@ -914,6 +917,7 @@ pub struct Root {
     channel_browser_open: bool,
     channel_browser: Option<channel_browser::Browser>,
     onboarding_flow: Option<member_onboarding::OnboardingFlow>,
+    onboarding_prompts: onboarding_prompts::Store,
     hovered_nameplate: Option<Id>,
     /// The pointer is over the bottom-left user panel row (renders animated nameplate + username roll).
     account_panel_hovered: bool,
@@ -1792,6 +1796,7 @@ impl Root {
             reapply_after_remove: None,
             slowmode: Default::default(),
             slowmode_ticking: false,
+            chat_fade_typing: std::cell::Cell::new(false),
             presence_ticking: false,
             nameplates: Default::default(),
             profile_effects: Default::default(),
@@ -1823,6 +1828,7 @@ impl Root {
             channel_browser_open: false,
             channel_browser: None,
             onboarding_flow: None,
+            onboarding_prompts: Default::default(),
             hovered_nameplate: None,
             account_panel_hovered: false,
             hovered_welcome: false,
@@ -3184,6 +3190,7 @@ impl Root {
                     self.select(joined, None);
                 }
                 if name == "TYPING_START" {
+                    self.wake_chat_fade(cx);
                     // Redraw when the notice runs out, if anything has shown that channel's typing by then.
                     let channel = data["channel_id"]
                         .as_str()
@@ -3191,6 +3198,7 @@ impl Root {
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(TYPING_DURATION).await;
                         let _ = this.update(cx, |this, cx| {
+                            this.wake_chat_fade(cx);
                             if this.typing_expiry_shows(channel) {
                                 cx.notify();
                             }
@@ -3276,7 +3284,9 @@ impl Root {
                 }
             }
             Update::ClipSaveKey => self.clips_save_key(cx),
-            Update::Keybind { id, down } => self.kb_fire(&id, down, cx),
+            Update::Keybind { id, down } => {
+                self.kb_fire(&id, down, settings::KeybindSource::Hook, cx)
+            }
             // The shell, which owns the login, takes this one before it reaches the view.
             Update::AuthFailed | Update::TokenRenewed(_) => {}
             Update::LimitedAccess => self.limited_access_alert(cx),
@@ -3334,6 +3344,10 @@ impl Root {
                 }
                 if let Some(rest) = key.strip_prefix(member_onboarding::SUBMIT_KEY) {
                     self.onboarding_submit_answered(rest, &body, cx);
+                    return;
+                }
+                if let Some(rest) = key.strip_prefix(onboarding_prompts::SAVE_KEY) {
+                    self.onboarding_responses_saved(rest, &body, cx);
                     return;
                 }
                 if key.starts_with(group_manage::GROUP_EDIT_KEY) {
@@ -4258,6 +4272,9 @@ impl Root {
                     body
                 };
                 self.fetched.insert(key.clone(), body);
+                if key.starts_with(onboarding_prompts::FETCH_PREFIX) {
+                    self.onboarding_prompts_fetched(&key);
+                }
                 if key.starts_with(badge_modal::CATALOG_PREFIX) {
                     self.badge_catalog_fetched(&key);
                 }
@@ -4459,7 +4476,14 @@ impl Root {
                 self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
                 self.start_picture_arrived(&key, &image);
+                // The GIF picker is drawn by the main view alone: a tile arriving redraws it without the regions
+                // (a picker opening brings dozens, each of which rebuilt the message list).
+                let picker_only = crate::net::is_picker_image(&key);
                 self.images.insert(key, image);
+                if picker_only {
+                    regions::wake_main(cx);
+                    return;
+                }
             }
             Update::Spinner(clip) => self.splash_clip(clip),
             Update::Images(images) => {
@@ -7392,6 +7416,15 @@ impl Root {
         row.into_any_element()
     }
 
+    /// The messages area is a cached region: redraw it when the typing row comes or goes, so its bottom fade
+    /// changes height with it.
+    fn wake_chat_fade(&self, cx: &mut Context<Self>) {
+        let typing = self.messages_typing_gradient();
+        if self.chat_fade_typing.replace(typing) != typing {
+            regions::wake_kinds(cx, &[regions::Kind::Messages]);
+        }
+    }
+
     fn typing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.channel?;
         // Not in the pinned client: TypingTweaks' list and line (`plugin_hooks/typing_tweaks.rs`).
@@ -8810,6 +8843,11 @@ impl Root {
             });
         let has_channel_info = mentions > 0 || self.is_new_channel(channel) || timer.is_some();
         let target = channel.id;
+        let occupied_voice = voice && !facts.locked && !facts.pending && self.guild.is_some_and(|guild| {
+            self.stores.voice_states.get(&guild).is_some_and(|states| {
+                states.iter().any(|state| state.channel_id == target)
+            })
+        });
         let glyph = div()
             .when(dim, |this| {
                 this.opacity(0.5)
@@ -8818,7 +8856,7 @@ impl Root {
             .child(icon(
                 name,
                 20.,
-                if in_call || in_stage {
+                if in_call || in_stage || occupied_voice {
                     "--icon-voice-connected"
                 } else if selected {
                     "--icon-strong"
@@ -9485,7 +9523,8 @@ impl Root {
                     .border_l_1()
                     .border_t_1()
                     .rounded_tl(px(12.))
-                    .border_color(color("--background-mod-subtle")),
+                    // `.sidebarList_pog62O`: start and top borders in `--app-frame-border`.
+                    .border_color(color("--app-frame-border")),
             )
             .child(div().flex_none().h(px(1.)))
             .when(banner_visible, |sidebar| {
@@ -9541,9 +9580,10 @@ impl Root {
                     .flex_none()
                     .h(px(49.))
                     .when(show_header_border, |header| {
+                        // `.header_XH4OpX`: `border-bottom: 1px solid var(--border-subtle)`.
                         header
                             .border_b_1()
-                            .border_color(color("--background-mod-subtle"))
+                            .border_color(color("--border-subtle"))
                     })
                     .when_some(header_bg, |header, bg| {
                         header.child(
@@ -10754,8 +10794,9 @@ impl Root {
             .flex_none()
             .h(px(49.))
             .when(!in_call_area, |this| {
+                // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
                 this.border_b_1()
-                    .border_color(color("--background-mod-subtle"))
+                    .border_color(color("--border-subtle"))
                     .bg(color("--background-base-lower"))
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
@@ -17023,6 +17064,7 @@ impl Render for Root {
         self.interaction_modal_frame(window, cx);
         self.ensure_billing_address_editors(cx);
         self.location_frame();
+        self.customize_frame(cx);
         self.drafts_frame(cx);
         self.composer_voids_frame(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
@@ -17444,6 +17486,11 @@ impl Render for Root {
                     return;
                 }
                 if !event.is_held && this.voice_key_down(keys, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                // A bound Alt combo (and its auto-repeat) stops here: handled, it never becomes `WM_SYSCHAR`.
+                if this.kb_window_keeps(keys, event.prefer_character_input) {
                     cx.stop_propagation();
                     return;
                 }
@@ -18631,7 +18678,7 @@ impl Render for Root {
                         {
                             self.member_safety_view(cx)
                         } else if self.onboarding_flow_active() {
-                            self.onboarding_flow_page(cx)
+                            self.onboarding_flow_page(window, cx)
                         } else if !self.guild_guide_open
                             && !self.channel_browser_open
                             && self.onboarding_blocked()
@@ -18672,9 +18719,11 @@ impl Render for Root {
                                         .when(plugin_hooks::dragify::allow_chat_body_drop(), |chat| {
                                             plugin_hooks::dragify::attach_drop_handlers(chat, cx)
                                         })
-                                        // `.chat_z_gUBg`: a 1px top border.
+                                        // `.chat_z_gUBg[data-has-border=true]`: a 1px `--app-frame-border` top
+                                        // border; only a voice channel showing its call goes without, and that is
+                                        // `voice_view`, not this column.
                                         .border_t_1()
-                                        .border_color(color("--background-mod-subtle"))
+                                        .border_color(color("--app-frame-border"))
                                         // `.chat_z_gUBg.threadSidebarOpen_z_gUBg`: a 1px right border with a 12px
                                         // top-right corner, then the thread sidebar's 8px resize handle
                                         // (`resizeHandle_FrbQJp`) before the panel.
@@ -19410,6 +19459,8 @@ impl Render for Root {
             // Module 638421: the error page in place of the app when the locale's catalog failed to load.
             .children(locale_error)
             .children(self.splash_layer(window, cx))
+            // Redraws the main view alone when notified (`regions::wake_main`); draws nothing.
+            .child(self.regions.place_pulse())
             // Last: ends the frame's record of where the web views' boxes were painted (`web_frames.rs`).
             .child(self.web_frames.sweep(cx.entity_id()));
         // Capture only: the display name style comparison sheet (`name-sheet` step).
@@ -19480,6 +19531,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             }
             this.schedule_inventory(cx);
             if !active {
+                this.kb_window_blur(cx);
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);
             }
@@ -19556,10 +19608,10 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
 /// The status of a 20px avatar (`svg-mask-avatar-status-round-20`): a 6px dot at (14, 14) in a 10px hole.
 fn status_dot_small(status: &str, ring: &str) -> impl IntoElement {
     let tint = match status {
-        "dnd" => "--icon-status-dnd",
-        "idle" => "--icon-status-idle",
-        "invisible" | "offline" => "--icon-status-offline",
-        _ => "--icon-status-online",
+        "dnd" => "--red-new-46",
+        "idle" => "--yellow-new-30",
+        "invisible" | "offline" => "--neutral-34",
+        _ => "--green-new-38",
     };
     div()
         .absolute()
@@ -19599,9 +19651,9 @@ fn status_dot_40(status: &str, ring: &str) -> impl IntoElement {
 pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> AnyElement {
     if mobile && matches!(status, "online" | "idle" | "dnd") {
         let tint = match status {
-            "idle" => "--icon-status-idle",
-            "dnd" => "--icon-status-dnd",
-            _ => "--icon-status-online",
+            "idle" => "--yellow-new-30",
+            "dnd" => "--red-new-46",
+            _ => "--green-new-38",
         };
         div()
             .absolute()
@@ -19655,12 +19707,12 @@ fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoEl
 /// The dot itself, `dot` px: the dnd bar, offline hole and idle bite cut in the ring colour.
 fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
     let tint = match status {
-        "dnd" => "--icon-status-dnd",
-        "idle" => "--icon-status-idle",
-        "invisible" | "offline" => "--icon-status-offline",
+        "dnd" => "--red-new-46",
+        "idle" => "--yellow-new-30",
+        "invisible" | "offline" => "--neutral-34",
         // `PLATFORM_TWITCH` (module 935154).
         "streaming" => "--platform-twitch",
-        _ => "--icon-status-online",
+        _ => "--green-new-38",
     };
     // Not in the pinned client: ColorSighted keeps the colour without the shapes cut in it (`plugin_hooks.rs`).
     let status = if plugin_hooks::color_sighted() {
@@ -19781,10 +19833,10 @@ fn header_time(
 /// The status of an 80px avatar (`svg-mask-avatar-status-round-80`): a 16px dot at (60, 60) in a 24px hole.
 fn status_dot_large(status: &str, ring: &str) -> impl IntoElement {
     let tint = match status {
-        "dnd" => "--icon-status-dnd",
-        "idle" => "--icon-status-idle",
-        "invisible" | "offline" => "--icon-status-offline",
-        _ => "--icon-status-online",
+        "dnd" => "--red-new-46",
+        "idle" => "--yellow-new-30",
+        "invisible" | "offline" => "--neutral-34",
+        _ => "--green-new-38",
     };
     div()
         .absolute()

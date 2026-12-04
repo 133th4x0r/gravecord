@@ -919,3 +919,30 @@ fn a_popout_entrance_always_drives_the_frame_that_draws_it_at_rest() {
     assert!(!is_active());
     freeze(None);
 }
+
+#[test]
+fn the_main_view_alone_is_redrawn_for_what_it_alone_draws() {
+    assert_eq!(root_wake(true, false, false, true), RootWake::Main);
+    // Something it prepares for the regions still redraws them all.
+    assert_eq!(root_wake(true, false, true, true), RootWake::Root);
+    assert_eq!(root_wake(true, true, false, true), RootWake::Everywhere);
+    assert_eq!(root_wake(true, false, false, false), RootWake::None);
+    // A frozen clock never asks.
+    assert_eq!(root_wake(false, true, true, true), RootWake::None);
+}
+
+#[test]
+fn typing_dots_ask_for_their_own_view_only() {
+    let view = gpui::EntityId::from(4242u64);
+    begin_view(view);
+    let _ = typing_dot(0, true);
+    with(|motion| {
+        assert!(motion.local_views.contains(&view));
+        assert!(!motion.active_views.contains(&view));
+        assert!(motion.wants_frame(view));
+    });
+    // A new render of the view forgets what it asked for.
+    begin_view(view);
+    with(|motion| assert!(!motion.wants_frame(view)));
+    leave_view();
+}

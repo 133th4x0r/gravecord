@@ -57,6 +57,7 @@ mod voice;
 pub(in crate::ui) mod voice_camera;
 pub(super) use actions::State as ActionsState;
 pub(super) use clips::ClipsState;
+pub(super) use keybinds::Source as KeybindSource;
 pub(super) use voice::{Profile, VoiceState, set_soundboard_volume, soundboard_volume};
 
 use super::motion::Transitions as _;
@@ -375,6 +376,11 @@ pub(super) struct Open {
     /// Opened by a link or by opening settings: the open page's subnav is drawn at its height at once (it mounts
     /// with `height: auto`, module 276530) and the sidebar is put at it without gliding.
     linked: bool,
+    /// The Accessibility preview's own scroller.
+    preview_scroll: ScrollHandle,
+    /// When the preview's messages were made, and with which `renderReactions`: `createMessage` stamps them when the
+    /// decoration mounts and again when that setting changes (`useMemo` on it).
+    preview_made: Cell<Option<(i64, bool)>>,
 }
 
 /// How the sidebar brings the open page's subnav into view once it has its height.
@@ -400,6 +406,8 @@ impl Open {
             content_spring: Rc::default(),
             spy: Rc::default(),
             linked: true,
+            preview_scroll: ScrollHandle::new(),
+            preview_made: Cell::new(None),
         }
     }
 
@@ -417,6 +425,20 @@ impl Open {
             content_spring: Rc::default(),
             spy: Rc::default(),
             linked: false,
+            preview_scroll: ScrollHandle::new(),
+            preview_made: Cell::new(None),
+        }
+    }
+
+    /// The Accessibility preview's message time (see `preview_made`).
+    fn preview_stamp(&self, reactions: bool) -> i64 {
+        match self.preview_made.get() {
+            Some((stamp, made_with)) if made_with == reactions => stamp,
+            _ => {
+                let stamp = chrono::Utc::now().timestamp();
+                self.preview_made.set(Some((stamp, reactions)));
+                stamp
+            }
         }
     }
 }
@@ -1146,6 +1168,11 @@ impl Root {
             self.request_image(key.to_owned(), url.to_owned());
         }
         for (key, url) in preview::requests() {
+            self.request_image(key, url);
+        }
+        // The preview's author is the current user.
+        if let Some(user) = self.stores.current_user.clone() {
+            let (key, url) = avatar_source(&user);
             self.request_image(key, url);
         }
         // The Language select's flags (module 172471).
@@ -1968,7 +1995,7 @@ impl Root {
             .map(|open| (open.nav.clone(), open.nav_spring.clone()))
             .unwrap_or_default();
         let shadow = nav_scroll.offset().y < px(-12.);
-        let base: gpui::Hsla = color("--background-base-lower").into();
+        let base: gpui::Hsla = client_theme::solid("--background-base-lower").into();
         let profile_card = self.settings_profile(cx);
         let query = self.settings_query(cx);
         // The search keeps the items whose panel matches, and the section labels above them (module 122088).
@@ -2027,7 +2054,7 @@ impl Root {
             .pl(px(12.))
             .border_r_1()
             .border_color(color("--border-muted"))
-            .bg(color("--background-base-lower"))
+            .bg(client_theme::solid("--background-base-lower"))
             .flex()
             .flex_col()
             .child(
@@ -2868,6 +2895,8 @@ impl Root {
                     },
                     if page == Page::Account {
                         ACCOUNT_SCROLL_MARGIN
+                    } else if page == Page::Accessibility {
+                        self.accessibility_scroll_margin(window)
                     } else {
                         0.
                     },
