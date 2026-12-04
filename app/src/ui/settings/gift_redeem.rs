@@ -840,7 +840,7 @@ impl Root {
                         .emoji_name
                         .as_deref()
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("Emoji");
+                        .unwrap_or(dc_intl::tr("Emoji"));
                     pills = pills.child(
                         div()
                             .px(px(8.))
@@ -876,7 +876,7 @@ impl Root {
             let secondary_label = if in_shop {
                 dc_intl::t("1/c+BN")
             } else {
-                "View in Shop"
+                dc_intl::tr("View in Shop")
             };
             buttons.insert(
                 0,

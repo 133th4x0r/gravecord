@@ -262,7 +262,7 @@ fn footer_button_shape(
             spec_focus.map(|handle| handle.tab_index(0).tab_stop(!disabled)),
             |button, focus| button.track_focus(&focus),
         )
-        .when(fill, |this| this.flex_1())
+        .when(fill, |this| this.flex_1().min_w(px(0.)))
         .when(icon_only, |this| this.w(px(40.)).flex_none())
         .when(!fill && !icon_only, |this| {
             this.px(px(if small { 11. } else { 15. }))
@@ -304,8 +304,10 @@ fn footer_button_shape(
                     .text_color(color(token)),
             )
         })
+        // `buttonChildren_F7qvhY`: `overflow: hidden; white-space: nowrap; text-overflow: ellipsis`: a label longer
+        // than its button is cut, never wrapped onto a second line.
         .when(!loading && !icon_only, |this| {
-            this.child(spec.label.clone())
+            this.child(div().min_w(px(0.)).truncate().child(spec.label.clone()))
         })
         .when(loading, |this| {
             // `.buttonChildren.loading{opacity:0}` keeps the label's width; the dots sit centred over it

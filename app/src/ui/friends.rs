@@ -865,6 +865,11 @@ impl Root {
             let active = current == which;
             div()
                 .id(id)
+                // `item_6zZYhF`: `flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`.
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .mx(px(8.))
                 .h(px(32.))
                 .px(px(12.))
