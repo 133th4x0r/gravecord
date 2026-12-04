@@ -361,6 +361,29 @@ struct FocusCrumb {
 /// The quality half of a stream's live pill (module 872363, CSS 102137): the Nitro wheel (`premiumStreamIcon`, 14px,
 /// white, 4px before the text) when the quality is above the free tier, the resolution, 4px, the frame rate.
 pub(super) fn quality_pill(text: String) -> gpui::Div {
+    quality_pill_sized(text, BadgeSize::Small)
+}
+
+/// `size` of module 286134: `LARGE` adds `large_nFH31_` (`font-size: 14px; line-height: 15px`, stylesheet 110425,
+/// loaded after the text variants so it wins over `body-xs/semibold`); the pill stays 16px high.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum BadgeSize {
+    Small,
+    Large,
+}
+
+impl BadgeSize {
+    /// Font size and line height of the badge's text.
+    fn text(self) -> (f32, f32) {
+        match self {
+            BadgeSize::Small => (12., 16.),
+            BadgeSize::Large => (14., 15.),
+        }
+    }
+}
+
+fn quality_pill_sized(text: String, size: BadgeSize) -> gpui::Div {
+    let (font, line) = size.text();
     let premium = super::go_live::label_is_premium(&text);
     let (resolution, rate) = text
         .split_once(' ')
@@ -372,9 +395,10 @@ pub(super) fn quality_pill(text: String) -> gpui::Div {
         .px(px(6.))
         .flex()
         .items_center()
-        .bg(mid("--interactive-muted"))
-        .text_size(px(12.))
-        .line_height(px(16.))
+        // `unsafe_rawColors.PRIMARY_500` of module 872363: the same in every theme.
+        .bg(mid("--primary-500"))
+        .text_size(px(font))
+        .line_height(px(line))
         .font_weight(FontWeight(600.))
         .text_color(rgba(0xffffffff))
         .when(premium, |this| {
@@ -391,10 +415,12 @@ pub(super) fn quality_pill(text: String) -> gpui::Div {
         .child(rate)
 }
 
-/// The live indicator of a focused stream (module 872363 with `showQuality`): the quality, when the stream told it,
-/// joined to LIVE.
+/// The live indicator of a focused stream in a header (module 872363 with `showQuality`, `size: LARGE` from modules
+/// 416528 and 289287): the quality, when the stream told it, joined to LIVE.
 pub(super) fn live_indicator(quality: Option<String>) -> AnyElement {
-    let quality_pill = |text: String| quality_pill(text).rounded_l(px(16.));
+    let size = BadgeSize::Large;
+    let (font, line) = size.text();
+    let quality_pill = |text: String| quality_pill_sized(text, size).rounded_l(px(16.));
     let pill = |text: String, fill: &'static str| {
         div()
             .h(px(16.))
@@ -402,8 +428,8 @@ pub(super) fn live_indicator(quality: Option<String>) -> AnyElement {
             .flex()
             .items_center()
             .bg(mid(fill))
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .text_size(px(font))
+            .line_height(px(line))
             .font_weight(FontWeight(600.))
             .text_color(rgba(0xffffffff))
             .child(text)
@@ -465,7 +491,13 @@ fn viewer_pile(viewers: &[Option<std::sync::Arc<gpui::Image>>]) -> AnyElement {
                             .rounded_full()
                             .overflow_hidden()
                             .bg(mid("--background-mod-strong"))
-                            .children(avatar.clone().map(|picture| img(picture).size(px(24.))))
+                            // The avatar is round itself (`SIZE_24` of module 97808): the box's
+                            // corners do not clip a picture drawn in it.
+                            .children(
+                                avatar
+                                    .clone()
+                                    .map(|picture| img(picture).size(px(24.)).rounded_full()),
+                            )
                             .into_any_element()
                     }
                 }),
@@ -3269,7 +3301,6 @@ impl Root {
             )
             // Module 416528: the clips indicator, then the focused stream's quality and LIVE.
             .children(self.clips_enabled_badge(cx))
-            .children(members.map(|count| self.call_participants_button(count, cx)))
             // Module 416528: the warning of the focused stream (275731) or our focused camera (289552) before LIVE.
             .children(self.vv.focus.tile.and_then(|(owner, kind)| {
                 let me = self.stores.current_user.as_ref().map(|me| me.id);
@@ -3285,6 +3316,9 @@ impl Root {
                     .filter(|crumb| crumb.stream)
                     .map(|crumb| div().mr(px(16.)).child(live_indicator(crumb.quality))),
             )
+            // Module 416528 pushes the participants count (`call-members-popout`, while the participants are hidden)
+            // after the warning and LIVE of the focused tile.
+            .children(members.map(|count| self.call_participants_button(count, cx)))
             // Module 977851 (`V`): drawn only while the chat is closed (`er` of 416528 and `!c` of 482877 both require
             // it), so its label is always Show Chat; "Hide Chat" and "Chat in the popout is coming soon." need the chat
             // open or an `inPopout` that no caller passes (nothing dispatches SHOW_TEXT_IN_VOICE_POPOUT_COMING_SOON_TIP).
@@ -5719,6 +5753,12 @@ fn focus_toggle_top(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_header_live_badge_is_large() {
+        assert_eq!(super::BadgeSize::Large.text(), (14., 15.));
+        assert_eq!(super::BadgeSize::Small.text(), (12., 16.));
+    }
+
     #[test]
     fn the_full_screen_button_swaps_its_glyph_with_the_state() {
         assert_eq!(fullscreen_glyph(false), "voice_view_fullscreen");
