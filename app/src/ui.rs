@@ -3313,6 +3313,7 @@ impl Root {
                 let Some(key) = self.search_response_key(key) else {
                     return;
                 };
+                self.rest_captcha_answered(&key, &body);
                 self.profile_answered(&key, &body);
                 if let Some(orig) = key.strip_prefix("attachment-refresh:") {
                     // Module 740024 (`679164.AN`): copy refreshed signed attachment CDN URL (or fallback to original).

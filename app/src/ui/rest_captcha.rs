@@ -148,6 +148,14 @@ fn refused_after_app(app_key: Option<&str>, key: &str) -> bool {
 /// A box in the window's logical pixels: `(x, y, width, height)`.
 type Rect = (f32, f32, f32, f32);
 
+/// Forgets that `key`'s last token came from the app once its answer is anything but a new challenge (it went
+/// through, or failed for another reason): a later challenge for the same key opens in the app again.
+fn forget_app_key(app_key: &mut Option<String>, key: &str, body: &Value) {
+    if app_key.as_deref() == Some(key) && parse_captcha_response(body).is_none() {
+        *app_key = None;
+    }
+}
+
 /// Where the surface goes, from the painted bounds of the modal's slot and of the layer (the window), each `(x, y,
 /// w, h)`: over the slot (hCaptcha's 302 x 76 frame and its border, one pixel out from the slot's box), or over the
 /// whole layer while the challenge is open, with the slot's place in it for the page's `slotAt`.
@@ -660,21 +668,27 @@ impl Root {
         cx.notify();
     }
 
+    /// Every REST answer: the retry of a token solved in the app that is answered without a new challenge clears the
+    /// marker that sends the next challenge for its key to the browser.
+    pub(super) fn rest_captcha_answered(&mut self, key: &str, body: &Value) {
+        forget_app_key(&mut self.rest_captcha_app_key, key, body);
+    }
+
     pub(super) fn cancel_rest_captcha_silent(&mut self) -> bool {
         let Some(state) = self.rest_captcha.take() else {
             return false;
         };
+        self.rest_captcha_app_key = None;
         match &state.pending.context {
             CaptchaContext::QuestClaim { quest_id } => {
                 self.quests.pending_claims.remove(quest_id);
-                if matches!(
-                    self.quest_reward_modal,
-                    Some(super::quest_reward_modal::QuestRewardModalState::Loading {
-                        quest_id: ref qid
-                    }) if qid == quest_id
-                ) {
-                    self.quest_reward_modal = None;
-                }
+                // Module 639852: the reward modal turns to its error state when the captcha modal closes unsolved.
+                super::quests::rollback_quest_claim(
+                    &mut self.quests.store.quests,
+                    &mut self.quest_reward_modal,
+                    quest_id,
+                    None,
+                );
             }
             CaptchaContext::QuestBountyClaim { bounty_id } => {
                 self.quests.pending_bounty_claims.remove(bounty_id);
@@ -1063,6 +1077,54 @@ mod tests {
         // A refused app token, whatever codes the new challenge lists, sends the next try to the browser.
         let place = solve_in(refused_after_app(Some(key), key), true, "hcaptcha");
         assert_eq!(place, SolveIn::Browser);
+    }
+
+    #[test]
+    fn an_answer_without_a_new_challenge_lets_the_next_one_open_in_the_app() {
+        let key = "quest-claim:1";
+        let challenge = json!({
+            "ok": false,
+            "status": 400,
+            "body": {"captcha_key": ["captcha-required"], "captcha_service": "hcaptcha", "captcha_sitekey": "k"}
+        });
+        let mut app_key = Some(key.to_owned());
+        forget_app_key(
+            &mut app_key,
+            "quest-enroll:2",
+            &json!({"ok": true, "status": 200}),
+        );
+        assert_eq!(
+            app_key.as_deref(),
+            Some(key),
+            "another request's answer changes nothing"
+        );
+        forget_app_key(&mut app_key, key, &challenge);
+        assert_eq!(
+            app_key.as_deref(),
+            Some(key),
+            "a new challenge is the refusal the next open reads"
+        );
+        forget_app_key(
+            &mut app_key,
+            key,
+            &json!({"ok": true, "status": 200, "body": {}}),
+        );
+        assert_eq!(app_key, None, "the retry went through");
+        assert_eq!(
+            solve_in(refused_after_app(app_key.as_deref(), key), true, "hcaptcha"),
+            SolveIn::App
+        );
+
+        let mut failed = Some(key.to_owned());
+        forget_app_key(
+            &mut failed,
+            key,
+            &json!({"ok": false, "status": 400, "body": {"message": "Quest reward expired"}}),
+        );
+        assert_eq!(
+            failed, None,
+            "a failure of another kind ends the marker too"
+        );
     }
 
     #[test]

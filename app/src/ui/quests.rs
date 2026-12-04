@@ -324,7 +324,7 @@ fn tile_shows_external_cta(state: QuestCtaState, quest: &Quest) -> bool {
 }
 
 /// Reverts an optimistic `claimed_at` update and flips an open reward modal for `qid` to `Error` on claim failure.
-fn rollback_quest_claim(
+pub(super) fn rollback_quest_claim(
     quests: &mut [Quest],
     reward_modal: &mut Option<super::quest_reward_modal::QuestRewardModalState>,
     qid: &str,
