@@ -19673,6 +19673,8 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             }
             this.schedule_inventory(cx);
             if !active {
+                // Pictures off screen go sooner while the client is in the background.
+                image_cache::start(cx);
                 this.kb_window_blur(cx);
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);
