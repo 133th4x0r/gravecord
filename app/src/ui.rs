@@ -273,7 +273,6 @@ mod now_playing_menu;
 mod oauth;
 mod oauth_spec;
 mod official_messages;
-mod onboarding_flow;
 mod onboarding_prompts;
 mod overlay;
 mod overlay_chat;
@@ -1087,8 +1086,6 @@ pub struct Root {
     soundmoji_popout: Option<soundmoji::SoundmojiContext>,
     /// Server Shop storefront modal (module 38137, `server_shop`).
     server_shop_modal: Option<server_shop::ServerShopModal>,
-    /// Member-facing Server Onboarding 4-step flow (module 215764, `onboarding_flow`).
-    onboarding_flow_modal: Option<onboarding_flow::OnboardingFlowModal>,
     /// Share Nitro Trial Friend Picker & Reminder modal (module 581846, `nitro_referral`).
     nitro_referral_modal: Option<nitro_referral::NitroReferralModal>,
     /// Shop Checkout Review modal (module 582695, `shop::checkout_review`).
@@ -1948,7 +1945,6 @@ impl Root {
             shop_gift_cta_modal: None,
             soundmoji_popout: None,
             server_shop_modal: None,
-            onboarding_flow_modal: None,
             nitro_referral_modal: None,
             shop_checkout_review_modal: None,
             join_request_modal: None,
@@ -4913,7 +4909,6 @@ impl Root {
             self.shop_gift_cta_modal.is_some(),
             self.soundmoji_popout.is_some(),
             self.server_shop_modal.is_some(),
-            self.onboarding_flow_modal.is_some(),
             self.nitro_referral_modal.is_some(),
             self.shop_checkout_review_modal.is_some(),
             self.join_request_modal.is_some(),
@@ -5139,10 +5134,6 @@ impl Root {
         }
         if self.age_verification_modal.is_some() {
             self.close_age_verification_modal();
-            return true;
-        }
-        if self.onboarding_flow_modal.is_some() {
-            self.close_onboarding_flow();
             return true;
         }
         if self.server_shop_modal.is_some() {
@@ -19329,7 +19320,6 @@ impl Render for Root {
             .children(self.shop_gift_cta_modal_layer(cx))
             .children(self.soundmoji_popout_layer(cx))
             .children(self.server_shop_modal_layer(cx))
-            .children(self.onboarding_flow_modal_layer(cx))
             .children(self.nitro_referral_modal_layer(cx))
             .children(self.shop_checkout_review_layer(cx))
             .children(self.join_request_modal_layer(cx))

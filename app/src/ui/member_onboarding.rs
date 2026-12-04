@@ -1946,6 +1946,96 @@ impl Root {
         format!("onboarding-connections: opened for guild {guild_id}")
     }
 
+    /// Capture harness: `onboarding-flow [cover|connections|prompt|dropdown|dropdown-open|rules]` opens the member
+    /// onboarding flow of the open server on that step, over prompts (one MULTIPLE_CHOICE, one DROPDOWN),
+    /// connections and rules held in memory. The cover's wait is not started and nothing is sent; `dropdown-open`
+    /// picks one answer and opens the combobox's list.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_onboarding_flow(
+        &mut self,
+        arg: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let Some(guild) = self.guild else {
+            return "onboarding-flow: no server open".to_owned();
+        };
+        let key = format!("{PROMPTS}{guild}");
+        self.fetched.insert(
+            key.clone(),
+            json!({
+                "enabled": true,
+                "prompts": [
+                    {
+                        "id": "9001",
+                        "type": 0,
+                        "title": "What brings you here?",
+                        "single_select": false,
+                        "required": true,
+                        "in_onboarding": true,
+                        "options": [
+                            { "id": "90011", "title": "Chat & hang out", "description": "General text & voice channels", "emoji": { "name": "💬" } },
+                            { "id": "90012", "title": "Updates & announcements", "description": "Release news and changelogs", "emoji": { "name": "📢" } }
+                        ]
+                    },
+                    {
+                        "id": "9002",
+                        "type": 1,
+                        "title": "Which games do you play?",
+                        "single_select": false,
+                        "required": false,
+                        "in_onboarding": true,
+                        "options": [
+                            { "id": "90021", "title": "Valorant", "description": "", "emoji": { "name": "🎯" } },
+                            { "id": "90022", "title": "Minecraft", "description": "", "emoji": { "name": "⛏️" } },
+                            { "id": "90023", "title": "Rocket League", "description": "" },
+                            { "id": "90024", "title": "Stardew Valley", "description": "" },
+                            { "id": "90025", "title": "Elden Ring", "description": "" },
+                            { "id": "90026", "title": "Tetris", "description": "" }
+                        ]
+                    }
+                ],
+                "connections": [
+                    { "connection_type": 1, "provider_id": "twitch", "description": "" },
+                    { "connection_type": 1, "provider_id": "youtube", "description": "" }
+                ]
+            }),
+        );
+        self.fetched.insert(
+            "connections".to_owned(),
+            json!([{ "type": "twitch", "name": "fixture" }]),
+        );
+        self.onboarding_prompts_fetched(&key);
+        self.onboarding_prompts.verification_forms.insert(
+            guild,
+            json!({
+                "version": "1",
+                "description": "",
+                "form_fields": [{
+                    "field_type": "TERMS",
+                    "label": "Read and agree to the server rules",
+                    "required": true,
+                    "values": ["Be respectful.", "No spam or self-promotion.", "Keep channels on topic."]
+                }]
+            }),
+        );
+        let step = match arg {
+            "cover" => FlowStep::Cover,
+            "connections" => FlowStep::Connections,
+            "dropdown" | "dropdown-open" => FlowStep::Prompt(1),
+            "rules" => FlowStep::Rules,
+            _ => FlowStep::Prompt(0),
+        };
+        self.drop_combobox();
+        self.onboarding_flow = Some(OnboardingFlow::new(guild, self.channel, step));
+        if arg == "dropdown-open" {
+            self.onboarding_prompts.select_option(guild, 9002, 90022, true);
+            self.combobox_focus(&"onboarding-flow-dropdown:9002".into(), window, cx);
+        }
+        cx.notify();
+        format!("onboarding-flow: {arg} for guild {guild}")
+    }
+
     /// Start Onboarding (140354 `f`): `sy` of 817818 marks the start in the client's store, then 197463 fetches the
     /// prompts (`h9`) and opens `GuildOnboardingPage` (`215764`) on its cover.
     fn start_member_onboarding(&mut self, guild: Id, cx: &mut Context<Self>) {
