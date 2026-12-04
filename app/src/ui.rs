@@ -4458,7 +4458,14 @@ impl Root {
                 self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
                 self.start_picture_arrived(&key, &image);
+                // The GIF picker is drawn by the main view alone: a tile arriving redraws it without the regions
+                // (a picker opening brings dozens, each of which rebuilt the message list).
+                let picker_only = crate::net::is_picker_image(&key);
                 self.images.insert(key, image);
+                if picker_only {
+                    regions::wake_main(cx);
+                    return;
+                }
             }
             Update::Spinner(clip) => self.splash_clip(clip),
             Update::Images(images) => {
@@ -19418,6 +19425,8 @@ impl Render for Root {
             // Module 638421: the error page in place of the app when the locale's catalog failed to load.
             .children(locale_error)
             .children(self.splash_layer(window, cx))
+            // Redraws the main view alone when notified (`regions::wake_main`); draws nothing.
+            .child(self.regions.place_pulse())
             // Last: ends the frame's record of where the web views' boxes were painted (`web_frames.rs`).
             .child(self.web_frames.sweep(cx.entity_id()));
         // Capture only: the display name style comparison sheet (`name-sheet` step).

@@ -104,6 +104,8 @@ thread_local! {
     static REUSED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
     /// Region views built since the last `image_cache::sweep` consumed painted images for the main window.
     static SWEPT_RENDERED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
+    /// The main view's pulse, once placed in its tree (`Regions::place_pulse`).
+    static PULSE: std::cell::Cell<Option<EntityId>> = const { std::cell::Cell::new(None) };
 }
 
 /// Starts a render of the main view: computes which cached regions mounted in the previous frame reused their
@@ -206,10 +208,31 @@ pub(crate) fn view_named(name: &str) -> Option<EntityId> {
 }
 
 /// Redraws these views on the next frame and nothing else (the main view renders every frame anyway, as their
-/// parent).
+/// parent). The main view itself is woken through its pulse, so what it alone draws does not redraw every region.
 pub(crate) fn wake_views(cx: &mut App, views: &[EntityId]) {
+    let root = IDS.with(|ids| ids.borrow().0);
+    let pulse = PULSE.get();
     for view in views {
-        cx.notify(*view);
+        cx.notify(wake_target(*view, root, pulse));
+    }
+}
+
+/// The view to notify to redraw `view`: the pulse in place of the main view once the pulse was placed in it.
+fn wake_target(view: EntityId, root: Option<EntityId>, pulse: Option<EntityId>) -> EntityId {
+    match pulse {
+        Some(pulse) if root == Some(view) => pulse,
+        _ => view,
+    }
+}
+
+/// Redraws the main view on the next frame, and none of the regions: for something only the main view draws (the
+/// composer, the typing line, the layers above the regions). A notify of the main view itself redraws every region
+/// (they observe it); the pulse is a child view of it, and gpui renders a notified view's ancestors again without
+/// telling their observers.
+pub(crate) fn wake_main(cx: &mut App) {
+    match PULSE.get() {
+        Some(pulse) => cx.notify(pulse),
+        None => notify_root(cx),
     }
 }
 
@@ -254,8 +277,17 @@ pub(crate) fn wake(cx: &mut App) {
         }
         return;
     }
-    for view in drawn.into_iter().flatten() {
-        cx.notify(view);
+    let views: Vec<EntityId> = drawn.into_iter().flatten().collect();
+    wake_views(cx, &views);
+}
+
+/// An empty child view of the main view. Notifying it redraws the main view (its parent) and leaves the regions'
+/// cached frames alone.
+pub(crate) struct Pulse;
+
+impl Render for Pulse {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().absolute().size_0()
     }
 }
 
@@ -320,6 +352,7 @@ impl Render for Region {
 #[derive(Default)]
 pub(crate) struct Regions {
     views: Vec<Entity<Region>>,
+    pulse: Option<Entity<Pulse>>,
     composer: std::rc::Rc<ComposerSize>,
 }
 
@@ -345,6 +378,19 @@ impl Regions {
             .collect();
         let ids = self.views.iter().map(Entity::entity_id).collect();
         IDS.with(|cell| *cell.borrow_mut() = (Some(root.entity_id()), ids));
+        self.pulse = Some(cx.new(|_| Pulse));
+    }
+
+    /// The pulse as a child of the main view's tree; an empty element before `ensure`. From the first time it is
+    /// placed, `wake_main` and the wakes naming the main view go through it.
+    pub(crate) fn place_pulse(&self) -> AnyElement {
+        match &self.pulse {
+            Some(pulse) => {
+                PULSE.set(Some(pulse.entity_id()));
+                AnyView::from(pulse.clone()).into_any_element()
+            }
+            None => div().into_any_element(),
+        }
     }
 
     /// The area as a cached view laid out at `style`; an empty element before `ensure`.
@@ -657,6 +703,20 @@ mod tests {
         assert!(reused.contains(&b));
         assert!(!reused.contains(&a));
         assert!(!reused.contains(&c));
+    }
+
+    #[test]
+    fn a_wake_of_the_main_view_goes_through_its_pulse_once_placed() {
+        let root: EntityId = 1u64.into();
+        let region: EntityId = 2u64.into();
+        let pulse: EntityId = 3u64.into();
+        // Before the pulse is placed the main view itself is notified.
+        assert_eq!(wake_target(root, Some(root), None), root);
+        // Then the pulse stands in for it, so its observers (every region) are not told.
+        assert_eq!(wake_target(root, Some(root), Some(pulse)), pulse);
+        // A region is always woken itself.
+        assert_eq!(wake_target(region, Some(root), Some(pulse)), region);
+        assert_eq!(wake_target(region, None, Some(pulse)), region);
     }
 
     #[test]
