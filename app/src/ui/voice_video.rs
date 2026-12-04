@@ -514,6 +514,22 @@ fn main_window_video_occluded(_hwnd_raw: usize) -> bool {
     false
 }
 
+/// Whether the main window (`hwnd`) is minimized. Windows can leave a minimized window active (no other window took
+/// the activation), so this does not depend on the focus.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn main_window_iconic(hwnd_raw: usize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    // SAFETY: a read-only query on the main window handle.
+    hwnd_raw != 0 && unsafe { IsIconic(HWND(hwnd_raw as *mut _)).as_bool() }
+}
+
+#[cfg(not(windows))]
+fn main_window_iconic(_hwnd_raw: usize) -> bool {
+    false
+}
+
 #[cfg(windows)]
 pub(super) fn raw_hwnd_of(window: &gpui::Window) -> usize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -659,9 +675,9 @@ impl Root {
         let me = self.stores.current_user.as_ref().map(|me| me.id);
         let client_inactive = client_unfocused(cx);
         let pause_own = client_inactive && pause_own_preview_unfocused();
-        let pause_all = client_inactive
-            && !self.call_popped_out()
-            && main_window_video_occluded(self.video.main_hwnd);
+        let pause_all = !self.call_popped_out()
+            && (main_window_iconic(self.video.main_hwnd)
+                || (client_inactive && main_window_video_occluded(self.video.main_hwnd)));
         let was_paused = self.video.was_paused;
         self.video.was_paused = pause_all || pause_own;
         let pause = if pause_all {
