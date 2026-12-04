@@ -544,7 +544,11 @@ impl Root {
                             .map(|(text, tag)| {
                                 gpui::div()
                                     .whitespace_nowrap()
-                                    .when(tag.is_some(), |this| this.font_weight(FontWeight(600.)))
+                                    // The name run takes the ellipsis; the words around it keep their width.
+                                    .when(tag.is_some(), |this| {
+                                        this.min_w(px(0.)).truncate().font_weight(FontWeight(600.))
+                                    })
+                                    .when(tag.is_none(), |this| this.flex_none())
                                     .child(text)
                             }),
                         ),

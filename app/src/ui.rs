@@ -15631,9 +15631,14 @@ impl Root {
                             .map(|(text, tag)| {
                                 div()
                                     .whitespace_nowrap()
+                                    // The name run takes the ellipsis; the words around it keep their width.
                                     .when(tag.is_some(), |this| {
-                                        this.font_weight(FontWeight(600.)).text_color(author_color)
+                                        this.min_w(px(0.))
+                                            .truncate()
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(author_color)
                                     })
+                                    .when(tag.is_none(), |this| this.flex_none())
                                     .child(text)
                             }),
                         ),
