@@ -9,7 +9,9 @@
 //! speaker at `min(soundVolume * M(soundboardVolume) / 100 * min(outputVolume / 100, 1), 1)`.
 //!
 //! The TIP line names the Open Soundboard (Hold) keybind and opens the Soundboard Keybind modal (module 29681); the
-//! wheel it opens over the game is `overlay_wheel.rs`. Left out, as the build has no dump or no counterpart: Frequently Used and the sticky section headers, the sound button's locked-click
+//! wheel it opens over the game is `overlay_wheel.rs`. The picker lists Frequently Used (this session's most played sounds, the
+//! stand-in for the played-sound frecency) after Favorites; Top Sounds waits for its `/guilds/{id}/top-soundboard-sounds`
+//! fetch. Left out, as the build has no dump or no counterpart: the sticky section headers, the sound button's locked-click
 //! upsell modal, the tooltip delay (app tooltips open at once), and a per-user "mute soundboard" (no setting for it).
 
 use super::audio_menu::volume_to_slider;
@@ -212,6 +214,7 @@ pub(super) fn access(sound: &Sound, ctx: &Ctx) -> Access {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Favorites,
+    FrequentlyUsed,
     Guild(Id),
     Discord,
     Search,
@@ -230,6 +233,7 @@ impl Section {
     fn key(&self) -> String {
         match &self.kind {
             Kind::Favorites => "favorites".to_owned(),
+            Kind::FrequentlyUsed => "frequently-used".to_owned(),
             Kind::Guild(guild) => format!("guild:{guild}"),
             Kind::Discord => "discord".to_owned(),
             Kind::Search => "search".to_owned(),
@@ -485,6 +489,55 @@ pub(super) fn sections(
         out.push(discord);
     }
     out
+}
+
+/// The picker's Frequently Used section (module 327289 `x` and `eR`): the first three frequently played sounds that are
+/// not favourites, from the servers listed and the defaults, in play order. It goes after Favorites.
+pub(super) fn with_frequently_used(
+    mut sections: Vec<Section>,
+    guilds: &[(Id, String)],
+    sounds: &HashMap<Id, Vec<Sound>>,
+    defaults: &[Sound],
+    favorites: &[String],
+    frequently_used: &[String],
+) -> Vec<Section> {
+    let wanted: Vec<&String> = frequently_used
+        .iter()
+        .filter(|id| !favorites.contains(id))
+        .take(3)
+        .collect();
+    let found: Vec<Sound> = wanted
+        .into_iter()
+        .filter_map(|id| {
+            defaults
+                .iter()
+                .chain(
+                    guilds
+                        .iter()
+                        .flat_map(|(guild, _)| sounds.get(guild).into_iter().flatten()),
+                )
+                .find(|sound| &sound.id == id)
+                .cloned()
+        })
+        .collect();
+    if found.is_empty() {
+        return sections;
+    }
+    let at = usize::from(
+        sections
+            .first()
+            .is_some_and(|first| first.kind == Kind::Favorites),
+    );
+    sections.insert(
+        at,
+        Section {
+            kind: Kind::FrequentlyUsed,
+            title: dc_intl::t("+cGVV6").to_owned(),
+            sounds: found,
+            add: None,
+        },
+    );
+    sections
 }
 
 /// Every pixel the sections' tops sit below the list's top.
@@ -824,9 +877,7 @@ impl Root {
     }
 
     pub(super) fn toggle_soundboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_use_soundboard()
-            || self.soundboard_disabled().is_some()
-            || self.call.is_none()
+        if !self.can_use_soundboard() || self.soundboard_disabled().is_some() || self.call.is_none()
         {
             return;
         }
@@ -1837,12 +1888,30 @@ impl Root {
         let guilds = listed_guilds(&ctx, &all_guilds);
         let query = search.read(cx).text().trim().to_owned();
         let searching = !query.is_empty();
-        let mut base = sections(
-            &ctx,
+        let mut frequently_used: Vec<(&String, u32)> = self
+            .soundboard
+            .usage_counts
+            .iter()
+            .map(|(id, count)| (id, *count))
+            .collect();
+        frequently_used.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let frequently_used: Vec<String> = frequently_used
+            .into_iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut base = with_frequently_used(
+            sections(
+                &ctx,
+                &guilds,
+                &self.soundboard.guilds,
+                &self.soundboard.defaults,
+                &self.soundboard.favorites,
+            ),
             &guilds,
             &self.soundboard.guilds,
             &self.soundboard.defaults,
             &self.soundboard.favorites,
+            &frequently_used,
         );
         if gift {
             base.retain(|section| section.kind == Kind::Discord);
@@ -1899,10 +1968,10 @@ impl Root {
                     .when(selected, |this| this.bg(color("--background-base-low")))
                     .hover(|style| style.bg(color("--interactive-background-hover")))
                     .child(icon(
-                        if *kind == Kind::Favorites {
-                            "sb_star"
-                        } else {
-                            "sb_discord"
+                        match kind {
+                            Kind::Favorites => "sb_star",
+                            Kind::FrequentlyUsed => "user_clock",
+                            _ => "sb_discord",
                         },
                         24.,
                         "--interactive-text-default",
@@ -2133,76 +2202,72 @@ impl Root {
                     .child(icon("sb_speaker", 24., "--interactive-text-default")),
             );
 
-        let picker_box = div()
-            .id("soundboard-picker")
-            .relative()
-            .size_full()
-            .rounded(px(8.))
-            .overflow_hidden()
-            .bg(color("--background-base-low"))
-            .shadow(vec![
-                BoxShadow {
-                    color: hsla(0., 0., 1., 0.08),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(1.),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: hsla(0., 0., 0., 0.24),
-                    offset: point(px(0.), px(12.)),
-                    blur_radius: px(24.),
-                    spread_radius: px(0.),
-                    inset: false,
-                },
-            ])
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(picker) = this.soundboard_picker_mut(gift)
-                        && picker.menu
-                    {
-                        picker.menu = false;
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(rail)
-            .child(list)
-            .children(notice_view)
-            .child(header)
-            .when(gift, |this| {
-                // The title and its line over the search field (`customGiftHeader_0dhArF`: 12px in, body-md/semibold
-                // and body-sm/normal).
-                this.child(
-                    div()
-                        .absolute()
-                        .left(px(12.))
-                        .top(px(12.))
-                        .w(px(507.))
-                        .flex()
-                        .flex_col()
-                        .text_color(color("--text-default"))
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .line_height(px(20.))
-                                .font_weight(FontWeight(600.))
-                                .child(dc_intl::tr("Add sound effect")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .line_height(px(18.))
-                                .child(dc_intl::tr(
-                                    "This will play when your friend opens their gift",
-                                )),
-                        ),
+        let picker_box =
+            div()
+                .id("soundboard-picker")
+                .relative()
+                .size_full()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .bg(color("--background-base-low"))
+                .shadow(vec![
+                    BoxShadow {
+                        color: hsla(0., 0., 1., 0.08),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(1.),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: hsla(0., 0., 0., 0.24),
+                        offset: point(px(0.), px(12.)),
+                        blur_radius: px(24.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                ])
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(picker) = this.soundboard_picker_mut(gift)
+                            && picker.menu
+                        {
+                            picker.menu = false;
+                            cx.notify();
+                        }
+                    }),
                 )
-            })
-            // The TIP line under the sounds, in both pickers.
-            .children(self.soundboard_gift_tip(cx));
+                .child(rail)
+                .child(list)
+                .children(notice_view)
+                .child(header)
+                .when(gift, |this| {
+                    // The title and its line over the search field (`customGiftHeader_0dhArF`: 12px in, body-md/semibold
+                    // and body-sm/normal).
+                    this.child(
+                        div()
+                            .absolute()
+                            .left(px(12.))
+                            .top(px(12.))
+                            .w(px(507.))
+                            .flex()
+                            .flex_col()
+                            .text_color(color("--text-default"))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .line_height(px(20.))
+                                    .font_weight(FontWeight(600.))
+                                    .child(dc_intl::tr("Add sound effect")),
+                            )
+                            .child(div().text_size(px(14.)).line_height(px(18.)).child(
+                                dc_intl::tr("This will play when your friend opens their gift"),
+                            )),
+                    )
+                })
+                // The TIP line under the sounds, in both pickers.
+                .children(self.soundboard_gift_tip(cx));
 
         let wrapper = if let Some(at) = gift_at {
             // Above the button, held inside the window (the capture's picker is clamped to the top edge).
@@ -2544,7 +2609,9 @@ impl Root {
                                                     .line_height(px(18.))
                                                     .font_weight(FontWeight(600.))
                                                     .text_color(color("--text-strong"))
-                                                    .child(dc_intl::tr("Drop into voice channels in style")),
+                                                    .child(dc_intl::tr(
+                                                        "Drop into voice channels in style",
+                                                    )),
                                             ),
                                     )
                                     .child(
@@ -2660,6 +2727,9 @@ impl Root {
             }
             Kind::Favorites => {
                 Some(icon("sb_star", 16., "--interactive-text-default").into_any_element())
+            }
+            Kind::FrequentlyUsed => {
+                Some(icon("user_clock", 16., "--interactive-text-default").into_any_element())
             }
             Kind::Search => None,
         };
@@ -3474,6 +3544,56 @@ mod tests {
         let mut gone = mine.clone();
         gone.available = false;
         assert_eq!(access(&gone, &plain), Access::Unavailable);
+    }
+
+    #[test]
+    fn frequently_used_follows_favorites_with_three_sounds_that_are_not_favorites() {
+        let guilds = vec![(20, "Other".to_owned())];
+        let mut sounds = HashMap::new();
+        sounds.insert(
+            20,
+            vec![
+                sound("2", "20", "b"),
+                sound("3", "20", "c"),
+                sound("4", "20", "d"),
+            ],
+        );
+        let defaults = vec![sound("1", DISCORD, "quack")];
+        let ctx = Ctx {
+            external: true,
+            ..Ctx::default()
+        };
+        let favorites = vec!["3".to_owned()];
+        let base = sections(&ctx, &guilds, &sounds, &defaults, &favorites);
+        let frequent: Vec<String> = ["3", "4", "2", "1", "9"].map(str::to_owned).to_vec();
+        let with = with_frequently_used(
+            base.clone(),
+            &guilds,
+            &sounds,
+            &defaults,
+            &favorites,
+            &frequent,
+        );
+        let kinds = with.iter().map(|s| s.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds[..2], [Kind::Favorites, Kind::FrequentlyUsed]);
+        // The favourite is skipped; the next three in play order are 4, 2 and 1.
+        let ids: Vec<&str> = with[1].sounds.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["4", "2", "1"]);
+        // Nothing played, or nothing found: no section.
+        assert_eq!(
+            with_frequently_used(base.clone(), &guilds, &sounds, &defaults, &favorites, &[]).len(),
+            base.len()
+        );
+        // Without favorites the section is first.
+        let bare = with_frequently_used(
+            sections(&ctx, &guilds, &sounds, &defaults, &[]),
+            &guilds,
+            &sounds,
+            &defaults,
+            &[],
+            &frequent,
+        );
+        assert_eq!(bare[0].kind, Kind::FrequentlyUsed);
     }
 
     #[test]
