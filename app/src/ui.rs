@@ -4522,7 +4522,9 @@ impl Root {
                 self.image_arrived(&key);
                 self.nitro_background_fetched(bytes, cx);
             }
-            Update::Image { key, bytes } if key == quests::HERO_VIDEO_KEY => {
+            Update::Image { key, bytes }
+                if key == quests::HERO_VIDEO_KEY || key == quests::HOME_HERO_POSTER_KEY =>
+            {
                 self.quests_hero_video_fetched(bytes, cx);
             }
             Update::Image { key, bytes } if key.starts_with("text:") => {
