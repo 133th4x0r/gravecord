@@ -2718,6 +2718,7 @@ impl Root {
                     .absolute()
                     .inset_0()
                     .bg(rgba(0x000000ff))
+                    .child(self.video_tile_probe(key))
                     .child(
                         // A stream keeps its own shape inside the tile (`fit` of module 555148). The element takes
                         // the tile's ratio, or the layout gives it the picture's and the tile crops it.

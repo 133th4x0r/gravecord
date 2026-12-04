@@ -422,6 +422,8 @@ pub(crate) struct Receivers {
     receiver_reports: u64,
     /// What `hand_over` did with complete pictures; see `ReceiveTally`.
     handed: ReceiveTally,
+    /// Decoding is paused (`VideoHub::set_decode_paused`): complete pictures are dropped and no keyframe is asked for.
+    paused: bool,
     /// Transport-wide feedback as it was before the back window (`TransportFeedback::drop_late`).
     #[cfg(test)]
     pub drop_late_feedback: bool,
@@ -580,6 +582,20 @@ impl Receivers {
         }
     }
 
+    /// Pauses or resumes decoding. While paused every source waits for a keyframe without asking for one, so the sender
+    /// is not made to send keyframes nobody decodes; on resume each asks at once (no 200 ms wait), and pictures that
+    /// predict from what was skipped are refused until the keyframe comes, so the decoder never sees a broken chain.
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused == self.paused {
+            return;
+        }
+        self.paused = paused;
+        for source in &mut self.sources {
+            source.awaiting = true;
+            source.last_pli = None;
+        }
+    }
+
     /// A dropped or undecodable picture invalidates every later prediction until an IDR.
     pub fn require_keyframe(&mut self, user: u64) {
         for source in self.sources.iter_mut().filter(|s| s.user == user) {
@@ -608,12 +624,22 @@ impl Receivers {
     pub fn feedback(&mut self, own_ssrc: u32, now: Instant) -> Vec<([u8; 8], Vec<u8>)> {
         let mut out = Vec::new();
         for source in &mut self.sources {
-            source.watch_freeze(now);
-            if let Some(nack) = source.window.nack(own_ssrc, source.ssrc, now) {
+            // A paused source waits for a keyframe on purpose: that is not a freeze, and its wait starts on resume.
+            if self.paused {
+                source.awaiting_since = None;
+                source.freeze_warned = false;
+            } else {
+                source.watch_freeze(now);
+            }
+            // Repairs of pictures that are dropped anyway are not asked for either.
+            if !self.paused
+                && let Some(nack) = source.window.nack(own_ssrc, source.ssrc, now)
+            {
                 source.nacks += 1;
                 out.push(nack);
             }
             if source.awaiting
+                && !self.paused
                 && source
                     .last_pli
                     .is_none_or(|at| now.saturating_duration_since(at) >= PLI_INTERVAL)
@@ -721,6 +747,11 @@ pub(crate) fn hand_over(
 ) -> u32 {
     let mut ready = Vec::new();
     receivers.drain(now, &mut ready);
+    receivers.set_paused(decoders.hub.decode_paused());
+    if receivers.paused {
+        receivers.handed.refused += ready.len() as u64;
+        return 0;
+    }
     let mut offered = 0;
     for unit in ready {
         if !dave.contains(unit.user) {
@@ -1120,6 +1151,34 @@ mod tests {
         receivers.require_keyframe(5);
         assert!(!receivers.accept(5, false));
         assert!(!receivers.accept(6, true), "unknown user");
+    }
+
+    #[test]
+    fn a_paused_receiver_asks_for_no_keyframe_and_asks_at_once_on_resume() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let is_pli = |(header, _): &([u8; 8], Vec<u8>)| header[1] == 206 && header[0] & 31 == 1;
+        let mut receivers = Receivers::default();
+        receivers.announce(5, 100, 101).unwrap();
+        assert!(receivers.feedback(7, at(0)).iter().any(is_pli));
+        assert!(receivers.accept(5, true));
+        receivers.set_paused(true);
+        for ms in [50, 300, 900] {
+            assert!(
+                !receivers.feedback(7, at(ms)).iter().any(is_pli),
+                "no keyframe is asked for while paused"
+            );
+        }
+        // A delta picture right after the pause predicts from skipped ones.
+        assert!(!receivers.accept(5, false));
+        receivers.set_paused(false);
+        assert!(
+            receivers.feedback(7, at(950)).iter().any(is_pli),
+            "resuming asks at once"
+        );
+        assert!(!receivers.accept(5, false), "deltas wait for the keyframe");
+        assert!(receivers.accept(5, true));
+        assert!(receivers.accept(5, false));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! stream can be shown, as soon as it is decoded.
 
 use super::Root;
-use super::video_tiles::{Key, ShownSizes, Slots, render_image_fitted};
+use super::video_tiles::{Cover, Key, ShownSizes, Slots, render_image_fitted};
 use crate::net::Request;
 use dc_proto::op::Op;
 use dc_voice::{
@@ -304,6 +304,24 @@ pub(super) struct Video {
     last_window_active: bool,
     /// Pictures of each tile from arrival to screen, for the log.
     pub(super) health: std::cell::RefCell<super::video_health::Health>,
+    /// What a resting opaque layer hides of the main window: set while the frame is built (`video_cover_frame`, User
+    /// Settings), read when it is laid out.
+    pub(super) cover: std::rc::Rc<std::cell::Cell<Option<Cover>>>,
+    /// The cover of the frame before, which the tiles of this frame are judged by while it is built.
+    last_cover: std::cell::Cell<Option<Cover>>,
+    /// Where each source's call view tile was laid out in the main window, as of its last frame.
+    tile_bounds: std::rc::Rc<std::cell::RefCell<HashMap<Key, gpui::Bounds<gpui::Pixels>>>>,
+    /// Remote video is not decoded (`Controls::set_video_decode_paused`).
+    decode_paused: bool,
+}
+
+fn edges(bounds: gpui::Bounds<gpui::Pixels>) -> (f32, f32, f32, f32) {
+    (
+        f32::from(bounds.left()),
+        f32::from(bounds.top()),
+        f32::from(bounds.right()),
+        f32::from(bounds.bottom()),
+    )
 }
 
 impl Video {
@@ -536,6 +554,8 @@ impl Root {
         let frames = self.video.frames.clone();
         frames.clear();
         self.video_release(cx);
+        // A new call's engine decodes until told otherwise.
+        self.video.decode_paused = false;
         let Some(call) = &self.call else {
             return;
         };
@@ -643,8 +663,34 @@ impl Root {
         } else {
             super::video_health::Pause::None
         };
+        // Nothing of the call shows: the pictures are not even decoded. Each source resumes at a keyframe asked for
+        // when this ends, so no picture is drawn from a broken chain.
+        if self.video.decode_paused != pause_all
+            && let Some(call) = &self.call
+        {
+            self.video.decode_paused = pause_all;
+            call.controls.set_video_decode_paused(pause_all);
+            debug!(paused = pause_all, "remote video decoding");
+        }
+        let now = std::time::Instant::now();
+        // A source that has a picture but that no view drew lately (its tile is off screen, the call view is not
+        // open) is not converted: the next view that draws it asks for its latest picture (`video_shown`).
+        let unseen: Vec<Key> = {
+            let shown = self.video.shown.borrow();
+            self.video
+                .frames
+                .latest
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .filter(|key| self.video.images.image(key).is_some() && !shown.fresh(key, now))
+                .copied()
+                .collect()
+        };
         let paused = |key: &Key| {
-            pause_all || (pause_own && Some(key.0) == me && key.1 == VideoSource::Stream(key.0))
+            pause_all
+                || unseen.contains(key)
+                || (pause_own && Some(key.0) == me && key.1 == VideoSource::Stream(key.0))
         };
         {
             let mut health = self.video.health.borrow_mut();
@@ -670,7 +716,6 @@ impl Root {
         for key in self.video.regrow.take() {
             self.video.images.redo(&key);
         }
-        let now = std::time::Instant::now();
         for (key, seq, picture, colour) in
             self.video
                 .frames
@@ -723,6 +768,10 @@ impl Root {
     pub(super) fn video_shown(&self, key: Key, shown: super::video_tiles::Shown) {
         use super::video_tiles::Shown;
         let scale = self.video.scale.get().max(1.);
+        if self.video_tile_covered(&key) {
+            // Under a resting opaque layer: not drawn as far as the source goes (`fresh`), so its pictures wait.
+            return;
+        }
         let shown = match shown {
             _ if self.call_popped_out() => Shown::Whole,
             Shown::Contain(w, h) => Shown::Contain(w * scale, h * scale),
@@ -731,7 +780,12 @@ impl Root {
         let now = std::time::Instant::now();
         self.video.health.borrow_mut().drawn(key, now);
         let mut sizes = self.video.shown.borrow_mut();
+        let was_drawn = sizes.fresh(&key, now);
         sizes.note(key, shown, now);
+        if !was_drawn {
+            // Its pictures were not converted while no view drew it: the latest one is wanted now.
+            self.video.frames.poke();
+        }
         let (Some((width, height)), Some(image)) = (
             self.video.frames.size_of(&key),
             self.video.images.image(&key),
@@ -751,8 +805,59 @@ impl Root {
         }
     }
 
+    /// Starts a frame's cover: none until a layer built in this frame sets one (`video_cover`); the tiles of this frame
+    /// are judged by the last frame's.
+    pub(super) fn video_cover_frame(&self, base: Option<Cover>) {
+        self.video.last_cover.set(self.video.cover.replace(base));
+    }
+
+    /// A resting opaque layer of this frame hides `cover` of the main window.
+    pub(super) fn video_cover(&self, cover: Cover) {
+        if self.video.cover.get().is_none() {
+            self.video.cover.set(Some(cover));
+        }
+    }
+
+    /// Whether `key`'s call view tile is under the last frame's cover, where it was laid out then. A call popped out
+    /// into its own window is never covered by what the main window shows.
+    fn video_tile_covered(&self, key: &Key) -> bool {
+        !self.call_popped_out()
+            && self.video.last_cover.get().is_some_and(|cover| {
+                self.video
+                    .tile_bounds
+                    .borrow()
+                    .get(key)
+                    .is_some_and(|bounds| cover.hides(edges(*bounds)))
+            })
+    }
+
+    /// Laid out over `key`'s call view tile: records where the tile is, and when the tile was taken as covered while
+    /// it is not (the layer began to leave, the window grew), wakes the picture task and draws again, so the tile
+    /// shows its latest picture at once.
+    pub(super) fn video_tile_probe(&self, key: Key) -> gpui::AnyElement {
+        use gpui::{IntoElement, Styled};
+        let covered = self.video_tile_covered(&key);
+        let cover = self.video.cover.clone();
+        let tile_bounds = self.video.tile_bounds.clone();
+        let frames = self.video.frames.clone();
+        gpui::canvas(
+            move |bounds, window, _| {
+                tile_bounds.borrow_mut().insert(key, bounds);
+                if covered && !cover.get().is_some_and(|cover| cover.hides(edges(bounds))) {
+                    frames.poke();
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
     /// Every image goes back to gpui (the call ended).
     pub(super) fn video_release(&mut self, cx: &mut Context<Self>) {
+        self.video.tile_bounds.borrow_mut().clear();
         for image in self.video.images.clear() {
             cx.drop_image(image, None);
         }

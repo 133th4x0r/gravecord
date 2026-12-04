@@ -215,6 +215,15 @@ impl ShownSizes {
         }
     }
 
+    /// Whether a view drew `key` within the last [`SHOWN_FRESH`].
+    pub fn fresh(&self, key: &Key, now: std::time::Instant) -> bool {
+        self.notes.get(key).is_some_and(|notes| {
+            notes
+                .iter()
+                .any(|(_, at)| now.saturating_duration_since(*at) < SHOWN_FRESH)
+        })
+    }
+
     /// The size a `width` x `height` picture of `key` is uploaded at, or `None` to keep it whole.
     pub fn fit(
         &self,
@@ -242,6 +251,38 @@ impl ShownSizes {
             ((ph * scale).ceil() as u32).clamp(1, height),
         );
         (out.0 < width && out.1 < height).then_some(out)
+    }
+}
+
+// ---- covered tiles ----
+
+/// The part of the main window an opaque layer hides while it rests (User Settings, or a full-window layer that faded
+/// the app out), in logical pixels: `rect` with corners rounded by `radius`. A tile entirely under it is not drawn as
+/// far as its source is concerned, so its pictures are neither converted nor repainted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Cover {
+    /// Left, top, right, bottom.
+    pub rect: (f32, f32, f32, f32),
+    pub radius: f32,
+}
+
+impl Cover {
+    /// Whether a tile at `tile` (left, top, right, bottom) is hidden entirely. A tile that reaches into a rounded
+    /// corner's square counts as visible, which is never wrong.
+    pub fn hides(&self, tile: (f32, f32, f32, f32)) -> bool {
+        let (left, top, right, bottom) = self.rect;
+        let (l, t, r, b) = tile;
+        if l < left || t < top || r > right || b > bottom || l >= r || t >= b {
+            return false;
+        }
+        let radius = self.radius.max(0.);
+        if radius == 0. {
+            return true;
+        }
+        // A rectangle that reaches into a column band and a row band reaches into the corner square they share.
+        let in_corner_columns = l < left + radius || r > right - radius;
+        let in_corner_rows = t < top + radius || b > bottom - radius;
+        !(in_corner_columns && in_corner_rows)
     }
 }
 
@@ -615,6 +656,40 @@ mod tests {
         sizes.note(key, Shown::Contain(640., 360.), now);
         assert_eq!(sizes.fit(&key, 2560, 1440, later), None);
         assert_eq!(sizes.fit(&(2, VideoSource::Camera), 2560, 1440, now), None);
+    }
+
+    #[test]
+    fn a_source_counts_as_drawn_only_for_a_while_after_a_view_drew_it() {
+        let now = std::time::Instant::now();
+        let key = (1, VideoSource::Stream(1));
+        let mut sizes = ShownSizes::default();
+        assert!(!sizes.fresh(&key, now));
+        sizes.note(key, Shown::Whole, now);
+        assert!(sizes.fresh(&key, now + SHOWN_FRESH / 2));
+        assert!(!sizes.fresh(&key, now + SHOWN_FRESH));
+        assert!(!sizes.fresh(&(2, VideoSource::Camera), now));
+    }
+
+    #[test]
+    fn a_cover_hides_only_tiles_entirely_under_its_opaque_part() {
+        let modal = Cover {
+            rect: (40., 40., 1240., 680.),
+            radius: 12.,
+        };
+        assert!(modal.hides((300., 100., 900., 500.)));
+        assert!(modal.hides((40., 100., 1240., 500.)), "edge to edge, away from the corners");
+        assert!(!modal.hides((300., 100., 1260., 500.)), "a strip shows beside the dialog");
+        assert!(!modal.hides((300., 20., 900., 500.)));
+        assert!(!modal.hides((40., 40., 400., 400.)), "a rounded corner shows the scrim");
+        assert!(!modal.hides((1230., 670., 1240., 680.)));
+        assert!(modal.hides((52., 52., 400., 400.)));
+        assert!(!modal.hides((500., 500., 500., 600.)), "an empty tile is not hidden");
+        let window = Cover {
+            rect: (0., 0., 1000., 700.),
+            radius: 0.,
+        };
+        assert!(window.hides((0., 0., 1000., 700.)));
+        assert!(!window.hides((0., 0., 1001., 700.)));
     }
 
     #[test]
