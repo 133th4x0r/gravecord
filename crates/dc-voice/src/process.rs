@@ -436,6 +436,9 @@ pub(crate) struct Processor {
     /// WebRTC's AGC2, adaptive digital only, last in the chain.
     gain: Option<AudioProcessing>,
     settings: Option<Settings>,
+    /// Energy after echo cancellation and noise suppression, before gain control, since the last
+    /// [`Processor::take_suppressed_energy`].
+    suppressed: f64,
 }
 
 pub(crate) fn webrtc(config: Config) -> AudioProcessing {
@@ -486,6 +489,19 @@ fn webrtc_config(settings: Settings) -> Config {
     }
 }
 
+/// The frame through gain control, in place.
+fn apply_gain(gain: &mut AudioProcessing, frame: &mut Frame) {
+    for block in frame.as_chunks_mut::<BLOCK>().0 {
+        let mut output = [0.0; BLOCK];
+        if gain
+            .process_capture_f32(&[&block[..]], &mut [&mut output])
+            .is_ok()
+        {
+            block.copy_from_slice(&output);
+        }
+    }
+}
+
 fn clean(sample: &mut f32) {
     *sample = if sample.is_finite() {
         sample.clamp(-1.0, 1.0)
@@ -502,7 +518,13 @@ impl Processor {
             deep: None,
             gain: None,
             settings: None,
+            suppressed: 0.0,
         }
+    }
+
+    /// The energy between noise suppression and gain control since the last call, for the call's debug log.
+    pub fn take_suppressed_energy(&mut self) -> f64 {
+        std::mem::take(&mut self.suppressed)
     }
 
     /// Follows the prefs: WebRTC's config when echo or Standard changes, DeepFilterNet loaded for Krisp and
@@ -603,16 +625,12 @@ impl Processor {
         if let Some(deep) = &mut self.deep {
             deep.process(frame);
         }
+        self.suppressed += frame
+            .iter()
+            .map(|s| f64::from(*s) * f64::from(*s))
+            .sum::<f64>();
         if let Some(gain) = &mut self.gain {
-            for block in frame.as_chunks_mut::<BLOCK>().0 {
-                let mut output = [0.0; BLOCK];
-                if gain
-                    .process_capture_f32(&[&block[..]], &mut [&mut output])
-                    .is_ok()
-                {
-                    block.copy_from_slice(&output);
-                }
-            }
+            apply_gain(gain, frame);
         }
         frame.iter_mut().for_each(clean);
     }
