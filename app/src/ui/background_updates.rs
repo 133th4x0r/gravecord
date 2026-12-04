@@ -1,5 +1,5 @@
 //! While no window of the client is focused, the gateway events that only change what the window shows (presences,
-//! typing, reactions, member list updates, edits) are held and applied together once a second, so a busy account
+//! typing, reactions, member list updates) are held and applied together once a second, so a busy account
 //! redraws the window once a second in the background instead of once per event. Any other update first applies what
 //! is held, so updates are always applied in the order they came; focusing a window applies them at once.
 
@@ -25,7 +25,6 @@ fn quiet(update: &Update) -> bool {
                 | "MESSAGE_REACTION_REMOVE_EMOJI"
                 | "GUILD_MEMBER_LIST_UPDATE"
                 | "GUILD_MEMBER_UPDATE"
-                | "MESSAGE_UPDATE"
         )
     )
 }
@@ -83,6 +82,8 @@ mod tests {
         assert!(quiet(&dispatch("GUILD_MEMBER_LIST_UPDATE")));
         // A new message can sound and notify; a call rings.
         assert!(!quiet(&dispatch("MESSAGE_CREATE")));
+        // An edit can match a keyword that notifies.
+        assert!(!quiet(&dispatch("MESSAGE_UPDATE")));
         assert!(!quiet(&dispatch("CALL_CREATE")));
         assert!(!quiet(&dispatch("VOICE_STATE_UPDATE")));
         assert!(!quiet(&dispatch("READY")));
