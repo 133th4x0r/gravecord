@@ -257,6 +257,7 @@ impl Shell {
         }
         crate::ui::bind_focus(&root, window, cx);
         crate::ui::memory_trim::start(&root, cx);
+        crate::ui::mem_report::start(&root, cx);
         self._subscriptions = vec![
             cx.subscribe_in(&root, window, |this, _, event, window, cx| match event {
                 RootEvent::AccountSeen(id) => this.keep_account_token(*id),

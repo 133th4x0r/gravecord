@@ -5030,7 +5030,7 @@ index 622c1cb..8ae6180 100644
      }
  
 diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 4cce3e0..77fb805 100644
+index 4cce3e0..f753b76 100644
 --- a/crates/gpui_windows/src/directx_renderer.rs
 +++ b/crates/gpui_windows/src/directx_renderer.rs
 @@ -29,6 +29,14 @@ const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -5048,7 +5048,7 @@ index 4cce3e0..77fb805 100644
  pub(crate) struct FontInfo {
      pub gamma_ratios: [f32; 4],
      pub grayscale_enhanced_contrast: f32,
-@@ -67,6 +75,14 @@ pub(crate) struct DirectXRendererDevices {
+@@ -67,17 +75,28 @@ pub(crate) struct DirectXRendererDevices {
      annotation: Option<ID3DUserDefinedAnnotation>,
  }
  
@@ -5063,16 +5063,26 @@ index 4cce3e0..77fb805 100644
  struct DirectXResources {
      // Direct3D rendering objects
      swap_chain: IDXGISwapChain1,
-@@ -79,12 +95,16 @@ struct DirectXResources {
-     path_intermediate_msaa_texture: ID3D11Texture2D,
-     path_intermediate_msaa_view: Option<ID3D11RenderTargetView>,
+     render_target: Option<ID3D11Texture2D>,
+     render_target_view: Option<ID3D11RenderTargetView>,
  
+-    // Path intermediate textures (with MSAA)
+-    path_intermediate_texture: ID3D11Texture2D,
+-    path_intermediate_srv: Option<ID3D11ShaderResourceView>,
+-    path_intermediate_msaa_texture: ID3D11Texture2D,
+-    path_intermediate_msaa_view: Option<ID3D11RenderTargetView>,
++    // Path intermediate textures (with MSAA), each made at the viewport's size the first time a frame needs it:
++    // the resolved one by paths and backdrop blur, the multisampled one by paths only. Windows that draw neither keep
++    // no copy of the viewport besides the swap chain's.
++    path_intermediate: Option<(ID3D11Texture2D, Option<ID3D11ShaderResourceView>)>,
++    path_intermediate_msaa: Option<(ID3D11Texture2D, Option<ID3D11RenderTargetView>)>,
++
 +    // Lazy scratch texture for 2-pass separable backdrop blur
 +    blur: Option<BlurResources>,
-+
+ 
      // Cached viewport
      viewport: D3D11_VIEWPORT,
- }
+@@ -85,6 +104,7 @@ struct DirectXResources {
  
  struct DirectXRenderPipelines {
      shadow_pipeline: PipelineState<Shadow>,
@@ -5110,7 +5120,7 @@ index 4cce3e0..77fb805 100644
                      scene.quads.len(),
                      scene.underlines.len(),
                      scene.monochrome_sprites.len(),
-@@ -596,6 +621,216 @@ impl DirectXRenderer {
+@@ -596,6 +621,219 @@ impl DirectXRenderer {
          )
      }
  
@@ -5232,6 +5242,11 @@ index 4cce3e0..77fb805 100644
 +        if needs_alloc {
 +            resources.blur = Some(create_blur_resources(&devices.device, vp_w_u32, vp_h_u32)?);
 +        }
++        resources.ensure_path_intermediate(&devices.device)?;
++        let (path_intermediate_texture, path_intermediate_srv) = resources
++            .path_intermediate
++            .as_ref()
++            .context("missing path intermediate")?;
 +
 +        self.pipelines.backdrop_blur_pipeline.update_buffer(
 +            &devices.device,
@@ -5263,7 +5278,7 @@ index 4cce3e0..77fb805 100644
 +                    .device_context
 +                    .OMSetRenderTargets(Some(slice::from_ref(&blur_res.rtv)), None);
 +                devices.device_context.CopySubresourceRegion(
-+                    &resources.path_intermediate_texture,
++                    path_intermediate_texture,
 +                    0,
 +                    src_box.left,
 +                    src_box.top,
@@ -5272,10 +5287,9 @@ index 4cce3e0..77fb805 100644
 +                    0,
 +                    Some(src_box),
 +                );
-+                devices.device_context.PSSetShaderResources(
-+                    0,
-+                    Some(slice::from_ref(&resources.path_intermediate_srv)),
-+                );
++                devices
++                    .device_context
++                    .PSSetShaderResources(0, Some(slice::from_ref(path_intermediate_srv)));
 +            }
 +            self.pipelines.backdrop_blur_pipeline.draw_range(
 +                &devices.device_context,
@@ -5294,10 +5308,9 @@ index 4cce3e0..77fb805 100644
 +                devices
 +                    .device_context
 +                    .PSSetShaderResources(0, Some(slice::from_ref(&blur_res.srv)));
-+                devices.device_context.PSSetShaderResources(
-+                    2,
-+                    Some(slice::from_ref(&resources.path_intermediate_srv)),
-+                );
++                devices
++                    .device_context
++                    .PSSetShaderResources(2, Some(slice::from_ref(path_intermediate_srv)));
 +            }
 +            self.pipelines.backdrop_blur_pipeline.draw_range(
 +                &devices.device_context,
@@ -5327,7 +5340,75 @@ index 4cce3e0..77fb805 100644
      fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
          if len == 0 {
              return Ok(());
-@@ -857,8 +1092,14 @@ impl DirectXRenderer {
+@@ -618,18 +856,26 @@ impl DirectXRenderer {
+         }
+ 
+         let devices = self.devices.as_ref().context("devices missing")?;
+-        let resources = self.resources.as_ref().context("resources missing")?;
++        let resources = self.resources.as_mut().context("resources missing")?;
++        resources.ensure_path_intermediate(&devices.device)?;
++        resources.ensure_path_intermediate_msaa(&devices.device)?;
++        let (path_intermediate_texture, _) = resources
++            .path_intermediate
++            .as_ref()
++            .context("missing path intermediate")?;
++        let (path_intermediate_msaa_texture, path_intermediate_msaa_view) = resources
++            .path_intermediate_msaa
++            .as_ref()
++            .context("missing path intermediate msaa")?;
+         // Clear intermediate MSAA texture
+         unsafe {
+-            devices.device_context.ClearRenderTargetView(
+-                resources.path_intermediate_msaa_view.as_ref().unwrap(),
+-                &[0.0; 4],
+-            );
++            devices
++                .device_context
++                .ClearRenderTargetView(path_intermediate_msaa_view.as_ref().unwrap(), &[0.0; 4]);
+             // Set intermediate MSAA texture as render target
+-            devices.device_context.OMSetRenderTargets(
+-                Some(slice::from_ref(&resources.path_intermediate_msaa_view)),
+-                None,
+-            );
++            devices
++                .device_context
++                .OMSetRenderTargets(Some(slice::from_ref(path_intermediate_msaa_view)), None);
+         }
+ 
+         // Collect all vertices and sprites for a single draw call
+@@ -660,9 +906,9 @@ impl DirectXRenderer {
+         // Resolve MSAA to non-MSAA intermediate texture
+         unsafe {
+             devices.device_context.ResolveSubresource(
+-                &resources.path_intermediate_texture,
++                path_intermediate_texture,
+                 0,
+-                &resources.path_intermediate_msaa_texture,
++                path_intermediate_msaa_texture,
+                 0,
+                 RENDER_TARGET_FORMAT,
+             );
+@@ -704,6 +950,10 @@ impl DirectXRenderer {
+ 
+         let devices = self.devices.as_ref().context("devices missing")?;
+         let resources = self.resources.as_ref().context("resources missing")?;
++        let (_, path_intermediate_srv) = resources
++            .path_intermediate
++            .as_ref()
++            .context("missing path intermediate")?;
+         self.pipelines.path_sprite_pipeline.update_buffer(
+             &devices.device,
+             &devices.device_context,
+@@ -713,7 +963,7 @@ impl DirectXRenderer {
+         // Draw the sprites with the path texture
+         self.pipelines.path_sprite_pipeline.draw_with_texture(
+             &devices.device_context,
+-            slice::from_ref(&resources.path_intermediate_srv),
++            slice::from_ref(path_intermediate_srv),
+             slice::from_ref(&self.globals.sampler),
+             sprites.len() as u32,
+         )
+@@ -857,8 +1107,14 @@ impl DirectXRenderer {
              let render_params: IDWriteRenderingParams1 =
                  factory.CreateRenderingParams().unwrap().cast().unwrap();
              FontInfo {
@@ -5344,23 +5425,93 @@ index 4cce3e0..77fb805 100644
                  subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
                  is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
              }
-@@ -908,6 +1149,7 @@ impl DirectXResources {
-             path_intermediate_msaa_texture,
-             path_intermediate_msaa_view,
-             path_intermediate_srv,
+@@ -889,29 +1145,45 @@ impl DirectXResources {
+             )?
+         };
+ 
+-        let (
+-            render_target,
+-            render_target_view,
+-            path_intermediate_texture,
+-            path_intermediate_srv,
+-            path_intermediate_msaa_texture,
+-            path_intermediate_msaa_view,
+-            viewport,
+-        ) = create_resources(devices, &swap_chain, width, height)?;
++        let (render_target, render_target_view, viewport) =
++            create_resources(devices, &swap_chain, width, height)?;
+         set_rasterizer_state(&devices.device, &devices.device_context)?;
+ 
+         Ok(Self {
+             swap_chain,
+             render_target: Some(render_target),
+             render_target_view,
+-            path_intermediate_texture,
+-            path_intermediate_msaa_texture,
+-            path_intermediate_msaa_view,
+-            path_intermediate_srv,
++            path_intermediate: None,
++            path_intermediate_msaa: None,
 +            blur: None,
              viewport,
          })
      }
-@@ -934,6 +1176,7 @@ impl DirectXResources {
-         self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
-         self.path_intermediate_msaa_view = path_intermediate_msaa_view;
-         self.path_intermediate_srv = path_intermediate_srv;
+ 
++    fn viewport_size(&self) -> (u32, u32) {
++        (self.viewport.Width as u32, self.viewport.Height as u32)
++    }
++
++    /// Makes the resolved path intermediate texture if this viewport has none yet.
++    fn ensure_path_intermediate(&mut self, device: &ID3D11Device) -> Result<()> {
++        if self.path_intermediate.is_none() {
++            let (width, height) = self.viewport_size();
++            self.path_intermediate = Some(create_path_intermediate_texture(device, width, height)?);
++        }
++        Ok(())
++    }
++
++    /// Makes the multisampled path intermediate texture if this viewport has none yet.
++    fn ensure_path_intermediate_msaa(&mut self, device: &ID3D11Device) -> Result<()> {
++        if self.path_intermediate_msaa.is_none() {
++            let (width, height) = self.viewport_size();
++            self.path_intermediate_msaa = Some(create_path_intermediate_msaa_texture_and_view(
++                device, width, height,
++            )?);
++        }
++        Ok(())
++    }
++
+     #[inline]
+     fn recreate_resources(
+         &mut self,
+@@ -919,21 +1191,13 @@ impl DirectXResources {
+         width: u32,
+         height: u32,
+     ) -> Result<()> {
+-        let (
+-            render_target,
+-            render_target_view,
+-            path_intermediate_texture,
+-            path_intermediate_srv,
+-            path_intermediate_msaa_texture,
+-            path_intermediate_msaa_view,
+-            viewport,
+-        ) = create_resources(devices, &self.swap_chain, width, height)?;
++        let (render_target, render_target_view, viewport) =
++            create_resources(devices, &self.swap_chain, width, height)?;
+         self.render_target = Some(render_target);
+         self.render_target_view = render_target_view;
+-        self.path_intermediate_texture = path_intermediate_texture;
+-        self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
+-        self.path_intermediate_msaa_view = path_intermediate_msaa_view;
+-        self.path_intermediate_srv = path_intermediate_srv;
++        self.path_intermediate = None;
++        self.path_intermediate_msaa = None;
 +        self.blur = None;
          self.viewport = viewport;
          Ok(())
      }
-@@ -948,6 +1191,13 @@ impl DirectXRenderPipelines {
+@@ -948,6 +1212,13 @@ impl DirectXRenderPipelines {
              4,
              create_blend_state(device)?,
          )?;
@@ -5374,7 +5525,7 @@ index 4cce3e0..77fb805 100644
          let quad_pipeline = PipelineState::new(
              device,
              "quad_pipeline",
-@@ -1000,6 +1250,7 @@ impl DirectXRenderPipelines {
+@@ -1000,6 +1271,7 @@ impl DirectXRenderPipelines {
  
          Ok(Self {
              shadow_pipeline,
@@ -5382,7 +5533,7 @@ index 4cce3e0..77fb805 100644
              quad_pipeline,
              path_rasterization_pipeline,
              path_sprite_pipeline,
-@@ -1057,10 +1308,29 @@ impl DirectXGlobalElements {
+@@ -1057,10 +1329,29 @@ impl DirectXGlobalElements {
              output
          };
  
@@ -5412,7 +5563,7 @@ index 4cce3e0..77fb805 100644
          })
      }
  }
-@@ -1281,6 +1551,23 @@ struct PathSprite {
+@@ -1281,6 +1572,23 @@ struct PathSprite {
      bounds: Bounds<ScaledPixels>,
  }
  
@@ -5436,7 +5587,45 @@ index 4cce3e0..77fb805 100644
  impl Drop for DirectXRenderer {
      fn drop(&mut self) {
          #[cfg(debug_assertions)]
-@@ -1436,6 +1723,20 @@ fn create_path_intermediate_texture(
+@@ -1359,20 +1667,12 @@ fn create_resources(
+     width: u32,
+     height: u32,
+ ) -> Result<(
+-    ID3D11Texture2D,
+-    Option<ID3D11RenderTargetView>,
+-    ID3D11Texture2D,
+-    Option<ID3D11ShaderResourceView>,
+     ID3D11Texture2D,
+     Option<ID3D11RenderTargetView>,
+     D3D11_VIEWPORT,
+ )> {
+     let (render_target, render_target_view) =
+         create_render_target_and_its_view(swap_chain, &devices.device)?;
+-    let (path_intermediate_texture, path_intermediate_srv) =
+-        create_path_intermediate_texture(&devices.device, width, height)?;
+-    let (path_intermediate_msaa_texture, path_intermediate_msaa_view) =
+-        create_path_intermediate_msaa_texture_and_view(&devices.device, width, height)?;
+     let viewport = D3D11_VIEWPORT {
+         TopLeftX: 0.0,
+         TopLeftY: 0.0,
+@@ -1381,15 +1681,7 @@ fn create_resources(
+         MinDepth: 0.0,
+         MaxDepth: 1.0,
+     };
+-    Ok((
+-        render_target,
+-        render_target_view,
+-        path_intermediate_texture,
+-        path_intermediate_srv,
+-        path_intermediate_msaa_texture,
+-        path_intermediate_msaa_view,
+-        viewport,
+-    ))
++    Ok((render_target, render_target_view, viewport))
+ }
+ 
+ #[inline]
+@@ -1436,6 +1728,20 @@ fn create_path_intermediate_texture(
      Ok((texture, Some(shader_resource_view.unwrap())))
  }
  
@@ -5457,7 +5646,7 @@ index 4cce3e0..77fb805 100644
  #[inline]
  fn create_path_intermediate_msaa_texture_and_view(
      device: &ID3D11Device,
-@@ -1490,6 +1791,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
+@@ -1490,6 +1796,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
      Ok(())
  }
  
@@ -5476,7 +5665,7 @@ index 4cce3e0..77fb805 100644
  // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
  #[inline]
  fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
-@@ -1710,6 +2023,7 @@ pub(crate) mod shader_resources {
+@@ -1710,6 +2028,7 @@ pub(crate) mod shader_resources {
      pub(crate) enum ShaderModule {
          Quad,
          Shadow,
@@ -5484,7 +5673,7 @@ index 4cce3e0..77fb805 100644
          Underline,
          PathRasterization,
          PathSprite,
-@@ -1765,6 +2079,10 @@ pub(crate) mod shader_resources {
+@@ -1765,6 +2084,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => SHADOW_VERTEX_BYTES,
                      ShaderTarget::Fragment => SHADOW_FRAGMENT_BYTES,
                  },
@@ -5495,7 +5684,7 @@ index 4cce3e0..77fb805 100644
                  ShaderModule::Underline => match target {
                      ShaderTarget::Vertex => UNDERLINE_VERTEX_BYTES,
                      ShaderTarget::Fragment => UNDERLINE_FRAGMENT_BYTES,
-@@ -1863,6 +2181,7 @@ pub(crate) mod shader_resources {
+@@ -1863,6 +2186,7 @@ pub(crate) mod shader_resources {
              match self {
                  ShaderModule::Quad => "quad",
                  ShaderModule::Shadow => "shadow",
@@ -5503,7 +5692,7 @@ index 4cce3e0..77fb805 100644
                  ShaderModule::Underline => "underline",
                  ShaderModule::PathRasterization => "path_rasterization",
                  ShaderModule::PathSprite => "path_sprite",
-@@ -2056,3 +2375,251 @@ mod dxgi {
+@@ -2056,3 +2380,251 @@ mod dxgi {
          ))
      }
  }
