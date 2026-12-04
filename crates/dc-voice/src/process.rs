@@ -202,25 +202,58 @@ enum ToDeep {
 
 /// DeepFilterNet 3 on a thread of its own. libDF's model holds `Rc`s, so it is built, run and dropped on that
 /// thread; the worker hands it each frame and takes the frame back. It loads there too, so choosing it never stalls
-/// the call; until it is ready the microphone goes through unchanged.
+/// the call.
+///
+/// While the model loads, and while it cannot keep up, the voice goes through WebRTC's noise suppressor (Standard)
+/// instead, on the same delayed frames so the timing stays one. A frame the model hands back late starts a hold:
+/// the model is left alone for `HOLD_FRAMES` (twice as long each time it falls behind again soon after, up to
+/// `MAX_HOLD_FRAMES`), then restarts, warms up on `WARM_FRAMES` frames, and takes over with a cross-fade. Switching
+/// for every late frame (to the microphone, level-matched) swapped between suppressed and unsuppressed audio dozens
+/// of times a minute on a busy machine: abrupt level changes, and noise let through at full level.
 struct Deep {
     send: mpsc::SyncSender<ToDeep>,
-    receive: mpsc::Receiver<(u64, Frame)>,
+    receive: mpsc::Receiver<(u64, Frame, u32)>,
     ready: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
     sequence: u64,
     /// The model's output delay in samples, set once it has loaded.
     delay: Arc<AtomicU32>,
-    /// The captured frames delayed by as much as the model delays its output. A frame the model does not hand back
-    /// in time (loading, a full queue, a late answer) goes out from here, so the voice keeps one timing: sent as
-    /// captured, it jumped about 30 ms ahead of the model's frames around it and that much speech played twice.
+    /// The captured frames delayed by as much as the model delays its output, for the standard suppressor: sent as
+    /// captured, a frame jumped about 30 ms ahead of the model's frames around it and that much speech played twice.
     line: DelayLine,
-    /// Level of the enhanced signal relative to the time-aligned input. A missed deadline
-    /// should not switch a quiet syllable back to full microphone volume for 20 ms.
-    fallback_gain: f32,
-    using_fallback: bool,
+    /// WebRTC's noise suppressor over the delayed frames, always running so it knows the noise when it is needed.
+    standard: AudioProcessing,
+    state: DeepState,
     reset_pending: bool,
+    /// Frames since the model started.
+    frame: u64,
+    /// When the model last fell behind, and the hold it got then.
+    last_behind: Option<(u64, u64)>,
+    /// How long the model took per frame (microseconds) while it ran: the longest and the sum, with the count.
+    took_max: u32,
+    took_sum: u64,
+    took_count: u32,
 }
+
+/// Who suppresses the noise now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeepState {
+    /// The model, every frame on time.
+    Model,
+    /// The standard suppressor until frame `until`; the model is left alone.
+    Held { until: u64 },
+    /// The standard suppressor while the restarted model warms up: `left` frames to go.
+    Warming { left: u32 },
+}
+
+/// The first hold after the model falls behind: two seconds.
+const HOLD_FRAMES: u64 = 100;
+/// The longest hold: thirty seconds.
+const MAX_HOLD_FRAMES: u64 = 1_500;
+/// Falling behind again within this many frames of the last hold's end (a minute) doubles the hold.
+const RELAPSE_FRAMES: u64 = 3_000;
+/// Frames a restarted model runs before it is heard: its recurrent state and look-ahead settle in about 100 ms.
+const WARM_FRAMES: u32 = 5;
 
 /// A fixed delay over frames: what went in `len` samples ago comes out.
 struct DelayLine {
@@ -265,6 +298,45 @@ const DEEP_DEFAULT_DELAY: usize = 1440;
 /// How long the worker waits for a frame back: the model takes a few milliseconds of its 20.
 const DEEP_WAIT: Duration = Duration::from_millis(15);
 
+/// How DeepFilterNet is run: its attenuation limit, and the local SNR thresholds (dB) below which it treats a hop
+/// as noise only (and applies its full attenuation), above which it leaves a hop as it is, and above which it skips
+/// its second (deep filtering) stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DeepTuning {
+    pub atten_lim_db: f32,
+    pub min_db_thresh: f32,
+    pub max_db_erb_thresh: f32,
+    pub max_db_df_thresh: f32,
+}
+
+impl DeepTuning {
+    pub(crate) const CALL: DeepTuning = DeepTuning {
+        atten_lim_db: 18.0,
+        min_db_thresh: -10.0,
+        max_db_erb_thresh: 30.0,
+        max_db_df_thresh: 20.0,
+    };
+}
+
+/// The bench's override of [`DeepTuning::CALL`] for the next model loaded.
+#[cfg(test)]
+pub(crate) static DEEP_TUNING: std::sync::Mutex<Option<DeepTuning>> = std::sync::Mutex::new(None);
+
+fn deep_tuning() -> DeepTuning {
+    #[cfg(test)]
+    if let Some(tuning) = *DEEP_TUNING.lock().unwrap_or_else(|e| e.into_inner()) {
+        return tuning;
+    }
+    DeepTuning::CALL
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bench's stall for models started on this thread: (every, ms), the model thread sleeping `ms` on one frame
+    /// in every `every` (0: never), as a machine too busy to run it would.
+    pub(crate) static DEEP_STALL: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// Frames DeepFilterNet did not hand back in time, process-wide (the call's debug log and the level lab).
 pub(crate) static DEEP_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
@@ -277,14 +349,25 @@ impl Deep {
         let delay = Arc::new(AtomicU32::new(DEEP_DEFAULT_DELAY as u32));
         let (thread_ready, thread_failed) = (ready.clone(), failed.clone());
         let thread_delay = delay.clone();
+        #[cfg(test)]
+        let stall = DEEP_STALL.with(std::cell::Cell::get);
         std::thread::Builder::new()
             .name("dc-voice-denoise".into())
             .spawn(move || {
-                let _unthrottled = dc_media::throttle::Guard::acquire();
+                // The worker waits on this thread every frame: it gets the worker's MMCSS "Pro Audio" class, or a
+                // screen share's encoder and renderer at normal priority push it past its deadline.
+                let _audio_priority = dc_media::throttle::AudioPriority::acquire();
+                let tuning = deep_tuning();
                 // Retain some of a consonant even if the model classifies it as noise.
-                let params = df::tract::RuntimeParams::default_with_ch(1).with_atten_lim(18.0);
+                let params = df::tract::RuntimeParams::default_with_ch(1)
+                    .with_atten_lim(tuning.atten_lim_db)
+                    .with_thresholds(
+                        tuning.min_db_thresh,
+                        tuning.max_db_erb_thresh,
+                        tuning.max_db_df_thresh,
+                    );
                 // The bundled DeepFilterNet 3 model (`default-model`); a bad archive panics here, which drops the
-                // channels and leaves the microphone as it is.
+                // channels and leaves the standard suppressor in its place.
                 let mut model =
                     match df::tract::DfTract::new(df::tract::DfParams::default(), &params) {
                         Ok(model) => model,
@@ -308,6 +391,11 @@ impl Deep {
                     match message {
                         ToDeep::Reset => model = fresh.clone(),
                         ToDeep::Frame(sequence, mut frame) => {
+                            let started = Instant::now();
+                            #[cfg(test)]
+                            if stall.0 > 0 && sequence % u64::from(stall.0) == 0 {
+                                std::thread::sleep(Duration::from_millis(u64::from(stall.1)));
+                            }
                             for block in frame.as_chunks_mut::<BLOCK>().0 {
                                 let mut output = [0.0; BLOCK];
                                 let noisy = ndarray::ArrayView2::from_shape((1, BLOCK), &*block);
@@ -324,7 +412,9 @@ impl Deep {
                                     }
                                 }
                             }
-                            if results.send((sequence, frame)).is_err() {
+                            let took =
+                                started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+                            if results.send((sequence, frame, took)).is_err() {
                                 return;
                             }
                         }
@@ -340,9 +430,14 @@ impl Deep {
             sequence: 0,
             delay,
             line: DelayLine::new(DEEP_DEFAULT_DELAY),
-            fallback_gain: 1.0,
-            using_fallback: true,
+            standard: webrtc(standard_config()),
+            state: DeepState::Warming { left: WARM_FRAMES },
             reset_pending: false,
+            frame: 0,
+            last_behind: None,
+            took_max: 0,
+            took_sum: 0,
+            took_count: 0,
         })
     }
 
@@ -350,54 +445,76 @@ impl Deep {
         self.ready.load(Ordering::Acquire) && !self.failed.load(Ordering::Acquire)
     }
 
-    /// The frame through the model, or the captured frame delayed as much as the model's output while the model
-    /// loads or falls behind.
+    /// The frame through the model; or, while the model loads, warms up or is held after falling behind, through
+    /// the standard suppressor, delayed as much as the model's output.
     fn process(&mut self, frame: &mut Frame) {
+        self.frame += 1;
         let delay = self.delay.load(Ordering::Acquire) as usize;
         if delay != self.line.len {
             self.line.set_len(delay);
         }
         let captured = *frame;
         *frame = self.line.shift(&captured);
+        apply_gain(&mut self.standard, frame);
+        // Late answers are dropped, so the model can catch up.
+        while self.receive.try_recv().is_ok() {}
         if !self.ready() {
             return;
         }
-        if let Some(enhanced) = self.enhance(captured) {
-            self.use_enhanced(frame, enhanced);
-        } else {
-            DEEP_FALLBACKS.fetch_add(1, Ordering::Relaxed);
-            self.using_fallback = true;
-            // Release to bypass gradually (0.5 dB per 20 ms) if the overload lasts.
-            let start = self.fallback_gain;
-            self.fallback_gain = (start * 1.059_254).min(1.0);
-            let step = (self.fallback_gain - start) / frame.len() as f32;
-            for (i, sample) in frame.iter_mut().enumerate() {
-                *sample *= start + step * (i + 1) as f32;
+        match self.state {
+            DeepState::Held { until } => {
+                if self.frame >= until {
+                    self.reset_pending = true;
+                    self.state = DeepState::Warming { left: WARM_FRAMES };
+                }
             }
+            DeepState::Warming { left } => match self.enhance(captured) {
+                Some(enhanced) if left == 0 => {
+                    // A 20 ms cross-fade from the standard suppressor to the model.
+                    for (i, (out, wet)) in frame.iter_mut().zip(enhanced).enumerate() {
+                        let mix = (i + 1) as f32 / 960.0;
+                        *out = mix * wet + (1.0 - mix) * *out;
+                    }
+                    if self.last_behind.is_some() {
+                        debug!("DeepFilterNet keeps up again; standard noise suppression off");
+                    }
+                    self.state = DeepState::Model;
+                }
+                Some(_) => self.state = DeepState::Warming { left: left - 1 },
+                None => self.fall_behind(),
+            },
+            DeepState::Model => match self.enhance(captured) {
+                Some(enhanced) => *frame = enhanced,
+                None => self.fall_behind(),
+            },
         }
     }
 
-    fn use_enhanced(&mut self, frame: &mut Frame, mut enhanced: Frame) {
-        let dry_power = frame.iter().map(|s| s * s).sum::<f32>();
-        let previous = self.fallback_gain;
-        if dry_power > 1e-8 {
-            let wet_power = enhanced.iter().map(|s| s * s).sum::<f32>();
-            self.fallback_gain = (wet_power / dry_power).sqrt().clamp(0.125, 1.0);
-        }
-        if self.using_fallback {
-            // Crossfade the first 5 ms back into the time-aligned model output.
-            for (i, (wet, dry)) in enhanced[..240].iter_mut().zip(frame.iter()).enumerate() {
-                let mix = (i + 1) as f32 / 240.0;
-                *wet = mix * *wet + (1.0 - mix) * previous * dry;
+    /// The model missed a frame: the standard suppressor (already in `frame`) takes over for a hold.
+    fn fall_behind(&mut self) {
+        DEEP_FALLBACKS.fetch_add(1, Ordering::Relaxed);
+        let hold = match self.last_behind {
+            Some((at, hold)) if self.frame.saturating_sub(at + hold) < RELAPSE_FRAMES => {
+                (hold * 2).min(MAX_HOLD_FRAMES)
             }
-        }
-        self.using_fallback = false;
-        *frame = enhanced;
+            _ => HOLD_FRAMES,
+        };
+        let mean = self.took_sum / u64::from(self.took_count.max(1));
+        debug!(
+            hold_ms = hold * 20,
+            model_mean_us = mean,
+            model_max_us = self.took_max,
+            frames = self.took_count,
+            "DeepFilterNet fell behind; standard noise suppression for a while"
+        );
+        (self.took_max, self.took_sum, self.took_count) = (0, 0, 0);
+        self.last_behind = Some((self.frame, hold));
+        self.state = DeepState::Held {
+            until: self.frame + hold,
+        };
     }
 
     fn enhance(&mut self, captured: Frame) -> Option<Frame> {
-        // Release late results even when both bounded queues are full, so the model can catch up.
-        while self.receive.try_recv().is_ok() {}
         if self.reset_pending {
             self.send.try_send(ToDeep::Reset).ok()?;
             self.reset_pending = false;
@@ -410,22 +527,28 @@ impl Deep {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.receive.recv_timeout(left) {
-                // A frame that came back too late for its turn is dropped.
-                Ok((sequence, done)) if sequence == self.sequence => return Some(done),
-                Ok(_) => continue,
-                Err(_) => {
-                    debug!("DeepFilterNet fell behind; using level-matched microphone audio");
-                    return None;
+                Ok((sequence, done, took)) if sequence == self.sequence => {
+                    self.took_max = self.took_max.max(took);
+                    self.took_sum += u64::from(took);
+                    self.took_count = self.took_count.saturating_add(1);
+                    return Some(done);
                 }
+                // A frame that came back too late for its turn is dropped.
+                Ok(_) => continue,
+                Err(_) => return None,
             }
         }
     }
 
+    /// A gap in the microphone: the model and the standard suppressor start again, and the model warms up.
     fn reset(&mut self) {
         self.line = DelayLine::new(self.line.len);
-        self.fallback_gain = 1.0;
-        self.using_fallback = true;
+        let config = StreamConfig::new(48_000, 1);
+        self.standard.initialize(config, config, config, config);
         self.reset_pending = true;
+        if !matches!(self.state, DeepState::Held { .. }) {
+            self.state = DeepState::Warming { left: WARM_FRAMES };
+        }
     }
 }
 
@@ -436,6 +559,9 @@ pub(crate) struct Processor {
     /// WebRTC's AGC2, adaptive digital only, last in the chain.
     gain: Option<AudioProcessing>,
     settings: Option<Settings>,
+    /// Energy after echo cancellation and noise suppression, before gain control, since the last
+    /// [`Processor::take_suppressed_energy`].
+    suppressed: f64,
 }
 
 pub(crate) fn webrtc(config: Config) -> AudioProcessing {
@@ -474,15 +600,40 @@ fn webrtc_config(settings: Settings) -> Config {
             enforce_high_pass_filtering: true,
             transparent_mode: sonora::config::TransparentModeType::Hmm,
         }),
-        noise_suppression: (settings.suppression == Suppression::Standard).then(|| {
-            NoiseSuppression {
-                // The high (18 dB) setting can mistake the quiet part of a word for
-                // background, then release it at full level. WebRTC's default is 12 dB.
-                level: NoiseSuppressionLevel::Moderate,
-                ..Default::default()
-            }
-        }),
+        noise_suppression: (settings.suppression == Suppression::Standard)
+            .then(standard_suppression),
         ..Default::default()
+    }
+}
+
+/// Standard: WebRTC's noise suppressor.
+fn standard_suppression() -> NoiseSuppression {
+    NoiseSuppression {
+        // The high (18 dB) setting can mistake the quiet part of a word for
+        // background, then release it at full level. WebRTC's default is 12 dB.
+        level: NoiseSuppressionLevel::Moderate,
+        ..Default::default()
+    }
+}
+
+/// The standard suppressor alone, DeepFilterNet's stand-in while it cannot run.
+fn standard_config() -> Config {
+    Config {
+        noise_suppression: Some(standard_suppression()),
+        ..Default::default()
+    }
+}
+
+/// The frame through a capture-only processor (gain control, or the standard suppressor), in place.
+fn apply_gain(gain: &mut AudioProcessing, frame: &mut Frame) {
+    for block in frame.as_chunks_mut::<BLOCK>().0 {
+        let mut output = [0.0; BLOCK];
+        if gain
+            .process_capture_f32(&[&block[..]], &mut [&mut output])
+            .is_ok()
+        {
+            block.copy_from_slice(&output);
+        }
     }
 }
 
@@ -502,7 +653,13 @@ impl Processor {
             deep: None,
             gain: None,
             settings: None,
+            suppressed: 0.0,
         }
+    }
+
+    /// The energy between noise suppression and gain control since the last call, for the call's debug log.
+    pub fn take_suppressed_energy(&mut self) -> f64 {
+        std::mem::take(&mut self.suppressed)
     }
 
     /// Follows the prefs: WebRTC's config when echo or Standard changes, DeepFilterNet loaded for Krisp and
@@ -603,16 +760,12 @@ impl Processor {
         if let Some(deep) = &mut self.deep {
             deep.process(frame);
         }
+        self.suppressed += frame
+            .iter()
+            .map(|s| f64::from(*s) * f64::from(*s))
+            .sum::<f64>();
         if let Some(gain) = &mut self.gain {
-            for block in frame.as_chunks_mut::<BLOCK>().0 {
-                let mut output = [0.0; BLOCK];
-                if gain
-                    .process_capture_f32(&[&block[..]], &mut [&mut output])
-                    .is_ok()
-                {
-                    block.copy_from_slice(&output);
-                }
-            }
+            apply_gain(gain, frame);
         }
         frame.iter_mut().for_each(clean);
     }
@@ -682,9 +835,11 @@ mod tests {
         }
     }
 
+    /// A model that does not answer in time: the standard suppressor carries the voice from that frame on, the model
+    /// is left alone (and not waited on) for the hold, and falling behind again soon after doubles the hold.
     #[test]
-    fn a_late_denoiser_keeps_the_last_level_and_recovers_without_a_step() {
-        let (send, _requests) = mpsc::sync_channel(1);
+    fn a_late_denoiser_hands_over_to_the_standard_suppressor_for_a_hold() {
+        let (send, requests) = mpsc::sync_channel(64);
         let (_results, receive) = mpsc::sync_channel(1);
         let mut deep = Deep {
             send,
@@ -694,22 +849,65 @@ mod tests {
             sequence: 0,
             delay: Arc::new(AtomicU32::new(0)),
             line: DelayLine::new(0),
-            fallback_gain: 1.0,
-            using_fallback: true,
+            standard: webrtc(standard_config()),
+            state: DeepState::Model,
             reset_pending: false,
+            frame: 0,
+            last_behind: None,
+            took_max: 0,
+            took_sum: 0,
+            took_count: 0,
         };
-        // Simulate a running model that attenuates a steady input by 12 dB.
-        let mut frame = [0.5; 960];
-        deep.use_enhanced(&mut frame, [0.125; 960]);
-        assert_eq!(frame[959], 0.125);
-        // Fill the model's queue: the next frame must go through bypass immediately.
-        deep.send.try_send(ToDeep::Reset).ok().unwrap();
-        let mut frame = [0.5; 960];
-        deep.process(&mut frame);
-        assert!((frame[0] - 0.125).abs() < 0.0001);
-        assert!((0.125..0.133).contains(&frame[959]));
-        deep.reset();
-        assert_eq!(deep.fallback_gain, 1.0);
+        let mut reference = webrtc(standard_config());
+        let mut seed = 5u32;
+        let mut next = move || -> Frame {
+            std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.2
+            })
+        };
+        let mut step = |deep: &mut Deep| {
+            let input = next();
+            let (mut frame, mut expected) = (input, input);
+            deep.process(&mut frame);
+            apply_gain(&mut reference, &mut expected);
+            assert_eq!(frame, expected, "the standard suppressor's frame goes out");
+        };
+        step(&mut deep);
+        assert_eq!(
+            deep.state,
+            DeepState::Held {
+                until: 1 + HOLD_FRAMES
+            }
+        );
+        assert_eq!(requests.try_iter().count(), 1);
+        let started = Instant::now();
+        for _ in 1..HOLD_FRAMES {
+            step(&mut deep);
+        }
+        assert_eq!(
+            requests.try_iter().count(),
+            0,
+            "the held model is left alone"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "nothing waits on a held model"
+        );
+        // The hold ends, the model restarts and misses again: twice the hold.
+        step(&mut deep);
+        assert_eq!(deep.state, DeepState::Warming { left: WARM_FRAMES });
+        step(&mut deep);
+        assert_eq!(
+            deep.state,
+            DeepState::Held {
+                until: 2 + 3 * HOLD_FRAMES
+            }
+        );
+        assert!(matches!(
+            requests.try_iter().collect::<Vec<_>>()[..],
+            [ToDeep::Reset, ToDeep::Frame(..)]
+        ));
     }
 
     fn energy(frames: &[Frame]) -> f32 {

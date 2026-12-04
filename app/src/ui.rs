@@ -18,8 +18,8 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font,
     FontFeatures, FontStyle, FontWeight, Hsla, Image, ImageFormat, IntoElement, KeyDownEvent,
     ListAlignment, ListItemInit, ListState, MouseButton, MouseDownEvent, Pixels, Render, Rgba,
-    SharedString, StyledText, TextRun, WeakEntity, Window, WindowControlArea, canvas, div, font,
-    img, list, prelude::*, px, rgba, svg,
+    SharedString, WeakEntity, Window, WindowControlArea, canvas, div, font, img, list, prelude::*,
+    px, rgba, svg,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -52,6 +52,7 @@ mod automod_alert;
 mod autoscroll;
 mod badge_modal;
 mod badge_paths;
+mod background_updates;
 mod birthday;
 mod blocked;
 mod boost_apply;
@@ -110,6 +111,7 @@ mod emoji_popout;
 mod emoticons;
 mod family_center;
 mod file_actions;
+mod file_text;
 mod files;
 mod forward;
 mod frames_announcement;
@@ -252,6 +254,7 @@ mod media_image;
 mod member_avatars;
 mod member_filters;
 mod member_onboarding;
+pub(crate) mod mem_report;
 pub(crate) mod memory_trim;
 mod menu;
 mod menu_slider;
@@ -335,6 +338,7 @@ mod scrollbar;
 mod smooth_scroll;
 mod safety_notice;
 mod safety_tools;
+mod save_as;
 mod saved;
 mod screening;
 mod search;
@@ -938,6 +942,9 @@ pub struct Root {
     /// local read marks. `Prepared` remembers the count each step last ran at, so a render that follows no change
     /// does not walk the member list or the feed again.
     data_revision: u64,
+    /// Gateway events held while the client is in the background, applied together (ackground_updates).
+    held_updates: Vec<Update>,
+    held_flush_armed: bool,
     prepared: Prepared,
     hovered_media: Option<String>,
     guild_guide_open: bool,
@@ -1354,6 +1361,12 @@ pub struct Root {
     file_markdown_off: HashSet<Id>,
     file_language: HashMap<Id, String>,
     file_expanded: Option<dc_state::Attachment>,
+    /// The lines of the open whole-file dialog (`file_text.rs`).
+    file_viewer: RefCell<Option<file_text::ViewerList>>,
+    /// The Save As dialog; tests answer it themselves.
+    save_prompt: Rc<dyn save_as::SavePrompt>,
+    /// How many bytes of each text attachment its preview leaves out, by `texts` key.
+    text_bytes_left: HashMap<String, u64>,
     view_reactions: Option<reactions_modal::ViewReactions>,
     polls: poll::PollUi,
     audio_menu: Option<audio_menu::AudioMenu>,
@@ -1857,6 +1870,8 @@ impl Root {
             batch_seq: 0,
             live_fetch_rev: 0,
             data_revision: 0,
+            held_updates: Vec::new(),
+            held_flush_armed: false,
             prepared: Prepared::default(),
             hovered_media: None,
             guild_guide_open: false,
@@ -2114,6 +2129,9 @@ impl Root {
             file_markdown_off: HashSet::new(),
             file_language: HashMap::new(),
             file_expanded: None,
+            file_viewer: RefCell::new(None),
+            save_prompt: Rc::new(save_as::NativeSavePrompt::new(cx.to_async())),
+            text_bytes_left: HashMap::new(),
             view_reactions: None,
             polls: poll::PollUi::default(),
             audio_menu: None,
@@ -2591,6 +2609,13 @@ impl Root {
     }
 
     pub fn update(&mut self, update: Update, cx: &mut Context<Self>) {
+        if let Some(update) = self.hold_in_background(update, cx) {
+            self.update_now(update, cx);
+        }
+    }
+
+    /// Applies one update now.
+    fn update_now(&mut self, update: Update, cx: &mut Context<Self>) {
         let stage = match &update {
             Update::Dispatch { name, .. } if name == "READY" => Some("ready_applied"),
             Update::Dispatch { name, .. } if name == "READY_SUPPLEMENTAL" => Some("supp_applied"),
@@ -4021,12 +4046,9 @@ impl Root {
                     self.soundboard_fetched(&key, &body, cx);
                     return;
                 }
-                if key == lightbox::SAVED_KEY {
-                    self.lightbox_saved(&body, cx);
-                    return;
-                }
-                if key.starts_with(file_actions::DOWNLOAD_KEY_PREFIX) {
-                    self.attachment_downloaded(&key, &body, cx);
+                if key.starts_with(save_as::DONE_PREFIX) {
+                    let ok = body["ok"].as_bool() == Some(true);
+                    self.save_finished(&key, ok, cx);
                     return;
                 }
                 if key == "voice-logs-upload" {
@@ -4533,8 +4555,18 @@ impl Root {
                 self.quests_hero_video_fetched(bytes, cx);
             }
             Update::Image { key, bytes } if key.starts_with("text:") => {
-                self.texts
-                    .insert(key, String::from_utf8_lossy(&bytes).into_owned());
+                // A text attachment keeps what its preview reads (`file_text.rs`); other text assets stay whole.
+                let attachment = key
+                    .strip_prefix("text:")
+                    .is_some_and(|id| id.parse::<Id>().is_ok());
+                let text = if attachment {
+                    let (text, left) = file_text::preview_text(&bytes);
+                    self.text_bytes_left.insert(key.clone(), left);
+                    text
+                } else {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                };
+                self.texts.insert(key, text);
                 cx.notify();
             }
             Update::Image { key, bytes } => {
@@ -7162,8 +7194,12 @@ impl Root {
             selection.drag_pointer = Some(point);
             selection.drag_to_point(point)
         };
+        // A drag that started in the whole-file dialog scrolls the dialog's lines, not the chat under it.
+        let scrolled = self
+            .file_viewer_scroll()
+            .unwrap_or_else(|| self.list.clone());
         if !self.selection_scroll_running
-            && chat_selection_scroll_delta(self.list.viewport_bounds(), point) != px(0.)
+            && chat_selection_scroll_delta(scrolled.viewport_bounds(), point) != px(0.)
         {
             self.selection_scroll_running = true;
             cx.spawn(async move |this, cx| {
@@ -7174,12 +7210,15 @@ impl Root {
                     let keep_going = this
                         .update(cx, |this, cx| {
                             let point = this.selection.borrow().drag_pointer;
+                            let scrolled = this
+                                .file_viewer_scroll()
+                                .unwrap_or_else(|| this.list.clone());
                             if let Some(point) = point {
                                 let delta =
-                                    chat_selection_scroll_delta(this.list.viewport_bounds(), point);
+                                    chat_selection_scroll_delta(scrolled.viewport_bounds(), point);
                                 if delta != px(0.) {
                                     this.selection.borrow_mut().drag_to_point(point);
-                                    this.list.scroll_by(delta);
+                                    scrolled.scroll_by(delta);
                                     cx.notify();
                                     return true;
                                 }
@@ -7201,6 +7240,9 @@ impl Root {
     /// The selected text across messages, with visible headers and one block per line.
     pub fn selected_text(&self) -> String {
         use crate::inline::{AUTHOR_BLOCK, COMPACT_TIMESTAMP_BLOCK, TIMESTAMP_BLOCK, block_scope};
+        if let Some(text) = self.file_selected_text() {
+            return text;
+        }
         let selection = self.selection.borrow();
         if let Some(stamp) = selection.selected_timestamp() {
             return stamp;
@@ -16997,39 +17039,6 @@ impl Root {
     }
 }
 
-/// Each line as styled runs in the code font, colored from the official `--text-code-*` tokens.
-fn code_lines(language: Option<&str>, text: &str) -> Vec<AnyElement> {
-    let code_family = plugin_hooks::font_loader::active_code_font()
-        .unwrap_or_else(|| MONO.to_owned());
-    let mut code_font: Font = font(code_family);
-    code_font.features = kerning();
-    let shiki = plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
-    text.lines()
-        .zip(highlight(language, text))
-        .map(|(line, spans)| {
-            let runs = spans
-                .into_iter()
-                .map(|(len, token)| TextRun {
-                    len,
-                    font: code_font.clone(),
-                    color: shiki
-                        .as_ref()
-                        .filter(|t| t.use_shiki_tokens)
-                        .map(|t| plugin_hooks::shiki_codeblocks::token_hsla(t, token))
-                        .unwrap_or_else(|| hsla(token.css_name())),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                })
-                .collect();
-            div()
-                .min_h(px(18.))
-                .child(StyledText::new(line.to_owned()).with_runs(runs))
-                .into_any_element()
-        })
-        .collect()
-}
-
 /// Minimize, maximize and close. They sit in the official `systemBar`, above every layer and its scrim.
 fn window_controls() -> AnyElement {
     // Under the desktop's own title bar its buttons are the window's; gravecord's would only repeat them.
@@ -17602,6 +17611,17 @@ impl Render for Root {
                 }
                 // A bound Alt combo (and its auto-repeat) stops here: handled, it never becomes `WM_SYSCHAR`.
                 if this.kb_window_keeps(keys, event.prefer_character_input) {
+                    cx.stop_propagation();
+                    return;
+                }
+                // Module 383055's dialog listens on the document: Ctrl+A selects its text, not the page's.
+                if (keys.modifiers.control || keys.modifiers.platform)
+                    && !keys.modifiers.alt
+                    && !keys.modifiers.shift
+                    && keys.key.eq_ignore_ascii_case("a")
+                    && this.file_viewer_select_all(window, cx)
+                {
+                    window.refresh();
                     cx.stop_propagation();
                     return;
                 }
@@ -18424,7 +18444,7 @@ impl Render for Root {
                     cx.stop_propagation();
                 // Dialogs over the page, top first, under the menus and popouts that open over them.
                 } else if event.keystroke.key == "escape" && this.file_expanded.is_some() {
-                    this.file_expanded = None;
+                    this.close_file_viewer();
                     cx.notify();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.remediation.is_some() {
@@ -19692,7 +19712,11 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.system_event(dc_gateway::SystemEvent::AppActive, cx);
             }
             this.schedule_inventory(cx);
-            if !active {
+            if active {
+                this.flush_held_updates(cx);
+            } else {
+                // Pictures off screen go sooner while the client is in the background.
+                image_cache::start(cx);
                 this.kb_window_blur(cx);
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);
