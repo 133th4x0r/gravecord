@@ -1448,6 +1448,16 @@ pub async fn run(
                     std::sync::atomic::Ordering::Relaxed,
                 );
             }
+            // A colour theme on screen for this run only, as the Appearance page would draw it (nothing is saved).
+            ["client-theme", rest @ ..] => {
+                let line = root.update(cx, |root, cx| {
+                    let line = root.script_client_theme(rest);
+                    cx.refresh_windows();
+                    cx.notify();
+                    line
+                });
+                let _ = writeln!(output, "client-theme: {line}");
+            }
             // A preference of the proto settings, read as the account holds it, or changed as its row would.
             ["pref", rest @ ..] => {
                 let line = root.update(cx, |root, cx| {
