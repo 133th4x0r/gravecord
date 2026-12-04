@@ -52,6 +52,7 @@ mod automod_alert;
 mod autoscroll;
 mod badge_modal;
 mod badge_paths;
+mod background_updates;
 mod birthday;
 mod blocked;
 mod boost_apply;
@@ -937,6 +938,9 @@ pub struct Root {
     /// local read marks. `Prepared` remembers the count each step last ran at, so a render that follows no change
     /// does not walk the member list or the feed again.
     data_revision: u64,
+    /// Gateway events held while the client is in the background, applied together (ackground_updates).
+    held_updates: Vec<Update>,
+    held_flush_armed: bool,
     prepared: Prepared,
     hovered_media: Option<String>,
     guild_guide_open: bool,
@@ -1854,6 +1858,8 @@ impl Root {
             batch_seq: 0,
             live_fetch_rev: 0,
             data_revision: 0,
+            held_updates: Vec::new(),
+            held_flush_armed: false,
             prepared: Prepared::default(),
             hovered_media: None,
             guild_guide_open: false,
@@ -2587,6 +2593,13 @@ impl Root {
     }
 
     pub fn update(&mut self, update: Update, cx: &mut Context<Self>) {
+        if let Some(update) = self.hold_in_background(update, cx) {
+            self.update_now(update, cx);
+        }
+    }
+
+    /// Applies one update now.
+    fn update_now(&mut self, update: Update, cx: &mut Context<Self>) {
         let stage = match &update {
             Update::Dispatch { name, .. } if name == "READY" => Some("ready_applied"),
             Update::Dispatch { name, .. } if name == "READY_SUPPLEMENTAL" => Some("supp_applied"),
@@ -19673,7 +19686,9 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.system_event(dc_gateway::SystemEvent::AppActive, cx);
             }
             this.schedule_inventory(cx);
-            if !active {
+            if active {
+                this.flush_held_updates(cx);
+            } else {
                 // Pictures off screen go sooner while the client is in the background.
                 image_cache::start(cx);
                 this.kb_window_blur(cx);
