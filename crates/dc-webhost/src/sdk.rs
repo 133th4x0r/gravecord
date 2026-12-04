@@ -37,6 +37,9 @@ pub struct Context {
     pub application_name: String,
     /// The two party privacy settings (friends, voice channel) an embedded activity's flags carry (182892 `o`).
     pub party_privacy: (bool, bool),
+    /// Whether the application's bot is a member of the activity's guild, which grants the `bot` scope: `None` when
+    /// that cannot be told.
+    pub bot_member: Option<bool>,
     /// `https://{app}.discordsays.com`, the only origin that may talk.
     pub origin: String,
     pub frame_id: String,
@@ -170,8 +173,8 @@ const EVENTS: &[(&str, Scope)] = &[
     ("ENTITLEMENT_CREATE", Scope::Authenticated),
 ];
 
-/// The scope of a command's handler (module 596339). `bot`, which the official client grants while the application's
-/// bot is a member of the guild, is never held here.
+/// The scope of a command's handler (module 596339). `bot` is held while the application's bot is a member of the
+/// guild ([`Context::bot_member`]).
 fn command_scope(cmd: &str) -> Scope {
     match cmd {
         "USER_SETTINGS_GET_LOCALE" => Scope::Any(&["identify"]),
@@ -189,9 +192,8 @@ fn command_scope(cmd: &str) -> Scope {
         }
         "GET_CURRENT_USER_GUILD_MEMBER" => Scope::Any(&["guilds.members.read", "bot"]),
         "GET_RELATIONSHIPS" => Scope::Any(&["relationships.read"]),
-        // `bot` only officially; whether the application's bot is in the guild is not known here.
-        "GET_GUILD_MEMBER"
-        | "GET_ACTIVITY_INSTANCE_CONNECTED_PARTICIPANTS"
+        "GET_GUILD_MEMBER" => Scope::Any(&["bot"]),
+        "GET_ACTIVITY_INSTANCE_CONNECTED_PARTICIPANTS"
         | "REQUEST_PROXY_TICKET_REFRESH"
         | "SET_CONFIG"
         | "GET_ENTITLEMENTS"
@@ -381,17 +383,20 @@ impl Bridge {
         self.authenticated
     }
 
+    /// Whether the connection holds the OAuth2 scope `name`. `bot` is the official client's own grant while the
+    /// application's bot is a member of the guild, given from the handshake on (596339 `handleHandshake`); when the
+    /// membership is not known it counts as held, so nothing the official client would allow is refused.
+    fn holds(&self, name: &str, ctx: &Context) -> bool {
+        self.scopes.contains(name) || (name == "bot" && ctx.bot_member != Some(false))
+    }
+
     /// Whether the connection holds `scope` (722306 `A`).
-    fn permits(&self, scope: Scope) -> bool {
+    fn permits(&self, scope: Scope, ctx: &Context) -> bool {
         match scope {
             Scope::Open => true,
             Scope::Authenticated => self.authenticated,
-            Scope::Any(list) => {
-                self.authenticated && list.iter().any(|scope| self.scopes.contains(*scope))
-            }
-            Scope::All(list) => {
-                self.authenticated && list.iter().all(|scope| self.scopes.contains(*scope))
-            }
+            Scope::Any(list) => list.iter().any(|name| self.holds(name, ctx)),
+            Scope::All(list) => list.iter().all(|name| self.holds(name, ctx)),
         }
     }
 
@@ -550,7 +555,7 @@ impl Bridge {
         }
         let args = &payload["args"];
         let post = |value: Value| vec![Action::Post(value)];
-        if !self.permits(command_scope(cmd)) {
+        if !self.permits(command_scope(cmd), ctx) {
             return post(error(
                 cmd,
                 nonce,
@@ -843,7 +848,7 @@ impl Bridge {
                         Action::Unhandled(format!("{cmd} {evt}")),
                     ];
                 };
-                if !self.permits(scope) {
+                if !self.permits(scope, ctx) {
                     return post(error(
                         cmd,
                         nonce,
@@ -1573,6 +1578,8 @@ mod tests {
     #[test]
     fn commands_need_the_scopes_their_handlers_name() {
         let (mut bridge, mut ctx) = shaken();
+        // An application without a bot in the guild.
+        ctx.bot_member = Some(false);
         ctx.channel = Some(
             json!({"id": "55", "guild_id": "44", "name": "general", "type": 0, "voice_states": [], "messages": []}),
         );
@@ -1626,6 +1633,50 @@ mod tests {
             post_of(&channel)[1]["data"],
             json!({"id": "56", "name": "voice", "type": 2, "guild_id": "44", "voice_states": [], "messages": []})
         );
+    }
+
+    #[test]
+    fn the_bot_scope_follows_the_bot_s_membership_and_is_held_when_unknown() {
+        let bot_commands = [
+            "GET_CHANNEL",
+            "GET_CHANNELS",
+            "GET_GUILD",
+            "GET_CHANNEL_PERMISSIONS",
+            "GET_CURRENT_USER_GUILD_MEMBER",
+            "GET_GUILD_MEMBER",
+        ];
+        let refused = |bridge: &mut Bridge, ctx: &Context, cmd: &str| {
+            let out = command(
+                bridge,
+                ctx,
+                cmd,
+                json!({"channel_id": "55", "user_id": "9"}),
+            );
+            post_of(&out)[1]["data"]["code"] == 4006
+        };
+        // Only `identify`: every one of these is refused when the bot is known not to be in the guild.
+        let (mut bridge, mut ctx) = shaken();
+        bridge.answer("AUTHENTICATE", "a", Ok(json!({"scopes": ["identify"]})));
+        ctx.bot_member = Some(false);
+        for cmd in bot_commands {
+            assert!(refused(&mut bridge, &ctx, cmd), "{cmd} should be refused");
+        }
+        // A bot in the guild grants them, before AUTHENTICATE too, as the official handshake does.
+        ctx.bot_member = Some(true);
+        let (mut fresh, _) = shaken();
+        for cmd in bot_commands {
+            assert!(!refused(&mut bridge, &ctx, cmd), "{cmd} should be allowed");
+            assert!(!refused(&mut fresh, &ctx, cmd), "{cmd} should be allowed");
+        }
+        // When the membership cannot be told, nothing the official client might allow is refused.
+        ctx.bot_member = None;
+        for cmd in bot_commands {
+            assert!(!refused(&mut bridge, &ctx, cmd), "{cmd} should be allowed");
+        }
+        // Commands that never take `bot` are unaffected.
+        let (mut fresh, _) = shaken();
+        assert!(refused(&mut fresh, &ctx, "GET_RELATIONSHIPS"));
+        assert!(refused(&mut fresh, &ctx, "USER_SETTINGS_GET_LOCALE"));
     }
 
     #[test]

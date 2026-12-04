@@ -81,6 +81,24 @@ fn user_json(user: &dc_state::User) -> Value {
     })
 }
 
+/// Whether the application's bot is a member of the activity's guild (the `bot` scope of 596339's handshake): never
+/// outside a guild or for an application without a bot, yes when the member list has it, and `None` when that cannot
+/// be told (the bot is not known yet, or the member list has not loaded it).
+fn bot_membership(
+    guild: Option<dc_state::Id>,
+    bot: Option<&Option<dc_state::Id>>,
+    is_member: impl Fn(dc_state::Id, dc_state::Id) -> bool,
+) -> Option<bool> {
+    let Some(guild) = guild else {
+        return Some(false);
+    };
+    match bot {
+        Some(None) => Some(false),
+        Some(Some(bot)) if is_member(guild, *bot) => Some(true),
+        _ => None,
+    }
+}
+
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -786,6 +804,11 @@ impl Root {
             application_id: running.application_id.clone(),
             application_name: running.name.clone(),
             party_privacy: crate::rpc::party_privacy(),
+            bot_member: bot_membership(
+                guild_id,
+                self.activities.bot_users.get(&running.application_id),
+                |gid, bot| self.stores.members.get(gid, bot).is_some(),
+            ),
             origin: super::activity_launch::activity_origin(&running.application_id),
             frame_id: running.frame_id.clone(),
             user: user_json(me),
@@ -1898,6 +1921,20 @@ mod tests {
         pip_expand_aria_label, pip_mute_label, pip_open_label, select_activity_pip_participant,
         voice_app_surface_status_copy,
     };
+
+    #[test]
+    fn the_bot_membership_is_told_only_from_what_the_stores_know() {
+        use super::bot_membership;
+        let member = |guild: u64, bot: u64| guild == 44 && bot == 7;
+        // Outside a guild there is no bot scope; nor for an application the authorize GET named no bot for.
+        assert_eq!(bot_membership(None, Some(&Some(7)), member), Some(false));
+        assert_eq!(bot_membership(Some(44), Some(&None), member), Some(false));
+        // The member list has the bot: it is a member.
+        assert_eq!(bot_membership(Some(44), Some(&Some(7)), member), Some(true));
+        // The bot is not known yet, or the member list does not have it: cannot be told.
+        assert_eq!(bot_membership(Some(44), None, member), None);
+        assert_eq!(bot_membership(Some(44), Some(&Some(8)), member), None);
+    }
 
     #[test]
     fn the_sdk_user_carries_the_public_flags_and_the_decoration_like_module_639621() {
