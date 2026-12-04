@@ -15640,36 +15640,19 @@ impl Root {
                     div()
                         .id("reply-bar-jump")
                         // `text_rE8-46` in the `1fr` column of `replyBar_rE8-46`: `overflow: hidden;
-                        // text-overflow: ellipsis; white-space: nowrap`, so a long name is cut before the buttons.
+                        // text-overflow: ellipsis; white-space: nowrap`: the whole line is one run of text, so the
+                        // ellipsis comes at its end, before the buttons.
                         .flex_1()
                         .min_w(px(0.))
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
+                        .truncate()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.jump_to_message(&jump_target, cx);
                         }))
-                        .children(
-                            dc_intl::format_runs(
-                                "8E4GxS",
-                                &[("userHook", author_name.as_str().into())],
-                            )
-                            .into_iter()
-                            .map(|(text, tag)| {
-                                div()
-                                    .whitespace_nowrap()
-                                    // The name run takes the ellipsis; the words around it keep their width.
-                                    .when(tag.is_some(), |this| {
-                                        this.min_w(px(0.))
-                                            .truncate()
-                                            .font_weight(FontWeight(600.))
-                                            .text_color(author_color)
-                                    })
-                                    .when(tag.is_none(), |this| this.flex_none())
-                                    .child(text)
-                            }),
-                        ),
+                        .child(thread_side::reply_label(
+                            author_name.as_str(),
+                            Some(author_color.into()),
+                        )),
                 )
                 .children((!own).then(|| {
                     div()
