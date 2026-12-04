@@ -144,19 +144,24 @@ impl Root {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .pt(px(1.))
             .overflow_hidden()
             .child(
+                // `.header_zjGJlN` (102247): 49px plus a 1px `--app-frame-border` top border over its own background.
                 div()
                     .flex_none()
-                    .h(px(49.))
+                    .relative()
+                    .h(px(50.))
+                    .pt(px(1.))
+                    .child(super::settings::client_theme::frame_border_overlay(
+                        super::settings::client_theme::BorderOver::Painted,
+                    ))
                     .border_b_1()
                     .border_color(color("--background-mod-subtle"))
                     .pl(px(26.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .bg(solid("--background-base-lower"))
+                    .bg(super::settings::client_theme::header_bar_background())
                     .child(icon("members_nav", 20., "--channels-default"))
                     .child(
                         div()

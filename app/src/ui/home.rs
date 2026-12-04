@@ -1328,7 +1328,7 @@ impl Root {
             .w_full()
             .min_w(px(0.))
             .h_full()
-            .child(super::settings::client_theme::frame_border_row())
+            .child(super::settings::client_theme::frame_border_row(super::settings::client_theme::BorderOver::Chat))
             .child(self.friends_header(cx))
             .child(
                 div()

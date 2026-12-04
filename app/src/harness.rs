@@ -3645,6 +3645,14 @@ pub async fn run(
                     .unwrap_or_else(|_| "share-moment: window closed".to_owned());
                 let _ = writeln!(output, "{msg}");
             }
+            ["new-thread"] => {
+                let msg = window
+                    .update(cx, |_, window, cx| {
+                        root.update(cx, |root, cx| root.script_new_thread(window, cx))
+                    })
+                    .unwrap_or_else(|_| "new-thread: window closed".to_owned());
+                let _ = writeln!(output, "{msg}");
+            }
             ["share-custom-theme", rest @ ..] => {
                 let arg = rest.join(" ");
                 let msg = window

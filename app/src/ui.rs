@@ -493,6 +493,19 @@ const SANS: &str = "gg sans";
 /// The CSS family is `gg mono`; the font file calls itself `gg sans mono`.
 const MONO: &str = "gg sans mono";
 
+/// `.chat_z_gUBg.hasSidebar_z_gUBg` under a colour theme: the column's top and right borders with the 12px corner,
+/// laid over its rows. The column has no surface of its own there (each row lays its layer on the window's gradient),
+/// so borders drawn on the column itself would lie on the bare gradient.
+fn themed_chat_borders() -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .border_t_1()
+        .border_r_1()
+        .rounded_tr(px(12.))
+        .border_color(color("--app-frame-border"))
+}
+
 /// The page sets `text-rendering: optimizelegibility`. gpui hands DirectWrite an explicit feature list, so `kern` has to
 /// be on that list or text comes out wider than the official client's.
 fn kerning() -> FontFeatures {
@@ -10871,7 +10884,7 @@ impl Root {
                 // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
                 this.border_b_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(settings::client_theme::header_bar_background())
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
             .pr(px(8.))
@@ -18786,6 +18799,7 @@ impl Render for Root {
                         } else {
                             let gating = self.spoiler_gating_channel();
                             let themed = settings::client_theme::active().is_some();
+                            let beside_panel = self.new_thread.is_some() || self.thread_side_docked();
                             // The New Thread panel sits beside the whole chat column, header included.
                             div()
                                 .flex()
@@ -18824,16 +18838,27 @@ impl Render for Root {
                                         // gradient), so the border comes as a row carrying the chat's surface.
                                         .when(!themed, |chat| chat.border_t_1())
                                         .border_color(color("--app-frame-border"))
-                                        .when(themed, |chat| {
-                                            chat.child(settings::client_theme::frame_border_row())
+                                        .when(themed && !beside_panel, |chat| {
+                                            chat.child(settings::client_theme::frame_border_row(
+                                                settings::client_theme::BorderOver::Chat,
+                                            ))
                                         })
-                                        // `.chat_z_gUBg.threadSidebarOpen_z_gUBg`: a 1px right border with a 12px
+                                        // `.chat_z_gUBg.hasSidebar_z_gUBg`: a 1px right border with a 12px
                                         // top-right corner, then the thread sidebar's 8px resize handle
-                                        // (`resizeHandle_FrbQJp`) before the panel.
-                                        .when(
-                                            self.new_thread.is_some() || self.thread_side_docked(),
-                                            |chat| chat.border_r_1().rounded_tr(px(12.)).mr(px(8.)),
-                                        )
+                                        // (`resizeHandle_FrbQJp`) before the panel. Under a colour theme the
+                                        // borders are drawn over the rows (see `themed_chat_borders`); the
+                                        // handle's gap is a sibling showing the window's frame.
+                                        .when(beside_panel && !themed, |chat| {
+                                            chat.border_r_1().rounded_tr(px(12.)).mr(px(8.))
+                                        })
+                                        .when(beside_panel && themed, |chat| {
+                                            chat.child(
+                                                div()
+                                                    .flex_none()
+                                                    .h(px(1.))
+                                                    .bg(color("--background-base-lower")),
+                                            )
+                                        })
                                         .overflow_hidden()
                                         .child(match self.dm_call_area(window, cx) {
                                             // The header moves into the call area while a call shows (module 540462
@@ -19086,8 +19111,23 @@ impl Render for Root {
                                                         ))
                                                     },
                                                 ),
-                                        ),
+                                        )
+                                        .when(beside_panel && themed, |chat| {
+                                            chat.child(themed_chat_borders())
+                                        }),
                                 )
+                                .when(beside_panel && themed, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(8.))
+                                            .h_full()
+                                            .when_some(
+                                                settings::client_theme::app_frame_layer(),
+                                                |gap, frame| gap.bg(frame),
+                                            ),
+                                    )
+                                })
                                 .when_some(
                                     {
                                         if self.new_thread.is_some() {

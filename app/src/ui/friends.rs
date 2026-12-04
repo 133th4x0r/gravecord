@@ -916,7 +916,7 @@ impl Root {
             .pr(px(8.))
             .flex()
             .items_center()
-            .bg(color("--background-base-lower"))
+            .bg(super::settings::client_theme::header_bar_background())
             .child(icon("friends_header", 20., "--channels-default"))
             .child(
                 div()
