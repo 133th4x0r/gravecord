@@ -1315,6 +1315,22 @@ pub async fn run(
                 let line = root.read_with(cx, |root, _| root.script_connect_state());
                 let _ = writeln!(output, "{line}");
             }
+            // `call fullscreen`: Full Screen of the call bar on or off. `call idle`: whether the call view is idle and
+            // what holds it off.
+            #[cfg(feature = "capture")]
+            ["call", "fullscreen"] => {
+                let line = window
+                    .update(cx, |_, window, cx| {
+                        root.update(cx, |root, cx| root.script_call_fullscreen(window, cx))
+                    })
+                    .unwrap_or_else(|error| format!("call fullscreen: {error}"));
+                let _ = writeln!(output, "{line}");
+            }
+            #[cfg(feature = "capture")]
+            ["call", "idle"] => {
+                let line = root.read_with(cx, |root, _| root.script_call_idle());
+                let _ = writeln!(output, "call idle: {line}");
+            }
             ["dmcall", rest @ ..] => {
                 let line = root.update(cx, |root, cx| root.script_dmcall(rest, cx));
                 let _ = writeln!(output, "dmcall: {line}");
