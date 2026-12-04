@@ -77,6 +77,10 @@ impl Entry {
 /// The lanes and whether anyone listens.
 pub(crate) struct Bus {
     listeners: AtomicUsize,
+    /// The listener that takes from the lanes (0: none yet). Two listeners at once (a recording beside a stream)
+    /// would each drain half of what the other needs, so one takes it all and the other hears none of it.
+    owner: AtomicUsize,
+    next_id: AtomicUsize,
     lanes: Mutex<Vec<Entry>>,
 }
 
@@ -86,6 +90,8 @@ impl Bus {
     pub(crate) const fn new() -> Self {
         Self {
             listeners: AtomicUsize::new(0),
+            owner: AtomicUsize::new(0),
+            next_id: AtomicUsize::new(1),
             lanes: Mutex::new(Vec::new()),
         }
     }
@@ -120,7 +126,10 @@ impl Bus {
             lane.seen = 0;
         }
         self.listeners.fetch_add(1, Ordering::AcqRel);
-        Listening { bus: self }
+        Listening {
+            bus: self,
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
     fn listening(&self) -> bool {
@@ -179,11 +188,27 @@ impl Default for Lane {
 /// A share taking what the lanes carry. Dropping it stops the writing.
 pub(crate) struct Listening {
     bus: &'static Bus,
+    id: usize,
 }
 
 impl Listening {
+    /// Whether this listener takes from the lanes: the first one to ask while none does.
+    fn owns(&self) -> bool {
+        match self
+            .bus
+            .owner
+            .compare_exchange(0, self.id, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => true,
+            Err(owner) => owner == self.id,
+        }
+    }
+
     /// The samples (both channels) ready in the fullest lane.
     fn ready(&self, now: Instant) -> usize {
+        if !self.owns() {
+            return 0;
+        }
         self.bus
             .lanes()
             .iter_mut()
@@ -196,6 +221,10 @@ impl Listening {
     /// [`BACKLOG`]. A lane that could not fill `samples` primes again; one whose player is gone is forgotten once
     /// empty.
     fn mix_into(&self, samples: &mut [f32], now: Instant) {
+        if !self.owns() {
+            sanitize(samples);
+            return;
+        }
         let mut lanes = self.bus.lanes();
         lanes.retain(|lane| !(lane.consumer.is_abandoned() && lane.consumer.is_empty()));
         for lane in lanes.iter_mut() {
@@ -221,6 +250,10 @@ impl Listening {
 
 impl Drop for Listening {
     fn drop(&mut self) {
+        let _ = self
+            .bus
+            .owner
+            .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire);
         self.bus.listeners.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -466,6 +499,28 @@ mod tests {
         let mut next = vec![0.0; STEP];
         listening.mix_into(&mut next, now);
         assert!(next.iter().all(|s| *s == 0.0));
+    }
+
+    /// A recording beside a stream: the first takes the app sound whole, the second hears none of it until the
+    /// first stops, instead of each getting every other piece.
+    #[test]
+    fn one_listener_at_a_time_takes_the_app_sound() {
+        let bus = bus();
+        let mut lane = bus.lane();
+        let first = bus.listen();
+        let second = bus.listen();
+        let now = Instant::now();
+        lane.push_stereo(&[0.25; PRIME]);
+        let mut a = vec![0.0; PRIME];
+        first.mix_into(&mut a, now);
+        let mut b = vec![0.0; PRIME];
+        lane.push_stereo(&[0.25; PRIME]);
+        second.mix_into(&mut b, now);
+        assert!(a.iter().all(|s| *s == 0.25));
+        assert!(b.iter().all(|s| *s == 0.0));
+        drop(first);
+        second.mix_into(&mut b, now);
+        assert!(b.iter().all(|s| *s == 0.25), "the second takes over");
     }
 
     #[test]
