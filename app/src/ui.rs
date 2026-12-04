@@ -9355,7 +9355,8 @@ impl Root {
             }) {
             14.
         } else {
-            2.
+            // A first category follows the `sectionDivider_ysO7Gy` directly: its own 16px top padding is the gap.
+            0.
         };
         let mut sidebar_items: Vec<(f32, f32, bool, bool)> = Vec::new();
         self.tutorial_sidebar_begin();
@@ -18743,7 +18744,21 @@ impl Render for Root {
                                 .h_full()
                                 .child(
                                     div()
-                                        .parity("chat")
+                                        // Measured over its borders: the top one always, the right one with the
+                                        // thread sidebar open.
+                                        .probe(
+                                            "chat",
+                                            [
+                                                1.,
+                                                if self.new_thread.is_some() || self.thread_side_docked() {
+                                                    1.
+                                                } else {
+                                                    0.
+                                                },
+                                                0.,
+                                                0.,
+                                            ],
+                                        )
                                         .flex()
                                         .flex_col()
                                         .flex_1()

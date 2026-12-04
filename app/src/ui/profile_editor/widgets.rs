@@ -1123,12 +1123,15 @@ impl Root {
             ),
             _ => (plus_badge().into_any_element(), None),
         };
+        // `title_ECBSq8` is content-sized and centred; past the tile's width its label wraps, centred.
         let title = div()
+            .max_w(px(width))
             .flex()
             .items_center()
             .gap(px(4.))
             .children(app_icon.map(|path| {
                 div()
+                    .flex_none()
                     .size(px(16.))
                     .rounded(px(2.))
                     .overflow_hidden()
@@ -1139,6 +1142,8 @@ impl Root {
             }))
             .child(
                 div()
+                    .min_w_0()
+                    .text_center()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))

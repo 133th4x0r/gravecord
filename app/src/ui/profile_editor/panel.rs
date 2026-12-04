@@ -138,8 +138,18 @@ impl Root {
         } else {
             geometry.radius
         };
+        let start_border = if geometry.panel_width > 241. { 1. } else { 0. };
+        let edge_border = if geometry.tall && !geometry.panel_over {
+            1.
+        } else {
+            0.
+        };
         div()
-            .parity("profile-editor-panel")
+            // Measured over the borders this element draws itself.
+            .probe(
+                "profile-editor-panel",
+                [edge_border, 0., edge_border, start_border],
+            )
             .w(px(geometry.panel_width))
             .h_full()
             .flex_none()
@@ -484,6 +494,7 @@ impl Root {
             .on_click(cx.listener(|this, _, _, cx| this.profile_editor_pick(Kind::Decoration, cx)));
         let banner_tile = tile("profile-editor-tile-banner", 208., 42.)
             .bg(rgba((banner << 8) | 0xff))
+            .child(self.anchor_probe("profile-editor-tile-banner"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.profile_editor_open_banner_color(cx);
             }));
