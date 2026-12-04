@@ -100,6 +100,19 @@ fn own_header(guild: Id, no_external_header: bool) -> bool {
     guild != 0 || no_external_header
 }
 
+/// The double click on a tile (module 874739 passes `handleFullscreenParticipant` of module 540462 as the tiles'
+/// `onDoubleClick`; the call's root and header have none on Windows). The browser sends both presses as clicks before
+/// the `dblclick`, so the selection toggles twice and is back where it was; then `handleFullscreenParticipant` toggles
+/// it when entering Full Screen on a tile that was not selected or leaving it from the selected one, and toggles Full
+/// Screen. Here the first press has already toggled the selection and the second press runs only this: whether it
+/// toggles the selection once more for the same end state, given the selection after the first press.
+fn double_click_toggles_selection(fullscreen: bool, selected_after_first_press: bool) -> bool {
+    let selected_before = !selected_after_first_press;
+    let official = (!fullscreen && !selected_before) || (fullscreen && selected_before);
+    // Official end state: before ^ official. Here: before ^ first press ^ this.
+    !official
+}
+
 /// The glyph of the call bar's Full Screen button: `FullscreenExitIcon` while the call is full screen,
 /// `FullscreenEnterIcon` otherwise (module 423562).
 fn fullscreen_glyph(fullscreen: bool) -> &'static str {
@@ -2391,7 +2404,7 @@ impl Root {
                             // Screen, and the same tile again leaves both. The first press of the pair has already
                             // run `handleSelectParticipant`, as a browser sends click before dblclick.
                             let selected = this.vv.focus.tile == Some((user_id, kind));
-                            if this.vv.fullscreen == selected {
+                            if double_click_toggles_selection(this.vv.fullscreen, selected) {
                                 this.vv.focus.click(user_id, kind);
                             }
                             this.toggle_call_fullscreen(window, cx);
@@ -5753,6 +5766,45 @@ fn focus_toggle_top(
 
 #[cfg(test)]
 mod tests {
+    /// The end state of a double click on a tile, run the way this view gets it: the first press as a click, the
+    /// second as the double click.
+    fn double_click(fullscreen: bool, selected: bool) -> (bool, bool) {
+        let after_first = !selected;
+        let after_second = if super::double_click_toggles_selection(fullscreen, after_first) {
+            !after_first
+        } else {
+            after_first
+        };
+        (!fullscreen, after_second)
+    }
+
+    /// The same double click as the browser runs it: two clicks, then `handleFullscreenParticipant` (module 540462).
+    fn double_click_official(fullscreen: bool, selected: bool) -> (bool, bool) {
+        // Both clicks toggle the selection: it is back where it was.
+        let at_dblclick = selected;
+        let toggles = (!fullscreen && !at_dblclick) || (fullscreen && at_dblclick);
+        (
+            !fullscreen,
+            if toggles { !at_dblclick } else { at_dblclick },
+        )
+    }
+
+    #[test]
+    fn a_double_click_on_a_tile_ends_as_the_official_one() {
+        for fullscreen in [false, true] {
+            for selected in [false, true] {
+                assert_eq!(
+                    double_click(fullscreen, selected),
+                    double_click_official(fullscreen, selected),
+                    "fullscreen {fullscreen}, selected {selected}"
+                );
+            }
+        }
+        // Into Full Screen on a tile, with it selected; out of it from the selected tile, with nothing selected.
+        assert_eq!(double_click(false, false), (true, true));
+        assert_eq!(double_click(true, true), (false, false));
+    }
+
     #[test]
     fn the_header_live_badge_is_large() {
         assert_eq!(super::BadgeSize::Large.text(), (14., 15.));
