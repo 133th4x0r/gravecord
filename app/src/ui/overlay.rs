@@ -441,7 +441,7 @@ pub(super) struct Row {
     pub local_mute: bool,
     /// Video turned off for this client only (`isLocalVideoDisabled`); never for this account.
     pub video_disabled: bool,
-    /// Watching the stream this client watches (`isWatching`: a viewer of it, not its owner).
+    /// Watching this account's stream (`isWatching`: a viewer of `getCurrentUserActiveStream`, not its owner).
     pub watching: bool,
     /// Streaming in this guild (`isStreaming`: `getStreamForUser`).
     pub streaming: bool,
@@ -648,15 +648,28 @@ impl Root {
         }
     }
 
-    /// The picture of [`Self::overlay_game_icon`] asked for from a frame, once the application has arrived.
-    pub(in crate::ui) fn overlay_want_game_icon(&self, id: &str, cx: &mut Context<Self>) {
-        if let Some(url) = self
+    /// The welcome nudge's game icon ([`welcome_icon_url`]), asked for from the frame that misses it once the
+    /// application has arrived.
+    pub(in crate::ui) fn overlay_welcome_icon(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<gpui::Image>> {
+        let url = self
             .fetched
             .get(&format!("presence-app:{id}"))
-            .and_then(|body| game_icon_url(id, body))
-            && !self.images.contains_key(&url)
-        {
-            self.want_image(url.clone(), url, cx);
+            .and_then(|body| welcome_icon_url(id, body, self.overlay.scale))?;
+        if let Some(image) = self.images.get(&url) {
+            return Some(image.clone());
+        }
+        self.want_image(url.clone(), url, cx);
+        None
+    }
+
+    /// Asks for a game's application (`/applications/public`) once, for the welcome nudge's icon.
+    fn overlay_fetch_application(&mut self, id: &str) {
+        if id.parse::<u64>().is_ok() && !self.fetched.contains_key(&format!("presence-app:{id}")) {
+            self.request_presence_apps_batch(&[id.to_owned()]);
         }
     }
 
@@ -976,11 +989,13 @@ impl Root {
         if self.overlay.capture_excluded == Some(wanted) {
             return;
         }
-        self.overlay.capture_excluded = Some(wanted);
         #[cfg(windows)]
         if !dc_overlay::platform::exclude_from_capture(_hwnd, wanted) {
+            // Left unset, so the next frame or sync tries again.
             tracing::warn!("overlay: the capture affinity was not taken (excluded={wanted})");
+            return;
         }
+        self.overlay.capture_excluded = Some(wanted);
         tracing::info!("overlay: excluded from captures={wanted}");
     }
 
@@ -1079,7 +1094,7 @@ impl Root {
         self.overlay.mounted = pid;
         // The welcome nudge's icon: the application and its picture are asked for during the mount delay.
         if let Some(id) = self.overlay_focused_game().and_then(|(_, game)| game.id) {
-            self.overlay_request_game_icon(&id);
+            self.overlay_fetch_application(&id);
         }
         let now = self.overlay_now();
         self.overlay.notices.tidy_text(0, now);
@@ -1532,7 +1547,7 @@ impl Root {
         let hint = self.overlay_keybind_hint_text("z8/sgJ");
         let game = self.overlay_focused_game().and_then(|(_, game)| game.id);
         if let Some(id) = &game {
-            self.overlay_request_game_icon(id);
+            self.overlay_fetch_application(id);
         }
         let toast = Toast {
             kind: ToastKind::Welcome,
@@ -2339,6 +2354,20 @@ pub(super) fn overlay_admin_warning_needed(
     is_windows && visible_game_elevated && !self_elevated
 }
 
+/// `getIconURL(LARGE)` of an application record (module 327891 through module 486020's `getGameAssetURL`): 160 px
+/// at the screen's ratio (`kr`), PNG, `keep_aspect_ratio=false`, read from the `/applications/public` answer.
+pub(super) fn welcome_icon_url(id: &str, body: &serde_json::Value, scale: f32) -> Option<String> {
+    let app = body
+        .as_array()?
+        .iter()
+        .find(|app| app["id"].as_str() == Some(id))?;
+    let icon = app["icon"].as_str()?;
+    Some(format!(
+        "https://cdn.discordapp.com/app-icons/{id}/{icon}.png?size={}&keep_aspect_ratio=false",
+        super::cdn::side_for(160., scale)
+    ))
+}
+
 /// The welcome nudge's icon key (`icon` of module 348639's `OVERLAY_MOUNTED` nudge): the game's application icon,
 /// drawn by `overlay_toast` once the application and its picture have arrived. A game without an application id has
 /// none, as `er` draws nothing for an unknown application.
@@ -2352,7 +2381,7 @@ pub(super) fn welcome_icon(application: Option<&str>) -> Option<String> {
 
 /// The voice icons of a row (`Kc`, module 293277, as module 502812 passes it): the microphone when muted (a server
 /// or local mute shows the deny icon), then the headphones (server deafened: the deny icon), then the camera (turned
-/// off for this client: the slashed camera), then the eye of a viewer of the watched stream. The LIVE badge follows
+/// off for this client: the slashed camera), then the eye of a viewer of this account's stream. The LIVE badge follows
 /// them (see [`voice_row`]).
 pub(super) fn voice_icons(row: &Row) -> Vec<&'static str> {
     let mut icons = Vec::new();
@@ -2742,15 +2771,12 @@ impl Root {
             self.overlay.connected = (Some(channel), HashMap::new());
             self.overlay.rows_mounted.clear();
         }
-        // The streams this client watches, with their viewers (`getCurrentUserActiveStream` / `getViewerIds`).
-        let watched: Vec<(Id, Vec<Id>)> = states
-            .iter()
-            .filter_map(|state| {
-                let info = self.video_stream_of(state.user_id)?;
-                (info.role == dc_voice::streams::Role::Watch)
-                    .then_some((state.user_id, info.viewer_ids))
-            })
-            .collect();
+        // `getCurrentUserActiveStream` (module 616356) is this account's own stream: its viewers get the eye.
+        let viewers: Vec<Id> = me
+            .and_then(|me| self.video_stream_of(me))
+            .filter(|info| info.role == dc_voice::streams::Role::Send)
+            .map(|info| info.viewer_ids)
+            .unwrap_or_default();
         let mut rows = Vec::new();
         for state in &states {
             let current = Some(state.user_id) == me;
@@ -2761,9 +2787,7 @@ impl Root {
                     .get(&state.user_id)
                     .is_some_and(|mix| mix.1);
             let video_disabled = !current && super::call_menus::video_disabled(state.user_id);
-            let watching = watched.iter().any(|(owner, viewers)| {
-                *owner != state.user_id && viewers.contains(&state.user_id)
-            });
+            let watching = !current && viewers.contains(&state.user_id);
             let user = self
                 .stores
                 .users
@@ -3668,6 +3692,14 @@ mod tests {
         );
         assert_eq!(welcome_icon(Some("minecraft")), None);
         assert_eq!(welcome_icon(None), None);
+        let body = serde_json::json!([{ "id": "7", "icon": "abc" }]);
+        let url = welcome_icon_url("7", &body, 1.).unwrap();
+        assert!(url.starts_with("https://cdn.discordapp.com/app-icons/7/abc.png?size="));
+        assert!(url.ends_with(&format!(
+            "size={}&keep_aspect_ratio=false",
+            crate::ui::cdn::side_for(160., 1.)
+        )));
+        assert_eq!(welcome_icon_url("8", &body, 1.), None);
     }
 
     #[test]
