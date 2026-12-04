@@ -223,7 +223,22 @@ pub fn shrink_packed(
     out_width: usize,
     out_height: usize,
 ) -> Option<Vec<u8>> {
-    shrink::<4>(pixels, width, height, out_width, out_height)
+    let mut out = vec![0u8; out_width.checked_mul(out_height)?.checked_mul(4)?];
+    shrink::<4>(pixels, width, height, out_width, out_height, &mut out)?;
+    Some(out)
+}
+
+/// [`shrink_packed`] into `out`, which must be exactly `out_width * out_height * 4` bytes: a caller that shrinks a
+/// picture of the same size again and again (video) reuses one buffer.
+pub fn shrink_packed_into(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    out_width: usize,
+    out_height: usize,
+    out: &mut [u8],
+) -> Option<()> {
+    shrink::<4>(pixels, width, height, out_width, out_height, out)
 }
 
 /// [`shrink_packed`] for samples of `C` interleaved channels.
@@ -233,16 +248,18 @@ fn shrink<const C: usize>(
     height: usize,
     out_width: usize,
     out_height: usize,
-) -> Option<Vec<u8>> {
+    out: &mut [u8],
+) -> Option<()> {
     if out_width == 0 || out_height == 0 || out_width > width || out_height > height {
         return None;
     }
-    if pixels.len() != width.checked_mul(height)?.checked_mul(C)? {
+    if pixels.len() != width.checked_mul(height)?.checked_mul(C)?
+        || out.len() != out_width.checked_mul(out_height)?.checked_mul(C)?
+    {
         return None;
     }
     let columns = area_taps(width, out_width);
     let rows = area_taps(height, out_height);
-    let mut out = vec![0u8; out_width * out_height * C];
     // Per destination row: the covered source rows summed by weight over the full width (contiguous, so it
     // vectorizes), then that one row shrunk across. 8 fractional bits are kept between the passes.
     let mut down = vec![0u32; width * C];
@@ -272,7 +289,7 @@ fn shrink<const C: usize>(
             }
         }
     }
-    Some(out)
+    Some(())
 }
 
 /// For each of `out` destination samples over `source` ones: the first source sample it covers and the 12-bit weights

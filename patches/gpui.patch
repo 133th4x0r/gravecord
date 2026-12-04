@@ -1,5 +1,5 @@
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 75da2eb..a2a5765 100644
+index 75da2eb..c73fda2 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -983,6 +983,8 @@ pub struct App {
@@ -128,7 +128,26 @@ index 75da2eb..a2a5765 100644
      /// Check whether an asset is present in GPUI's cache (loading or loaded),
      /// without fetching it.
      #[cfg(any(test, feature = "test-support"))]
-@@ -3888,3 +3943,50 @@ mod test {
+@@ -3210,6 +3265,18 @@ impl App {
+         self.platform.can_select_mixed_files_and_dirs()
+     }
+ 
++    /// Puts the pixels of `image` (a [`RenderImage::succeed`] of the image a window drew) where the windows hold that
++    /// image: in place in the atlas tile it has, or, where the size changed, by dropping the tile so the next paint
++    /// uploads the new picture. A single-frame image without scaled copies, such as a transient video frame.
++    pub fn replace_image(&mut self, image: &RenderImage, current_window: Option<&mut Window>) {
++        for window in self.windows.values_mut().flatten() {
++            window.replace_image(image);
++        }
++        if let Some(window) = current_window {
++            window.replace_image(image);
++        }
++    }
++
+     /// Removes an image from the sprite atlas on all windows.
+     ///
+     /// If the current window is being updated, it will be removed from `App.windows`, you can use `current_window` to specify the current window.
+@@ -3888,3 +3955,50 @@ mod test {
          MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
      }
  }
@@ -203,7 +222,7 @@ index 4c7bee1..aa3d3ef 100644
          match &mut *self.state.borrow_mut() {
              CachedLoadState::Loading(views) => {
 diff --git a/crates/gpui/src/assets.rs b/crates/gpui/src/assets.rs
-index cb8b47e..f53b8ba 100644
+index cb8b47e..0c67b25 100644
 --- a/crates/gpui/src/assets.rs
 +++ b/crates/gpui/src/assets.rs
 @@ -37,6 +37,8 @@ pub struct ImageId(pub usize);
@@ -228,7 +247,7 @@ index cb8b47e..f53b8ba 100644
  }
  
  impl PartialEq for RenderImage {
-@@ -64,10 +71,63 @@ impl RenderImage {
+@@ -64,10 +71,80 @@ impl RenderImage {
          Self {
              id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
              scale_factor: 1.0,
@@ -289,10 +308,27 @@ index cb8b47e..f53b8ba 100644
 +        self
 +    }
 +
++    /// The next picture of this image (a video's next frame): it keeps the image's id, so where its size is unchanged
++    /// [`crate::App::replace_image`] writes it over the old picture's pixels in place, with no new texture.
++    pub fn succeed(&self, data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
++        Self {
++            id: self.id,
++            scale_factor: self.scale_factor,
++            transient: self.transient,
++            data: data.into(),
++            released: None,
++        }
++    }
++
++    /// The frames, for their buffers to be used again.
++    pub fn into_frames(self) -> SmallVec<[Frame; 1]> {
++        self.data
++    }
++
      /// Convert this image into a byte slice.
      pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
          self.data
-@@ -77,6 +137,12 @@ impl RenderImage {
+@@ -77,6 +154,12 @@ impl RenderImage {
  
      /// Get the size of this image, in pixels.
      pub fn size(&self, frame_index: usize) -> Size<DevicePixels> {
@@ -305,7 +341,7 @@ index cb8b47e..f53b8ba 100644
          self.data
              .get(frame_index)
              .map(|frame| {
-@@ -94,6 +160,12 @@ impl RenderImage {
+@@ -94,6 +177,12 @@ impl RenderImage {
  
      /// Get the delay of this frame from the previous
      pub fn delay(&self, frame_index: usize) -> Delay {
@@ -318,7 +354,7 @@ index cb8b47e..f53b8ba 100644
          self.data
              .get(frame_index)
              .map(|frame| frame.delay())
-@@ -102,7 +174,10 @@ impl RenderImage {
+@@ -102,7 +191,10 @@ impl RenderImage {
  
      /// Get the number of frames for this image.
      pub fn frame_count(&self) -> usize {
@@ -330,7 +366,7 @@ index cb8b47e..f53b8ba 100644
      }
  }
  
-@@ -130,4 +205,37 @@ mod tests {
+@@ -130,4 +222,37 @@ mod tests {
          assert_eq!(image.delay(0), Delay::from_numer_denom_ms(100, 1));
          let _ = format!("{image:?}");
      }
@@ -1120,7 +1156,7 @@ index 176072f..caf1731 100644
                          .paint_svg(bounds, path.clone(), None, transformation, color, cx)
                          .log_err();
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..c4ba046 100644
+index b84bcc5..0750168 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1290,6 +1290,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -1144,7 +1180,52 @@ index b84bcc5..c4ba046 100644
              });
          } else {
              position = px(0.);
-@@ -3095,6 +3102,42 @@ pub enum CursorStyle {
+@@ -1803,6 +1810,13 @@ pub trait PlatformAtlas {
+     ) -> Result<Option<AtlasTile>>;
+     fn remove(&self, key: &AtlasKey);
+ 
++    /// New pixels for the tile of `key`: written over the old ones in place when the tile has `size`, which is what
++    /// `true` says. Otherwise the tile is removed, so the next paint inserts the new pixels.
++    fn replace(&self, key: &AtlasKey, _size: Size<DevicePixels>, _bytes: &[u8]) -> bool {
++        self.remove(key);
++        false
++    }
++
+     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+     fn contains(&self, _key: &AtlasKey) -> bool {
+         false
+@@ -1819,6 +1833,11 @@ pub trait AtlasBackend {
+     ) -> Result<AtlasTile>;
+ 
+     fn remove(&mut self, tile: AtlasTile);
++
++    /// Writes `bytes` over the pixels of `tile`; `false` where the backend cannot.
++    fn upload(&mut self, _tile: AtlasTile, _bytes: &[u8]) -> bool {
++        false
++    }
+ }
+ 
+ #[doc(hidden)]
+@@ -1878,6 +1897,18 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+             self.backend.remove(tile);
+         }
+     }
++
++    /// See [`PlatformAtlas::replace`].
++    pub fn replace(&mut self, key: &AtlasKey, size: Size<DevicePixels>, bytes: &[u8]) -> bool {
++        if let Some(tile) = self.tiles_by_key.get(key).copied()
++            && tile.bounds.size == size
++            && self.backend.upload(tile, bytes)
++        {
++            return true;
++        }
++        self.remove(key);
++        false
++    }
+ }
+ 
+ /// A sprite atlas for windows without a GPU. It hands out uniquely identified
+@@ -3095,6 +3126,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -1187,7 +1268,7 @@ index b84bcc5..c4ba046 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3703,6 +3746,7 @@ mod atlas_tests {
+@@ -3703,6 +3770,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -2269,7 +2350,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..088f09a 100644
+index 4e2e1a7..383b83e 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -3686,7 +3767,7 @@ index 4e2e1a7..088f09a 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6280,93 @@ impl Window {
+@@ -5421,15 +6280,108 @@ impl Window {
          });
      }
  
@@ -3758,6 +3839,21 @@ index 4e2e1a7..088f09a 100644
 +            })
 +    }
 +
++    /// Writes the first frame of `data` over the pixels of the atlas tile its image id has, where the size is the same;
++    /// elsewhere that tile is removed, so the next paint uploads `data`. Whether it was written in place.
++    pub fn replace_image(&mut self, data: &RenderImage) -> bool {
++        let Some(bytes) = data.as_bytes(0) else {
++            return false;
++        };
++        let params = RenderImageParams {
++            image_id: data.id,
++            frame_index: 0,
++            fit: None,
++        };
++        self.sprite_atlas
++            .replace(&params.into(), data.size(0), bytes)
++    }
++
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
 +        let fits = self.image_fits.remove(&data.id).unwrap_or_default();
@@ -3780,7 +3876,7 @@ index 4e2e1a7..088f09a 100644
          }
  
          Ok(())
-@@ -5444,6 +6381,7 @@ impl Window {
+@@ -5444,6 +6396,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -3788,7 +3884,7 @@ index 4e2e1a7..088f09a 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6463,7 @@ impl Window {
+@@ -5525,6 +6478,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -3796,7 +3892,7 @@ index 4e2e1a7..088f09a 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5665,6 +6604,11 @@ impl Window {
+@@ -5665,6 +6619,11 @@ impl Window {
          }
      }
  
@@ -3808,7 +3904,7 @@ index 4e2e1a7..088f09a 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +6808,7 @@ impl Window {
+@@ -5864,6 +6823,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -3816,7 +3912,7 @@ index 4e2e1a7..088f09a 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6918,6 +7863,13 @@ impl Window {
+@@ -6918,6 +7878,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -3830,7 +3926,7 @@ index 4e2e1a7..088f09a 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +7877,31 @@ impl Window {
+@@ -6925,14 +7892,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -3862,7 +3958,7 @@ index 4e2e1a7..088f09a 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8126,21 @@ impl Window {
+@@ -7157,6 +8141,21 @@ impl Window {
          }
      }
  
@@ -3884,7 +3980,7 @@ index 4e2e1a7..088f09a 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -10517,6 +11501,69 @@ mod tests {
+@@ -10517,6 +11516,69 @@ mod tests {
      }
  }
  
@@ -3954,7 +4050,7 @@ index 4e2e1a7..088f09a 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +11724,121 @@ mod inspector_tests {
+@@ -10677,4 +11739,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -5321,10 +5417,61 @@ index 82ff963..ece0e35 100644
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_atlas.rs b/crates/gpui_windows/src/directx_atlas.rs
-index 622c1cb..8ae6180 100644
+index 622c1cb..0de7f25 100644
 --- a/crates/gpui_windows/src/directx_atlas.rs
 +++ b/crates/gpui_windows/src/directx_atlas.rs
-@@ -376,6 +376,7 @@ mod tests {
+@@ -86,6 +86,10 @@ impl PlatformAtlas for DirectXAtlas {
+     fn remove(&self, key: &AtlasKey) {
+         self.0.lock().remove(key);
+     }
++
++    fn replace(&self, key: &AtlasKey, size: Size<DevicePixels>, bytes: &[u8]) -> bool {
++        self.0.lock().replace(key, size, bytes)
++    }
+ }
+ 
+ impl AtlasBackend for DirectXAtlasTextures {
+@@ -105,6 +109,13 @@ impl AtlasBackend for DirectXAtlasTextures {
+         Ok(tile)
+     }
+ 
++    fn upload(&mut self, tile: AtlasTile, bytes: &[u8]) -> bool {
++        let Some(texture) = self.texture(tile.texture_id) else {
++            return false;
++        };
++        texture.upload(&self.device_context, tile.bounds, bytes)
++    }
++
+     fn remove(&mut self, tile: AtlasTile) {
+         let id = tile.texture_id;
+ 
+@@ -281,7 +292,7 @@ impl DirectXAtlasTexture {
+         device_context: &ID3D11DeviceContext,
+         bounds: Bounds<DevicePixels>,
+         bytes: &[u8],
+-    ) {
++    ) -> bool {
+         // `UpdateSubresource` reads `row_pitch * height` bytes from `bytes` based on the
+         // `D3D11_BOX` below. If the caller hands us a slice shorter than that, the driver would
+         // over-read past the end of the source buffer (potentially by multiple megabytes), so bail
+@@ -298,7 +309,7 @@ impl DirectXAtlasTexture {
+                 bounds.size.height.0,
+                 expected,
+             );
+-            return;
++            return false;
+         }
+         unsafe {
+             device_context.UpdateSubresource(
+@@ -317,6 +328,7 @@ impl DirectXAtlasTexture {
+                 0,
+             );
+         }
++        true
+     }
+ 
+     fn decrement_ref_count(&mut self) {
+@@ -376,6 +388,7 @@ mod tests {
          AtlasKey::Image(RenderImageParams {
              image_id: ImageId(image_id),
              frame_index: 0,

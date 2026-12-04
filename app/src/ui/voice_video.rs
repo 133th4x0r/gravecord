@@ -6,7 +6,7 @@
 //! stream can be shown, as soon as it is decoded.
 
 use super::Root;
-use super::video_tiles::{Cover, Key, ShownSizes, Slots, render_image_fitted};
+use super::video_tiles::{Cover, Key, ShownSizes, Slots, Spare, bgra_fitted};
 use crate::net::Request;
 use dc_proto::op::Op;
 use dc_voice::{
@@ -313,6 +313,13 @@ pub(super) struct Video {
     tile_bounds: std::rc::Rc<std::cell::RefCell<HashMap<Key, gpui::Bounds<gpui::Pixels>>>>,
     /// Remote video is not decoded (`Controls::set_video_decode_paused`).
     decode_paused: bool,
+    /// Each source's conversion buffers between conversions.
+    spares: HashMap<Key, Spare>,
+}
+
+fn frame_size(frame: &image::Frame) -> gpui::Size<gpui::DevicePixels> {
+    let (width, height) = frame.buffer().dimensions();
+    gpui::size(gpui::DevicePixels(width as i32), gpui::DevicePixels(height as i32))
 }
 
 fn edges(bounds: gpui::Bounds<gpui::Pixels>) -> (f32, f32, f32, f32) {
@@ -641,6 +648,7 @@ impl Root {
             for image in self.video.images.retain(|key| !gone.contains(key)) {
                 cx.drop_image(image, None);
             }
+            self.video.spares.retain(|key, _| !gone.contains(key));
             cx.notify();
         }
         // The sharer's own tile holds its picture while no window of the client is focused
@@ -726,29 +734,59 @@ impl Root {
                 .shown
                 .borrow()
                 .fit(&key, picture.width, picture.height, now);
+            let spare = self.video.spares.remove(&key).unwrap_or_default();
             cx.spawn(async move |this, cx| {
-                let image = cx
+                let (pixels, spare) = cx
                     .background_executor()
                     .spawn(async move {
                         // A panic here must still free the tile for its next picture.
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            render_image_fitted(&picture, fit, colour)
+                            bgra_fitted(&picture, fit, colour, spare)
                         }))
                         .unwrap_or_else(|_| {
                             warn!("video tile: a picture conversion panicked");
-                            None
+                            (None, Default::default())
                         })
                     })
                     .await;
                 let _ = this.update(cx, |root, cx| {
+                    let mut spare = spare;
+                    // A picture of the size the source's image has goes into that image's place in the atlas: one
+                    // texture per source, written in place, rather than a new one made and the old one freed.
+                    let image = pixels.map(|pixels| {
+                        let frame = image::Frame::new(pixels);
+                        match root.video.images.image(&key) {
+                            Some(old) if old.size(0) == frame_size(&frame) => {
+                                let next = Arc::new(old.succeed(vec![frame]));
+                                cx.replace_image(&next, None);
+                                next
+                            }
+                            _ => Arc::new(RenderImage::new(vec![frame]).transient()),
+                        }
+                    });
                     let had_image = image.is_some();
                     root.video.health.borrow_mut().converted(
                         key,
                         had_image,
                         std::time::Instant::now(),
                     );
+                    let id = image.as_ref().map(|image| image.id);
                     if let Some(old) = root.video.images.finish(key, seq, image) {
-                        cx.drop_image(old, None);
+                        if Some(old.id) == id {
+                            // Its pixels are in the atlas already; its buffer serves the next picture when no frame
+                            // still holds it.
+                            if let Some(frame) = Arc::try_unwrap(old)
+                                .ok()
+                                .and_then(|old| old.into_frames().into_iter().next())
+                            {
+                                spare.out = frame.into_buffer().into_raw();
+                            }
+                        } else {
+                            cx.drop_image(old, None);
+                        }
+                    }
+                    if root.video_source_live(&key) {
+                        root.video.spares.insert(key, spare);
                     }
                     // A newer picture that came during the conversion goes next, without waiting for another one.
                     root.video_convert(cx);
@@ -858,6 +896,7 @@ impl Root {
     /// Every image goes back to gpui (the call ended).
     pub(super) fn video_release(&mut self, cx: &mut Context<Self>) {
         self.video.tile_bounds.borrow_mut().clear();
+        self.video.spares.clear();
         for image in self.video.images.clear() {
             cx.drop_image(image, None);
         }

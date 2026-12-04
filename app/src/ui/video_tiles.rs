@@ -148,7 +148,9 @@ pub(super) fn render_image(picture: &dc_media::Picture) -> Option<Arc<RenderImag
 /// fit by an area average (`dc_media::shrink_packed`) before it reaches the atlas, where the renderer would draw it
 /// smaller with one bilinear tap per screen pixel. Measured on a 2560x1440 stream against the area average of the
 /// original (`dc-media` `quality_of_a_source_stream_drawn_into_smaller_tiles`): drawn at 1920x1080 30.4 dB before,
-/// 37.1 dB shrunk; 1600x900 23.6 and 38.5; 960x540 17.9 and 42.6; at exactly half size both are 41.5.
+/// 37.1 dB shrunk; 1600x900 23.6 and 38.5; 960x540 17.9 and 42.6; at exactly half size both are 41.5. The call view
+/// makes the same pixels with [`bgra_fitted`], which reuses its buffers.
+#[cfg(test)]
 pub(super) fn render_image_fitted(
     picture: &dc_media::Picture,
     fit: Option<(u32, u32)>,
@@ -177,6 +179,75 @@ pub(super) fn render_image_fitted(
     Some(Arc::new(
         RenderImage::new(vec![image::Frame::new(buffer)]).transient(),
     ))
+}
+
+/// Buffers one source's conversions use again: the whole-size BGRA picture a shrunk one is made from, and the pixels of
+/// an image no view draws any more.
+#[derive(Default)]
+pub(super) struct Spare {
+    pub whole: Vec<u8>,
+    pub out: Vec<u8>,
+}
+
+/// [`render_image_fitted`]'s pixels, written into `spare`'s buffers rather than new ones (a 1080p picture is 8 MB, which
+/// the heap maps and unmaps on every allocation). The buffers come back for the next picture.
+pub(super) fn bgra_fitted(
+    picture: &dc_media::Picture,
+    fit: Option<(u32, u32)>,
+    colour: dc_media::Colour,
+    mut spare: Spare,
+) -> (Option<image::RgbaImage>, Spare) {
+    let whole_len = dc_media::Layout::Rgba.len(picture.width, picture.height);
+    let shrunk = match fit {
+        Some((w, h)) if w < picture.width && h < picture.height => {
+            Some(dc_media::fit_size(picture.width, picture.height, w, h))
+        }
+        _ => None,
+    };
+    let Some(whole_len) = whole_len else {
+        return (None, spare);
+    };
+    let sized = |mut buffer: Vec<u8>, len: usize| {
+        buffer.resize(len, 0);
+        buffer
+    };
+    match shrunk {
+        None => {
+            let mut out = sized(std::mem::take(&mut spare.out), whole_len);
+            if picture.write_bgra_in(&mut out, colour).is_none() {
+                spare.out = out;
+                return (None, spare);
+            }
+            (
+                image::RgbaImage::from_raw(picture.width, picture.height, out),
+                spare,
+            )
+        }
+        Some((width, height)) => {
+            spare.whole = sized(std::mem::take(&mut spare.whole), whole_len);
+            if picture.write_bgra_in(&mut spare.whole, colour).is_none() {
+                return (None, spare);
+            }
+            let mut out = sized(
+                std::mem::take(&mut spare.out),
+                width as usize * height as usize * 4,
+            );
+            if dc_media::shrink_packed_into(
+                &spare.whole,
+                picture.width as usize,
+                picture.height as usize,
+                width as usize,
+                height as usize,
+                &mut out,
+            )
+            .is_none()
+            {
+                spare.out = out;
+                return (None, spare);
+            }
+            (image::RgbaImage::from_raw(width, height, out), spare)
+        }
+    }
 }
 
 /// How a view draws a source's picture, in device pixels.
@@ -690,6 +761,32 @@ mod tests {
         };
         assert!(window.hides((0., 0., 1000., 700.)));
         assert!(!window.hides((0., 0., 1001., 700.)));
+    }
+
+    #[test]
+    fn reused_buffers_give_the_pixels_new_ones_give() {
+        let mut data = vec![0u8; 64 * 36 * 4];
+        for (at, byte) in data.iter_mut().enumerate() {
+            *byte = (at * 7 % 251) as u8;
+        }
+        let picture = dc_media::Picture::rgba(64, 36, data).unwrap();
+        let colour = dc_media::Colour::default();
+        for fit in [None, Some((32, 18)), Some((20, 12))] {
+            let fresh = render_image_fitted(&picture, fit, colour).unwrap();
+            // Spare buffers of other sizes and contents, as a source that changed size leaves.
+            let spare = Spare {
+                whole: vec![9; 17],
+                out: vec![3; 64 * 36 * 4 + 100],
+            };
+            let (pixels, spare) = bgra_fitted(&picture, fit, colour, spare);
+            let pixels = pixels.unwrap();
+            assert_eq!(pixels.dimensions(), {
+                let size = fresh.size(0);
+                (size.width.0 as u32, size.height.0 as u32)
+            });
+            assert_eq!(pixels.as_raw().as_slice(), fresh.as_bytes(0).unwrap());
+            assert!(spare.out.is_empty(), "the output buffer went into the image");
+        }
     }
 
     #[test]
