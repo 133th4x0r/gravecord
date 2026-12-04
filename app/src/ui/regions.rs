@@ -32,9 +32,10 @@ pub(crate) enum Kind {
     Composer,
     DmProfile,
     Friends,
+    Shop,
 }
 
-pub(crate) const KINDS: usize = 9;
+pub(crate) const KINDS: usize = 10;
 const ALL: [Kind; KINDS] = [
     Kind::Titlebar,
     Kind::Rail,
@@ -45,6 +46,7 @@ const ALL: [Kind; KINDS] = [
     Kind::Composer,
     Kind::DmProfile,
     Kind::Friends,
+    Kind::Shop,
 ];
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub(crate) const NAMES: [&str; KINDS] = [
@@ -57,6 +59,7 @@ pub(crate) const NAMES: [&str; KINDS] = [
     "composer",
     "dm_profile",
     "friends",
+    "shop",
 ];
 
 static COUNT: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
@@ -233,6 +236,16 @@ pub(crate) fn wake_main(cx: &mut App) {
     match PULSE.get() {
         Some(pulse) => cx.notify(pulse),
         None => notify_root(cx),
+    }
+}
+
+/// Redraws the Shop's scroller and the main view's own drawing (the Shop's header, its dialogs and menus), and none
+/// of the other regions: for a Shop picture that arrived.
+pub(crate) fn wake_shop(cx: &mut App) {
+    if wake_kinds(cx, &[Kind::Shop]) {
+        wake_main(cx);
+    } else {
+        notify_root(cx);
     }
 }
 
@@ -428,6 +441,8 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
         Kind::DmProfile => style_of_dm_profile(320.),
         // The Home / Friends panel filling the main column.
         Kind::Friends => style.flex_1().min_w(px(0.)).h_full(),
+        // The Shop's scroller under its header (`.view` of module 367234).
+        Kind::Shop => style.size_full(),
     }
 }
 
@@ -520,6 +535,7 @@ impl Root {
                 .dm_profile(window, cx)
                 .unwrap_or_else(|| div().into_any_element()),
             Kind::Friends => self.friends_panel(window, cx),
+            Kind::Shop => self.shop_body(window, cx),
             Kind::Messages if hidden("messages") => div().into_any_element(),
             Kind::Messages => {
                 if enabled(Kind::Messages) {
@@ -603,7 +619,7 @@ impl Root {
 /// override them (`GRAVECORD_REGIONS=0` turns all off, `all` or a comma-separated list enables specific regions).
 // Keep `Kind::Composer` (index 6) uncached so focus/caret and platform input handler registration never
 // serve stale paints after rapid DM/channel switches.
-const CACHED: [bool; KINDS] = [true, true, true, true, true, true, false, true, true];
+const CACHED: [bool; KINDS] = [true, true, true, true, true, true, false, true, true, true];
 
 fn enabled(kind: Kind) -> bool {
     #[cfg(feature = "capture")]

@@ -90,8 +90,9 @@ pub(super) struct State {
     pub storefronts: HashMap<String, game_shop::Storefront>,
     pub search: Option<Entity<Editor>>,
     pub events: Option<Subscription>,
-    pub home: Home,
-    pub orbs: Home,
+    /// The Featured and Orbs Shop answers, shared with each frame's build instead of copied into it.
+    pub home: std::rc::Rc<Home>,
+    pub orbs: std::rc::Rc<Home>,
     pub collections: Vec<Category>,
     pub collections_total: u64,
     pub products: HashMap<String, Product>,
@@ -179,6 +180,9 @@ pub(super) struct State {
     /// `GET /collectibles-collection-sequenced-offers` (`CollectiblesSequencedOffersStore`), and whether it answered.
     pub sequenced: Option<deals::SequencedOffers>,
     pub sequenced_fetched: bool,
+    /// The last daily-deals decision written to the log: the calendar read, an offer returned, the offer
+    /// matching the hero, and the experiment gate passing.
+    pub daily_deals_logged: Option<(bool, bool, bool, bool)>,
     /// The end of the hero countdown that last ran out: hidden until the promotions change (module 643306).
     pub promotion_ended: Option<i64>,
     /// `CollectiblesSequencedOfferRevealStore`, read from storage on first use.
@@ -186,6 +190,8 @@ pub(super) struct State {
     /// The calendar row already scrolled to its first day.
     pub deals_scrolled: Option<String>,
     pub countdown_ticking: bool,
+    /// Where the countdown's digit tiles were laid out, for the main view to draw their digits over them.
+    countdown_slots: std::rc::Rc<std::cell::RefCell<deals_view::CountdownSlots>>,
     /// The calendar day the pointer is over.
     pub hover_tile: Option<i64>,
     /// The search words of this visit (`searchSuggestions`), the one in the field (`placeholderIndex`), when it
@@ -202,6 +208,17 @@ pub(super) struct State {
     pub placeholder_wake: Option<f64>,
     /// Whether the editor's own placeholder was last cleared for the cycling one.
     pub search_placeholder_animated: Option<bool>,
+    /// `hasUnreadUpdate` of store 673125: a new or unclaimed Orb achievement, shown as the balance pill's dot.
+    pub orb_unread: bool,
+    /// Whether this opening already logged its first content frame and its first complete frame.
+    pub logged_content: bool,
+    pub logged_complete: bool,
+    /// How many times the page was built since it opened, and the time spent building it.
+    pub page_builds: u32,
+    pub page_build_us: u64,
+    /// The loading times of this opening (milliseconds after it): each answer, the first content frame and the first
+    /// complete frame, as the harness reports them.
+    pub timings: Vec<(String, u64)>,
 }
 
 impl State {
@@ -362,6 +379,11 @@ impl Root {
         self.shop_search_editor(cx);
         self.shop.scroll.set_offset(point(px(0.), px(0.)));
         self.shop.opened_at = Some(std::time::Instant::now());
+        self.shop.logged_content = false;
+        self.shop.logged_complete = false;
+        self.shop.page_builds = 0;
+        self.shop.page_build_us = 0;
+        self.shop.timings.clear();
         self.shop.feed_visible = FEED_FIRST;
         // Captures draw the same words every run.
         #[cfg(feature = "capture")]
@@ -380,6 +402,10 @@ impl Root {
         self.shop_request("shop:home", data::shop_home_route("home"));
         self.shop_request("shop:orbs", data::shop_home_route("orbs"));
         self.shop_request("shop:balance", data::BALANCE_ROUTE.to_owned());
+        // Module 923138 reads the achievements' unread state only for the `2026-07-orbchievements` treatment.
+        if self.stores.experiments.variant(ORBCHIEVEMENTS_EXPERIMENT) == Some(1) {
+            self.shop_request("shop:orb-unread", ORB_UNREAD_ROUTE.to_owned());
+        }
         self.shop_request("shop:promotions", deals::promotions_route());
         self.shop_request("shop:sequenced", deals::SEQUENCED_OFFERS_ROUTE.to_owned());
         self.shop_request("shop:storefronts", data::STOREFRONT_CONFIG_ROUTE.to_owned());
@@ -457,6 +483,43 @@ impl Root {
     pub(super) fn shop_img_ready(&self, url: &str) -> Option<std::sync::Arc<gpui::Image>> {
         let key = format!("shop:img:{url}");
         self.images.get(&key).cloned()
+    }
+
+    /// Milliseconds since the Shop was last opened, for the loading-time logs.
+    pub(super) fn shop_since_open(&self) -> u64 {
+        self.shop
+            .opened_at
+            .map_or(0, |at| at.elapsed().as_millis() as u64)
+    }
+
+    /// Logs, once per opening, the first frame with the page's content and the first with every picture drawn.
+    pub(super) fn shop_log_progress(&mut self, content: bool) {
+        if content && !self.shop.logged_content {
+            self.shop.logged_content = true;
+            let at = self.shop_since_open();
+            self.shop
+                .timings
+                .push(("first content frame".to_owned(), at));
+            tracing::debug!(
+                since_open = self.shop_since_open(),
+                builds = self.shop.page_builds,
+                build_ms = self.shop.page_build_us / 1000,
+                "shop first content frame"
+            );
+        }
+        let asked = self.shop.img_asked.len();
+        if content && !self.shop.logged_complete && asked > 0 && self.shop.img_seen.len() >= asked {
+            self.shop.logged_complete = true;
+            let at = self.shop_since_open();
+            self.shop.timings.push(("complete frame".to_owned(), at));
+            tracing::debug!(
+                since_open = self.shop_since_open(),
+                pictures = asked,
+                builds = self.shop.page_builds,
+                build_ms = self.shop.page_build_us / 1000,
+                "shop complete frame"
+            );
+        }
     }
 
     /// The pictures the Shop asked for, drawn and still missing, with the times from asking to the first draw.
@@ -559,6 +622,11 @@ impl Root {
         let Some(body) = self.fetched.get(key).cloned() else {
             return;
         };
+        let since_open = self.shop_since_open();
+        tracing::debug!(request = shop_request_kind(key), since_open, "shop answer");
+        self.shop
+            .timings
+            .push((shop_request_kind(key).to_owned(), since_open));
         if key.starts_with("shop:usenow:") {
             self.shop_use_now_answered(key, &body, cx);
             return;
@@ -587,6 +655,11 @@ impl Root {
             return;
         }
         if self.shop_game_servers_fetched(key, &body, cx) {
+            cx.notify();
+            return;
+        }
+        if key == "shop:orb-unread" {
+            self.shop.orb_unread = orb_unread(&body);
             cx.notify();
             return;
         }
@@ -668,9 +741,9 @@ impl Root {
                     }
                 }
                 if key == "shop:home" {
-                    self.shop.home = home;
+                    self.shop.home = std::rc::Rc::new(home);
                 } else {
-                    self.shop.orbs = home;
+                    self.shop.orbs = std::rc::Rc::new(home);
                 }
                 self.shop_need_products(&wanted);
             }
@@ -883,10 +956,19 @@ impl Root {
             }
         }
         written.sort();
+        let timings: Vec<String> = self
+            .shop
+            .timings
+            .iter()
+            .map(|(what, at)| format!("  {at:>6} ms {what}"))
+            .collect();
         format!(
-            "shop dump: {}\n{}",
+            "shop dump: {}\n{}\nshop timings (page built {} times, {} ms):\n{}",
             written.join(", "),
-            self.shop_image_report()
+            self.shop_image_report(),
+            self.shop.page_builds,
+            self.shop.page_build_us / 1000,
+            timings.join("\n")
         )
     }
 
@@ -945,6 +1027,42 @@ impl Root {
         });
         cx.notify();
         "shop-error: opened".to_owned()
+    }
+
+    /// Capture only: `shop-countdown <seconds>`: a live sale of 20% on the hero's collection that ends in `seconds`,
+    /// in place of the promotions read from the API.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_shop_countdown(&mut self, arg: &str, cx: &mut Context<Self>) -> String {
+        let Some(seconds) = arg.trim().parse::<i64>().ok() else {
+            return "shop-countdown: seconds?".to_owned();
+        };
+        let Some(collection) = self.shop.home.blocks.iter().find_map(|block| match block {
+            data::Block::Hero(hero) => Some(hero.category.clone()),
+            _ => None,
+        }) else {
+            return "shop-countdown: no hero".to_owned();
+        };
+        let now = deals_view::now_ms();
+        self.shop.promotions = vec![deals::Promotion {
+            id: "0".to_owned(),
+            application_id: data::APPLICATION_ID.to_owned(),
+            sku_ids: None,
+            starts_at: Some(now - 1_000),
+            ends_at: Some(now + seconds * 1_000),
+            reward_status: None,
+            discount: Some((2, 20, true)),
+            collectibles: Some(deals::Collectibles::Sale {
+                collection_id: collection,
+                style: deals::CountdownStyle::Dark,
+                show_cta: false,
+                left: false,
+            }),
+            nav_tab: None,
+            targeted_offer: false,
+        }];
+        self.shop.promotion_ended = None;
+        cx.notify();
+        "shop-countdown: on".to_owned()
     }
 
     #[cfg(feature = "capture")]
@@ -1119,6 +1237,8 @@ impl Root {
             .into_any_element()
     }
 
+    /// The page: the header and the bar under it, drawn by the main view, over the scroller, a region of its own
+    /// (`regions::Kind::Shop`), so the header's moving placeholder does not build the page's cards again each frame.
     pub(super) fn shop_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let in_game_shop = self.shop.game_shop.is_some() && !self.shop.wishlist_open;
         let header = if in_game_shop {
@@ -1126,6 +1246,80 @@ impl Root {
         } else {
             self.shop_header(window, cx)
         };
+        let view = self.regions.place(
+            super::regions::Kind::Shop,
+            super::regions::style_of(super::regions::Kind::Shop),
+        );
+        let notice = self.shop.notice.clone().map(|message| {
+            div()
+                .absolute()
+                .bottom(px(16.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    text(14., 18., 500., "--text-strong")
+                        .px(px(16.))
+                        .py(px(10.))
+                        .rounded(px(8.))
+                        .bg(color("--background-surface-higher"))
+                        .child(message),
+                )
+        });
+        let nagbar = shop_nagbar_visible(self.shop.tab, in_game_shop, self.shop.wishlist_open)
+            .then(|| self.shop_nagbar_bar(cx))
+            .flatten();
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .relative()
+            .pt(px(1.))
+            // `.shop_Mqg79R`: the 1px top border over the page's own `--background-base-lower`.
+            .bg(color("--background-base-lower"))
+            .child(super::settings::client_theme::frame_border_overlay(
+                super::settings::client_theme::BorderOver::Painted,
+            ))
+            .child(
+                div()
+                    .parity("shop-page")
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(color("--background-base-lower"))
+                    .child(header)
+                    .children(nagbar)
+                    .child(
+                        div()
+                            .parity("shop-view")
+                            .relative()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(view)
+                            .child(self.shop_countdown_digits()),
+                    )
+                    .children(notice),
+            )
+            .into_any_element()
+    }
+
+    /// The scroller of the page and its scrollbar (the `Shop` region's content).
+    pub(super) fn shop_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let started = std::time::Instant::now();
+        let body = self.shop_body_inner(window, cx);
+        self.shop.page_builds += 1;
+        self.shop.page_build_us += started.elapsed().as_micros() as u64;
+        body
+    }
+
+    fn shop_body_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.shop.countdown_slots.borrow_mut().clear();
+        if !self.shop_active() {
+            return div().into_any_element();
+        }
+        let in_game_shop = self.shop.game_shop.is_some() && !self.shop.wishlist_open;
         let scroll = self.shop.scroll.clone();
         let active_key = match self.shop.tab {
             Tab::Featured => "shop:home",
@@ -1156,52 +1350,11 @@ impl Root {
             .track_scroll(&scroll)
             .pr(px(GUTTER))
             .child(body);
-        let notice = self.shop.notice.clone().map(|message| {
-            div()
-                .absolute()
-                .bottom(px(16.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    text(14., 18., 500., "--text-strong")
-                        .px(px(16.))
-                        .py(px(10.))
-                        .rounded(px(8.))
-                        .bg(color("--background-surface-higher"))
-                        .child(message),
-                )
-        });
-        let nagbar = shop_nagbar_visible(self.shop.tab, in_game_shop, self.shop.wishlist_open)
-            .then(|| self.shop_nagbar_bar(cx))
-            .flatten();
         div()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .pt(px(1.))
-            .child(
-                div()
-                    .parity("shop-page")
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .bg(color("--background-base-lower"))
-                    .child(header)
-                    .children(nagbar)
-                    .child(
-                        div()
-                            .parity("shop-view")
-                            .relative()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .child(scroller)
-                            .child(gutter_scrollbar(scroll)),
-                    )
-                    .children(notice),
-            )
+            .relative()
+            .size_full()
+            .child(scroller)
+            .child(gutter_scrollbar(scroll))
             .into_any_element()
     }
 
@@ -1573,8 +1726,12 @@ impl Root {
                 self.shop.suggest_selected = None;
             }
         }
-        let placeholder =
-            (animated && !filled).then(|| self.shop_search_placeholder(focused, border, cx));
+        let placeholder = (animated && !filled).then(|| {
+            // Held while the window is in the background, minimised or covered: nothing there sees it move.
+            let shown =
+                window.is_window_active() && window.visibility() == gpui::WindowVisibility::Visible;
+            self.shop_search_placeholder(focused || !shown, border, cx)
+        });
         let list_open = animated && focused && !filled && !self.shop.suggest_dismissed;
         let suggestions = list_open.then(|| self.shop_search_suggestions(border, cx));
         div()
@@ -1788,7 +1945,8 @@ impl Root {
                 if this.shop.placeholder_wake == Some(at) {
                     this.shop.placeholder_wake = None;
                     if this.shop_active() {
-                        cx.notify();
+                        // The Shop is drawn by the main view alone: the regions beside it keep their frames.
+                        super::regions::wake_main(cx);
                     }
                 }
             })
@@ -1913,9 +2071,16 @@ impl Root {
     /// The balance pill: the Orbs mark and the amount, with the popout of module 986630 on hover.
     fn shop_balance_pill(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let amount = self.shop.balance.unwrap_or(0);
+        let unread = self.shop.orb_unread;
+        let label = dc_intl::format(
+            if unread { "AgMngw" } else { "zPaLL9" },
+            &[("balance", dc_intl::Arg::Num(amount as f64))],
+        );
         div()
             .id("shop-balance")
             .parity("shop-balance")
+            .aria_label(label)
+            .relative()
             .flex_none()
             .h(px(32.))
             .px(px(12.))
@@ -1932,6 +2097,28 @@ impl Root {
             }))
             .child(icon("shop_orb_18", 20., "--text-default"))
             .child(text(16., 20., 600., "--text-default").child(amount.to_string()))
+            // `.notificationBadge_0XT54_`: an 8px brand dot at top -1px, inset-inline-end -1px, ringed by a 2px
+            // outline of the page's background.
+            .when(unread, |pill| {
+                pill.child(
+                    div()
+                        .absolute()
+                        .top(px(-1. - 2.))
+                        .right(px(-1. - 2.))
+                        .size(px(8. + 4.))
+                        .rounded_full()
+                        .bg(color("--background-base-lower"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(color("--background-brand")),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -2057,18 +2244,21 @@ impl Root {
         let (left, entries): (f32, Vec<Row>) = match menu {
             Menu::Browse => (
                 179.,
-                [
-                    "Avatar Decorations",
-                    "Nameplates",
-                    "Profile Effects",
-                    "Profile Frames",
-                    "Bundles",
-                    "Collabs",
-                    "Shop All",
-                ]
-                .into_iter()
-                .map(|label| (label.to_owned(), None, false, Some(Tab::Browse), None, None))
-                .collect(),
+                // "Offer Eligible" leads while the account holds an earned targeted offer (module 513513 `ei`).
+                deals::offer_eligible(&self.shop.promotions)
+                    .then_some(OFFER_ELIGIBLE)
+                    .into_iter()
+                    .chain([
+                        "Avatar Decorations",
+                        "Nameplates",
+                        "Profile Effects",
+                        "Profile Frames",
+                        "Bundles",
+                        "Collabs",
+                        "Shop All",
+                    ])
+                    .map(|label| (label.to_owned(), None, false, Some(Tab::Browse), None, None))
+                    .collect(),
             ),
             Menu::GameShops => {
                 let games = self.shop.game_shops.clone();
@@ -2113,6 +2303,7 @@ impl Root {
             .into_iter()
             .map(|(label, icon_url, beta, tab, game, collection)| {
                 let art = icon_url.and_then(|url| self.shop_img_box(&url, 32., 32.));
+                let offer = menu == Menu::Browse && label == OFFER_ELIGIBLE;
                 let shown = if game.is_some() || collection.is_some() {
                     label.clone()
                 } else {
@@ -2158,6 +2349,14 @@ impl Root {
                     }))
                     .child(text(14., 18., 600., "--text-strong").child(shown))
                     .when(beta, |row| row.child(beta_badge()))
+                    // `trailingIndicator: {type: "icon", icon: TagIcon}`.
+                    .when(offer, |row| {
+                        row.child(div().flex_1()).child(div().ml(px(8.)).child(icon(
+                            "shop_tag",
+                            20.,
+                            "--interactive-text-default",
+                        )))
+                    })
                     .into_any_element()
             })
             .collect();
@@ -2235,6 +2434,8 @@ impl Root {
                 self.shop.filters.item_types.push(kind.to_owned());
             }
             self.shop.filters.collabs = label == "Collabs";
+            // `setOfferEligibleFilter`: the search sends `promotion_filter=true`.
+            self.shop.filters.offer_eligible = label == OFFER_ELIGIBLE;
             self.shop_default_sort();
         }
         if let Some(tab) = tab {
@@ -2465,6 +2666,29 @@ impl NavOption {
     }
 }
 
+/// A shop request's key without its ids, for the logs: `shop:skus:<first>:<count>` is `shop:skus`.
+fn shop_request_kind(key: &str) -> &str {
+    match key.match_indices(':').nth(1) {
+        Some((at, _)) => &key[..at],
+        None => key,
+    }
+}
+
+/// The experiment that turns on Orb achievements (`Hy` of module 362862).
+const ORBCHIEVEMENTS_EXPERIMENT: &str = "2026-07-orbchievements";
+
+/// `ORB_USER_CHALLENGES_UNREAD_STATE`.
+const ORB_UNREAD_ROUTE: &str = "/users/@me/achievements/unread-state";
+
+/// Whether the unread state asks for the dot: a new achievement not yet seen, or one earned and not claimed
+/// (`hasUnreadUpdate` of store 673125 before the challenges themselves are loaded).
+fn orb_unread(body: &serde_json::Value) -> bool {
+    body["has_unread_new_achievement"] == true || body["has_unclaimed_achievements"] == true
+}
+
+/// The Browse entry of an earned targeted offer (`hY8Ft1`).
+const OFFER_ELIGIBLE: &str = "Offer Eligible";
+
 /// The icon of a promotion's tab (`s` of module 22007): `TagIcon`, `NitroWheelIcon` or `OrbsIcon`.
 fn nav_icon(name: Option<&str>) -> Option<&'static str> {
     match name? {
@@ -2501,6 +2725,19 @@ mod nagbar_tests {
         assert!(!shop_nagbar_visible(Tab::Featured, false, true));
         assert_eq!(dc_intl::t("WQdkbb"), "Terms apply.");
         assert!(!dc_intl::t("WAI6xu").is_empty());
+    }
+
+    #[test]
+    fn orb_pill_dot_follows_the_unread_state() {
+        use serde_json::json;
+        assert!(!orb_unread(&json!({})));
+        assert!(!orb_unread(&json!({
+            "has_unread_new_achievement": false,
+            "has_unclaimed_achievements": false
+        })));
+        assert!(orb_unread(&json!({ "has_unread_new_achievement": true })));
+        assert!(orb_unread(&json!({ "has_unclaimed_achievements": true })));
+        assert!(!orb_unread(&json!({ "fetch_failed": true })));
     }
 
     #[test]

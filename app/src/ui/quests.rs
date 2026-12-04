@@ -2623,7 +2623,12 @@ impl Root {
             .flex_1()
             .min_w(px(0.))
             .h_full()
+            .relative()
             .pt(px(1.))
+            // `.container_ZTJWQo` (620241): the 1px top border with no background of its own.
+            .child(super::settings::client_theme::frame_border_overlay(
+                super::settings::client_theme::BorderOver::Frame,
+            ))
             .child(
                 div()
                     .relative()

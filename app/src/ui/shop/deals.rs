@@ -85,6 +85,8 @@ pub struct Promotion {
     pub collectibles: Option<Collectibles>,
     /// `navigation.tab` of a sale or a sequenced offer, `shared.navigation.tab` of a collect-and-claim.
     pub nav_tab: Option<NavTab>,
+    /// `tenant_metadata.collectibles.type` is `TARGETED_OFFER` (`Dj` of module 518865).
+    pub targeted_offer: bool,
 }
 
 /// A promotion's own header tab: its title, an icon name (`TAG`, `NITRO` or `ORBS`, module 805974) and its collection.
@@ -179,6 +181,8 @@ pub fn parse_promotion(value: &Value) -> Option<Promotion> {
         }),
         collectibles: parse_collectibles(&value["tenant_metadata"]["collectibles"]),
         nav_tab: parse_nav_tab(&value["tenant_metadata"]["collectibles"]),
+        targeted_offer: value["tenant_metadata"]["collectibles"]["type"].as_str()
+            == Some("TARGETED_OFFER"),
     })
 }
 
@@ -200,6 +204,17 @@ fn parse_nav_tab(value: &Value) -> Option<NavTab> {
         collection_id: text(&value["collection_id"])?,
         collect_and_claim,
     })
+}
+
+/// `rewardStatus` `EARNED` (`GM` of module 288106).
+const REWARD_EARNED: i64 = 1;
+
+/// `HH` of module 758461: the storefront's first promotion is a targeted offer whose reward was earned. Browse then
+/// lists "Offer Eligible".
+pub fn offer_eligible(promotions: &[Promotion]) -> bool {
+    promotions
+        .first()
+        .is_some_and(|first| first.targeted_offer && first.reward_status == Some(REWARD_EARNED))
 }
 
 /// `rewardStatus` `CONSUMED` (`GM` of module 288106).
@@ -575,6 +590,23 @@ mod tests {
             })
         );
         assert_eq!(promotions[1].collectibles, Some(Collectibles::Other));
+    }
+
+    #[test]
+    fn offer_eligible_needs_an_earned_targeted_offer_first() {
+        let list = |kind: &str, status: i64| {
+            parse_promotions(&json!({"promotions": [{
+                "id": "1", "reward_status": status,
+                "tenant_metadata": {"collectibles": {"type": kind}}
+            }]}))
+        };
+        assert!(offer_eligible(&list("TARGETED_OFFER", 1)));
+        assert!(!offer_eligible(&list("TARGETED_OFFER", 2)));
+        assert!(!offer_eligible(&list("COLLECTION_SALE", 1)));
+        // The fixture's targeted offer is second: no entry.
+        assert!(!offer_eligible(&parse_promotions(
+            &fixture()["storefront_promotions"]
+        )));
     }
 
     #[test]
