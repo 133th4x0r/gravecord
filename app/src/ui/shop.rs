@@ -64,6 +64,20 @@ pub(super) enum Menu {
     Balance,
 }
 
+/// The search placeholder's moving option as the header laid it out: when its 7 seconds began on the motion clock,
+/// whether it came back from focus, its words, the gradient's colours and the place it was given.
+#[derive(Default)]
+struct PlaceholderSlot {
+    live: bool,
+    since: f64,
+    resumed: bool,
+    option: String,
+    colors: [gpui::Rgba; 3],
+    bounds: Option<(gpui::Bounds<gpui::Pixels>, gpui::ContentMask<gpui::Pixels>)>,
+    /// The motion-clock time of the pending wake for the next motion.
+    wake_at: Option<f64>,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub open: bool,
@@ -192,6 +206,8 @@ pub(super) struct State {
     pub countdown_ticking: bool,
     /// Where the countdown's digit tiles were laid out, for the main view to draw their digits over them.
     countdown_slots: std::rc::Rc<std::cell::RefCell<deals_view::CountdownSlots>>,
+    /// The moving option of the search placeholder, for the main view to draw over the place the header left it.
+    placeholder_slot: std::rc::Rc<std::cell::RefCell<PlaceholderSlot>>,
     /// The calendar day the pointer is over.
     pub hover_tile: Option<i64>,
     /// The search words of this visit (`searchSuggestions`), the one in the field (`placeholderIndex`), when it
@@ -1239,13 +1255,12 @@ impl Root {
 
     /// The page: the header and the bar under it, drawn by the main view, over the scroller, a region of its own
     /// (`regions::Kind::Shop`), so the header's moving placeholder does not build the page's cards again each frame.
-    pub(super) fn shop_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn shop_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let in_game_shop = self.shop.game_shop.is_some() && !self.shop.wishlist_open;
-        let header = if in_game_shop {
-            self.shop_game_header(cx)
-        } else {
-            self.shop_header(window, cx)
-        };
+        let header = self.regions.place(
+            super::regions::Kind::ShopHeader,
+            super::regions::style_of(super::regions::Kind::ShopHeader),
+        );
         let view = self.regions.place(
             super::regions::Kind::Shop,
             super::regions::style_of(super::regions::Kind::Shop),
@@ -1290,6 +1305,7 @@ impl Root {
                     .flex_col()
                     .bg(color("--background-base-lower"))
                     .child(header)
+                    .child(self.shop_placeholder_option())
                     .children(nagbar)
                     .child(
                         div()
@@ -1303,6 +1319,23 @@ impl Root {
                     .children(notice),
             )
             .into_any_element()
+    }
+
+    /// The page's header bar (the `ShopHeader` region's content): the Shop's tabs and search, or a game shop's bar.
+    pub(super) fn shop_header_region(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.shop.placeholder_slot.borrow_mut().live = false;
+        if !self.shop_active() {
+            return div().into_any_element();
+        }
+        if self.shop.game_shop.is_some() && !self.shop.wishlist_open {
+            self.shop_game_header(cx)
+        } else {
+            self.shop_header(window, cx)
+        }
     }
 
     /// The scroller of the page and its scrollbar (the `Shop` region's content).
@@ -1840,13 +1873,10 @@ impl Root {
     ) -> AnyElement {
         let frozen = crate::ui::motion::is_frozen();
         let now = crate::ui::motion::now();
-        let mut opacity = 1.;
-        let mut shine = None;
-        if focused || frozen {
-            self.shop.placeholder_since = None;
-        } else {
+        let moving = !(focused || frozen);
+        if moving {
             let since = *self.shop.placeholder_since.get_or_insert(now);
-            let mut t = now - since;
+            let t = now - since;
             let count = self.shop.suggestions.len().max(1);
             if t >= search_hint::CYCLE_MS {
                 let steps = (t / search_hint::CYCLE_MS).floor();
@@ -1854,15 +1884,13 @@ impl Root {
                     (self.shop.placeholder_index + steps as usize) % count;
                 self.shop.placeholder_since = Some(since + steps * search_hint::CYCLE_MS);
                 self.shop.placeholder_resumed = false;
-                t -= steps * search_hint::CYCLE_MS;
             }
-            let resumed = self.shop.placeholder_resumed;
-            opacity = search_hint::option_opacity(t, resumed);
-            shine = search_hint::shine_position(t);
-            match search_hint::next_motion(t, resumed) {
-                None => crate::ui::motion::keep_animating_here(),
-                Some(wait) => self.shop_placeholder_wake(now + wait, cx),
-            }
+            // The header is built again when the option changes; the fades and the shine in between are drawn by the
+            // main view (`shop_placeholder_option`), frame by frame.
+            let since = self.shop.placeholder_since.unwrap_or(now);
+            self.shop_placeholder_wake(since + search_hint::CYCLE_MS, cx);
+        } else {
+            self.shop.placeholder_since = None;
         }
         let option = self
             .shop
@@ -1873,38 +1901,42 @@ impl Root {
         let whole = dc_intl::format("bRwRwX", &[("option", dc_intl::Arg::Str("\u{0}".into()))]);
         let (before, after) = whole.split_once('\u{0}').unwrap_or((whole.as_str(), ""));
         let placeholder = color("--input-placeholder-text-default");
-        let option_text: AnyElement = match shine {
-            // `animatedPlaceholderShine_AV6l5m`: the gradient's highlight and peak over the placeholder colour, sampled
-            // at each character's middle.
-            Some(position) => {
-                let light = super::theme() == dc_tokens::Theme::Light;
-                let colors = if light {
-                    let brand = color("--control-primary-background-default");
-                    [placeholder, brand, brand]
-                } else {
-                    [placeholder, color("--text-default"), color("--text-strong")]
-                };
-                let chars = option.chars().count().max(1) as f32;
-                let highlights: Vec<_> = option
-                    .char_indices()
-                    .enumerate()
-                    .map(|(index, (at, ch))| {
-                        let x = (index as f32 + 0.5) / chars;
-                        let tint = search_hint::shine_color(x, position, colors);
-                        (
-                            at..at + ch.len_utf8(),
-                            gpui::HighlightStyle {
-                                color: Some(tint.into()),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect();
-                gpui::StyledText::new(option.to_owned())
-                    .with_highlights(highlights)
-                    .into_any_element()
+        let option_place = if moving {
+            // `animatedPlaceholderShine_AV6l5m`: the gradient's highlight and peak over the placeholder colour.
+            let colors = if super::theme() == dc_tokens::Theme::Light {
+                let brand = color("--control-primary-background-default");
+                [placeholder, brand, brand]
+            } else {
+                [placeholder, color("--text-default"), color("--text-strong")]
+            };
+            {
+                let mut slot = self.shop.placeholder_slot.borrow_mut();
+                slot.live = true;
+                slot.since = self.shop.placeholder_since.unwrap_or(now);
+                slot.resumed = self.shop.placeholder_resumed;
+                slot.option = option.to_owned();
+                slot.colors = colors;
+                slot.bounds = None;
             }
-            None => option.to_owned().into_any_element(),
+            let slot = self.shop.placeholder_slot.clone();
+            // The option's place, its width kept by the text drawn clear: the main view draws the option there.
+            div()
+                .flex_none()
+                .relative()
+                .text_color(gpui::transparent_black())
+                .child(option.to_owned())
+                .child(
+                    gpui::canvas(
+                        move |bounds, window, _| {
+                            slot.borrow_mut().bounds = Some((bounds, window.content_mask()));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+        } else {
+            div().flex_none().child(option.to_owned())
         };
         div()
             .absolute()
@@ -1921,9 +1953,96 @@ impl Root {
             .line_height(px(18.))
             .text_color(placeholder)
             .child(before.to_owned())
-            .child(div().flex_none().opacity(opacity).child(option_text))
+            .child(option_place)
             .when(!after.is_empty(), |row| row.child(after.to_owned()))
             .into_any_element()
+    }
+
+    /// The moving option of the search placeholder (`PlaceholderSlot`), drawn by the main view over the place the
+    /// header left for it: its fade (`placeholderOptionFade_AV6l5m`) and its shine, each character in the gradient's
+    /// colour at its middle. While it moves it asks for the main view's next frame alone, on the shared frame clock;
+    /// between the motions it waits for the next one.
+    fn shop_placeholder_option(&self) -> AnyElement {
+        let slot = self.shop.placeholder_slot.clone();
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                let mut slot = slot.borrow_mut();
+                let Some((bounds, mask)) = slot.bounds.filter(|_| slot.live) else {
+                    return;
+                };
+                let now = crate::ui::motion::now();
+                let t = now - slot.since;
+                if t >= search_hint::CYCLE_MS {
+                    // The header changes the option at this time.
+                    return;
+                }
+                let opacity = search_hint::option_opacity(t, slot.resumed);
+                let shine = search_hint::shine_position(t);
+                let chars = slot.option.chars().count().max(1) as f32;
+                let mut style = window.text_style();
+                style.font_size = px(14.).into();
+                style.line_height = px(18.).into();
+                let runs: Vec<gpui::TextRun> = slot
+                    .option
+                    .chars()
+                    .enumerate()
+                    .map(|(index, ch)| {
+                        let tint = match shine {
+                            Some(position) => search_hint::shine_color(
+                                (index as f32 + 0.5) / chars,
+                                position,
+                                slot.colors,
+                            ),
+                            None => slot.colors[0],
+                        };
+                        let mut tint: gpui::Hsla = tint.into();
+                        tint.a *= opacity;
+                        let mut run = style.to_run(ch.len_utf8());
+                        run.color = tint;
+                        run
+                    })
+                    .collect();
+                if !runs.is_empty() {
+                    let text: SharedString = slot.option.clone().into();
+                    let line = window.text_system().shape_line(text, px(14.), &runs, None);
+                    window.with_content_mask(Some(mask), |window| {
+                        let _ = line.paint(
+                            bounds.origin,
+                            px(18.),
+                            gpui::TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                match search_hint::next_motion(t, slot.resumed) {
+                    None => crate::ui::motion::wake_main_paced(window, cx),
+                    Some(wait) => {
+                        let at = now + wait;
+                        if slot
+                            .wake_at
+                            .is_some_and(|pending| pending <= at && pending > now)
+                        {
+                            return;
+                        }
+                        slot.wake_at = Some(at);
+                        window
+                            .spawn(cx, async move |cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(wait.ceil() as u64 + 1))
+                                    .await;
+                                let _ = cx.update(|_, cx| super::regions::wake_main(cx));
+                            })
+                            .detach();
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
     }
 
     /// Redraws the field when the placeholder next moves, on the motion clock's `at`.
@@ -1944,8 +2063,9 @@ impl Root {
             this.update(cx, |this, cx| {
                 if this.shop.placeholder_wake == Some(at) {
                     this.shop.placeholder_wake = None;
-                    if this.shop_active() {
-                        // The Shop is drawn by the main view alone: the regions beside it keep their frames.
+                    if this.shop_active()
+                        && !super::regions::wake_kinds(cx, &[super::regions::Kind::ShopHeader])
+                    {
                         super::regions::wake_main(cx);
                     }
                 }

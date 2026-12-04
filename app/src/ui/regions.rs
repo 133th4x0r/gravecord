@@ -33,9 +33,11 @@ pub(crate) enum Kind {
     DmProfile,
     Friends,
     Shop,
+    UserPanel,
+    ShopHeader,
 }
 
-pub(crate) const KINDS: usize = 10;
+pub(crate) const KINDS: usize = 12;
 const ALL: [Kind; KINDS] = [
     Kind::Titlebar,
     Kind::Rail,
@@ -47,6 +49,8 @@ const ALL: [Kind; KINDS] = [
     Kind::DmProfile,
     Kind::Friends,
     Kind::Shop,
+    Kind::UserPanel,
+    Kind::ShopHeader,
 ];
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub(crate) const NAMES: [&str; KINDS] = [
@@ -60,6 +64,8 @@ pub(crate) const NAMES: [&str; KINDS] = [
     "dm_profile",
     "friends",
     "shop",
+    "user_panel_region",
+    "shop_header",
 ];
 
 static COUNT: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
@@ -443,6 +449,10 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
         Kind::Friends => style.flex_1().min_w(px(0.)).h_full(),
         // The Shop's scroller under its header (`.view` of module 367234).
         Kind::Shop => style.size_full(),
+        // Over the whole column: the panel places itself 8px from its left and bottom (`panels_pog62O`).
+        Kind::UserPanel => style.absolute().inset_0(),
+        // The Shop's bar: 48 and its 1px bottom border.
+        Kind::ShopHeader => style.flex_none().w_full().h(px(49.)),
     }
 }
 
@@ -536,6 +546,8 @@ impl Root {
                 .unwrap_or_else(|| div().into_any_element()),
             Kind::Friends => self.friends_panel(window, cx),
             Kind::Shop => self.shop_body(window, cx),
+            Kind::UserPanel => self.user_panel(cx).into_any_element(),
+            Kind::ShopHeader => self.shop_header_region(window, cx),
             Kind::Messages if hidden("messages") => div().into_any_element(),
             Kind::Messages => {
                 if enabled(Kind::Messages) {
@@ -619,7 +631,9 @@ impl Root {
 /// override them (`GRAVECORD_REGIONS=0` turns all off, `all` or a comma-separated list enables specific regions).
 // Keep `Kind::Composer` (index 6) uncached so focus/caret and platform input handler registration never
 // serve stale paints after rapid DM/channel switches.
-const CACHED: [bool; KINDS] = [true, true, true, true, true, true, false, true, true, true];
+const CACHED: [bool; KINDS] = [
+    true, true, true, true, true, true, false, true, true, true, true, true,
+];
 
 fn enabled(kind: Kind) -> bool {
     #[cfg(feature = "capture")]

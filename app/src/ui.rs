@@ -4522,7 +4522,9 @@ impl Root {
                 self.image_arrived(&key);
                 self.nitro_background_fetched(bytes, cx);
             }
-            Update::Image { key, bytes } if key == quests::HERO_VIDEO_KEY => {
+            Update::Image { key, bytes }
+                if key == quests::HERO_VIDEO_KEY || key == quests::HOME_HERO_POSTER_KEY =>
+            {
                 self.quests_hero_video_fetched(bytes, cx);
             }
             Update::Image { key, bytes } if key.starts_with("text:") => {
@@ -18762,7 +18764,7 @@ impl Render for Root {
                         } else if self.quests_active() {
                             self.quests_page(window, cx)
                         } else if self.shop_active() {
-                            self.shop_page(window, cx)
+                            self.shop_page(cx)
                         } else if self.message_requests_active() {
                             self.message_requests_page(window, rows.into_any_element(), cx)
                         } else if self.library_active() {
@@ -19239,7 +19241,12 @@ impl Render for Root {
                     let panel = if plugin_hooks::collapsible_ui::user_area_collapsed() {
                         self.collapsible_ui_collapsed_user_bar(cx)
                     } else {
-                        self.user_panel(cx).into_any_element()
+                        // A region of its own: what only the main view draws (a moving placeholder, a countdown)
+                        // does not build the panel again each frame.
+                        self.regions.place(
+                            regions::Kind::UserPanel,
+                            regions::style_of(regions::Kind::UserPanel),
+                        )
                     };
                     this.child(motion::layers::faded(panel, base_opacity))
                 })
