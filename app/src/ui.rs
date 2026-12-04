@@ -13118,9 +13118,10 @@ impl Root {
                             this.text_color(color("--reaction-text-hover"))
                         }),
                 );
+            let (pad_top, pad_bottom) = reaction_row_padding();
             let row = div()
-                .pt(px(2.))
-                .pb(px(2.))
+                .pt(px(pad_top))
+                .pb(px(pad_bottom))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -16748,6 +16749,18 @@ fn relative_time_rounded(seconds_ago: i64, down: bool) -> String {
 }
 
 /// `code.inline` from the captured DOM: 0.2em padding plus the border, 20px tall, 1px below the line top.
+/// The space above and below the reaction pills. Officially they sit inside the accessories grid
+/// (`container_YUQhib`: 2px padding top and bottom) as `.reactions_MmKct8` (2px top, 6px bottom, -8px bottom
+/// margin). Ours draws the row after that container, so it takes the container's top padding and its own, and
+/// gives back the bottom: pills 4px under the content, the pills' own 4px margin the last space before the
+/// message's padding.
+fn reaction_row_padding() -> (f32, f32) {
+    let (container_top, container_bottom) = (2., 2.);
+    let (top, bottom, margin_bottom) = (2., 6., -8.);
+    let below: f32 = container_bottom + bottom + margin_bottom;
+    (container_top + top, below.max(0.))
+}
+
 fn inline_code_box() -> BoxStyle {
     BoxStyle {
         picture: None,
@@ -20289,6 +20302,14 @@ pub(super) fn unwrap_rest_response(envelope: &serde_json::Value) -> (bool, &serd
 mod tests {
     use super::{block_gaps, relative_time};
     use dc_markdown::parse;
+
+    #[test]
+    fn reaction_pills_sit_four_px_under_the_content_and_the_row_stays_38px() {
+        let (top, bottom) = super::reaction_row_padding();
+        assert_eq!((top, bottom), (4., 0.));
+        // 30px pills with their 4px bottom margin: the collapse animation's full height.
+        assert_eq!(top + 30. + 4. + bottom, 38.);
+    }
 
     #[test]
     fn composer_condenses_at_450_and_narrower() {
