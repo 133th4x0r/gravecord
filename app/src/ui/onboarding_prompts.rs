@@ -318,6 +318,9 @@ pub(super) struct Store {
     /// `MemberVerificationFormStore` (60175) as the onboarding flow reads it: each server's join form
     /// (`version`, `form_fields`), an empty one after a failed fetch.
     pub verification_forms: HashMap<Id, Value>,
+    /// `getInviteKeyForGuildId` of `InviteStore` (299091): the key of the invite last resolved or accepted for each
+    /// server.
+    pub invite_keys: HashMap<Id, String>,
 }
 
 impl Store {

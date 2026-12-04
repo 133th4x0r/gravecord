@@ -3387,7 +3387,7 @@ impl Root {
                     return;
                 }
                 if let Some(rest) = key.strip_prefix(member_onboarding::RULES_KEY) {
-                    self.onboarding_rules_answered(rest, cx);
+                    self.onboarding_rules_answered(rest, &body, cx);
                     return;
                 }
                 if let Some(rest) = key.strip_prefix(onboarding_prompts::SAVE_KEY) {
@@ -3876,6 +3876,9 @@ impl Root {
                     self.live_batch_failed(&key);
                 }
                 if self.fetch_failed(&key, &body, cx) {
+                    if key.starts_with(onboarding_prompts::FETCH_PREFIX) {
+                        self.onboarding_prompts_failed(&key, cx);
+                    }
                     // Retrying is driven by each key's own request guard (`retry_failed_fetch`).
                     cx.notify();
                     return;
@@ -4323,7 +4326,10 @@ impl Root {
                 if key.starts_with(badge_modal::CATALOG_PREFIX) {
                     self.badge_catalog_fetched(&key);
                 }
-                if key.starts_with("invite:") {
+                if let Some(code) = key.strip_prefix("invite:") {
+                    if let Some(invite) = self.fetched.get(&key).cloned() {
+                        self.onboarding_invite_seen(code, &invite);
+                    }
                     self.invite_fetched(&key);
                     self.invite_click_resolved(&key, cx);
                 }

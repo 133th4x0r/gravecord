@@ -36,6 +36,8 @@ pub(super) const FORM_KEY: &str = "member-onboarding-form:";
 pub(super) const RULES_KEY: &str = "member-onboarding-rules:";
 /// `W` of 215764: the cover moves on by itself (`setTimeout(..., 3e3)` on mount).
 const COVER_WAIT: Duration = Duration::from_millis(3000);
+/// `em` of 215764: with onboarding no longer to be shown, the page moves to the server after a second.
+const LEAVE_WAIT: Duration = Duration::from_millis(1000);
 /// `M.Iv(guild, 135, false, true)`: the size the cover asks the server icon at.
 const COVER_ICON: f32 = 135.;
 /// `PRIVACY` of 652215 (`${MARKETING_ENDPOINT}/privacy`).
@@ -66,6 +68,8 @@ pub(super) struct OnboardingFlow {
     pub(super) rules_read: bool,
     /// The rules' scroller, to tell when their last row comes into view.
     pub(super) rules_scroll: gpui::ScrollHandle,
+    /// The prompts failed to load (`not_applicable`): the page draws nothing and leaves for the server a second later.
+    pub(super) leaving: bool,
 }
 
 impl OnboardingFlow {
@@ -78,6 +82,7 @@ impl OnboardingFlow {
             cover_timer: false,
             rules_read: false,
             rules_scroll: gpui::ScrollHandle::new(),
+            leaving: false,
         }
     }
 }
@@ -180,13 +185,70 @@ fn merged_form(kept: Option<&Value>, fetched: Option<&Value>) -> Value {
     form
 }
 
-/// `fetchVerificationForm`: the member's own server, so `with_guild` is false.
-fn form_request(guild: Id) -> crate::net::Request {
+/// `fetchVerificationForm`: the member's own server, so `with_guild` is false; `invite_code` is the base code of the
+/// invite last seen for the server (`m0` of 21599: the key up to its `?`).
+fn form_request(guild: Id, invite_key: Option<&str>) -> crate::net::Request {
+    let invite = invite_key
+        .and_then(|key| key.split('?').next())
+        .map(|code| {
+            let code: String = url::form_urlencoded::byte_serialize(code.as_bytes()).collect();
+            format!("&invite_code={code}")
+        })
+        .unwrap_or_default();
     crate::net::Request::Rest {
         key: Some(format!("{FORM_KEY}{guild}")),
         method: reqwest::Method::GET,
-        route: format!("/guilds/{guild}/member-verification?with_guild=false"),
+        route: format!("/guilds/{guild}/member-verification?with_guild=false{invite}"),
         body: None,
+    }
+}
+
+/// The server of a resolved or accepted invite (`invite.guild.id`).
+fn invite_guild(invite: &Value) -> Option<Id> {
+    invite["guild"]["id"].as_str()?.parse().ok()
+}
+
+/// `INVITE_ACCEPT_SUCCESS` of 60175: an invite that carries a join form puts it in place for its server
+/// (`{version, description ?? "", form_fields}`).
+fn accepted_form(invite: &Value) -> Option<(Id, Value)> {
+    let guild = invite_guild(invite)?;
+    let form = &invite["member_verification_form"];
+    if !form.is_object() {
+        return None;
+    }
+    let description = if form["description"].is_null() {
+        json!("")
+    } else {
+        form["description"].clone()
+    };
+    Some((
+        guild,
+        json!({
+            "version": form["version"].clone(),
+            "description": description,
+            "form_fields": form["form_fields"].clone(),
+        }),
+    ))
+}
+
+/// What the rules' answer does besides completing onboarding (408213 `submitVerificationForm`).
+#[derive(Debug, PartialEq)]
+enum RulesAnswer {
+    /// `USER_GUILD_JOIN_REQUEST_UPDATE` with the request the server answered.
+    Request(Value),
+    /// 429: the context menu closes and "WOAH THERE. WAY TOO SPICY" is shown.
+    TooMany,
+    /// Any other failure: thrown, and swallowed by `ec`.
+    Failed,
+}
+
+fn rules_answer(report: &Value) -> RulesAnswer {
+    if report["ok"].as_bool() == Some(true) {
+        RulesAnswer::Request(report["body"].clone())
+    } else if report["status"].as_u64() == Some(429) {
+        RulesAnswer::TooMany
+    } else {
+        RulesAnswer::Failed
     }
 }
 
@@ -566,6 +628,10 @@ impl Root {
         let Some(guild) = self.stores.guild(flow.guild_id) else {
             return div().into_any_element();
         };
+        if flow.leaving {
+            // `shouldShowOnboarding` is false: `em` renders nothing until it moves to the server.
+            return div().flex_1().into_any_element();
+        }
         let viewport = window.viewport_size();
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let splash = self.onboarding_splash(guild);
@@ -1388,7 +1454,10 @@ impl Root {
         match step {
             FlowStep::Prompt(_) => {
                 if self.stores.guild(guild).is_some_and(fetches_form) {
-                    let _ = self.requests.send(form_request(guild));
+                    let invite = self.onboarding_prompts.invite_keys.get(&guild);
+                    let _ = self
+                        .requests
+                        .send(form_request(guild, invite.map(String::as_str)));
                 }
             }
             FlowStep::Rules => {
@@ -1510,12 +1579,36 @@ impl Root {
         cx.notify();
     }
 
-    /// The answer to the rules: whatever it is (`try { await submitVerificationForm(...) } catch {}`), onboarding is
-    /// completed.
-    pub(super) fn onboarding_rules_answered(&mut self, rest: &str, cx: &mut Context<Self>) {
+    /// The answer to the rules: the join request goes to `UserGuildJoinRequestStore`, a 429 closes the context menu
+    /// and shows module 408213's alert, and whatever it is (`try { await submitVerificationForm(...) } catch {}`),
+    /// onboarding is completed.
+    pub(super) fn onboarding_rules_answered(
+        &mut self,
+        rest: &str,
+        report: &Value,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(guild) = rest.parse::<Id>() else {
             return;
         };
+        match rules_answer(report) {
+            RulesAnswer::Request(request) => self.stores.dispatch(
+                "USER_GUILD_JOIN_REQUEST_UPDATE",
+                &json!({ "guildId": guild.to_string(), "request": request }),
+            ),
+            RulesAnswer::TooMany => {
+                self.close_context_menu(cx);
+                self.chat_extra.alert = Some(super::chat_notices::Alert::show(
+                    "guild-applications-rate-limited",
+                    dc_intl::t("MmIrpf"),
+                    Some(dc_intl::t("yjpDQ3").to_owned()),
+                    None,
+                    Some(dc_intl::t("XNGT1O").to_owned()),
+                    super::chat_notices::Then::Close,
+                ));
+            }
+            RulesAnswer::Failed => {}
+        }
         if self
             .onboarding_flow
             .as_ref()
@@ -1567,15 +1660,65 @@ impl Root {
             if let Some(channel) = return_channel {
                 self.select(guild_id, Some(channel));
             }
-        } else if let Some(flow) = self
+        }
+        // A failed POST is only reported (`captureException`): the steps keep their buttons disabled, as nothing sets
+        // their `isSubmitting` back.
+        cx.notify();
+    }
+
+    /// `GUILD_ONBOARDING_PROMPTS_FETCH_FAILURE`: the status is `not_applicable`, so `em` draws nothing and a second
+    /// later moves to the server (`transitionTo(CHANNEL(guild))`).
+    pub(super) fn onboarding_prompts_failed(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(guild) = key
+            .strip_prefix(PROMPTS)
+            .and_then(|id| id.parse::<Id>().ok())
+        else {
+            return;
+        };
+        self.onboarding_prompts.fetch_failed(guild);
+        let Some(flow) = self
             .onboarding_flow
             .as_mut()
-            .filter(|flow| flow.guild_id == guild_id)
-        {
-            // `completeOnboarding` shows nothing for a failed POST; the button only comes back.
-            flow.submitting = false;
-        }
+            .filter(|flow| flow.guild_id == guild && !flow.leaving)
+        else {
+            return;
+        };
+        flow.leaving = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LEAVE_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .onboarding_flow
+                    .as_ref()
+                    .is_some_and(|flow| flow.guild_id == guild && flow.leaving)
+                {
+                    this.onboarding_flow = None;
+                    this.select(guild, None);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
+    }
+
+    /// `InviteStore` (299091) on a resolved invite: the server's invite key, sent with `fetchVerificationForm`.
+    pub(super) fn onboarding_invite_seen(&mut self, key: &str, invite: &Value) {
+        if let Some(guild) = invite_guild(invite) {
+            self.onboarding_prompts
+                .invite_keys
+                .insert(guild, key.to_owned());
+        }
+    }
+
+    /// `INVITE_ACCEPT_SUCCESS`: the invite's key, and its join form when it carries one (60175).
+    pub(super) fn onboarding_invite_accepted(&mut self, key: &str, invite: &Value) {
+        self.onboarding_invite_seen(key, invite);
+        if let Some((guild, form)) = accepted_form(invite) {
+            self.onboarding_prompts
+                .verification_forms
+                .insert(guild, form);
+        }
     }
 
     /// The Guild Onboarding Connection Cards (`528275.A`, `card_yId8-H`) of a server, when it has any.
@@ -2080,7 +2223,7 @@ mod tests {
             method,
             route,
             body,
-        } = form_request(7)
+        } = form_request(7, None)
         else {
             panic!("the form comes over REST");
         };
@@ -2088,6 +2231,14 @@ mod tests {
         assert_eq!(method, reqwest::Method::GET);
         assert_eq!(route, "/guilds/7/member-verification?with_guild=false");
         assert!(body.is_none());
+        // The invite's base code, without its event.
+        let crate::net::Request::Rest { route, .. } = form_request(7, Some("abc?event=12")) else {
+            panic!("the form comes over REST");
+        };
+        assert_eq!(
+            route,
+            "/guilds/7/member-verification?with_guild=false&invite_code=abc"
+        );
 
         let answers = json!({"onboarding_responses": ["1"], "onboarding_prompts_seen": {}, "onboarding_responses_seen": {}});
         let crate::net::Request::Rest {
@@ -2103,6 +2254,48 @@ mod tests {
         assert_eq!(method, reqwest::Method::POST);
         assert_eq!(route, "/guilds/7/onboarding-responses");
         assert_eq!(body, Some(answers));
+    }
+
+    #[test]
+    fn an_accepted_invite_brings_its_join_form() {
+        let invite = json!({
+            "code": "abc",
+            "guild": {"id": "42"},
+            "member_verification_form": {
+                "version": "v1",
+                "description": null,
+                "form_fields": [{"field_type": "TERMS", "values": ["Be kind"]}]
+            }
+        });
+        let (guild, form) = accepted_form(&invite).expect("a form");
+        assert_eq!(guild, 42);
+        assert_eq!(form["description"], "");
+        assert_eq!(
+            rules_field(&form).map(|rules| &rules["values"][0]),
+            Some(&json!("Be kind"))
+        );
+        assert_eq!(accepted_form(&json!({"guild": {"id": "42"}})), None);
+        assert_eq!(invite_guild(&json!({"guild": null})), None);
+    }
+
+    #[test]
+    fn the_rules_answer_follows_408213() {
+        let request = json!({"id": "9", "application_status": "APPROVED"});
+        assert_eq!(
+            rules_answer(&json!({"ok": true, "status": 200, "body": request.clone()})),
+            RulesAnswer::Request(request)
+        );
+        assert_eq!(
+            rules_answer(&json!({"ok": false, "status": 429, "body": {}})),
+            RulesAnswer::TooMany
+        );
+        assert_eq!(
+            rules_answer(&json!({"ok": false, "status": 403, "body": {}})),
+            RulesAnswer::Failed
+        );
+        for key in ["MmIrpf", "yjpDQ3", "XNGT1O"] {
+            assert!(dc_intl::has_key(key), "{key}");
+        }
     }
 
     #[test]
