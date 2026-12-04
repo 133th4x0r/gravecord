@@ -66,6 +66,8 @@ pub struct Worker {
     state: Arc<State>,
     thread: Option<JoinHandle<()>>,
     _audio: Option<AudioCapture>,
+    /// Mixes gravecord's own media into `_audio`'s sound; dropped after it.
+    _app_audio: Option<super::app_audio::Pump>,
 }
 
 impl Worker {
@@ -133,6 +135,7 @@ impl Worker {
             state,
             thread: Some(thread),
             _audio: None,
+            _app_audio: None,
         };
         match started.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => {}
@@ -150,8 +153,23 @@ impl Worker {
                 super::SourceId::Display(_) => None,
             };
             let own = std::process::id();
-            let started = match soundshare_target(pid, own) {
+            let target = soundshare_target(pid, own);
+            let started = match target {
                 Some(pid) => AudioCapture::start_process(pid, audio),
+                None if carries_app_audio(
+                    target,
+                    &super::audio::audio_selection(),
+                    &own_binary(),
+                ) =>
+                {
+                    match super::app_audio::merge(audio) {
+                        Ok((pump, loopback)) => {
+                            worker._app_audio = Some(pump);
+                            AudioCapture::start(loopback)
+                        }
+                        Err(_) => Err(Error::unavailable("system audio worker could not start")),
+                    }
+                }
                 None => AudioCapture::start(audio),
             };
             match started {
@@ -262,6 +280,7 @@ impl Drop for Worker {
         self.state.stop.store(true, Ordering::Release);
         // Audio first: its thread calls back into user code.
         self._audio = None;
+        self._app_audio = None;
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -273,6 +292,35 @@ impl Drop for Worker {
 /// for a display (pid 1 in the official client) everything but this process tree. `None` means the whole machine.
 fn soundshare_target(window_pid: Option<u32>, own: u32) -> Option<u32> {
     window_pid.filter(|&pid| pid > 1 && pid != own)
+}
+
+/// Whether a share's sound includes what gravecord plays itself (a video, a voice message, a UI sound; never the call
+/// or the soundboard, which do not write it). The desktop client's whole-screen soundshare excludes only the process
+/// tree of its voice engine, so its browser-side media is heard (`discord_voice.node`: process loopback with
+/// `GetCurrentProcessId()` and mode 1, exclude, when the soundshare pid is 1). A shared window of another
+/// application captures only that application's tree, so nothing of gravecord's goes in. On Linux gravecord is
+/// never captured from the system, so it is added when the application choice takes it.
+fn carries_app_audio(
+    target: Option<u32>,
+    selection: &super::audio::AudioSelection,
+    own_binary: &str,
+) -> bool {
+    if target.is_some() {
+        return false;
+    }
+    if cfg!(target_os = "linux") {
+        selection.takes(own_binary)
+    } else {
+        true
+    }
+}
+
+/// This executable's file name, as an application choice names it (and as the Linux capture leaves it out).
+fn own_binary() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| Some(path.file_name()?.to_str()?.to_owned()))
+        .unwrap_or_default()
 }
 
 fn micros(origin: Instant) -> u64 {
@@ -754,6 +802,7 @@ fn publish_local(sink: &LocalSink, width: u32, height: u32, chroma: Chroma, plan
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::{AudioMode, AudioSelection};
 
     #[test]
     fn local_stream_keeps_full_size_planes_and_every_admitted_frame() {
@@ -820,6 +869,39 @@ mod tests {
         assert_eq!(soundshare_target(Some(0), 100), None);
         assert_eq!(soundshare_target(Some(1), 100), None);
         assert_eq!(soundshare_target(Some(100), 100), None);
+    }
+
+    #[test]
+    fn only_a_share_that_excludes_gravecord_has_its_media_mixed_in() {
+        let system = AudioSelection::default();
+        let own = "gravecord";
+        // A display, or one of gravecord's own windows: the loopback leaves gravecord out, its media is added.
+        for window_pid in [None, Some(100)] {
+            assert!(carries_app_audio(
+                soundshare_target(window_pid, 100),
+                &system,
+                own
+            ));
+        }
+        // Another application's window: only its own sound.
+        assert!(!carries_app_audio(
+            soundshare_target(Some(4242), 100),
+            &system,
+            own
+        ));
+        let only_firefox = AudioSelection {
+            mode: AudioMode::Only,
+            apps: vec!["firefox".into()],
+        };
+        let without_gravecord = AudioSelection {
+            mode: AudioMode::System,
+            apps: vec![own.into()],
+        };
+        // On Linux the application choice decides; elsewhere the system cannot tell applications apart.
+        let expected = !cfg!(target_os = "linux");
+        assert_eq!(carries_app_audio(None, &only_firefox, own), expected);
+        assert_eq!(carries_app_audio(None, &without_gravecord, own), expected);
+        assert!(!own_binary().is_empty());
     }
 
     #[test]

@@ -290,6 +290,7 @@ fn copy(sample: &gst::Sample, at: Instant) -> Option<Frame> {
         height,
         data,
         at,
+        hdr: false,
     })
 }
 

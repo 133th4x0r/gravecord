@@ -1476,6 +1476,24 @@ mod tests {
     }
 
     #[test]
+    fn plain_level_backgrounds_are_opaque_under_a_colour_theme() {
+        // `standardSidebarView_jnk11m`, `contentRegion_jnk11m` and `sidebar_cR4ic2` read the palette token itself,
+        // which a colour theme mixes with its base colour: opaque, unlike the translucent layer `overlay` gives.
+        for name in ["Sunset", "Mint Apple", "Citrus Sherbert"] {
+            for token in [
+                "--background-base-lowest",
+                "--background-base-lower",
+                "--background-base-low",
+            ] {
+                let mixed = mixed(token, swatch(name)).unwrap();
+                assert!((mixed.a - 1.).abs() < 1e-6, "{name} {token} {mixed:?}");
+                let layer = overlay_opacity(token, is_light(swatch(name))).unwrap();
+                assert!(layer < 1.);
+            }
+        }
+    }
+
+    #[test]
     fn presets_know_their_base_theme() {
         assert!(is_light(swatch("Citrus Sherbert")));
         assert!(!is_light(swatch("Sunset")));
