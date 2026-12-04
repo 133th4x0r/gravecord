@@ -2843,6 +2843,22 @@ pub async fn run(
                     crate::perf::threads(),
                 );
             }
+            // `perf release <reason>`: what the window leaving sight or memory pressure releases
+            // (`ui::memory_release`), as if that had happened.
+            ["perf", "release", reason] => {
+                let reason = match *reason {
+                    "unfocused" => Some(crate::ui::memory_release::Reason::Unfocused),
+                    "hidden" => Some(crate::ui::memory_release::Reason::Hidden),
+                    "hidden-again" => Some(crate::ui::memory_release::Reason::HiddenAgain),
+                    "moderate" => Some(crate::ui::memory_release::Reason::Moderate),
+                    "critical" => Some(crate::ui::memory_release::Reason::Critical),
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    root.update(cx, |root, cx| root.release_memory(reason, cx));
+                }
+                let _ = writeln!(output, "perf release: {reason:?}");
+            }
             // `perf heaptrim`: the heap-return thread's calls so far and the time they took.
             ["perf", "heaptrim"] => {
                 let _ = writeln!(output, "perf heaptrim: {}", crate::heap_trim::stats());

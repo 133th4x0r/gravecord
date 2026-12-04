@@ -1344,6 +1344,30 @@ impl super::Root {
             .into_any_element()
     }
 
+    /// Lets go of the decoded frames kept to replay looping animations (`memory_release.rs`): such a tile shows its
+    /// poster and starts again, decoding as it plays.
+    pub(super) fn release_kept_loops(&mut self, cx: &mut gpui::App) {
+        let images: Vec<_> = {
+            let mut cache = self.gif_tiles.borrow_mut();
+            let mut images = Vec::new();
+            for tile in cache.entries.values_mut() {
+                if tile.cached_loop.is_some() {
+                    Cache::stop(tile, &mut images);
+                    tile.clock = Playback::default();
+                }
+            }
+            images
+        };
+        if images.is_empty() {
+            return;
+        }
+        cx.defer(move |cx| {
+            for image in images {
+                cx.drop_image(image, None);
+            }
+        });
+    }
+
     pub(super) fn release_gif_tiles(&mut self, cx: &mut gpui::App) {
         let images: Vec<_> = {
             let mut cache = self.gif_tiles.borrow_mut();
