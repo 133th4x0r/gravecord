@@ -25,6 +25,8 @@ mod logging;
 mod login_art;
 mod lottie;
 mod markup_preview;
+mod mem_report;
+mod mem_size;
 mod mp4_info;
 mod net;
 mod notifications;

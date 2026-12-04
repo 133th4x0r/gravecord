@@ -211,12 +211,10 @@ impl<V> Tracker<V> {
         self.on_screen.values().flatten().copied().collect()
     }
 
-    #[cfg(any(test, feature = "capture"))]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    #[cfg(any(test, feature = "capture"))]
     pub(super) fn used(&self) -> usize {
         self.used
     }
@@ -302,6 +300,17 @@ pub(super) fn protected_ids() -> HashSet<u64> {
 /// Decoded image bytes currently tracked across all windows.
 pub(super) fn used_bytes() -> usize {
     CACHE.with(|cache| cache.borrow().used)
+}
+
+/// The pictures kept and their decoded bytes, for the memory report.
+pub(super) fn size() -> crate::mem_size::Size {
+    CACHE.with(|cache| {
+        let cache = cache.borrow();
+        crate::mem_size::Size {
+            items: cache.len(),
+            bytes: cache.used(),
+        }
+    })
 }
 
 /// The pictures kept and their decoded bytes, for the perf harness.

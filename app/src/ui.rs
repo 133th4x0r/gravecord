@@ -250,6 +250,7 @@ mod media_image;
 mod member_avatars;
 mod member_filters;
 mod member_onboarding;
+pub(crate) mod mem_report;
 pub(crate) mod memory_trim;
 mod menu;
 mod menu_slider;

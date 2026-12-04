@@ -1,7 +1,6 @@
 //! Capture-only performance counters for the perf harness steps: process memory, CPU time, thread count, the moments the
 //! first content showed, frame-time statistics and cache sizes. Nothing here is built into a normal build.
 
-use gpui::RenderImage;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(windows)]
@@ -913,35 +912,7 @@ pub fn threads() -> usize {
     count
 }
 
-/// Bytes of a decoded picture as the atlas holds it: 4 per pixel and frame.
-pub fn render_bytes(image: &RenderImage) -> usize {
-    (0..image.frame_count())
-        .map(|frame| {
-            let size = image.size(frame);
-            size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4
-        })
-        .sum()
-}
-
-/// The count and byte size of one cache, as one log field.
-#[derive(Default, Clone, Copy)]
-pub struct Size {
-    pub items: usize,
-    pub bytes: usize,
-}
-
-impl Size {
-    pub fn add(&mut self, items: usize, bytes: usize) {
-        self.items += items;
-        self.bytes += bytes;
-    }
-}
-
-impl std::fmt::Display for Size {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(out, "{}/{}", self.items, self.bytes)
-    }
-}
+pub use crate::mem_size::Size;
 
 /// Median, 95th percentile and worst of `samples`, in milliseconds, with the count over `limit`.
 pub fn summary(samples: &mut [f64], limit: f64) -> String {
