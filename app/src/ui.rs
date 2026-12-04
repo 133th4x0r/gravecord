@@ -6077,6 +6077,10 @@ impl Root {
                     .pl(px(16.))
                     .flex()
                     .flex_row()
+                    // `container_kRH1UI` (module 485947): `white-space: nowrap; text-overflow: ellipsis` with no
+                    // overflow of its own, so a long role name stays on one line and the list clips it.
+                    .whitespace_nowrap()
+                    .overflow_hidden()
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(FontWeight(500.))
@@ -7462,6 +7466,11 @@ impl Root {
                 .child(
                     div()
                         .ml(px(24.))
+                        // `.base_U9Tvvz .text_U9Tvvz`: `min-width: 0; overflow: hidden; text-overflow: ellipsis;
+                        // white-space: nowrap`: a long line of names is cut, never pushed past the row.
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .flex()
                         .whitespace_nowrap()
                         .map(|this| match tweaks {
@@ -15578,6 +15587,11 @@ impl Root {
                 .child(
                     div()
                         .id("reply-bar-jump")
+                        // `text_rE8-46` in the `1fr` column of `replyBar_rE8-46`: `overflow: hidden;
+                        // text-overflow: ellipsis; white-space: nowrap`, so a long name is cut before the buttons.
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .cursor_pointer()
@@ -15600,7 +15614,6 @@ impl Root {
                             }),
                         ),
                 )
-                .child(div().flex_1())
                 .children((!own).then(|| {
                     div()
                         .flex()
