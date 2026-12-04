@@ -283,6 +283,8 @@ pub(super) struct Overlay {
     #[cfg(windows)]
     watcher: Option<dc_overlay::platform::Watcher>,
     demo: Option<Demo>,
+    /// Capture runs only: voice rows drawn in place of the call's (`overlay rows`).
+    demo_rows: Option<Vec<Row>>,
     /// The overlay's own clock (ms), for its transitions, springs and notification timers.
     clock: Instant,
     /// When the lock last changed (ms on the clock).
@@ -373,6 +375,7 @@ impl Default for Overlay {
             #[cfg(windows)]
             watcher: None,
             demo: None,
+            demo_rows: None,
             clock: Instant::now(),
             lock_changed: f64::NEG_INFINITY,
             size: (decision::MIN_WIDTH as f32, decision::MIN_HEIGHT as f32),
@@ -427,6 +430,7 @@ pub(super) struct Joined {
 }
 
 /// One row of the voice widget.
+#[derive(Clone)]
 pub(super) struct Row {
     pub id: u64,
     pub name: String,
@@ -1711,24 +1715,22 @@ impl Root {
         );
     }
 
-    /// Module 911024 (`STREAM_START`): Clips keybind reminder toast (`S5uhCN`).
-    #[allow(dead_code)]
-    pub(super) fn overlay_clips_reminder_notice(&mut self, cx: &mut Context<Self>) {
-        let body = self.overlay_keybind_hint_text("S5uhCN");
-        let toast = Toast {
-            kind: ToastKind::Welcome,
-            icon: None,
-            title: Some(dc_intl::t("NBMK9m").to_owned()),
-            body: Some(body),
-            hint: None,
-            max_lines: Some(2),
-            confirm: None,
-            cancel: None,
-            click: None,
-            channel: None,
-            no_zone: false,
+    /// `STREAM_START` (module 348639): the clips reminder, "Press {keybind} to save a clip", while the Clips
+    /// notifications are on, a `SAVE_CLIP` keybind is set and clipping is enabled.
+    pub(in crate::ui) fn overlay_stream_started(&mut self, cx: &mut Context<Self>) {
+        if self.overlay.shown.is_none() {
+            return;
+        }
+        let Some(title) = clips_reminder_title(
+            self.overlay_notification_disabled(store::CLIPS),
+            self.clips.keybind_label(),
+            self.clips_enabled(),
+        ) else {
+            return;
         };
-        self.overlay_push(toast, Options::default(), cx);
+        self.overlay_push(clips_toast(title), Options::default(), cx);
+        self.overlay_schedule_tick(cx);
+        cx.notify();
     }
 
     /// Module 907357 (`OverlayActivityWidget` + `OverlayFriendsPlayingList`, `.container_DKsPd0` 300px Onyx):
@@ -2066,37 +2068,15 @@ impl Root {
         self.overlay.notices.tidy_text(3, now);
     }
 
-    /// Overlay toast notification when a clip is saved or fails to save.
-    pub(in crate::ui) fn overlay_clip_notice(
-        &mut self,
-        title: String,
-        body: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        if crate::storage::is_capture_run() || self.overlay.shown.is_none() {
+    /// `CLIPS_SAVE_CLIP_START` and `CLIPS_SAVE_CLIP_ERROR` of a manual clip (module 348639 `ts`): "Saving clip"
+    /// (`NBMK9m`) or "Unable to save clip" (`1ZbZuh`), the clips icon, the store's default options.
+    pub(in crate::ui) fn overlay_clip_notice(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.overlay.shown.is_none() {
             return;
         }
-        let toast = Toast {
-            kind: ToastKind::Text,
-            icon: Some("icon:overlay_clips".to_owned()),
-            title: Some(title),
-            body,
-            hint: None,
-            max_lines: Some(2),
-            confirm: None,
-            cancel: None,
-            click: None,
-            channel: None,
-            no_zone: true,
-        };
         self.overlay_push(
-            toast,
-            Options {
-                priority: Priority::Urgent,
-                kind: Kind::Nudge,
-                duration: notify::NUDGE_DURATION,
-                ..Options::default()
-            },
+            clips_toast(dc_intl::t(key).to_owned()),
+            Options::default(),
             cx,
         );
         self.overlay_schedule_tick(cx);
@@ -2366,6 +2346,37 @@ pub(super) fn welcome_icon_url(id: &str, body: &serde_json::Value, scale: f32) -
         "https://cdn.discordapp.com/app-icons/{id}/{icon}.png?size={}&keep_aspect_ratio=false",
         super::cdn::side_for(160., scale)
     ))
+}
+
+/// Module 348639 `ts` and the clips reminder: a title and `ClipsIcon` at `lg` (24 px), nothing to click.
+pub(super) fn clips_toast(title: String) -> Toast {
+    Toast {
+        kind: ToastKind::Text,
+        icon: Some("icon:overlay_clips".to_owned()),
+        title: Some(title),
+        body: None,
+        hint: None,
+        max_lines: None,
+        confirm: None,
+        cancel: None,
+        click: None,
+        channel: None,
+        no_zone: false,
+    }
+}
+
+/// The clips reminder's title (`S5uhCN` with the `SAVE_CLIP` keybind), when `STREAM_START` raises it: the Clips
+/// notifications on, a keybind set and clipping enabled (`T()`).
+pub(super) fn clips_reminder_title(
+    disabled: bool,
+    keybind: Option<String>,
+    clips_enabled: bool,
+) -> Option<String> {
+    if disabled || !clips_enabled {
+        return None;
+    }
+    let keybind = keybind?;
+    Some(dc_intl::format("S5uhCN", &[("keybind", keybind.into())]))
 }
 
 /// The welcome nudge's icon key (`icon` of module 348639's `OVERLAY_MOUNTED` nudge): the game's application icon,
@@ -2754,6 +2765,9 @@ impl Root {
     /// the shown name in lower case, then by id. Each one's first sighting is their `connectedOn`; whoever was there
     /// when the overlay first looked at the channel counts as long connected.
     fn overlay_call_rows(&mut self) -> Vec<Row> {
+        if let Some(rows) = &self.overlay.demo_rows {
+            return rows.clone();
+        }
         let Some((guild, channel)) = self.call.as_ref().map(|call| (call.guild, call.channel))
         else {
             return Vec::new();
@@ -2883,7 +2897,7 @@ impl Root {
     ) -> AnyElement {
         let settings = self.overlay_settings();
         let rows = self.overlay_call_rows();
-        let in_channel = self.call.is_some();
+        let in_channel = self.call.is_some() || self.overlay.demo_rows.is_some();
         let drawn = voice::widget_shown(!rows.is_empty(), in_channel, locked, widget.pinned);
         if drawn {
             let now = self.overlay_now();
@@ -3233,6 +3247,56 @@ impl Root {
                 self.overlay_focus_changed(Some(foreground), cx);
                 format!("overlay demo: target={:?}", self.overlay_target())
             }
+            // `overlay rows <state>...`: one made-up row per word, its states joined by `+` (mute, servermute,
+            // localmute, deaf, serverdeaf, video, videooff, watch, live, speak); the first row is this account.
+            ["rows", rest @ ..] => {
+                let me = self.stores.current_user.as_ref().map_or(1, |user| user.id);
+                let rows: Vec<Row> = rest
+                    .iter()
+                    .enumerate()
+                    .map(|(index, word)| {
+                        let has = |flag: &str| word.split('+').any(|part| part == flag);
+                        Row {
+                            id: if index == 0 { me } else { 9000 + index as u64 },
+                            name: (*word).to_owned(),
+                            avatar: None,
+                            speaking: has("speak"),
+                            mute: has("mute") || has("localmute"),
+                            server_mute: has("servermute"),
+                            deaf: has("deaf"),
+                            server_deaf: has("serverdeaf"),
+                            video: has("video") || has("videooff"),
+                            local_mute: index != 0 && has("localmute"),
+                            video_disabled: index != 0 && has("videooff"),
+                            watching: index != 0 && has("watch"),
+                            streaming: has("live"),
+                            current: index == 0,
+                        }
+                    })
+                    .collect();
+                let count = rows.len();
+                self.overlay.demo_rows = (!rows.is_empty()).then_some(rows);
+                cx.notify();
+                format!("overlay rows: {count}")
+            }
+            // `overlay icon <png>`: the demo game gets application 1 and the picture as its welcome icon.
+            ["icon", path] => {
+                let Ok(bytes) = std::fs::read(path) else {
+                    return format!("overlay icon: cannot read {path}");
+                };
+                let body = serde_json::json!([{ "id": "1", "icon": "demo" }]);
+                let url = welcome_icon_url("1", &body, self.overlay.scale.max(1.)).unwrap_or_default();
+                self.fetched.insert("presence-app:1".to_owned(), body);
+                self.images.insert(
+                    url,
+                    std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)),
+                );
+                if let Some(demo) = &mut self.overlay.demo {
+                    demo.game.id = Some("1".to_owned());
+                }
+                cx.notify();
+                "overlay icon: application 1".to_owned()
+            }
             ["away"] => {
                 self.overlay_focus_changed(None, cx);
                 format!("overlay away: target={:?}", self.overlay_target())
@@ -3288,6 +3352,13 @@ impl Root {
                 };
                 match *kind {
                     "welcome" => self.overlay_welcome(cx),
+                    "clips" => self.overlay_clip_notice("NBMK9m", cx),
+                    "cliperror" => self.overlay_clip_notice("1ZbZuh", cx),
+                    "clipsreminder" => {
+                        let title = clips_reminder_title(false, Some("Alt+C".to_owned()), true)
+                            .unwrap_or_default();
+                        self.overlay_push(clips_toast(title), Options::default(), cx);
+                    }
                     "text" => {
                         let hint = self.overlay_keybind_hint_text("ykjOAJ");
                         let toast = Toast {
@@ -3682,6 +3753,23 @@ mod tests {
         server_deaf.server_deaf = true;
         assert_eq!(voice_icons(&server_deaf), ["overlay_server_deafened"]);
         assert!(voice_icons(&row(4)).is_empty());
+    }
+
+    #[test]
+    fn the_clips_reminder_needs_the_setting_a_keybind_and_clipping() {
+        assert!(
+            clips_reminder_title(false, Some("Alt+C".into()), true)
+                .is_some_and(|t| t.contains("Alt+C"))
+        );
+        assert_eq!(clips_reminder_title(true, Some("Alt+C".into()), true), None);
+        assert_eq!(clips_reminder_title(false, None, true), None);
+        assert_eq!(
+            clips_reminder_title(false, Some("Alt+C".into()), false),
+            None
+        );
+        let toast = clips_toast(dc_intl::t("NBMK9m").to_owned());
+        assert_eq!(toast.icon.as_deref(), Some("icon:overlay_clips"));
+        assert!(toast.click.is_none() && toast.body.is_none());
     }
 
     #[test]

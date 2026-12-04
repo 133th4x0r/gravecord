@@ -860,6 +860,8 @@ impl Root {
         self.stream_watchdog(key, generation, cx);
         self.streamer_mode_on_stream(true);
         self.sync_quest_heartbeats(cx);
+        // `STREAM_START` in the overlay's notifications store: the clips reminder.
+        self.overlay_stream_started(cx);
         cx.notify();
     }
 
