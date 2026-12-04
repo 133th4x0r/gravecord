@@ -18785,6 +18785,7 @@ impl Render for Root {
                             self.no_text_channels_view()
                         } else {
                             let gating = self.spoiler_gating_channel();
+                            let themed = settings::client_theme::active().is_some();
                             // The New Thread panel sits beside the whole chat column, header included.
                             div()
                                 .flex()
@@ -18818,9 +18819,14 @@ impl Render for Root {
                                         })
                                         // `.chat_z_gUBg[data-has-border=true]`: a 1px `--app-frame-border` top
                                         // border; only a voice channel showing its call goes without, and that is
-                                        // `voice_view`, not this column.
-                                        .border_t_1()
+                                        // `voice_view`, not this column. Under a colour theme the column has no
+                                        // background of its own (its rows lay their layers on the window's
+                                        // gradient), so the border comes as a row carrying the chat's surface.
+                                        .when(!themed, |chat| chat.border_t_1())
                                         .border_color(color("--app-frame-border"))
+                                        .when(themed, |chat| {
+                                            chat.child(settings::client_theme::frame_border_row())
+                                        })
                                         // `.chat_z_gUBg.threadSidebarOpen_z_gUBg`: a 1px right border with a 12px
                                         // top-right corner, then the thread sidebar's 8px resize handle
                                         // (`resizeHandle_FrbQJp`) before the panel.

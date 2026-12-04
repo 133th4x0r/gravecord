@@ -1323,7 +1323,7 @@ impl Root {
             .w_full()
             .min_w(px(0.))
             .h_full()
-            .pt(px(1.))
+            .child(super::settings::client_theme::frame_border_row())
             .child(self.friends_header(cx))
             .child(
                 div()

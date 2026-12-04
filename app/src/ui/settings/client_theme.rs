@@ -348,6 +348,24 @@ pub(in crate::ui) fn token_cover(name: &str, radius: f32) -> Option<AnyElement> 
     cover_with(radius, 0., opacity, opacity)
 }
 
+/// The 1px top border of a page beside the channel list, `border-top: 1px solid var(--app-frame-border)` of
+/// `.chat_z_gUBg[data-has-border=true]` (264141) and `.container_zrUwGA` (599618), with the page's own background
+/// under it: `--background-gradient-chat` (the window's gradient under the chat layer, 419070) while a colour theme is
+/// on, `--background-base-lowest` otherwise. The border alone is translucent; over the bare window gradient it came out
+/// as a bright line under the title bar. The border is a fill of its own over the background: the quad shader mirrors
+/// a pixel about the quad's centre to pick its border, so a 1px quad's single row reads the bottom border (none).
+pub(in crate::ui) fn frame_border_row() -> gpui::Div {
+    div()
+        .flex_none()
+        .h(px(1.))
+        .bg(color(if active().is_some() {
+            "--background-base-lower"
+        } else {
+            "--background-base-lowest"
+        }))
+        .child(div().size_full().bg(color("--app-frame-border")))
+}
+
 /// `.custom-theme-background .panels_pog62O { border-color: var(--app-frame-border) }`: the user panel's border while
 /// a colour theme is on, `--border-muted` otherwise.
 pub(in crate::ui) fn panels_border() -> &'static str {
@@ -1001,6 +1019,50 @@ impl Root {
         });
         cx.refresh_windows();
         cx.notify();
+    }
+
+    /// Capture only: a colour theme on screen for this run, nothing saved or sent. `preset <name or id>`,
+    /// `custom <rrggbb[,rrggbb...]> <angle> <base mix> dark|light`, `off`. Run it after the start has settled: a later
+    /// change of the account's theme puts the saved one back.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_client_theme(&mut self, words: &[&str]) -> String {
+        match words {
+            ["off"] => {
+                show_preset(None);
+                set_theme(Theme::Darker);
+                "off".to_owned()
+            }
+            ["preset", name @ ..] if !name.is_empty() => {
+                let name = name.join(" ");
+                let id = name.parse::<u64>().ok().or_else(|| preset_id(&name));
+                let Some(index) = id.and_then(swatch_of_preset) else {
+                    return format!("no preset {name}");
+                };
+                set_theme(base_of(&SWATCHES[index]));
+                show_preset(id);
+                format!("preset {}", SWATCHES[index].name)
+            }
+            ["custom", colours, angle, base_mix, mode] => {
+                let colors: Result<Vec<u32>, _> = colours
+                    .split(',')
+                    .map(|hex| u32::from_str_radix(hex.trim_start_matches('#'), 16))
+                    .collect();
+                let (Ok(colors), Ok(angle), Ok(base_mix)) =
+                    (colors, angle.parse::<f32>(), base_mix.parse::<f32>())
+                else {
+                    return "cannot read the custom theme".to_owned();
+                };
+                show_custom(&Custom {
+                    colors,
+                    angle,
+                    base_mix,
+                    light: *mode == "light",
+                });
+                format!("custom {colours} {angle} {base_mix} {mode}")
+            }
+            _ => "usage: client-theme preset <name|id> | custom <rrggbb,...> <angle> <base mix> dark|light | off"
+                .to_owned(),
+        }
     }
 
     /// Every frame: the theme rules of `theme_state` put the palette and colour theme on screen.
