@@ -1045,11 +1045,11 @@ mod tests {
     #[test]
     fn the_lean_script_fits_on_a_command_line() {
         let options = parse(&["--scenario", "lean"]).unwrap();
-        let script = script(&options);
+        let lean = script(&options);
         // CreateProcessW takes at most 32,767 characters, the executable and the other arguments included.
-        assert!(script.len() < 30_000, "{} characters", script.len());
-        assert!(script.ends_with("perf sample end; perf caches end; perf heap"));
-        assert_eq!(script.matches("gw PRESENCE_UPDATE").count(), 60);
+        assert!(lean.len() < 30_000, "{} characters", lean.len());
+        assert!(lean.ends_with("perf sample end; perf caches end; perf heap"));
+        assert_eq!(lean.matches("gw PRESENCE_UPDATE").count(), 60);
         let prof = script(&parse(&["--scenario", "prof"]).unwrap());
         assert!(prof.len() < 30_000, "{} characters", prof.len());
         assert_eq!(prof.matches("gw VOICE_STATE_UPDATE").count(), 32);
