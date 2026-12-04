@@ -237,7 +237,10 @@ fn footer_button_shape(
         (
             half(background),
             half(border),
-            half_over(text, color("--background-surface-high")),
+            half_over(
+                text,
+                super::settings::client_theme::solid("--background-surface-high"),
+            ),
         )
     } else {
         (background, border, text)
@@ -496,7 +499,9 @@ fn render_sized_at(
         .rounded(px(12.))
         .border_1()
         .border_color(color("--border-subtle"))
-        .bg(color("--background-surface-high"))
+        .bg(super::settings::client_theme::solid(
+            "--background-surface-high",
+        ))
         .shadow(vec![super::shadow_high()])
         .flex()
         .flex_col()
@@ -736,7 +741,8 @@ impl Root {
         div()
             .py(px(10.))
             .rounded(px(3.))
-            .bg(color("--background-base-low"))
+            // A plain `background-color`: opaque under a colour theme, not the level's translucent layer.
+            .bg(super::settings::client_theme::solid("--background-base-low"))
             .shadow(vec![
                 gpui::BoxShadow {
                     color: gpui::Rgba {
