@@ -2326,8 +2326,7 @@ impl Root {
         let loading_avatar = picture.is_none();
         let presence = self
             .stores
-            .presences
-            .get(&user.id)
+            .known_status(user.id)
             .cloned()
             .unwrap_or_else(|| "offline".to_owned());
         div()

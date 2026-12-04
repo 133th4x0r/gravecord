@@ -4631,20 +4631,21 @@ impl Stores {
 
     /// Who is typing in a channel right now, without this client's own user.
     pub fn typing_users(&self, channel: Id, now: Instant) -> Vec<Id> {
+        let me = self.current_user.as_ref().map(|user| user.id);
+        self.typing_in(channel)
+            .filter(|(user, ends)| *ends > now && Some(*user) != me)
+            .map(|(user, _)| *user)
+            .collect()
+    }
+
+    /// Every typing notice of `channel`, ended or not, this client's own included; remembered as asked, so a later
+    /// notice there redraws (`unseen_by_views`).
+    pub fn typing_in(&self, channel: Id) -> impl Iterator<Item = &(Id, Instant)> {
         self.typing_asked
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(channel);
-        let me = self.current_user.as_ref().map(|user| user.id);
-        self.typing
-            .get(&channel)
-            .map(|list| {
-                list.iter()
-                    .filter(|(user, ends)| *ends > now && Some(*user) != me)
-                    .map(|(user, _)| *user)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.typing.get(&channel).into_iter().flatten()
     }
 
     /// Merges a user object into `UserStore` (`287809` `mergeUser` / `USER_PROFILE_FETCH_SUCCESS`), updating present
