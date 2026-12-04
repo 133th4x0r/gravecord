@@ -903,6 +903,11 @@ impl Root {
     /// window of a tracked game becomes the one the overlay is drawn over, and any other window, the app's main window
     /// included, hides it.
     pub(super) fn overlay_watch_event(&mut self, event: decision::Watch, cx: &mut Context<Self>) {
+        // A report the watcher queued just before it was stopped.
+        #[cfg(windows)]
+        if self.overlay.watcher.is_none() && !crate::storage::is_capture_run() {
+            return;
+        }
         match event {
             decision::Watch::Front(front) => {
                 self.overlay.foreground = front;
@@ -968,6 +973,30 @@ impl Root {
         }
     }
 
+    /// The overlay is switched off: the foreground hooks and their poll go (dropping the watcher removes them), the
+    /// game it followed is forgotten so the cursor follower stops, and the window is closed rather than kept hidden.
+    fn overlay_stand_down(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.overlay.watcher.take().is_some() {
+            self.overlay.tracker = decision::Tracker::default();
+            self.overlay.foreground = None;
+            self.overlay.focused = None;
+            self.overlay.covered = false;
+            tracing::info!("overlay switched off: the foreground watcher stopped");
+        }
+        if let Some(handle) = self.overlay.window.take() {
+            self.overlay.hwnd = None;
+            self.overlay.capture_excluded = None;
+            self.overlay.shown = None;
+            self.overlay.through = None;
+            // Deferred: this may run while the overlay window itself is being updated.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
+            tracing::info!("overlay switched off: its window is closed");
+        }
+    }
+
     /// Whether the overlay window should be left out of captures now (`dc_overlay::decision::capture_excluded`): our
     /// own stream of a window, or Streamer Mode's content protection. A harness run never changes the real window.
     fn overlay_capture_wanted(&self) -> bool {
@@ -1004,13 +1033,17 @@ impl Root {
         if !gate() || self.overlay.failed {
             return;
         }
-        self.overlay_watch();
-        self.overlay_capture_apply();
-        // While the game is in front the follower runs, shown or not: a window that covered it may go, a move ends.
-        if self.overlay.tracker.in_front(self.overlay.hwnd) {
-            self.overlay_follow_cursor(cx);
+        let possible = decision::window_possible(self.overlay_global());
+        if possible {
+            self.overlay_watch();
+            self.overlay_capture_apply();
+            // While the game is in front the follower runs, shown or not: a window that covered it may go, a move
+            // ends.
+            if self.overlay.tracker.in_front(self.overlay.hwnd) {
+                self.overlay_follow_cursor(cx);
+            }
         }
-        let target = self.overlay_target();
+        let target = possible.then(|| self.overlay_target()).flatten();
         match target {
             Some((_, rect)) => {
                 if self.overlay.window.is_none() {
@@ -1071,6 +1104,9 @@ impl Root {
                     tracing::info!("overlay hidden: {}", self.overlay_hidden_reason());
                     self.overlay_schedule_tick(cx);
                     cx.notify();
+                }
+                if !possible {
+                    self.overlay_stand_down(cx);
                 }
             }
         }
@@ -3251,6 +3287,24 @@ impl Root {
                 self.overlay_sync(cx);
                 format!("overlay game {value}: target={:?}", self.overlay_target())
             }
+            ["global", value] => {
+                // Enable Overlay (and the legacy switch with it), as the settings page sets them.
+                let on = *value == "on";
+                crate::storage::set(
+                    store::ENABLED_STORE,
+                    store::enabled_json(decision::Global {
+                        oop: on,
+                        legacy: on,
+                    }),
+                );
+                self.overlay_sync(cx);
+                format!(
+                    "overlay global {value}: target={:?} window={} hwnd={}",
+                    self.overlay_target(),
+                    self.overlay.window.is_some(),
+                    self.overlay.hwnd.is_some()
+                )
+            }
             ["speak"] => {
                 let others: Vec<u64> = self
                     .call
@@ -3546,7 +3600,7 @@ impl Root {
                     self.overlay_hidden_reason()
                 )
             }
-            _ => "usage: overlay demo [w h] | away | toggle | game on|off | speak | notify <kind> | max <n> | pin|hide <kind> | reset | hit <x> <y> | layout | state | shot <png> | drag <x1> <y1> <x2> <y2>".to_owned(),
+            _ => "usage: overlay demo [w h] | away | toggle | game on|off | global on|off | speak | notify <kind> | max <n> | pin|hide <kind> | reset | hit <x> <y> | layout | state | shot <png> | drag <x1> <y1> <x2> <y2>".to_owned(),
         }
     }
 

@@ -431,9 +431,55 @@ pub fn capture_excluded(streaming_window_or_game: bool, streamer_protection: boo
     streaming_window_or_game || streamer_protection
 }
 
+/// Whether any game can get the overlay's window with these switches. Only the out-of-process overlay draws one, and
+/// [`method`] gives it only with `global.oop` on; with it off no foreground hook, poll or cursor follower runs and no
+/// window exists, so nothing of this process lies over a game.
+pub fn window_possible(global: Global) -> bool {
+    global.oop
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_switch_combination_draws_a_window_that_window_possible_rules_out() {
+        let fullscreen = [
+            FullscreenType::Unknown,
+            FullscreenType::Windowed,
+            FullscreenType::Maximized,
+            FullscreenType::BorderlessFullscreen,
+            FullscreenType::Fullscreen,
+            FullscreenType::Minimized,
+        ];
+        for bits in 0..16u8 {
+            let global = Global {
+                oop: bits & 1 != 0,
+                legacy: bits & 2 != 0,
+            };
+            let game = GameEnablement {
+                oop: bits & 4 != 0,
+                legacy: bits & 8 != 0,
+            };
+            for kind in fullscreen {
+                for (supported, limited) in [(true, false), (true, true), (false, false)] {
+                    if method(global, Some(game), supported, kind, limited).is_out_of_process() {
+                        assert!(window_possible(global), "{global:?} {game:?} {kind:?}");
+                    }
+                }
+            }
+        }
+        // "Overlay is disabled for all games": both switches off, and the legacy one alone.
+        let off = Global {
+            oop: false,
+            legacy: false,
+        };
+        assert!(!window_possible(off));
+        assert!(!window_possible(Global {
+            legacy: true,
+            ..off
+        }));
+    }
 
     #[test]
     fn the_overlay_is_capturable_unless_a_window_is_streamed_or_streamer_mode_hides_it() {

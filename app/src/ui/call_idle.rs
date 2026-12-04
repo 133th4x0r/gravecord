@@ -124,27 +124,54 @@ impl CallIdle {
     }
 }
 
+/// Whether the idle call may hide the pointer: the top-level window under it (`under_root`, of process `under_pid`)
+/// is one of this process's and is the foreground window. Anywhere else (a game in front, another application, a
+/// window of ours that is not focused, such as the overlay over a game) the pointer is left alone.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn may_hide_pointer(
+    own_pid: u32,
+    under_pid: u32,
+    under_root: isize,
+    foreground: isize,
+) -> bool {
+    under_pid == own_pid && under_root != 0 && under_root == foreground
+}
+
 /// `cursor: none` of `.root_rTsZa_.idle_rTsZa_` (stylesheet 770583): the pointer resting over the idle call goes
-/// until it moves. Only when it is over one of this process's windows; the next move brings it back (`WM_SETCURSOR`).
+/// until it moves. Only over a focused window of this process ([`may_hide_pointer`]); the next move brings it back
+/// (`WM_SETCURSOR`).
 #[cfg(windows)]
 pub(super) fn hide_pointer_until_move() {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowThreadProcessId, SetCursor, WindowFromPoint,
+        GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
+        SetCursor, WindowFromPoint,
     };
     let mut point = POINT::default();
+    // SAFETY: `point` is a valid out pointer.
     if unsafe { GetCursorPos(&mut point) }.is_err() {
         return;
     }
-    let hwnd = unsafe { WindowFromPoint(point) };
-    if hwnd.is_invalid() {
-        return;
-    }
+    // SAFETY: plain queries; a stale handle only makes them fail.
+    let (root, foreground) = unsafe {
+        let hwnd = WindowFromPoint(point);
+        if hwnd.is_invalid() {
+            return;
+        }
+        (GetAncestor(hwnd, GA_ROOT), GetForegroundWindow())
+    };
     let mut process = 0;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
-    if process != std::process::id() {
+    // SAFETY: `process` is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(root, Some(&mut process)) };
+    if !may_hide_pointer(
+        std::process::id(),
+        process,
+        root.0 as isize,
+        foreground.0 as isize,
+    ) {
         return;
     }
+    // SAFETY: changes only this thread's cursor, which shows while the pointer is over its focused window.
     unsafe { SetCursor(None) };
 }
 
@@ -157,6 +184,22 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn the_pointer_hides_only_over_a_focused_window_of_this_process() {
+        let own = 100;
+        let call = 0x1000;
+        assert!(may_hide_pointer(own, own, call, call));
+        // A game (another process) under the pointer, whether or not it is in front.
+        assert!(!may_hide_pointer(own, 200, 0x2000, 0x2000));
+        assert!(!may_hide_pointer(own, 200, 0x2000, call));
+        // A window of ours under the pointer while a game has the focus (the overlay over the game, or the main
+        // window on another monitor).
+        assert!(!may_hide_pointer(own, own, call, 0x2000));
+        // Nothing in front, or no window under the pointer.
+        assert!(!may_hide_pointer(own, own, call, 0));
+        assert!(!may_hide_pointer(own, own, 0, 0));
     }
 
     #[test]
