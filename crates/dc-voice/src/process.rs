@@ -447,9 +447,10 @@ pub(crate) fn webrtc(config: Config) -> AudioProcessing {
 }
 
 /// The desktop client's AGC2 parameters (754712 `eQ`), which its `nn()` applies whenever automatic gain control
-/// is on, whatever noise suppression is chosen. AGC2 only moves its gain on frames its voice detector calls
-/// speech, so a pause after a denoiser does not build up a boost; a slower, lower-capped AGC behind the denoiser
-/// left speech 10-12 dB quieter than the desktop client for the first seconds of a call.
+/// is on, whatever noise suppression is chosen. AGC2 raises its gain only after a run of frames its voice detector
+/// is confident are speech (sonora-agc2 `AdaptiveDigitalGainController`), so a pause after a denoiser does not build
+/// up a boost; a slower, lower-capped AGC behind the denoiser left speech 10-12 dB quieter than the desktop client
+/// for the first seconds of a call.
 pub(crate) fn gain_config() -> Config {
     Config {
         gain_controller2: Some(GainController2 {

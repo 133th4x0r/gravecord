@@ -190,6 +190,17 @@ fn envelope_lag(reference: &[f32], output: &[f32]) -> usize {
 /// way, as time stretching moves it): the gain of every 100 ms window that voices in the reference, one every 20 ms.
 /// Pauses are `None`. Without `search` the alignment is exactly `lag`.
 fn gain_trace(reference: &[f32], output: &[f32], lag: usize, search: bool) -> Vec<Option<f64>> {
+    gain_trace_above(reference, output, lag, search, VOICED_DB)
+}
+
+/// [`gain_trace`] counting only windows within `floor_db` of the reference's loudest.
+fn gain_trace_above(
+    reference: &[f32],
+    output: &[f32],
+    lag: usize,
+    search: bool,
+    floor_db: f64,
+) -> Vec<Option<f64>> {
     let reach = if search { 2 * BLOCK } else { 0 };
     let back = if search { BLOCK } else { 0 };
     let loudest = reference
@@ -202,7 +213,7 @@ fn gain_trace(reference: &[f32], output: &[f32], lag: usize, search: bool) -> Ve
     let mut start = 0;
     while start + WINDOW + lag + BLOCK <= output.len() && start + WINDOW <= reference.len() {
         let r = energy(&reference[start..start + WINDOW]);
-        if db(r / loudest) < VOICED_DB {
+        if db(r / loudest) < floor_db {
             trace.push(None);
         } else {
             let best = (0..=reach)
@@ -521,6 +532,11 @@ mod send {
             show(
                 "DeepFilterNet against AEC output",
                 summarize(&gain_trace(&aec, &dfn, lag, true)),
+            );
+            // Only the loudest stretch of each word: a cut here is a jump inside speech, not a quiet tail.
+            show(
+                "DeepFilterNet, windows within 10 dB of the loudest",
+                summarize(&gain_trace_above(&aec, &dfn, lag, true, -10.0)),
             );
             agc_trace(
                 "AGC earlier (filtered: 0 dB start, 24 max, 3 dB/s)",

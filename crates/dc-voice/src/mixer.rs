@@ -583,6 +583,32 @@ mod tests {
         assert!(together.announce(65, 165).is_err(), "decoder budget");
     }
 
+    /// The volumes the engine takes are factors, as the desktop client hands its native engine `volume / 100`
+    /// (`setOutputVolume`, `setInputVolume`, module 31595): 100 % is 1.0, so the defaults are
+    /// unity. A person without a local volume is at 1.0, a muted one at 0, and a factor is held to
+    /// 0..[`crate::MAX_USER_GAIN`].
+    #[test]
+    fn volumes_are_unity_factors_at_the_defaults() {
+        let prefs = crate::audio::prefs();
+        assert_eq!(prefs.output_gain(), 1.0);
+        assert_eq!(prefs.input_gain(), 1.0);
+        let mix = [
+            (1, 0.5, false),
+            (2, 1.0, true),
+            (3, 9_999.0, false),
+            (4, -1.0, false),
+        ];
+        assert_eq!(gain_for(&mix, 1), 0.5);
+        assert_eq!(gain_for(&mix, 2), 0.0);
+        assert_eq!(gain_for(&mix, 3), crate::MAX_USER_GAIN);
+        assert_eq!(gain_for(&mix, 4), 0.0);
+        assert_eq!(gain_for(&mix, 5), 1.0);
+        // A UI sound at 100 % output and its own volume 1 plays at 1; output never boosts it past 1.
+        assert_eq!(crate::sound::gain(1.0, 1.0), 1.0);
+        assert_eq!(crate::sound::gain(2.0, 1.0), 1.0);
+        assert_eq!(crate::sound::gain(0.5, 0.4), 0.2);
+    }
+
     /// One, two or six talkers at default volume: each reaches the mix at its decoded level and the mix is their
     /// plain sum, with no scaling by the number of talkers.
     #[test]
