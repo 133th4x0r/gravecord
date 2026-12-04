@@ -247,7 +247,9 @@ impl Root {
                         this.shop_refresh_promotions();
                     }
                     if keep {
-                        cx.notify();
+                        // Only the main view's own drawing (the Shop, with the digits) is built again: the
+                        // regions beside it keep their frames.
+                        super::super::regions::wake_main(cx);
                     } else {
                         this.shop.countdown_ticking = false;
                     }

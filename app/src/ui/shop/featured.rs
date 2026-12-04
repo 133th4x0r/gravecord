@@ -151,6 +151,7 @@ impl Root {
             page = page.child(self.shop_end_of_feed(cx));
         }
         self.shop_grow_feed(window);
+        self.shop_log_progress(true);
         page.into_any_element()
     }
 

@@ -4542,7 +4542,10 @@ impl Root {
                 self.start_picture_arrived(&key, &image);
                 // The GIF picker is drawn by the main view alone: a tile arriving redraws it without the regions
                 // (a picker opening brings dozens, each of which rebuilt the message list).
-                let picker_only = crate::net::is_picker_image(&key);
+                // A Shop picture likewise: the Shop page is the main view's own drawing, and its fifty pictures each
+                // rebuilt the sidebar, the header and the rest beside it.
+                let picker_only = crate::net::is_picker_image(&key)
+                    || (key.starts_with("shop:img:") && self.shop_active());
                 self.images.insert(key, image);
                 if picker_only {
                     regions::wake_main(cx);

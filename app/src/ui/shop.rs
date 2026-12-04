@@ -90,8 +90,9 @@ pub(super) struct State {
     pub storefronts: HashMap<String, game_shop::Storefront>,
     pub search: Option<Entity<Editor>>,
     pub events: Option<Subscription>,
-    pub home: Home,
-    pub orbs: Home,
+    /// The Featured and Orbs Shop answers, shared with each frame's build instead of copied into it.
+    pub home: std::rc::Rc<Home>,
+    pub orbs: std::rc::Rc<Home>,
     pub collections: Vec<Category>,
     pub collections_total: u64,
     pub products: HashMap<String, Product>,
@@ -207,6 +208,15 @@ pub(super) struct State {
     pub search_placeholder_animated: Option<bool>,
     /// `hasUnreadUpdate` of store 673125: a new or unclaimed Orb achievement, shown as the balance pill's dot.
     pub orb_unread: bool,
+    /// Whether this opening already logged its first content frame and its first complete frame.
+    pub logged_content: bool,
+    pub logged_complete: bool,
+    /// How many times the page was built since it opened, and the time spent building it.
+    pub page_builds: u32,
+    pub page_build_us: u64,
+    /// The loading times of this opening (milliseconds after it): each answer, the first content frame and the first
+    /// complete frame, as the harness reports them.
+    pub timings: Vec<(String, u64)>,
 }
 
 impl State {
@@ -367,6 +377,11 @@ impl Root {
         self.shop_search_editor(cx);
         self.shop.scroll.set_offset(point(px(0.), px(0.)));
         self.shop.opened_at = Some(std::time::Instant::now());
+        self.shop.logged_content = false;
+        self.shop.logged_complete = false;
+        self.shop.page_builds = 0;
+        self.shop.page_build_us = 0;
+        self.shop.timings.clear();
         self.shop.feed_visible = FEED_FIRST;
         // Captures draw the same words every run.
         #[cfg(feature = "capture")]
@@ -466,6 +481,43 @@ impl Root {
     pub(super) fn shop_img_ready(&self, url: &str) -> Option<std::sync::Arc<gpui::Image>> {
         let key = format!("shop:img:{url}");
         self.images.get(&key).cloned()
+    }
+
+    /// Milliseconds since the Shop was last opened, for the loading-time logs.
+    pub(super) fn shop_since_open(&self) -> u64 {
+        self.shop
+            .opened_at
+            .map_or(0, |at| at.elapsed().as_millis() as u64)
+    }
+
+    /// Logs, once per opening, the first frame with the page's content and the first with every picture drawn.
+    pub(super) fn shop_log_progress(&mut self, content: bool) {
+        if content && !self.shop.logged_content {
+            self.shop.logged_content = true;
+            let at = self.shop_since_open();
+            self.shop
+                .timings
+                .push(("first content frame".to_owned(), at));
+            tracing::debug!(
+                since_open = self.shop_since_open(),
+                builds = self.shop.page_builds,
+                build_ms = self.shop.page_build_us / 1000,
+                "shop first content frame"
+            );
+        }
+        let asked = self.shop.img_asked.len();
+        if content && !self.shop.logged_complete && asked > 0 && self.shop.img_seen.len() >= asked {
+            self.shop.logged_complete = true;
+            let at = self.shop_since_open();
+            self.shop.timings.push(("complete frame".to_owned(), at));
+            tracing::debug!(
+                since_open = self.shop_since_open(),
+                pictures = asked,
+                builds = self.shop.page_builds,
+                build_ms = self.shop.page_build_us / 1000,
+                "shop complete frame"
+            );
+        }
     }
 
     /// The pictures the Shop asked for, drawn and still missing, with the times from asking to the first draw.
@@ -568,6 +620,11 @@ impl Root {
         let Some(body) = self.fetched.get(key).cloned() else {
             return;
         };
+        let since_open = self.shop_since_open();
+        tracing::debug!(request = shop_request_kind(key), since_open, "shop answer");
+        self.shop
+            .timings
+            .push((shop_request_kind(key).to_owned(), since_open));
         if key.starts_with("shop:usenow:") {
             self.shop_use_now_answered(key, &body, cx);
             return;
@@ -682,9 +739,9 @@ impl Root {
                     }
                 }
                 if key == "shop:home" {
-                    self.shop.home = home;
+                    self.shop.home = std::rc::Rc::new(home);
                 } else {
-                    self.shop.orbs = home;
+                    self.shop.orbs = std::rc::Rc::new(home);
                 }
                 self.shop_need_products(&wanted);
             }
@@ -897,10 +954,19 @@ impl Root {
             }
         }
         written.sort();
+        let timings: Vec<String> = self
+            .shop
+            .timings
+            .iter()
+            .map(|(what, at)| format!("  {at:>6} ms {what}"))
+            .collect();
         format!(
-            "shop dump: {}\n{}",
+            "shop dump: {}\n{}\nshop timings (page built {} times, {} ms):\n{}",
             written.join(", "),
-            self.shop_image_report()
+            self.shop_image_report(),
+            self.shop.page_builds,
+            self.shop.page_build_us / 1000,
+            timings.join("\n")
         )
     }
 
@@ -1134,6 +1200,14 @@ impl Root {
     }
 
     pub(super) fn shop_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let started = std::time::Instant::now();
+        let page = self.shop_page_inner(window, cx);
+        self.shop.page_builds += 1;
+        self.shop.page_build_us += started.elapsed().as_micros() as u64;
+        page
+    }
+
+    fn shop_page_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let in_game_shop = self.shop.game_shop.is_some() && !self.shop.wishlist_open;
         let header = if in_game_shop {
             self.shop_game_header(cx)
@@ -1808,7 +1882,8 @@ impl Root {
                 if this.shop.placeholder_wake == Some(at) {
                     this.shop.placeholder_wake = None;
                     if this.shop_active() {
-                        cx.notify();
+                        // The Shop is drawn by the main view alone: the regions beside it keep their frames.
+                        super::regions::wake_main(cx);
                     }
                 }
             })
@@ -2525,6 +2600,14 @@ impl NavOption {
             width,
             promotion: None,
         }
+    }
+}
+
+/// A shop request's key without its ids, for the logs: `shop:skus:<first>:<count>` is `shop:skus`.
+fn shop_request_kind(key: &str) -> &str {
+    match key.match_indices(':').nth(1) {
+        Some((at, _)) => &key[..at],
+        None => key,
     }
 }
 
