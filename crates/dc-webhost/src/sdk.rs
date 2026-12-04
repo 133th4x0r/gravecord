@@ -686,7 +686,17 @@ impl Bridge {
                     .iter()
                     .find(|c| c["id"].as_str() == Some(wanted_id))
                 {
-                    post(reply(cmd, nonce, found.clone()))
+                    // A channel of the list carries only its id, name and type; the SDK's channel schema also
+                    // wants its guild and the voice state and message arrays.
+                    let mut channel = found.clone();
+                    if let Some(fields) = channel.as_object_mut() {
+                        fields
+                            .entry("guild_id")
+                            .or_insert_with(|| json!(ctx.guild_id));
+                        fields.entry("voice_states").or_insert_with(|| json!([]));
+                        fields.entry("messages").or_insert_with(|| json!([]));
+                    }
+                    post(reply(cmd, nonce, channel))
                 } else {
                     post(reply(
                         cmd,
@@ -1609,6 +1619,13 @@ mod tests {
         );
         let channel = command(&mut wider, &ctx, "GET_CHANNEL", json!({"channel_id": "55"}));
         assert_eq!(post_of(&channel)[1]["data"]["name"], "general");
+        // Another channel of the guild comes back with the arrays the SDK's channel schema requires.
+        ctx.guild_channels = vec![json!({"id": "56", "name": "voice", "type": 2})];
+        let channel = command(&mut wider, &ctx, "GET_CHANNEL", json!({"channel_id": "56"}));
+        assert_eq!(
+            post_of(&channel)[1]["data"],
+            json!({"id": "56", "name": "voice", "type": 2, "guild_id": "44", "voice_states": [], "messages": []})
+        );
     }
 
     #[test]
