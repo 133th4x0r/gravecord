@@ -194,6 +194,10 @@ fn same_document(anchor: (u64, u32), key: (u64, u32)) -> bool {
 
 fn document_key((message, block): (u64, u32)) -> (u8, u64, u64) {
     let scope = block_scope(block);
+    // Every text file numbers its lines from the same base, so a file's lines sort together, file by file.
+    if matches!(scope, FILE_PREVIEW_SCOPE | FILE_VIEWER_SCOPE) {
+        return (scope, message, u64::from(block));
+    }
     if scope != 0 {
         return (scope, u64::from(block), message);
     }
@@ -2538,6 +2542,23 @@ mod tests {
         );
         selection.select_range(start, end);
         assert_eq!(selection.anchor(), Some(start));
+
+        // Lines 2 to 5 of one card never paint the same lines of another card.
+        selection.select_range(
+            Position {
+                key: card(1, 2),
+                offset: 0,
+            },
+            Position {
+                key: card(1, 5),
+                offset: 3,
+            },
+        );
+        assert_eq!(selection.range_in(card(1, 3), 10), Some((0, 10)));
+        assert_eq!(selection.range_in(card(1, 5), 10), Some((0, 3)));
+        assert_eq!(selection.range_in(card(2, 3), 10), None);
+        assert_eq!(selection.range_in(card(0, 3), 10), None);
+        assert_eq!(selection.range_in(dialog(1, 3), 10), None);
     }
 
     #[test]
