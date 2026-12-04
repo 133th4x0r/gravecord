@@ -221,6 +221,12 @@ struct Deep {
     /// The captured frames delayed by as much as the model delays its output, for the standard suppressor: sent as
     /// captured, a frame jumped about 30 ms ahead of the model's frames around it and that much speech played twice.
     line: DelayLine,
+    /// The gain each captured sample went into the model with, delayed as the model delays its output, so the
+    /// output can be taken back by the same gain (`fit`).
+    gains: DelayLine,
+    /// The gain on the last captured sample, and the level the model's input is fitted from (dBFS).
+    input_gain: f32,
+    level_db: f32,
     /// WebRTC's noise suppressor over the delayed frames, always running so it knows the noise when it is needed.
     standard: AudioProcessing,
     state: DeepState,
@@ -244,6 +250,23 @@ enum DeepState {
     Held { until: u64 },
     /// The standard suppressor while the restarted model warms up: `left` frames to go.
     Warming { left: u32 },
+}
+
+/// The level the model is fed speech at (dBFS, 20 ms frames' RMS at the syllables' peaks), and the most it is raised.
+const MODEL_LEVEL_DB: f32 = -20.0;
+const MAX_BOOST_DB: f32 = 24.0;
+/// The level follows a louder frame by this share of the difference, and falls by this many dB a frame (2.5 dB/s).
+const LEVEL_ATTACK: f32 = 0.3;
+const LEVEL_RELEASE_DB: f32 = 0.05;
+
+/// The model's output taken back down by the gain its input went in with (a zero gain is the silence before the
+/// first frame).
+fn unfit(enhanced: &mut Frame, gains: &Frame) {
+    for (sample, gain) in enhanced.iter_mut().zip(gains) {
+        if *gain > 0.0 {
+            *sample /= gain;
+        }
+    }
 }
 
 /// The first hold after the model falls behind: two seconds.
@@ -430,6 +453,9 @@ impl Deep {
             sequence: 0,
             delay,
             line: DelayLine::new(DEEP_DEFAULT_DELAY),
+            gains: DelayLine::new(DEEP_DEFAULT_DELAY),
+            input_gain: 1.0,
+            level_db: MODEL_LEVEL_DB,
             standard: webrtc(standard_config()),
             state: DeepState::Warming { left: WARM_FRAMES },
             reset_pending: false,
@@ -452,9 +478,11 @@ impl Deep {
         let delay = self.delay.load(Ordering::Acquire) as usize;
         if delay != self.line.len {
             self.line.set_len(delay);
+            self.gains.set_len(delay);
         }
         let captured = *frame;
         *frame = self.line.shift(&captured);
+        let (captured, gains) = self.fit(&captured);
         apply_gain(&mut self.standard, frame);
         // Late answers are dropped, so the model can catch up.
         while self.receive.try_recv().is_ok() {}
@@ -469,7 +497,8 @@ impl Deep {
                 }
             }
             DeepState::Warming { left } => match self.enhance(captured) {
-                Some(enhanced) if left == 0 => {
+                Some(mut enhanced) if left == 0 => {
+                    unfit(&mut enhanced, &gains);
                     // A 20 ms cross-fade from the standard suppressor to the model.
                     for (i, (out, wet)) in frame.iter_mut().zip(enhanced).enumerate() {
                         let mix = (i + 1) as f32 / 960.0;
@@ -484,10 +513,37 @@ impl Deep {
                 None => self.fall_behind(),
             },
             DeepState::Model => match self.enhance(captured) {
-                Some(enhanced) => *frame = enhanced,
+                Some(mut enhanced) => {
+                    unfit(&mut enhanced, &gains);
+                    *frame = enhanced;
+                }
                 None => self.fall_behind(),
             },
         }
+    }
+
+    /// The captured frame at the level the model works at, and the gains the model's output frame went in with.
+    /// The model takes quiet speech for noise: a microphone 45 dB under full scale came out of it 10 dB quieter than
+    /// without it, after gain control. Its input is brought up towards `MODEL_LEVEL_DB` (up to `MAX_BOOST_DB`), and
+    /// its output taken down by the same gain, so its level is the microphone's.
+    fn fit(&mut self, captured: &Frame) -> (Frame, Frame) {
+        let power = captured.iter().map(|s| s * s).sum::<f32>() / captured.len() as f32;
+        let db = 10.0 * power.max(1e-12).log10();
+        self.level_db = if db > self.level_db {
+            self.level_db + LEVEL_ATTACK * (db - self.level_db)
+        } else {
+            (self.level_db - LEVEL_RELEASE_DB).max(db)
+        };
+        let target = 10f32.powf((MODEL_LEVEL_DB - self.level_db).clamp(0.0, MAX_BOOST_DB) / 20.0);
+        let start = self.input_gain;
+        let gains: Frame =
+            std::array::from_fn(|i| start + (target - start) * (i + 1) as f32 / 960.0);
+        self.input_gain = target;
+        let mut fitted = *captured;
+        for (sample, gain) in fitted.iter_mut().zip(&gains) {
+            *sample *= gain;
+        }
+        (fitted, self.gains.shift(&gains))
     }
 
     /// The model missed a frame: the standard suppressor (already in `frame`) takes over for a hold.
@@ -543,6 +599,7 @@ impl Deep {
     /// A gap in the microphone: the model and the standard suppressor start again, and the model warms up.
     fn reset(&mut self) {
         self.line = DelayLine::new(self.line.len);
+        self.gains = DelayLine::new(self.line.len);
         let config = StreamConfig::new(48_000, 1);
         self.standard.initialize(config, config, config, config);
         self.reset_pending = true;
@@ -849,6 +906,9 @@ mod tests {
             sequence: 0,
             delay: Arc::new(AtomicU32::new(0)),
             line: DelayLine::new(0),
+            gains: DelayLine::new(0),
+            input_gain: 1.0,
+            level_db: MODEL_LEVEL_DB,
             standard: webrtc(standard_config()),
             state: DeepState::Model,
             reset_pending: false,
@@ -1116,6 +1176,40 @@ mod tests {
         assert!(
             lags.iter().all(|ms| *ms <= 60),
             "the voice fell behind across restarts (ms after each restart): {lags:?}"
+        );
+    }
+
+    /// How long the model takes for a 20 ms frame (two hops) on this machine, unloaded.
+    #[test]
+    #[ignore = "measurement report; prints numbers"]
+    fn deepfilternet_speed() {
+        let params = df::tract::RuntimeParams::default_with_ch(1).with_atten_lim(18.0);
+        let mut model = df::tract::DfTract::new(df::tract::DfParams::default(), &params).unwrap();
+        let mut seed = 9u32;
+        let mut took = Vec::new();
+        for _ in 0..1_000 {
+            let mut frame = [0.0f32; 960];
+            for sample in &mut frame {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *sample = ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.05;
+            }
+            let started = Instant::now();
+            for block in frame.as_chunks_mut::<BLOCK>().0 {
+                let mut output = [0.0; BLOCK];
+                let noisy = ndarray::ArrayView2::from_shape((1, BLOCK), &*block).unwrap();
+                let enhanced =
+                    ndarray::ArrayViewMut2::from_shape((1, BLOCK), &mut output[..]).unwrap();
+                model.process(noisy, enhanced).unwrap();
+            }
+            took.push(started.elapsed().as_micros());
+        }
+        took.sort_unstable();
+        let mean = took.iter().sum::<u128>() / took.len() as u128;
+        println!(
+            "DeepFilterNet per 20 ms frame: mean {mean} us, p50 {} us, p99 {} us, max {} us",
+            took[took.len() / 2],
+            took[took.len() * 99 / 100],
+            took[took.len() - 1]
         );
     }
 
