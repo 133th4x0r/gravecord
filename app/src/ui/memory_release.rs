@@ -270,6 +270,8 @@ impl Root {
                 (Stage::KeptAnimationLoops, _) => self.release_kept_loops(cx),
                 (Stage::AnimationFiles, _) => {
                     super::lottie_icon::release_unused();
+                    // Nothing plays while no window is focused or shown, and a critical release takes them anyway.
+                    crate::lottie::release_prepared();
                     let now = std::time::Instant::now();
                     self.sticker_ui.player.borrow_mut().trim_idle(now);
                     self.profile_effects.borrow_mut().trim_idle(now);
