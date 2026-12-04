@@ -24,9 +24,7 @@ const BLOCK: usize = 480;
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Seen {
     pub probability: f32,
-    pub rms_dbfs: f32,
     pub speech_dbfs: f32,
-    pub confident: bool,
     pub noise_dbfs: f32,
     pub headroom_db: f32,
     pub gain_db: f32,
@@ -105,9 +103,7 @@ impl Agc2Probe {
         }
         Seen {
             probability,
-            rms_dbfs,
             speech_dbfs,
-            confident,
             noise_dbfs,
             headroom_db,
             gain_db,
@@ -187,7 +183,8 @@ fn deepfilternet_against_input_level() {
             }
         );
         for level in [
-            -60.0f32, -55.0, -50.0, -45.0, -40.0, -35.0, -30.0, -26.0, -20.0, -15.0, -10.0,
+            -60.0f32, -55.0, -50.0, -45.0, -40.0, -35.0, -30.0, -26.0, -20.0, -15.0, -10.0, -5.0,
+            0.0, 5.0,
         ] {
             let scale = 10f32.powf((level + 26.0) / 20.0);
             let mic: Vec<f32> = base
@@ -210,9 +207,11 @@ fn deepfilternet_against_input_level() {
                 (model.fft_size - model.hop_size + model.lookahead * model.hop_size) / BLOCK;
             let mut out = vec![0.0f32; mic.len()];
             let mut lsnr = Vec::new();
-            for (input, output) in mic.chunks_exact(BLOCK).zip(out.chunks_exact_mut(BLOCK)) {
-                let noisy = ndarray::ArrayView2::from_shape((1, BLOCK), input).unwrap();
-                let enhanced = ndarray::ArrayViewMut2::from_shape((1, BLOCK), output).unwrap();
+            let outputs = out.as_chunks_mut::<BLOCK>().0;
+            for (input, output) in mic.as_chunks::<BLOCK>().0.iter().zip(outputs) {
+                let noisy = ndarray::ArrayView2::from_shape((1, BLOCK), &input[..]).unwrap();
+                let enhanced =
+                    ndarray::ArrayViewMut2::from_shape((1, BLOCK), &mut output[..]).unwrap();
                 lsnr.push(model.process(noisy, enhanced).unwrap());
             }
             let blocks = mic.len() / BLOCK - delay;
