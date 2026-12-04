@@ -1195,8 +1195,10 @@ pub struct Root {
     guild_sub_selection_modal: Option<app_storefront::GuildSubscriptionSelectionModal>,
     /// Quest reward code claim instructions sub-modal (module 639852).
     quest_code_instructions_modal: Option<quest_reward_modal::QuestCodeInstructionsModal>,
-    /// Interactive browser CAPTCHA retry prompt for authenticated REST calls.
+    /// CAPTCHA retry prompt for authenticated REST calls (module 198725's modal, the widget in the app).
     rest_captcha: Option<rest_captcha::RestCaptchaState>,
+    /// The request whose last retry carried a token solved in the app: a refusal of it opens the browser instead.
+    rest_captcha_app_key: Option<String>,
     /// Quest Orbs Multiplier Info / Nitro Upsell modal (module 50292).
     orb_multiplier_modal: Option<orb_multiplier_modal::OrbMultiplierModal>,
     /// Forum "Choose a default reaction" modal (module 939940).
@@ -1955,6 +1957,7 @@ impl Root {
             nitro_resubscribe_modal: None,
             quest_reward_modal: None,
             rest_captcha: None,
+            rest_captcha_app_key: None,
             member_quest_popout: None,
             boost_uncancel_modal: None,
             server_subscriptions_page: None,
@@ -17343,6 +17346,7 @@ impl Render for Root {
         );
         self.onboarding_note_focus(window, cx);
         self.activity_host_frame(window, cx);
+        self.rest_captcha_frame(window, cx);
         self.provider_player_frame(window, cx);
         self.web_frames_frame(window, cx);
         self.music_controls_sync();
