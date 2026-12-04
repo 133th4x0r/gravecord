@@ -2905,6 +2905,11 @@ impl Root {
                 if matches!(name.as_str(), "READY" | "GUILD_DELETE") {
                     self.request_geo_restricted_icons();
                 }
+                if name == "GUILD_DELETE"
+                    && let Some(guild) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                {
+                    self.soundboard.guild_delete(guild);
+                }
                 if name == "GUILD_MEMBER_UPDATE" {
                     self.guide_member_updated(&data, cx);
                 }
