@@ -1128,15 +1128,20 @@ impl Root {
                 .as_deref()
                 .and_then(|at| data::days_left(at, now))
                 .is_some();
+            // `title: {variant: "heading-sm/medium", color: bannerTextColor, className: title_pwplSz}` over
+            // `color: "text-overlay-light"`, clamped to four lines.
             let body = sub.body_text.clone().map(|body| {
-                text(16., 20., 500., "--white")
+                text(16., 20., 500., "--text-overlay-light")
                     .max_w(px(300.))
+                    .line_clamp(4)
                     .when_some(
                         sub.text_color.as_deref().and_then(parse_hex),
                         |body, tint| body.text_color(tint),
                     )
                     .child(body)
             });
+            // `marketingBlock_nQ1zr7 fill_nQ1zr7` (module 454688): a column padded 32px above and 24px at the sides
+            // and below, holding the badge row, the title area and the button in the flow.
             grid = grid.child(
                 div()
                     .id(SharedString::from(format!("shop-marketing-{index}")))
@@ -1159,41 +1164,44 @@ impl Root {
                         this.shop_open_collection(&category, cx);
                     }))
                     .children(art)
-                    .when(limited, |tile| {
-                        tile.child(
-                            div()
-                                .absolute()
-                                .top(px(32.))
-                                .left(px(24.))
-                                .child(pill(dc_intl::tr("Limited time"))),
-                        )
-                    })
-                    .children(body.map(|body| {
+                    .child(
                         div()
                             .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(24.))
-                            .pt(px(54.))
-                            .pb(px(72.))
+                            .inset_0()
+                            .pt(px(32.))
+                            .px(px(24.))
+                            .pb(px(24.))
                             .flex()
                             .flex_col()
-                            .justify_center()
-                            .child(body)
-                    }))
-                    .child(
-                        div().absolute().bottom(px(24.)).left(px(24.)).child(
-                            overlay_button(
-                                SharedString::from(format!("shop-marketing-button-{index}")),
-                                dc_intl::tr("Take me there"),
+                            .items_start()
+                            // `marketingBlockBadge_nQ1zr7`: `display: flex; min-height: 16px`.
+                            .child(div().flex().min_h(px(16.)).when(limited, |badge| {
+                                badge.child(pill(dc_intl::tr("Limited time")))
+                            }))
+                            // `marketingBlockTitleArea_nQ1zr7`: the rest of the height, the title centred in it
+                            // 6px below the badge and 8px above the button.
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .items_center()
+                                    .pt(px(6.))
+                                    .pb(px(8.))
+                                    .children(body),
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.shop_open_collection(&button_category, cx);
-                                },
-                            )),
-                        ),
+                            .child(
+                                overlay_button(
+                                    SharedString::from(format!("shop-marketing-button-{index}")),
+                                    dc_intl::tr("Take me there"),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.shop_open_collection(&button_category, cx);
+                                    },
+                                )),
+                            ),
                     ),
             );
         }
