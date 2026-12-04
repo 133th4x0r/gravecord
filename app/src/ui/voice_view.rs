@@ -273,6 +273,8 @@ pub(super) struct State {
     /// The call view is being built for a call this account has not joined (`inCall` is false): every participant
     /// has a tile, none can be focused, and the bar and its menus are left to the join buttons.
     pub outside: bool,
+    /// The pointer is over the call area (moved there since it last left): only there does the idle call hide it.
+    pub pointer_in: bool,
     /// The call-bar control the last press landed on, and whether its popup was open at that press (read in the
     /// capture phase, before a popup's press-outside closes it), so its click closes instead of reopening.
     pub opener: std::cell::Cell<Option<(&'static str, bool)>>,
@@ -321,6 +323,7 @@ impl Default for State {
             popout_render: false,
             popout_on_top: false,
             outside: false,
+            pointer_in: false,
             end_shows_stream: std::cell::Cell::new(false),
             controls_bottom: std::cell::Cell::new(0.),
             shown_call: (0, 0),
@@ -691,6 +694,7 @@ impl Root {
             self.request_images();
             // The call view mounts with its own idle state.
             self.vv.hovered_controls.clear();
+            self.vv.pointer_in = false;
             self.vv.idle.mount(Instant::now());
         } else {
             self.vv.idle.active(Instant::now());
@@ -735,6 +739,7 @@ impl Root {
     /// `onActive` of the call's root (module 156652, a move or a press): the controls show, and the view goes idle
     /// two seconds later unless something holds it off.
     pub(super) fn voice_view_moved(&mut self, cx: &mut Context<Self>) {
+        self.vv.pointer_in = true;
         if self.vv.idle.active(Instant::now()) {
             cx.notify();
         }
@@ -790,6 +795,10 @@ impl Root {
     /// `.root_rTsZa_.idle_rTsZa_{cursor:none}` (stylesheet 770583) applies where the idle class does (module 540462:
     /// `idle && inCall && layout !== MINIMUM`): a call drawn on screen with its controls able to fade.
     fn call_idle_hides_pointer(&self) -> bool {
+        // `cursor: none` is set on the call's root only: a pointer resting anywhere else stays.
+        if !self.vv.pointer_in {
+            return false;
+        }
         let Some(call) = self.call.as_ref() else {
             return false;
         };
@@ -804,6 +813,7 @@ impl Root {
     /// `onMouseLeave: onForceIdle` of the call's root (module 156652): the pointer left the call area, so it is idle at
     /// once unless something holds the idle off. The controls under the pointer were left with it.
     pub(super) fn voice_view_left(&mut self, cx: &mut Context<Self>) {
+        self.vv.pointer_in = false;
         let now = Instant::now();
         for id in std::mem::take(&mut self.vv.hovered_controls) {
             self.vv.idle.allow(id, now);
