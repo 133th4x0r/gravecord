@@ -1009,6 +1009,19 @@ const RECHECK: Duration = Duration::from_millis(250);
 /// How often a provider player on screen takes a picture of itself ([`WebHost::take_still`]).
 pub const STILL_EVERY: Duration = Duration::from_secs(2);
 
+/// The WebView2 browser process behind `view`, whose process tree plays its sound.
+#[cfg(windows)]
+fn browser_process(view: &WebView) -> Option<u32> {
+    use wry::WebViewExtWindows;
+    let mut pid = 0u32;
+    // SAFETY: COM calls on the thread that made the view; `pid` outlives the call.
+    unsafe {
+        let core = view.controller().CoreWebView2().ok()?;
+        core.BrowserProcessId(&mut pid).ok()?;
+    }
+    Some(pid)
+}
+
 /// Asks the view for a PNG of what it shows; the picture replaces the one in `slot` when WebView2 has made it (on this
 /// thread, from its message pump). Nothing changes when it cannot.
 #[cfg(windows)]
@@ -1619,6 +1632,10 @@ fn run(
             return;
         }
     };
+    // The view plays its sound from the WebView2 browser process, which gravecord started: a share of the screen
+    // leaves gravecord's process tree out, so it captures this one on its own while the view lives.
+    let _heard_on_shares =
+        browser_process(&view).and_then(dc_media::screen::EmbeddedProcess::register);
     let mut dirty = true;
     // What the page looks like a few seconds in, for the debug log: whether the IPC bridge exists, whether a script
     // it loaded defined its global, and how far the document got.
