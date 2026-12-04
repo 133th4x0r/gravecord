@@ -3851,10 +3851,11 @@ impl Root {
                 let body = serde_json::json!([{ "id": "1", "icon": "demo" }]);
                 let url = welcome_icon_url("1", &body, self.overlay.scale.max(1.)).unwrap_or_default();
                 self.fetched.insert("presence-app:1".to_owned(), body);
-                self.images.insert(
-                    url,
-                    std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)),
-                );
+                let image =
+                    std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
+                // The smaller pictures (the Now Playing pill's 24 px icon) read the application's icon key.
+                self.images.insert("app-icon:1".to_owned(), image.clone());
+                self.images.insert(url, image);
                 if let Some(demo) = &mut self.overlay.demo {
                     demo.game.id = Some("1".to_owned());
                 }
@@ -3983,12 +3984,20 @@ impl Root {
                     }
                     // A text toast with its inline reply (module 847181 `t3`), drawn once unlocked.
                     "reply" => {
+                        // A text channel of the replay, so the placeholder names it (module 480870).
+                        let channel = self
+                            .stores
+                            .guilds
+                            .iter()
+                            .flat_map(|guild| guild.channels.iter())
+                            .find(|channel| channel.kind == dc_state::ChannelKind::Text)
+                            .map_or(1, |channel| channel.id);
                         let toast = Toast {
                             hint: Some(self.overlay_keybind_hint("ykjOAJ")),
                             hint_locked_only: true,
-                            channel: Some(1),
+                            channel: Some(channel),
                             footer: Some(Footer::Reply {
-                                channel: 1,
+                                channel,
                                 message: 1,
                             }),
                             ..made_up(
@@ -4001,7 +4010,7 @@ impl Root {
                             Options {
                                 kind: Kind::Text,
                                 externally_managed: true,
-                                channel: Some(1),
+                                channel: Some(channel),
                                 ..Options::default()
                             },
                             cx,
@@ -4216,6 +4225,46 @@ impl Root {
                     .map(|entry| entry.kind)
                     .collect();
                 format!("overlay panel: open={} rows={kinds:?}", self.overlay.widgets_panel)
+            }
+            // `overlay activity`: a joinable own activity of the focused game and the same game for the first friend, as
+            // the activity widget needs them (made up locally; nothing is sent).
+            ["activity"] => {
+                let game = self
+                    .overlay_focused_game()
+                    .and_then(|(_, game)| game.id)
+                    .unwrap_or_else(|| "1".to_owned());
+                let start = chrono::Utc::now().timestamp_millis() - 600_000;
+                let activity = |party: &str| {
+                    serde_json::json!({
+                        "type": 0,
+                        "name": "Demo Game",
+                        "application_id": game,
+                        "flags": nudge::FLAG_JOIN,
+                        "party": {"id": party},
+                        "timestamps": {"start": start},
+                    })
+                };
+                self.stores
+                    .presence
+                    .set_own("online", vec![activity("replay-own")]);
+                let friend = self
+                    .stores
+                    .relationships
+                    .iter()
+                    .find(|(_, kind)| **kind == super::friends::RELATIONSHIP_FRIEND)
+                    .map(|(id, _)| *id);
+                if let Some(friend) = friend {
+                    self.stores.presence.dispatch(
+                        "PRESENCE_UPDATE",
+                        &serde_json::json!({
+                            "user": {"id": friend.to_string()},
+                            "status": "online",
+                            "activities": [activity("replay-friend")],
+                        }),
+                    );
+                }
+                cx.notify();
+                format!("overlay activity: game {game}, friend {friend:?}")
             }
             // `overlay menu voice|notifications <x> <y>`: the widget's Settings menu at that point.
             ["menu", kind, x, y] => {

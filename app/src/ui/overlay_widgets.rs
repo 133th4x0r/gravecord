@@ -1100,10 +1100,16 @@ impl Root {
             });
         for (run, tag) in &rich.0 {
             match tag.as_deref() {
+                // Adjacent inline-block keys with no space between them: no line break inside a keybind.
                 Some("keybindHook") => {
-                    for (index, key) in keycaps(run).into_iter().enumerate() {
-                        row = row.child(keycap(key, index == 0));
-                    }
+                    row = row.child(
+                        div().flex().flex_none().items_center().children(
+                            keycaps(run)
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, key)| keycap(key, index == 0)),
+                        ),
+                    );
                 }
                 Some("gameIcon") => {
                     let picture = run
