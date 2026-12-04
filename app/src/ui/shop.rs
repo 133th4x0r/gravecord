@@ -190,6 +190,8 @@ pub(super) struct State {
     /// The calendar row already scrolled to its first day.
     pub deals_scrolled: Option<String>,
     pub countdown_ticking: bool,
+    /// Where the countdown's digit tiles were laid out, for the main view to draw their digits over them.
+    countdown_slots: std::rc::Rc<std::cell::RefCell<deals_view::CountdownSlots>>,
     /// The calendar day the pointer is over.
     pub hover_tile: Option<i64>,
     /// The search words of this visit (`searchSuggestions`), the one in the field (`placeholderIndex`), when it
@@ -1027,6 +1029,42 @@ impl Root {
         "shop-error: opened".to_owned()
     }
 
+    /// Capture only: `shop-countdown <seconds>`: a live sale of 20% on the hero's collection that ends in `seconds`,
+    /// in place of the promotions read from the API.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_shop_countdown(&mut self, arg: &str, cx: &mut Context<Self>) -> String {
+        let Some(seconds) = arg.trim().parse::<i64>().ok() else {
+            return "shop-countdown: seconds?".to_owned();
+        };
+        let Some(collection) = self.shop.home.blocks.iter().find_map(|block| match block {
+            data::Block::Hero(hero) => Some(hero.category.clone()),
+            _ => None,
+        }) else {
+            return "shop-countdown: no hero".to_owned();
+        };
+        let now = deals_view::now_ms();
+        self.shop.promotions = vec![deals::Promotion {
+            id: "0".to_owned(),
+            application_id: data::APPLICATION_ID.to_owned(),
+            sku_ids: None,
+            starts_at: Some(now - 1_000),
+            ends_at: Some(now + seconds * 1_000),
+            reward_status: None,
+            discount: Some((2, 20, true)),
+            collectibles: Some(deals::Collectibles::Sale {
+                collection_id: collection,
+                style: deals::CountdownStyle::Dark,
+                show_cta: false,
+                left: false,
+            }),
+            nav_tab: None,
+            targeted_offer: false,
+        }];
+        self.shop.promotion_ended = None;
+        cx.notify();
+        "shop-countdown: on".to_owned()
+    }
+
     #[cfg(feature = "capture")]
     pub(super) fn shop_search_editors(&self) -> Vec<Entity<Editor>> {
         if self.shop_active() {
@@ -1199,51 +1237,19 @@ impl Root {
             .into_any_element()
     }
 
+    /// The page: the header and the bar under it, drawn by the main view, over the scroller, a region of its own
+    /// (`regions::Kind::Shop`), so the header's moving placeholder does not build the page's cards again each frame.
     pub(super) fn shop_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let started = std::time::Instant::now();
-        let page = self.shop_page_inner(window, cx);
-        self.shop.page_builds += 1;
-        self.shop.page_build_us += started.elapsed().as_micros() as u64;
-        page
-    }
-
-    fn shop_page_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let in_game_shop = self.shop.game_shop.is_some() && !self.shop.wishlist_open;
         let header = if in_game_shop {
             self.shop_game_header(cx)
         } else {
             self.shop_header(window, cx)
         };
-        let scroll = self.shop.scroll.clone();
-        let active_key = match self.shop.tab {
-            Tab::Featured => "shop:home",
-            Tab::Orbs => "shop:orbs",
-            Tab::Browse => "shop:collections:0",
-            Tab::GameServers => "shop:gameservers:catalog",
-        };
-        let has_load_error = self.shop.load_error.is_some()
-            || (self.fetch_failures.contains_key(active_key)
-                && !self.fetched.contains_key(active_key));
-        let body = if has_load_error {
-            let msg = self.shop.load_error.clone();
-            self.shop_load_error_view(ShopErrorOrigin::ShopPage, msg.as_deref(), active_key, cx)
-        } else {
-            match self.shop.tab {
-                _ if self.shop.wishlist_open => self.shop_wishlist_page(window, cx),
-                _ if in_game_shop => self.shop_game_body(window, cx),
-                Tab::Featured => self.shop_featured(false, window, cx),
-                Tab::Orbs => self.shop_featured(true, window, cx),
-                Tab::Browse => self.shop_browse(window, cx),
-                Tab::GameServers => self.shop_game_servers(window, cx),
-            }
-        };
-        let scroller = div()
-            .id("shop-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .pr(px(GUTTER))
-            .child(body);
+        let view = self.regions.place(
+            super::regions::Kind::Shop,
+            super::regions::style_of(super::regions::Kind::Shop),
+        );
         let notice = self.shop.notice.clone().map(|message| {
             div()
                 .absolute()
@@ -1291,11 +1297,64 @@ impl Root {
                             .relative()
                             .flex_1()
                             .min_h(px(0.))
-                            .child(scroller)
-                            .child(gutter_scrollbar(scroll)),
+                            .child(view)
+                            .child(self.shop_countdown_digits()),
                     )
                     .children(notice),
             )
+            .into_any_element()
+    }
+
+    /// The scroller of the page and its scrollbar (the `Shop` region's content).
+    pub(super) fn shop_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let started = std::time::Instant::now();
+        let body = self.shop_body_inner(window, cx);
+        self.shop.page_builds += 1;
+        self.shop.page_build_us += started.elapsed().as_micros() as u64;
+        body
+    }
+
+    fn shop_body_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.shop.countdown_slots.borrow_mut().clear();
+        if !self.shop_active() {
+            return div().into_any_element();
+        }
+        let in_game_shop = self.shop.game_shop.is_some() && !self.shop.wishlist_open;
+        let scroll = self.shop.scroll.clone();
+        let active_key = match self.shop.tab {
+            Tab::Featured => "shop:home",
+            Tab::Orbs => "shop:orbs",
+            Tab::Browse => "shop:collections:0",
+            Tab::GameServers => "shop:gameservers:catalog",
+        };
+        let has_load_error = self.shop.load_error.is_some()
+            || (self.fetch_failures.contains_key(active_key)
+                && !self.fetched.contains_key(active_key));
+        let body = if has_load_error {
+            let msg = self.shop.load_error.clone();
+            self.shop_load_error_view(ShopErrorOrigin::ShopPage, msg.as_deref(), active_key, cx)
+        } else {
+            match self.shop.tab {
+                _ if self.shop.wishlist_open => self.shop_wishlist_page(window, cx),
+                _ if in_game_shop => self.shop_game_body(window, cx),
+                Tab::Featured => self.shop_featured(false, window, cx),
+                Tab::Orbs => self.shop_featured(true, window, cx),
+                Tab::Browse => self.shop_browse(window, cx),
+                Tab::GameServers => self.shop_game_servers(window, cx),
+            }
+        };
+        let scroller = div()
+            .id("shop-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .pr(px(GUTTER))
+            .child(body);
+        div()
+            .relative()
+            .size_full()
+            .child(scroller)
+            .child(gutter_scrollbar(scroll))
             .into_any_element()
     }
 
@@ -1667,8 +1726,12 @@ impl Root {
                 self.shop.suggest_selected = None;
             }
         }
-        let placeholder =
-            (animated && !filled).then(|| self.shop_search_placeholder(focused, border, cx));
+        let placeholder = (animated && !filled).then(|| {
+            // Held while the window is in the background, minimised or covered: nothing there sees it move.
+            let shown =
+                window.is_window_active() && window.visibility() == gpui::WindowVisibility::Visible;
+            self.shop_search_placeholder(focused || !shown, border, cx)
+        });
         let list_open = animated && focused && !filled && !self.shop.suggest_dismissed;
         let suggestions = list_open.then(|| self.shop_search_suggestions(border, cx));
         div()

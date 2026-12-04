@@ -23,6 +23,46 @@ const REVEAL_FADE_LARGE: u32 = 0x295479ff;
 /// `--custom-calendar-door-bump`: `calc(var(--space-16) - 2px)`.
 const DOOR_BUMP: f32 = 14.;
 
+/// The countdown's digit tiles as the Shop's scroller laid them out: the main view draws their digits over them
+/// each second, so the scroller (a cached region) is built again only when the tiles themselves change.
+#[derive(Default)]
+pub(crate) struct CountdownSlots {
+    /// When the countdown runs out.
+    ends_at: i64,
+    /// The digits in each group when the tiles were built (`countdown_groups`).
+    shape: Vec<usize>,
+    /// `heading-xl/semibold` in the look's numeral colour.
+    numeral: Option<gpui::Hsla>,
+    /// Each tile (its digit's place, counting from the first group) with its bounds and clip.
+    tiles: Vec<(
+        usize,
+        gpui::Bounds<gpui::Pixels>,
+        gpui::ContentMask<gpui::Pixels>,
+    )>,
+}
+
+impl CountdownSlots {
+    /// Forgets the tiles: the scroller is being built again and lays out the ones it still shows.
+    pub(crate) fn clear(&mut self) {
+        self.numeral = None;
+        self.shape.clear();
+        self.tiles.clear();
+    }
+
+    /// Whether the tiles laid out still fit the countdown at `now` (the same groups of the same lengths).
+    fn fits(&self, now: i64) -> bool {
+        self.numeral.is_some() && self.shape == shape_at(self.ends_at, now)
+    }
+}
+
+/// The lengths of the countdown's digit groups at `now`.
+fn shape_at(ends_at: i64, now: i64) -> Vec<usize> {
+    deals::countdown_groups(deals::countdown(now, ends_at))
+        .iter()
+        .map(|group| group.chars().count())
+        .collect()
+}
+
 pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -130,6 +170,15 @@ impl Root {
         let look = look(promotion.style);
         let parts = deals::countdown(now_ms(), promotion.ends_at);
         let groups = deals::countdown_groups(parts);
+        let slots = self.shop.countdown_slots.clone();
+        {
+            let mut slots = slots.borrow_mut();
+            slots.ends_at = promotion.ends_at;
+            slots.shape = groups.iter().map(|group| group.chars().count()).collect();
+            slots.numeral = Some(color(look.numeral).into());
+            slots.tiles.clear();
+        }
+        let mut place = 0;
         let mut digits = div()
             .flex()
             .items_center()
@@ -152,18 +201,31 @@ impl Root {
                 );
             }
             let mut tiles = div().flex().gap(px(2.));
-            for digit in group.chars() {
-                // `digitTile_arblTP`: 22 x 32, radius 6, `heading-xl/semibold`.
+            for _ in group.chars() {
+                // `digitTile_arblTP`: 22 x 32, radius 6, `heading-xl/semibold`. The digit itself is drawn by the main
+                // view (`shop_countdown_digits`) where this tile was laid out.
+                let slots = slots.clone();
+                let at = place;
+                place += 1;
                 tiles = tiles.child(
                     div()
                         .w(px(22.))
                         .h(px(32.))
                         .rounded(px(6.))
                         .bg(color(look.tile))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(text(20., 24., 600., look.numeral).child(digit.to_string())),
+                        .child(
+                            gpui::canvas(
+                                move |bounds, window, _| {
+                                    slots.borrow_mut().tiles.push((
+                                        at,
+                                        bounds,
+                                        window.content_mask(),
+                                    ));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .size_full(),
+                        ),
                 );
             }
             digits = digits.child(tiles);
@@ -247,9 +309,17 @@ impl Root {
                         this.shop_refresh_promotions();
                     }
                     if keep {
-                        // Only the main view's own drawing (the Shop, with the digits) is built again: the
-                        // regions beside it keep their frames.
-                        super::super::regions::wake_main(cx);
+                        // The digits are the main view's own drawing: while the tiles still fit, the scroller and
+                        // the regions beside it keep their frames; otherwise the scroller lays the tiles out again.
+                        let fits = this.shop.countdown_slots.borrow().fits(now_ms());
+                        if fits
+                            || !super::super::regions::wake_kinds(
+                                cx,
+                                &[super::super::regions::Kind::Shop],
+                            )
+                        {
+                            super::super::regions::wake_main(cx);
+                        }
                     } else {
                         this.shop.countdown_ticking = false;
                     }
@@ -263,6 +333,59 @@ impl Root {
             }
         })
         .detach();
+    }
+
+    /// The countdown's digits over the tiles the scroller laid out (`CountdownSlots`), at the current second; nothing
+    /// when the tiles no longer fit it (the scroller is then built again).
+    pub(super) fn shop_countdown_digits(&self) -> AnyElement {
+        let slots = self.shop.countdown_slots.clone();
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                let slots = slots.borrow();
+                let now = now_ms();
+                let Some(numeral) = slots.numeral.filter(|_| slots.fits(now)) else {
+                    return;
+                };
+                let digits: Vec<char> =
+                    deals::countdown_groups(deals::countdown(now, slots.ends_at))
+                        .concat()
+                        .chars()
+                        .collect();
+                let mut style = window.text_style();
+                style.font_size = px(20.).into();
+                style.line_height = px(24.).into();
+                style.font_weight = gpui::FontWeight(600.);
+                style.color = numeral;
+                let line_height = px(24.);
+                for (at, bounds, mask) in &slots.tiles {
+                    let Some(digit) = digits.get(*at) else {
+                        continue;
+                    };
+                    let text: SharedString = digit.to_string().into();
+                    let run = style.to_run(text.len());
+                    let line = window.text_system().shape_line(text, px(20.), &[run], None);
+                    // Centred in the tile, as its flex box centres the 24px line.
+                    let origin = point(
+                        bounds.left() + (bounds.size.width - line.width) / 2.,
+                        bounds.top() + (bounds.size.height - line_height) / 2.,
+                    );
+                    window.with_content_mask(Some(*mask), |window| {
+                        let _ = line.paint(
+                            origin,
+                            line_height,
+                            gpui::TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
     }
 
     /// Reads the promotions and the calendar again.
@@ -711,4 +834,27 @@ fn day_number(day: i64, raised: bool, large_square: bool) -> AnyElement {
                 .child(day.to_string()),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_laid_out_tiles_fit_until_the_days_group_goes() {
+        let end = 86_400_000 + 5_000;
+        let mut slots = CountdownSlots {
+            ends_at: end,
+            shape: shape_at(end, 0),
+            numeral: Some(gpui::black()),
+            tiles: Vec::new(),
+        };
+        assert_eq!(slots.shape, vec![2, 2, 2, 2]);
+        // A second later only the digits changed: the main view redraws them over the same tiles.
+        assert!(slots.fits(1_000));
+        // Under a day the days group goes: the scroller lays the tiles out again.
+        assert!(!slots.fits(10_000));
+        slots.clear();
+        assert!(!slots.fits(1_000));
+    }
 }

@@ -3418,6 +3418,10 @@ pub async fn run(
                     .unwrap_or_else(|_| "template-accept: window closed".to_owned());
                 let _ = writeln!(output, "{msg}");
             }
+            ["shop-countdown", seconds] => {
+                let msg = root.update(cx, |root, cx| root.script_shop_countdown(seconds, cx));
+                let _ = writeln!(output, "{msg}");
+            }
             ["shop-error", rest @ ..] => {
                 let arg = rest.join(" ");
                 let msg = root.update(cx, |root, cx| root.script_shop_error(&arg, cx));
