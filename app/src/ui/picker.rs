@@ -395,6 +395,9 @@ fn rows_of(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for (section, entry) in sections.iter().enumerate() {
+        if entry.items.is_empty() {
+            continue;
+        }
         if headings {
             rows.push(Row::Heading(section));
         }
@@ -2979,6 +2982,35 @@ pub(crate) fn nitro_upsell_gradient_stops(
 mod toggle_tests {
     use super::*;
     use gpui::point;
+
+    #[test]
+    fn an_empty_emoji_category_has_no_header_or_cells() {
+        let sections = [
+            Section {
+                key: "recent".to_owned(),
+                label: "Frequently Used".to_owned(),
+                icon: SectionIcon::Category("recent"),
+                items: Vec::new(),
+            },
+            Section {
+                key: "guild:1".to_owned(),
+                label: "Server".to_owned(),
+                icon: SectionIcon::Guild(1),
+                items: vec![Item::Unicode(0)],
+            },
+        ];
+        assert!(matches!(
+            rows_of(&sections, &HashSet::new(), true, 8).as_slice(),
+            [
+                Row::Heading(1),
+                Row::Cells {
+                    section: 1,
+                    start: 0,
+                    last: true
+                }
+            ]
+        ));
+    }
 
     #[test]
     fn nitro_bottom_sheet_335588_squad_and_gradient_intl() {

@@ -6393,10 +6393,10 @@ impl Root {
                         .rounded(px(8.))
                         .flex()
                         .items_center()
-                        .when(offline && !member_selected, |this| {
-                            this.opacity(0.3).hover(|style| style.opacity(1.0))
+                        .when(offline && !member_selected, |this| this.opacity(0.3))
+                        .hover(|style| {
+                            style.opacity(1.0).bg(color("--interactive-background-hover"))
                         })
-                        .hover(|style| style.bg(color("--interactive-background-hover")))
                         // `.clickable_J1Adu_:active .childContainer_J1Adu_` (56606): the pressed row.
                         .active(|style| style.bg(color("--interactive-background-active")))
                         .when(
@@ -17186,6 +17186,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.dismiss_layers_on_navigation(cx);
         window.set_ui_zoom(self.zoom_factor(), cx);
         // Before anything this frame asks for a picture, so each is sized for the pixels it will cover. Media proxy
         // copies asked for at another ratio (before the first frame, or before a zoom or display change) are asked for
