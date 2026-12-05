@@ -104,6 +104,11 @@ pub enum Update {
         code: u32,
         down: bool,
     },
+    /// A global side-specific modifier key transition observed for active keybind recording.
+    RawModifierKey {
+        code: u32,
+        down: bool,
+    },
     /// The system-wide `SAVE_CLIP` keybind went down.
     ClipSaveKey,
     /// A custom keybind (`KeybindsStore`) went down or up.
