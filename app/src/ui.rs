@@ -205,6 +205,7 @@ mod typing_avatar;
 mod unread_badges;
 mod unread_dms;
 mod update_button;
+pub(crate) mod update_splash;
 mod vad_permission;
 mod voice_message;
 mod web_frames;
