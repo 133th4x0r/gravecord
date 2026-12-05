@@ -57,6 +57,8 @@ struct State {
     pending: AtomicBool,
     /// The network side is behind: frames are skipped before they are encoded, never after.
     held: AtomicBool,
+    /// One picture in this many is not encoded (the sender's congestion window); 0 drops none.
+    drop_every: AtomicU32,
     /// System audio capture (`AudioCapture`) failed to start while video capture kept running.
     soundshare_failed: AtomicBool,
     origin: Instant,
@@ -109,6 +111,7 @@ impl Worker {
             cadence: Cadence::new(settings.fps),
             pending: AtomicBool::new(false),
             held: AtomicBool::new(false),
+            drop_every: AtomicU32::new(0),
             soundshare_failed: AtomicBool::new(false),
             origin: Instant::now(),
         });
@@ -195,6 +198,14 @@ impl Worker {
     /// keyframe, one never encoded costs nothing but a lower rate for a moment.
     pub fn hold(&self, held: bool) {
         self.state.held.store(held, Ordering::Release);
+    }
+
+    /// Drops one picture in `interval` before it is encoded, at most every second one, for the sender's congestion
+    /// window: the encoder's rate falls by the same share, so the pictures that go keep their quality. `None` drops
+    /// none.
+    pub fn drop_every(&self, interval: Option<u32>) {
+        let interval = interval.map_or(0, |interval| interval.max(2));
+        self.state.drop_every.store(interval, Ordering::Release);
     }
 
     /// Makes the next picture a keyframe: a viewer asked for one, or joined.
@@ -478,6 +489,7 @@ fn run(
     // The last fresh frame and the stale-source steps taken since.
     let mut last_fresh = Instant::now();
     let mut stale_taken = 0u32;
+    let mut window = WindowDrop::default();
 
     while !state.stop.load(Ordering::Acquire) {
         capture.pump_events();
@@ -514,6 +526,9 @@ fn run(
                 last_fresh = Instant::now();
                 stale_taken = 0;
                 last_frame = Some(frame);
+                if !window.fresh(state.drop_every.load(Ordering::Acquire)) {
+                    continue;
+                }
                 last_frame.as_mut()
             }
             None => {
@@ -542,7 +557,10 @@ fn run(
                 }
                 // A still desktop: repeat the last picture for a keyframe request or to keep the stream alive.
                 let wanted = state.keyframe.load(Ordering::Acquire);
-                let due = if wanted {
+                let frame_interval = Duration::from_secs(1) / settings.fps.max(1);
+                let due = if window.idle(last_fresh.elapsed(), frame_interval) {
+                    true
+                } else if wanted {
                     let since = *keyframe_wait.get_or_insert_with(Instant::now);
                     since.elapsed() >= KEYFRAME_WAIT
                 } else if state.held.load(Ordering::Acquire) {
@@ -563,6 +581,7 @@ fn run(
             }
         };
         let Some(frame) = frame else { continue };
+        window.encoding();
         let (frame_w, frame_h) = (frame.width, frame.height);
 
         let taken = state.preview_taken.load(Ordering::Acquire);
@@ -940,8 +959,61 @@ fn publish_local(sink: &LocalSink, width: u32, height: u32, chroma: Chroma, plan
     });
 }
 
+/// The sender's congestion window drops one fresh picture in `every`, as libwebrtc's `VideoStreamEncoder::OnFrame` does
+/// with `cwnd_frame_counter_++ % cwnd_frame_drop_interval_ == 0`. A dropped picture is still read back and kept as the
+/// last one: a capturer that only delivers changes sends nothing more on a still screen, so the change that was
+/// dropped goes out once two picture intervals pass without a newer one.
+#[derive(Default)]
+struct WindowDrop {
+    counter: u32,
+    unsent: bool,
+}
+
+impl WindowDrop {
+    /// Whether a fresh picture is encoded under a window that drops one in `every` (0 drops none).
+    fn fresh(&mut self, every: u32) -> bool {
+        let dropped = every != 0 && self.counter.is_multiple_of(every);
+        self.counter = self.counter.wrapping_add(1);
+        self.unsent = dropped;
+        !dropped
+    }
+
+    /// Whether the last picture, dropped by the window `since_fresh` ago, is due: no newer one came in two picture
+    /// intervals, so the source has gone still.
+    fn idle(&self, since_fresh: Duration, frame_interval: Duration) -> bool {
+        self.unsent && since_fresh >= frame_interval * 2
+    }
+
+    fn encoding(&mut self) {
+        self.unsent = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_change_dropped_by_the_congestion_window_goes_out_once_the_screen_is_still() {
+        let interval = Duration::from_millis(16);
+        let mut window = WindowDrop::default();
+        // One in two: the first, third and fifth pictures are dropped, as libwebrtc counts.
+        let encoded: Vec<bool> = (0..6).map(|_| window.fresh(2)).collect();
+        assert_eq!(encoded, [false, true, false, true, false, true]);
+        assert!(
+            !window.idle(Duration::from_secs(10), interval),
+            "the last one was sent"
+        );
+        // The last change before a still screen is dropped: it waits while newer pictures may still come, then goes.
+        assert!(!window.fresh(2));
+        assert!(!window.idle(interval, interval));
+        assert!(window.idle(interval * 2, interval));
+        window.encoding();
+        assert!(!window.idle(Duration::from_secs(10), interval), "sent once");
+        // No window drops nothing.
+        let mut window = WindowDrop::default();
+        assert!((0..100).all(|_| window.fresh(0)));
+        assert!(!window.idle(Duration::from_secs(10), interval));
+    }
+
     use super::*;
     use crate::screen::{AudioMode, AudioSelection};
 
