@@ -5069,7 +5069,14 @@ impl Root {
             self.stream_privacy_code_modal.is_some(),
             self.vv.invite_suggestions_open,
             self.quest_bar_bounty.is_some(),
-            self.quests.activity_panel_card.is_some(),
+            self.quests
+                .activity_panel_card
+                .as_ref()
+                .is_some_and(|card| {
+                    plugin_hooks::questify::allows_account_panel_quest(
+                        card.enrolled || card.completed,
+                    )
+                }),
             self.quests.video_modal.is_some(),
             self.event_rsvp_picker.is_some(),
             self.quests.split_modal.is_some(),
@@ -16717,11 +16724,14 @@ fn editor_style() -> EditorStyle {
         font: text_font,
         size: crate::editor::FONT_SIZE,
         line_height: crate::editor::LINE_HEIGHT,
-        text: hsla("--text-default"),
-        placeholder: hsla("--channel-text-area-placeholder"),
+        text: crate::editor::StyleColor::Token("--text-default"),
+        placeholder: crate::editor::StyleColor::Token("--channel-text-area-placeholder"),
         placeholder_italic: false,
-        selection: hsla_from(SELECTION),
-        caret: hsla("--text-default"),
+        selection: crate::editor::StyleColor::LightToken {
+            light: "--blue-230",
+            dark: hsla_from(SELECTION),
+        },
+        caret: crate::editor::StyleColor::Token("--text-default"),
     }
 }
 
@@ -17207,7 +17217,6 @@ impl Render for Root {
         self.location_frame();
         self.customize_frame(cx);
         self.drafts_frame(cx);
-        self.composer_voids_frame(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
             self.back_to_login(cx);
         }
@@ -17251,6 +17260,7 @@ impl Render for Root {
             hover_bar::begin_frame();
         }
         self.sync_client_theme();
+        self.composer_voids_frame(cx);
         self.ui_scale.set(window.scale_factor());
         self.account_form_focus(window, cx);
         self.focus_new_dialog(window, cx);
