@@ -105,6 +105,11 @@ impl<T> Slots<T> {
         }
     }
 
+    /// Whether `key`'s image is older than its picture `latest`.
+    pub fn behind(&self, key: &Key, latest: u64) -> bool {
+        self.slots.get(key).is_none_or(|slot| slot.shown < latest)
+    }
+
     pub fn image(&self, key: &Key) -> Option<&T> {
         self.slots.get(key)?.image.as_ref()
     }
@@ -583,6 +588,19 @@ mod tests {
     }
 
     #[test]
+    fn an_image_is_behind_until_it_shows_the_latest_picture() {
+        let mut slots: Slots<u8> = Slots::default();
+        let key = (1, VideoSource::Camera);
+        assert!(slots.behind(&key, 1), "no image yet");
+        assert!(slots.wanted(key, 1, now()));
+        slots.finish(key, 1, Some(1));
+        assert!(!slots.behind(&key, 1));
+        assert!(slots.behind(&key, 2), "a newer picture came");
+        slots.redo(&key);
+        assert!(slots.behind(&key, 1), "a view grew: converted again");
+    }
+
+    #[test]
     fn memory_stays_flat_over_many_pictures() {
         let mut slots: Slots<u32> = Slots::default();
         let key = (1, VideoSource::Stream(1));
@@ -748,13 +766,25 @@ mod tests {
             radius: 12.,
         };
         assert!(modal.hides((300., 100., 900., 500.)));
-        assert!(modal.hides((40., 100., 1240., 500.)), "edge to edge, away from the corners");
-        assert!(!modal.hides((300., 100., 1260., 500.)), "a strip shows beside the dialog");
+        assert!(
+            modal.hides((40., 100., 1240., 500.)),
+            "edge to edge, away from the corners"
+        );
+        assert!(
+            !modal.hides((300., 100., 1260., 500.)),
+            "a strip shows beside the dialog"
+        );
         assert!(!modal.hides((300., 20., 900., 500.)));
-        assert!(!modal.hides((40., 40., 400., 400.)), "a rounded corner shows the scrim");
+        assert!(
+            !modal.hides((40., 40., 400., 400.)),
+            "a rounded corner shows the scrim"
+        );
         assert!(!modal.hides((1230., 670., 1240., 680.)));
         assert!(modal.hides((52., 52., 400., 400.)));
-        assert!(!modal.hides((500., 500., 500., 600.)), "an empty tile is not hidden");
+        assert!(
+            !modal.hides((500., 500., 500., 600.)),
+            "an empty tile is not hidden"
+        );
         let window = Cover {
             rect: (0., 0., 1000., 700.),
             radius: 0.,
@@ -785,7 +815,10 @@ mod tests {
                 (size.width.0 as u32, size.height.0 as u32)
             });
             assert_eq!(pixels.as_raw().as_slice(), fresh.as_bytes(0).unwrap());
-            assert!(spare.out.is_empty(), "the output buffer went into the image");
+            assert!(
+                spare.out.is_empty(),
+                "the output buffer went into the image"
+            );
         }
     }
 

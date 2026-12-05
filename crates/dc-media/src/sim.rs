@@ -203,7 +203,11 @@ fn bars(w: usize, h: usize, luma: &mut [u8], chroma: &mut [u8]) {
         }
     }
     let (u, v) = chroma.split_at_mut(w * h / 4);
-    for (y, (u, v)) in u.chunks_exact_mut(w / 2).zip(v.chunks_exact_mut(w / 2)).enumerate() {
+    for (y, (u, v)) in u
+        .chunks_exact_mut(w / 2)
+        .zip(v.chunks_exact_mut(w / 2))
+        .enumerate()
+    {
         for x in 0..w / 2 {
             let (_, cb, cr) = at(x * 2, y * 2);
             u[x] = cb;
@@ -482,7 +486,12 @@ mod tests {
 
     #[test]
     fn each_content_draws_a_whole_picture_and_moves_as_it_should() {
-        for content in [Content::Motion, Content::Static, Content::Text, Content::Bars] {
+        for content in [
+            Content::Motion,
+            Content::Static,
+            Content::Text,
+            Content::Bars,
+        ] {
             let pattern = Pattern::new(320, 180, content);
             let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
             pattern.frame(0, 30, &mut a);
@@ -503,7 +512,11 @@ mod tests {
                 Content::Bars => {
                     assert_eq!(a, c, "the bars never change");
                     let (luma, chroma) = a.split_at(320 * 180);
-                    assert_eq!((luma[0], chroma[0], chroma[160 * 90]), (180, 128, 128), "white first");
+                    assert_eq!(
+                        (luma[0], chroma[0], chroma[160 * 90]),
+                        (180, 128, 128),
+                        "white first"
+                    );
                     assert_eq!(luma[319], 16, "black last");
                     assert_eq!(chroma[20], 44, "yellow has little blue");
                 }

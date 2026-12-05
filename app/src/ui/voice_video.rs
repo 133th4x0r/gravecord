@@ -327,6 +327,11 @@ pub(super) struct Video {
     /// NV12 pictures presented without a redraw, shown by a redraw, and held back as unseen, since `nv12_tally_at`.
     nv12_tally: [u64; 3],
     nv12_tally_at: Option<std::time::Instant>,
+    /// Sources whose new pictures wait on purpose, as of the last conversion pass: their tile is covered or no view
+    /// drew them lately. The tile health log counts them as paused, not frozen.
+    held: Vec<Key>,
+    /// When a redraw was last asked for to learn whether a held source is still drawn somewhere (`PROBE_EVERY`).
+    probed: HashMap<Key, std::time::Instant>,
 }
 
 /// An NV12 picture's bytes, shared with the decoded picture rather than copied.
@@ -356,9 +361,32 @@ fn gpu_picture(picture: &dc_media::Picture) -> bool {
 /// How long a draw of the call view keeps a source's NV12 pictures coming, as `SHOWN_FRESH` does for the others.
 const NV12_FRESH: Duration = Duration::from_secs(2);
 
+/// How often a source whose pictures wait because no view drew it lately asks for a redraw when a new picture comes.
+/// A view that still shows it draws it then and its pictures flow again, so a tile never stays stale because the
+/// views around it had nothing else to draw; one that shows it nowhere costs a redraw this often.
+const PROBE_EVERY: Duration = Duration::from_secs(2);
+
+/// Whether a held source may ask for a redraw now (`PROBE_EVERY`); if so, the time is noted in `probed`.
+fn probe_due(
+    probed: &mut HashMap<Key, std::time::Instant>,
+    key: &Key,
+    now: std::time::Instant,
+) -> bool {
+    let due = probed
+        .get(key)
+        .is_none_or(|at| now.saturating_duration_since(*at) >= PROBE_EVERY);
+    if due {
+        probed.insert(*key, now);
+    }
+    due
+}
+
 fn frame_size(frame: &image::Frame) -> gpui::Size<gpui::DevicePixels> {
     let (width, height) = frame.buffer().dimensions();
-    gpui::size(gpui::DevicePixels(width as i32), gpui::DevicePixels(height as i32))
+    gpui::size(
+        gpui::DevicePixels(width as i32),
+        gpui::DevicePixels(height as i32),
+    )
 }
 
 fn edges(bounds: gpui::Bounds<gpui::Pixels>) -> (f32, f32, f32, f32) {
@@ -708,7 +736,10 @@ impl Root {
             }
             self.video.spares.retain(|key, _| !gone.contains(key));
             self.video.nv12.retain(|key, _| !gone.contains(key));
-            self.video.nv12_surfaces.retain(|key, _| !gone.contains(key));
+            self.video
+                .nv12_surfaces
+                .retain(|key, _| !gone.contains(key));
+            self.video.probed.retain(|key, _| !gone.contains(key));
             cx.notify();
         }
         // The sharer's own tile holds its picture while no window of the client is focused
@@ -774,6 +805,7 @@ impl Root {
                 .copied()
                 .collect()
         };
+        let mut holding: Vec<Key> = Vec::new();
         if !gpu_keys.is_empty() {
             let latest = self
                 .video
@@ -791,8 +823,12 @@ impl Root {
                 if pause_all
                     || (pause_own && Some(key.0) == me && key.1 == VideoSource::Stream(key.0))
                     || held.is_some_and(|held| held >= *seq)
-                    || (held.is_some() && self.video_tile_covered(key))
                 {
+                    continue;
+                }
+                if held.is_some() && self.video_tile_covered(key) {
+                    // Shown again by the tile's probe (`video_tile_probe`) once the layer stops hiding it.
+                    holding.push(*key);
                     continue;
                 }
                 let surface = *self
@@ -825,10 +861,14 @@ impl Root {
                     self.video.nv12_drawn.borrow_mut().insert(*key, now);
                     self.video.nv12.insert(*key, (*seq, frame));
                     self.video.nv12_tally[0] += 1;
+                    let mut health = self.video.health.borrow_mut();
+                    health.converted(*key, true, now);
+                    health.drawn(*key, now);
                     continue;
                 }
-                // Not in the last drawn frame (another size, another window, or not drawn): a redraw shows it, unless
-                // the call view has not drawn the source lately, when the next draw that does asks for it.
+                // Not in the last drawn frame (another size, another window, or not drawn): a redraw shows it. When
+                // the call view has not drawn the source lately the picture waits, but a redraw is still asked for
+                // every `PROBE_EVERY`: a view that shows it draws the newest picture and its pictures flow again.
                 let unseen = held.is_some()
                     && self
                         .video
@@ -836,12 +876,14 @@ impl Root {
                         .borrow()
                         .get(key)
                         .is_none_or(|at| now.saturating_duration_since(*at) >= NV12_FRESH);
-                if unseen {
+                if unseen && !probe_due(&mut self.video.probed, key, now) {
                     self.video.nv12_tally[2] += 1;
+                    holding.push(*key);
                     continue;
                 }
                 self.video.nv12.insert(*key, (*seq, frame));
                 self.video.nv12_tally[1] += 1;
+                self.video.health.borrow_mut().converted(*key, true, now);
                 changed = true;
             }
             drop(latest);
@@ -855,6 +897,32 @@ impl Root {
                 cx.notify();
             }
         }
+        // A source converted on the CPU that waits because no view drew it lately asks for a redraw now and then, as
+        // an NV12 one does: a view that still shows it draws it and asks for its latest picture (`video_shown`).
+        let mut probe = false;
+        let latest: Vec<(Key, u64)> = self
+            .video
+            .frames
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(key, _)| unseen.contains(key) && !gpu_keys.contains(key))
+            .map(|(key, (seq, _, _))| (*key, *seq))
+            .collect();
+        for (key, seq) in latest {
+            if !pause_all
+                && self.video.images.behind(&key, seq)
+                && probe_due(&mut self.video.probed, &key, now)
+            {
+                probe = true;
+            }
+            holding.push(key);
+        }
+        if probe {
+            cx.notify();
+        }
+        self.video.held = holding;
         let paused = |key: &Key| {
             pause_all
                 || unseen.contains(key)
@@ -866,6 +934,9 @@ impl Root {
                 debug!(from = ?health.pause, to = ?pause, "video tile conversion pause changed");
             }
             health.pause = pause;
+            for key in &self.video.held {
+                health.paused(*key);
+            }
             if pause != super::video_health::Pause::None {
                 for key in self
                     .video
@@ -875,7 +946,7 @@ impl Root {
                     .unwrap_or_else(|e| e.into_inner())
                     .keys()
                 {
-                    if paused(key) {
+                    if paused(key) && !self.video.held.contains(key) {
                         health.paused(*key);
                     }
                 }
@@ -1065,6 +1136,7 @@ impl Root {
             return;
         }
         let now = std::time::Instant::now();
+        self.video.health.borrow_mut().drawn(key, now);
         let was = self.video.nv12_drawn.borrow_mut().insert(key, now);
         if was.is_none_or(|at| now.saturating_duration_since(at) >= NV12_FRESH) {
             self.video.frames.poke();
@@ -1073,9 +1145,7 @@ impl Root {
 
     /// The call view's element for an NV12 picture: drawn by the GPU, fitted inside its bounds as `ObjectFit::Contain`
     /// fits an image.
-    pub(super) fn video_nv12_view(
-        frame: Arc<gpui::Nv12Frame>,
-    ) -> gpui::Canvas<()> {
+    pub(super) fn video_nv12_view(frame: Arc<gpui::Nv12Frame>) -> gpui::Canvas<()> {
         gpui::canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {
@@ -1098,6 +1168,8 @@ impl Root {
         self.video.nv12.clear();
         self.video.nv12_surfaces.clear();
         self.video.nv12_drawn.borrow_mut().clear();
+        self.video.held.clear();
+        self.video.probed.clear();
         for image in self.video.images.clear() {
             cx.drop_image(image, None);
         }
@@ -1125,9 +1197,11 @@ impl Root {
         }
         let pause = health.pause;
         let images = &self.video.images;
+        let held = &self.video.held;
         health.check(
             now,
             |key| match pause {
+                _ if held.contains(key) => true,
                 super::video_health::Pause::None => false,
                 super::video_health::Pause::WindowOccluded => true,
                 super::video_health::Pause::OwnPreviewUnfocused => {
@@ -2503,6 +2577,25 @@ mod tests {
                 .await
         });
         assert!(!frames.take_dirty());
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    /// A held source asks for a redraw at once, then at most once per `PROBE_EVERY`, each source on its own.
+    #[test]
+    fn a_held_source_asks_for_a_redraw_at_most_once_per_interval() {
+        let mut probed = HashMap::new();
+        let camera: Key = (1, VideoSource::Camera);
+        let stream: Key = (2, VideoSource::Stream(2));
+        let start = std::time::Instant::now();
+        assert!(probe_due(&mut probed, &camera, start));
+        assert!(!probe_due(&mut probed, &camera, start + PROBE_EVERY / 2));
+        assert!(probe_due(&mut probed, &stream, start + PROBE_EVERY / 2));
+        assert!(probe_due(&mut probed, &camera, start + PROBE_EVERY));
+        assert!(!probe_due(&mut probed, &stream, start + PROBE_EVERY));
     }
 }
 

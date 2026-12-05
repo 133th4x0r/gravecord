@@ -2591,7 +2591,9 @@ impl Root {
                                             );
                                         }
                                         (
-                                            Some(frame.width as f32 / (frame.height as f32).max(1.)),
+                                            Some(
+                                                frame.width as f32 / (frame.height as f32).max(1.),
+                                            ),
                                             image,
                                         )
                                     }
@@ -2768,7 +2770,8 @@ impl Root {
                             ease,
                         )
                         .map(|value| value as f32);
-                        let (width, height) = (layout.tile_width * level, layout.tile_height * level);
+                        let (width, height) =
+                            (layout.tile_width * level, layout.tile_height * level);
                         view.absolute()
                             .left(px((layout.tile_width - width) / 2. + pan_x))
                             .top(px((layout.tile_height - height) / 2. + pan_y))
