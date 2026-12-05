@@ -398,6 +398,8 @@ struct Tile {
     /// The render (`Cache::epoch`) it was last on screen in: of the posters kept off screen, the one away longest goes
     /// first when room is needed.
     shown_at: u64,
+    /// A memory release took its poster while it was out of view: it is decoded again only once it shows.
+    parked: bool,
 }
 
 impl Tile {
@@ -571,6 +573,7 @@ impl Cache {
             playing_now: false,
             clock: Playback::default(),
             shown_at: epoch,
+            parked: false,
         });
         tile.epoch = epoch;
         tile.wanted = wanted;
@@ -662,7 +665,9 @@ impl Cache {
         keys.sort();
         for key in &keys {
             if self.visible.get(key) == Some(&true) {
-                self.entries.get_mut(key).expect("listed").shown_at = epoch;
+                let tile = self.entries.get_mut(key).expect("listed");
+                tile.shown_at = epoch;
+                tile.parked = false;
                 continue;
             }
             // Off screen: nothing plays, and a picture that failed to decode is tried again when it returns. A picker
@@ -946,6 +951,7 @@ impl Cache {
                     && tile.poster.is_none()
                     && !tile.decoding
                     && !tile.failed
+                    && !tile.parked
             })
             .map(|(key, tile)| (key, tile.shown_at))
             .collect();
@@ -977,6 +983,29 @@ impl Cache {
             .deadline
             .map(|wake| super::nameplates::shared_tick(wake, shared_epoch(), grid, now));
         work
+    }
+
+    /// Takes every poster a tile off screen holds, for a memory release; those tiles wait to show before they decode
+    /// again.
+    fn take_off_screen_posters(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut taken = Vec::new();
+        for (key, tile) in &mut self.entries {
+            if self.visible.get(key) == Some(&true) {
+                continue;
+            }
+            tile.parked = true;
+            if let Some(poster) = tile.poster.take() {
+                lost!(POSTER_OFF_SCREEN);
+                taken.push(poster);
+            }
+        }
+        taken
+    }
+
+    /// Whether the tile is on screen with a picture to draw.
+    #[cfg(feature = "capture")]
+    pub(super) fn drawn_on_screen(&self, key: &str) -> bool {
+        self.visible.get(key) == Some(&true) && self.has_frame(key)
     }
 
     /// Lets go of the posters kept off screen, the tile away longest first, until `needed` more bytes fit in
@@ -1534,6 +1563,20 @@ impl super::Root {
         });
     }
 
+    /// Lets go of the first frames picker tiles keep while they are out of view (`memory_release.rs`): scrolled back,
+    /// such a tile decodes it again.
+    pub(super) fn release_off_screen_posters(&mut self, cx: &mut gpui::App) {
+        let images = self.gif_tiles.borrow_mut().take_off_screen_posters();
+        if images.is_empty() {
+            return;
+        }
+        cx.defer(move |cx| {
+            for image in images {
+                cx.drop_image(image, None);
+            }
+        });
+    }
+
     pub(super) fn release_gif_tiles(&mut self, cx: &mut gpui::App) {
         let images: Vec<_> = {
             let mut cache = self.gif_tiles.borrow_mut();
@@ -1978,6 +2021,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["attachment:1"]
         );
+        // A memory release takes the posters of tiles out of view, never those on screen.
+        off_screen(&mut cache, "gif-result:1", &image, (2, 2));
+        seen(&mut cache, "gif-result:2", &image, true);
+        let work = step(&mut cache, true, Instant::now());
+        decode_posters(&mut cache, &work);
+        assert_eq!(cache.take_off_screen_posters().len(), 1);
+        assert!(cache.entries["gif-result:1"].poster.is_none());
+        assert!(cache.entries["gif-result:2"].poster.is_some());
+        // It is not decoded ahead again right after, only once it shows.
+        off_screen(&mut cache, "gif-result:1", &image, (2, 2));
+        seen(&mut cache, "gif-result:2", &image, true);
+        assert!(step(&mut cache, true, Instant::now()).posters.is_empty());
+        seen(&mut cache, "gif-result:1", &image, true);
+        let work = step(&mut cache, true, Instant::now());
+        assert_eq!(work.posters.len(), 1);
+        assert_eq!(work.posters[0].0, "gif-result:1");
     }
 
     #[test]

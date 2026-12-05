@@ -782,7 +782,7 @@ impl Root {
                             || self
                                 .gif_tiles
                                 .borrow()
-                                .has_frame(&format!("gif-result:{}", gif.id))
+                                .drawn_on_screen(&format!("gif-result:{}", gif.id))
                     })
             })
             .count();
