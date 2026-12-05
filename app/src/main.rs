@@ -504,6 +504,10 @@ fn run() -> Result<()> {
     if let Some(error) = instance_error {
         tracing::warn!(%error, "single-instance claim unavailable");
     }
+    // A setup an earlier session staged is installed before anything else starts; the setup starts the new version.
+    if let updater::launch::Start::Installed = updater::launch::begin(instance.is_some()) {
+        return Ok(());
+    }
     if storage::is_capture_run() {
         tracing::info!("single instance (capture no-op)");
         // A capture run plays voice messages without a speaker: nothing is audible.
