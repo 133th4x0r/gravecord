@@ -185,6 +185,8 @@ pub(crate) struct SentHistory {
     pub unknown: u64,
     /// Bytes sent that no feedback message described yet (`InFlightBytesTracker::GetOutstandingData`).
     in_flight: usize,
+    /// The packet counter of the newest packet a feedback message described (`last_ack_seq_num_`).
+    last_ack: Option<u64>,
 }
 
 impl SentHistory {
@@ -251,14 +253,26 @@ impl SentHistory {
         for (index, arrival) in report.arrivals.iter().enumerate() {
             let sequence = report.base.wrapping_add(index as u16);
             let offset = usize::from(sequence.wrapping_sub(self.base));
-            let Some(sent) = self.entries.get_mut(offset) else {
+            let Some(seq_id) = self.entries.get(offset).map(|sent| sent.seq_id) else {
                 self.unknown += 1;
                 continue;
             };
-            if !sent.settled {
-                sent.settled = true;
-                self.in_flight -= usize::from(sent.size);
+            // `RetrievePacketFeedback`: every packet up to the one described leaves flight, described or not (one whose
+            // feedback message was lost included).
+            if self.last_ack.is_none_or(|last| seq_id > last) {
+                let first = self.entries.front().map_or(seq_id, |entry| entry.seq_id);
+                let from = self
+                    .last_ack
+                    .map_or(0, |last| (last + 1).saturating_sub(first) as usize);
+                for entry in self.entries.range_mut(from..=offset) {
+                    if !entry.settled {
+                        entry.settled = true;
+                        self.in_flight -= usize::from(entry.size);
+                    }
+                }
+                self.last_ack = Some(seq_id);
             }
+            let sent = &mut self.entries[offset];
             match arrival {
                 Some(at) => {
                     if sent.acked {
@@ -1867,6 +1881,19 @@ mod tests {
             base: first.wrapping_add(1),
             reference: 0,
             arrivals: vec![Some(2000), None, Some(3000)],
+            ..Default::default()
+        });
+        assert_eq!(history.in_flight(), 0);
+        // A feedback message that never arrived: the next one, describing only later packets, still takes everything
+        // before them out of flight.
+        let next = history.next();
+        for _ in 0..4 {
+            history.sent(1000, now);
+        }
+        history.feedback(&TransportCc {
+            base: next.wrapping_add(3),
+            reference: 0,
+            arrivals: vec![Some(4000)],
             ..Default::default()
         });
         assert_eq!(history.in_flight(), 0);
