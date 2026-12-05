@@ -85,15 +85,15 @@ impl Config {
     /// group it replaces cost the stream its bandwidth: on the hardware encoder a periodic keyframe of a still screen
     /// is 24 to 37 average pictures, four times a requested one (`bench::bench_screen_keyframe_sizes_by_rate`,
     /// `bench_screen_requested_keyframe_payback`), and every one of them read as congestion to the delay-based
-    /// estimate (`video::lossy::explore_wide_link_screen_keyframes` in dc-voice: on a 1.2 Mb/s link with 1% loss the
-    /// target sat on its 500 kb/s floor). It also lowered the picture: the 4-second mean is 2 to 3 dB higher without
+    /// estimate (dc-voice's `video::lossy::a_screen_share_without_periodic_keyframes_keeps_its_estimate_near_the_link`:
+    /// on a 1.2 Mb/s link with 1% loss the target sat on its 500 kb/s floor). It also lowered the picture: the 4-second mean is 2 to 3 dB higher without
     /// it at 1440p 60, as each periodic keyframe comes out about 11 dB below the pictures before it
     /// (`quality::quality_of_a_long_group_of_pictures`). What it still did, the clip buffer's cut points, the stream
     /// asks for while clipping is on.
     fn gop(&self) -> u32 {
         #[cfg(test)]
-        if LONG_GOP.with(std::cell::Cell::get) {
-            return self.fps * 60;
+        if TWO_SECOND_GOP.with(std::cell::Cell::get) {
+            return self.fps * 2;
         }
         match self.content {
             Content::Camera => self.fps * 2,
@@ -107,8 +107,9 @@ const SCREEN_GOP: u32 = u16::MAX as u32;
 
 #[cfg(test)]
 thread_local! {
-    /// Encoders opened on this thread make a keyframe a minute instead of every two seconds (the quality comparison).
-    pub(crate) static LONG_GOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Encoders opened on this thread make a keyframe every two seconds, as screen shares did before (the quality
+    /// comparison).
+    pub(crate) static TWO_SECOND_GOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The hardware encoder has stalled when it took this many pictures in a row and gave nothing back for
