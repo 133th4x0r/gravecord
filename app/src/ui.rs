@@ -16717,11 +16717,14 @@ fn editor_style() -> EditorStyle {
         font: text_font,
         size: crate::editor::FONT_SIZE,
         line_height: crate::editor::LINE_HEIGHT,
-        text: hsla("--text-default"),
-        placeholder: hsla("--channel-text-area-placeholder"),
+        text: crate::editor::StyleColor::Token("--text-default"),
+        placeholder: crate::editor::StyleColor::Token("--channel-text-area-placeholder"),
         placeholder_italic: false,
-        selection: hsla_from(SELECTION),
-        caret: hsla("--text-default"),
+        selection: crate::editor::StyleColor::LightToken {
+            light: "--blue-230",
+            dark: hsla_from(SELECTION),
+        },
+        caret: crate::editor::StyleColor::Token("--text-default"),
     }
 }
 
@@ -17207,7 +17210,6 @@ impl Render for Root {
         self.location_frame();
         self.customize_frame(cx);
         self.drafts_frame(cx);
-        self.composer_voids_frame(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
             self.back_to_login(cx);
         }
@@ -17251,6 +17253,7 @@ impl Render for Root {
             hover_bar::begin_frame();
         }
         self.sync_client_theme();
+        self.composer_voids_frame(cx);
         self.ui_scale.set(window.scale_factor());
         self.account_form_focus(window, cx);
         self.focus_new_dialog(window, cx);

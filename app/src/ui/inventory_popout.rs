@@ -373,7 +373,7 @@ impl Root {
             let mut style = editor_style();
             style.size = 16.;
             style.line_height = 22.;
-            style.text = color("--text-default").into();
+            style.text = "--text-default".into();
             let mut editor = Editor::new(style, cx);
             editor.set_single_line(true);
             editor.set_max_utf16(REPLY_LIMIT);
