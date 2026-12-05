@@ -303,6 +303,16 @@ fn is_persistent_chrome_key(key: &str) -> bool {
     key.starts_with("avatar:") || key.starts_with("userpfp:")
 }
 
+thread_local! {
+    static DRAW_MISSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times a view drew a picture that had been here (evicted or kept without bytes) and found none:
+/// each is a frame that showed its placeholder.
+pub(super) fn draw_misses() -> u64 {
+    DRAW_MISSES.with(std::cell::Cell::get)
+}
+
 /// The downloaded pictures by key, with their retry state, LRU touch timestamps, and re-fetch URLs.
 /// `get` refreshes a picture's recency and notes a draw that misses a resting or evicted picture, so
 /// `Root::image_demands` asks for it again without every draw site tracking its own URL.
@@ -316,6 +326,11 @@ pub(super) struct Images {
     urls: HashMap<String, String>,
     evicted: HashSet<String>,
     wake: Wake,
+    /// Pictures kept without their encoded bytes (`thin_drawn`) that a view drew after the decoded cache let them go:
+    /// they are fetched again like an evicted picture.
+    lost: RefCell<Vec<String>>,
+    /// The keys `thin_drawn` left without their bytes.
+    thinned: HashSet<String>,
 }
 
 impl Images {
@@ -338,6 +353,7 @@ impl Images {
     /// Drops cached bytes, remembered URL, and retry state for `key` so an updated asset fetches immediately.
     pub(super) fn invalidate(&mut self, key: &str) {
         self.map.remove(key);
+        self.thinned.remove(key);
         self.urls.remove(key);
         self.evicted.remove(key);
         self.touched.borrow_mut().remove(key);
@@ -351,6 +367,7 @@ impl Images {
 
     fn insert_at(&mut self, key: String, image: Arc<Image>, at_ms: u64) -> Option<Arc<Image>> {
         self.evicted.remove(&key);
+        self.thinned.remove(&key);
         self.touched.borrow_mut().insert(key.clone(), at_ms);
         self.map.insert(key, image)
     }
@@ -395,12 +412,84 @@ impl Images {
         Q: Hash + Eq + ?Sized + AsRef<str>,
     {
         let found = self.map.get(key);
-        if found.is_some() {
+        if let Some(image) = found {
+            // Without its bytes the picture only draws while the decoded cache keeps it (its atlas tiles).
+            if image.bytes().is_empty()
+                && self.thinned.contains(key)
+                && !super::image_cache::tracks(image.id)
+            {
+                self.lost.borrow_mut().push(key.as_ref().to_owned());
+                self.misses.borrow_mut().push(key.as_ref().to_owned());
+                DRAW_MISSES.with(|count| count.set(count.get() + 1));
+                return None;
+            }
             self.touch_at(key.as_ref(), at_ms);
-        } else if self.retries.is_resting(key) || self.evicted.contains(key) {
+        } else if self.evicted.contains(key) {
+            self.misses.borrow_mut().push(key.as_ref().to_owned());
+            DRAW_MISSES.with(|count| count.set(count.get() + 1));
+        } else if self.retries.is_resting(key) {
+            // A picture that failed to load and waits for its next try: not one that was shown and went away.
             self.misses.borrow_mut().push(key.as_ref().to_owned());
         }
         found
+    }
+
+    /// Lets the encoded bytes of drawn pictures go once the sprite atlas holds them (`hollow`, by image id): each
+    /// `key` that `allowed` names keeps the same image (id and format) without its bytes. A size drawn later with no
+    /// tile fetches them again (`keys_of`), and a draw after the decoded cache let the picture go fetches it whole.
+    /// Returns the thin images, for the decoded cache to hold in place of the full ones.
+    pub(super) fn thin_drawn(
+        &mut self,
+        hollow: &HashSet<u64>,
+        allowed: impl Fn(&str, &str) -> bool,
+    ) -> Vec<Arc<Image>> {
+        let mut thinned = Vec::new();
+        for (key, image) in &mut self.map {
+            if image.bytes().is_empty() || !hollow.contains(&image.id) {
+                continue;
+            }
+            let Some(url) = self.urls.get(key) else {
+                continue;
+            };
+            if !allowed(key, url) {
+                continue;
+            }
+            let thin = Arc::new(Image {
+                format: image.format,
+                bytes: Vec::new(),
+                id: image.id,
+            });
+            *image = thin.clone();
+            self.thinned.insert(key.clone());
+            thinned.push(thin);
+        }
+        thinned
+    }
+
+    /// The keys holding the picture with this image id, with their addresses: where its bytes are fetched again from.
+    pub(super) fn keys_of(&self, id: u64) -> Vec<(String, String)> {
+        self.map
+            .iter()
+            .filter(|(_, image)| image.id == id)
+            .filter_map(|(key, _)| Some((key.clone(), self.urls.get(key)?.clone())))
+            .collect()
+    }
+
+    /// Thin pictures a view missed since the last call leave the map as evicted ones, so the miss fetches them.
+    pub(super) fn forget_lost(&mut self) {
+        let lost = std::mem::take(&mut *self.lost.borrow_mut());
+        for key in lost {
+            let gone = self.map.get(&key).is_some_and(|image| {
+                image.bytes().is_empty() && !super::image_cache::tracks(image.id)
+            });
+            if gone && self.thinned.remove(&key) {
+                self.map.remove(&key);
+                self.touched.borrow_mut().remove(&key);
+                if self.urls.contains_key(&key) {
+                    self.evicted.insert(key);
+                }
+            }
+        }
     }
 
     /// Queues an on-demand request for a missing picture from a `&self` draw path.
@@ -950,6 +1039,67 @@ mod tests {
     }
 
     #[test]
+    fn thin_pictures_keep_their_id_and_come_back_as_evicted_once_the_decoded_cache_lets_them_go() {
+        let mut images = Images::default();
+        let (art, other, page) = (dummy_image(1, 60), dummy_image(2, 60), dummy_image(3, 60));
+        images.remember_url("nitro-art:a", "https://cdn/a.png");
+        images.remember_url("other", "https://cdn/o.png");
+        images.remember_url("nitro-art:b", "https://cdn/b.png");
+        images.insert_at("nitro-art:a".into(), art.clone(), 1_000);
+        images.insert_at("other".into(), other.clone(), 1_000);
+        images.insert_at("nitro-art:b".into(), page, 1_000);
+        // `nitro-art:b` is not hollow (it still holds its pixels), `other` is not allowed.
+        let hollow = HashSet::from([art.id, other.id]);
+        let thin = images.thin_drawn(&hollow, |key, _| key.starts_with("nitro-art:"));
+        assert_eq!(thin.len(), 1);
+        assert_eq!(thin[0].id, art.id);
+        assert!(thin[0].bytes().is_empty());
+        assert_eq!(images.encoded_bytes(), 120);
+        assert_eq!(
+            images.keys_of(art.id),
+            vec![("nitro-art:a".to_owned(), "https://cdn/a.png".to_owned())]
+        );
+        // Nothing tracks the picture here (no decoded cache): a draw finds none and asks for it again.
+        let misses = draw_misses();
+        assert!(images.get_at("nitro-art:a", 2_000).is_none());
+        assert_eq!(draw_misses(), misses + 1);
+        images.forget_lost();
+        assert!(!images.contains_key("nitro-art:a"));
+        assert_eq!(images.take_misses(), vec!["nitro-art:a".to_owned()]);
+        assert_eq!(
+            images.take_evicted_url("nitro-art:a").as_deref(),
+            Some("https://cdn/a.png")
+        );
+        // Its bytes arriving again make it whole.
+        images.insert_at("nitro-art:a".into(), art.clone(), 3_000);
+        assert_eq!(images.get_at("nitro-art:a", 3_000).map(|image| image.id), Some(art.id));
+    }
+
+    #[test]
+    fn sheet_cells_go_once_none_was_drawn_for_a_while_except_those_the_atlas_holds() {
+        let mut images = Images::default();
+        let drawn = dummy_image(1, 60);
+        let keep = HashSet::from([drawn.id]);
+        images.insert_at("sprite:0".into(), drawn, 1_000);
+        images.insert_at("sprite:1".into(), dummy_image(2, 60), 1_000);
+        images.insert_at("dsprite:0".into(), dummy_image(3, 60), 1_000);
+        images.insert_at("avatar:1".into(), dummy_image(4, 60), 1_000);
+        // One cell drawn recently keeps them all.
+        images.touch_at("sprite:1", 20_000);
+        assert!(!images.drop_idle_cells(40_000, 30_000, &keep));
+        assert_eq!(images.values().count(), 4);
+        assert!(images.drop_idle_cells(50_001, 30_000, &keep));
+        assert!(images.contains_key("sprite:0"), "the atlas still holds it");
+        assert!(!images.contains_key("sprite:1"));
+        assert!(!images.contains_key("dsprite:0"));
+        assert!(images.contains_key("avatar:1"), "not a cell");
+        // Once the atlas let it go, the last cell goes too.
+        assert!(images.drop_idle_cells(60_000, 30_000, &HashSet::new()));
+        assert!(!images.contains_key("sprite:0"));
+        assert!(!images.drop_idle_cells(70_000, 30_000, &HashSet::new()));
+    }
+
+    #[test]
     fn encoded_idle_evicts_stale_entries_and_reloads_on_miss() {
         let mut images = Images::default();
         images.remember_url("old", "https://cdn/old.png");
@@ -1041,30 +1191,6 @@ mod tests {
                 .existing_if_identical("guild:missing", &[7u8; 32])
                 .is_none()
         );
-    }
-
-    #[test]
-    fn sheet_cells_go_once_none_was_drawn_for_a_while_except_those_the_atlas_holds() {
-        let mut images = Images::default();
-        let drawn = dummy_image(1, 60);
-        let keep = HashSet::from([drawn.id]);
-        images.insert_at("sprite:0".into(), drawn, 1_000);
-        images.insert_at("sprite:1".into(), dummy_image(2, 60), 1_000);
-        images.insert_at("dsprite:0".into(), dummy_image(3, 60), 1_000);
-        images.insert_at("avatar:1".into(), dummy_image(4, 60), 1_000);
-        // One cell drawn recently keeps them all.
-        images.touch_at("sprite:1", 20_000);
-        assert!(!images.drop_idle_cells(40_000, 30_000, &keep));
-        assert_eq!(images.values().count(), 4);
-        assert!(images.drop_idle_cells(50_001, 30_000, &keep));
-        assert!(images.contains_key("sprite:0"), "the atlas still holds it");
-        assert!(!images.contains_key("sprite:1"));
-        assert!(!images.contains_key("dsprite:0"));
-        assert!(images.contains_key("avatar:1"), "not a cell");
-        // Once the atlas let it go, the last cell goes too.
-        assert!(images.drop_idle_cells(60_000, 30_000, &HashSet::new()));
-        assert!(!images.contains_key("sprite:0"));
-        assert!(!images.drop_idle_cells(70_000, 30_000, &HashSet::new()));
     }
 
     #[test]

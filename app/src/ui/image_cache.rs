@@ -300,10 +300,7 @@ pub(super) fn sweep(cx: &mut App) -> bool {
             || (releases_pixels() && cache.values().any(|(_, render)| holds_pixels(render)));
         (dropped, more, reconcile, released)
     });
-    for (image, render) in dropped {
-        cx.drop_image(render, None);
-        image.remove_asset(cx);
-    }
+    drop_pictures(dropped, cx);
     for (image, hollow) in released {
         gpui::replace_decoded_image(&image, hollow, cx);
     }
@@ -317,10 +314,7 @@ pub(super) fn sweep(cx: &mut App) -> bool {
 /// Drops the decoded copies of these pictures now, unless a window shows them: their encoded pictures left memory.
 pub(super) fn release(ids: &HashSet<u64>, cx: &mut App) {
     let dropped = CACHE.with(|cache| cache.borrow_mut().release(ids));
-    for (image, render) in dropped {
-        cx.drop_image(render, None);
-        image.remove_asset(cx);
-    }
+    drop_pictures(dropped, cx);
 }
 
 /// Drops the decoded copies of every picture no window shows in its latest frames, now.
@@ -342,6 +336,7 @@ pub(super) fn release_all(cx: &mut App) {
 
 fn drop_pictures(dropped: Vec<PaintedImage>, cx: &mut App) {
     for (image, render) in dropped {
+        AWAITING_BYTES.with(|awaiting| awaiting.borrow_mut().remove(&image.id));
         cx.drop_image(render, None);
         image.remove_asset(cx);
     }
@@ -462,6 +457,33 @@ fn refill_wanted(cx: &mut App) {
     }
     for (id, image, hollow) in found {
         let views = views_of.get(&hollow.id).cloned().unwrap_or_default();
+        if image.bytes().is_empty() {
+            // Its encoded bytes went too: the main view fetches them (from the disk cache, else the network), and the
+            // stand-in tile shows until they are back (`adopt_bytes`).
+            let fresh = AWAITING_BYTES.with(|awaiting| {
+                let mut awaiting = awaiting.borrow_mut();
+                let fresh = !awaiting.contains_key(&id);
+                awaiting.entry(id).or_default().extend(views);
+                fresh
+            });
+            if fresh {
+                BYTES_WANTED.with(|wanted| wanted.borrow_mut().push(id));
+            }
+            continue;
+        }
+        refill(id, image, hollow, views, cx);
+    }
+}
+
+/// Decodes `image` again and puts the pixels back into its kept copy `hollow`, then notifies `views`.
+fn refill(
+    id: u64,
+    image: std::sync::Arc<gpui::Image>,
+    hollow: std::sync::Arc<RenderImage>,
+    views: Vec<gpui::EntityId>,
+    cx: &mut App,
+) {
+    {
         let started = REFILLING.with(|refilling| {
             let mut refilling = refilling.borrow_mut();
             let fresh = !refilling.contains_key(&hollow.id.0);
@@ -469,7 +491,7 @@ fn refill_wanted(cx: &mut App) {
             fresh
         });
         if !started {
-            continue;
+            return;
         }
         let renderer = cx.svg_renderer();
         let decode = cx.background_executor().spawn({
@@ -552,6 +574,89 @@ pub(crate) fn start(cx: &mut App) {
 /// Image ids painted in the latest frames of any window; their encoded bytes stay pinned while on screen.
 pub(super) fn protected_ids() -> HashSet<u64> {
     CACHE.with(|cache| cache.borrow().protected_ids())
+}
+
+/// Image ids of every picture kept (on screen or not): the sprite atlas still holds their tiles.
+pub(super) fn tracked_ids() -> HashSet<u64> {
+    CACHE.with(|cache| cache.borrow().entries.keys().copied().collect())
+}
+
+/// Whether the picture with this image id is kept (its decoded copy, with or without pixels, and its atlas tiles).
+pub(super) fn tracks(id: u64) -> bool {
+    CACHE.with(|cache| cache.borrow().entries.contains_key(&id))
+}
+
+/// Image ids of the pictures kept without their pixels (only the sprite atlas holds them), whose encoded bytes are
+/// still in memory.
+pub(super) fn hollow_ids() -> HashSet<u64> {
+    CACHE.with(|cache| {
+        cache
+            .borrow()
+            .values()
+            .filter(|(image, render)| !render.has_pixels() && !image.bytes().is_empty())
+            .map(|(image, _)| image.id)
+            .collect()
+    })
+}
+
+/// A picture the atlas holds gives up its encoded bytes too: the cache keeps `thin`, the same image (its id and format)
+/// without them. A size drawn later with no tile asks for the bytes again (`take_bytes_wanted`), and once they are
+/// back (`adopt_bytes`) the picture is decoded again as any refill. Whether the picture was kept without pixels.
+pub(super) fn thin(thin: &std::sync::Arc<gpui::Image>) -> bool {
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let Some(entry) = cache.entries.get_mut(&thin.id) else {
+            return false;
+        };
+        let (image, render) = &mut entry.value;
+        if render.has_pixels() {
+            return false;
+        }
+        *image = thin.clone();
+        true
+    })
+}
+
+thread_local! {
+    /// Pictures kept without their encoded bytes that a window drew at a size with no tile: by image id, the views to
+    /// notify once the bytes are back and decoded.
+    static AWAITING_BYTES: RefCell<HashMap<u64, HashSet<gpui::EntityId>>> = RefCell::new(HashMap::new());
+    /// Image ids whose bytes the main view is to fetch again, in the order they were wanted.
+    static BYTES_WANTED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether a refill waits for encoded bytes the main view has not asked for yet.
+pub(super) fn has_bytes_wanted() -> bool {
+    BYTES_WANTED.with(|wanted| !wanted.borrow().is_empty())
+}
+
+/// The image ids whose encoded bytes a refill needs, since the last call.
+pub(super) fn take_bytes_wanted() -> Vec<u64> {
+    BYTES_WANTED.with(|wanted| std::mem::take(&mut *wanted.borrow_mut()))
+}
+
+/// The encoded bytes of a picture kept without them arrived again: the cache keeps them from now on, and a refill that
+/// waited for them is decoded.
+pub(super) fn adopt_bytes(full: &std::sync::Arc<gpui::Image>, cx: &mut App) {
+    if full.bytes().is_empty() {
+        return;
+    }
+    let adopted = CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let (image, render) = &mut cache.entries.get_mut(&full.id)?.value;
+        if !image.bytes().is_empty() {
+            return None;
+        }
+        *image = full.clone();
+        Some((full.id, image.clone(), render.clone()))
+    });
+    let Some((id, image, hollow)) = adopted else {
+        return;
+    };
+    let Some(views) = AWAITING_BYTES.with(|awaiting| awaiting.borrow_mut().remove(&id)) else {
+        return;
+    };
+    refill(id, image, hollow, views.into_iter().collect(), cx);
 }
 
 /// Decoded image bytes currently tracked across all windows.

@@ -44,6 +44,30 @@ const FETCHED_PROFILE_CAP: usize = 128;
 const FETCHED_ACTIVITY_CAP: usize = 150;
 const FETCHED_PINS_CAP: usize = 32;
 
+/// Whether drawn pictures give up their encoded bytes once the atlas holds them (a perf run can measure without it:
+/// `GRAVECORD_PERF_LEGACY=thin`).
+fn thins_drawn() -> bool {
+    #[cfg(feature = "capture")]
+    if crate::perf::legacy("thin") {
+        return false;
+    }
+    true
+}
+
+/// The pictures that may be kept without their encoded bytes while the atlas holds them: the Nitro page's art, drawn
+/// by `img()` alone (nothing reads their bytes, as the GIF tiles, the clipboard, a palette or an animation check do for
+/// other pictures), and read back from the disk cache by their address.
+fn thinnable(key: &str, url: &str) -> bool {
+    // The gradient's picture and the Wumpus clip are read from their bytes.
+    if key == super::nitro::home::BACKGROUND_KEY || key == "nitro-home:wumpus" {
+        return false;
+    }
+    let page_art = key.starts_with("nitro-art:")
+        || key.starts_with("nitro-home:")
+        || (key.starts_with("https://") && key == url && url.contains("/assets/content/"));
+    page_art && crate::net::disk_cacheable_raw_image(key, url)
+}
+
 /// Keeps the newest [`KEEP_MESSAGES`] of a list that is over [`MESSAGE_LIMIT`], oldest first as the store keeps them.
 /// Whether it shortened the list.
 #[cfg(test)]
@@ -154,6 +178,16 @@ impl Root {
                 super::gif_tiles::losses::bump(&super::gif_tiles::losses::EVICTED_PICKER);
             }
             self.requested.remove(&key);
+        }
+        if thins_drawn() {
+            // What is on screen keeps its bytes: a new size of it decodes at once instead of waiting for the disk.
+            let mut hollow = super::image_cache::hollow_ids();
+            hollow.retain(|id| !protected.contains(id));
+            if !hollow.is_empty() {
+                for thin in self.images.thin_drawn(&hollow, thinnable) {
+                    super::image_cache::thin(&thin);
+                }
+            }
         }
         let cells_shown = self.picker.is_some()
             || self.autocomplete.open.is_some()

@@ -4593,6 +4593,8 @@ impl Root {
                 let format = image_format(&key, &bytes);
                 self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
+                // A picture kept without its bytes gets them back: a refill that waited for them is decoded.
+                image_cache::adopt_bytes(&image, cx);
                 self.start_picture_arrived(&key, &image);
                 // The GIF picker is drawn by the main view alone: a tile arriving redraws it without the regions
                 // (a picker opening brings dozens, each of which rebuilt the message list).
@@ -5496,7 +5498,10 @@ impl Root {
 
     /// Drains any on-demand image wants or resting/evicted misses recorded while building views.
     pub(super) fn flush_image_demands(&mut self, cx: &mut Context<Self>) {
-        if self.images.has_pending_demands() || !self.avatar_wants.borrow().is_empty() {
+        if self.images.has_pending_demands()
+            || !self.avatar_wants.borrow().is_empty()
+            || image_cache::has_bytes_wanted()
+        {
             self.prepare_live_avatars();
             self.image_demands(cx);
         }
@@ -5505,6 +5510,15 @@ impl Root {
     /// Once a frame: the resting or evicted pictures the last frame drew without having them are asked for again,
     /// and a wake is set for the earliest resting one that is not due yet, so a still view still recovers.
     fn image_demands(&mut self, cx: &mut Context<Self>) {
+        // Pictures kept without their encoded bytes: a view drew one at a size the atlas has no tile for, so its bytes
+        // are fetched again; one the decoded cache let go is fetched whole as an evicted picture below.
+        for id in image_cache::take_bytes_wanted() {
+            for (key, url) in self.images.keys_of(id) {
+                self.images.retries.sent(&key, &url);
+                let _ = self.requests.send(Request::Image { key, url });
+            }
+        }
+        self.images.forget_lost();
         for (key, url) in self.images.take_wants() {
             if self.images.take_evicted_url(&key).is_some() {
                 self.requested.remove(&key);
