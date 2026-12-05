@@ -74,6 +74,26 @@ fn duration_text(seconds: i64, padded: bool) -> String {
         format!("{minutes}:{seconds:02}")
     }
 }
+/// The play time of module 492684 (`_E` of the Active Now rich presence row): the time since `timestamps.start` as
+/// "{duration} elapsed", or to `timestamps.end` as "{duration} left". Hours wrap at a day and are left out when there
+/// are none; each part is two digits ("09:08:03", "08:03").
+pub(super) fn play_time(activity: &Value, now: i64) -> Option<String> {
+    let timestamps = &activity["timestamps"];
+    let (seconds, key) = if let Some(end) = millis(&timestamps["end"]) {
+        ((end - now) / 1000, "I/J7vI")
+    } else {
+        ((now - millis(&timestamps["start"])?) / 1000, "M9Fexd")
+    };
+    let seconds = seconds.max(0);
+    let (hours, minutes, seconds) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
+    let duration = if hours <= 0 {
+        format!("{minutes:02}:{seconds:02}")
+    } else {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    };
+    Some(dc_intl::format(key, &[("duration", duration.into())]))
+}
+
 pub(super) fn elapsed(activity: &Value, now: i64) -> Option<String> {
     let start =
         millis(&activity["timestamps"]["start"]).or_else(|| millis(&activity["created_at"]))?;
@@ -2244,6 +2264,17 @@ pub(crate) fn cloud_play_launch_app_id(application: &Value, locale: &str) -> Opt
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn play_time_wraps_hours_at_a_day_and_says_elapsed_or_left() {
+        let started = serde_json::json!({"timestamps": {"start": 1_000_000}});
+        let day = 86_400_000;
+        assert_eq!(play_time(&started, 1_000_000 + 13 * day + 9 * 3_600_000 + 8 * 60_000 + 3_000).as_deref(), Some("09:08:03 elapsed"));
+        assert_eq!(play_time(&started, 1_000_000 + 8 * 60_000 + 3_000).as_deref(), Some("08:03 elapsed"));
+        let ending = serde_json::json!({"timestamps": {"start": 0, "end": 125_000}});
+        assert_eq!(play_time(&ending, 0).as_deref(), Some("02:05 left"));
+        assert_eq!(play_time(&serde_json::json!({"created_at": 5}), 10), None);
+    }
     use super::*;
     use serde_json::json;
 
