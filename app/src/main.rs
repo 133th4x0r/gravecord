@@ -792,16 +792,19 @@ fn run() -> Result<()> {
                         },
                     )
                     .expect("the window must open");
-                #[cfg(any(target_os = "windows", target_os = "linux"))]
                 {
-                    // The desktop main-window close handler quits even when popouts remain.
-                    // Close-to-tray intercepts the native close before the window is removed.
                     let main_window = window.window_id();
                     cx.on_window_closed(move |cx, closed| {
+                        ui::image_cache::window_closed(closed.as_u64(), cx);
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        // The desktop main-window close handler quits even when popouts remain.
+                        // Close-to-tray intercepts the native close before the window is removed.
                         if closed == main_window {
                             storage::flush();
                             cx.quit();
                         }
+                        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                        let _ = main_window;
                     })
                     .detach();
                 }

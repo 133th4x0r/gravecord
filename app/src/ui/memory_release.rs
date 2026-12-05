@@ -317,10 +317,13 @@ impl Root {
 
     /// EcoQoS while the client is in the background with nothing playing in real time (`crate::power`).
     pub(crate) fn update_power_mode(&self, cx: &App) {
+        let media_playing = self.video_hub.borrow().media_playing(SHOWN.get())
+            || dc_voice::voice_player::engine().status().playing
+            || super::plugin_hooks::picture_in_picture::is_playing();
         let mode = crate::power::mode(
             !client_unfocused(cx),
             self.call.is_some(),
-            self.video_hub.borrow().media_playing(SHOWN.get()),
+            media_playing,
         );
         crate::power::apply(mode);
     }

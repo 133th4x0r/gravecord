@@ -1998,21 +1998,16 @@ fn emoji_sheets() -> [(&'static str, u32, u32, &'static str); 2] {
     ]
 }
 
-/// Whether both emoji sheets' cells are on disk as packs, so the picker's cells can go and come back without the
-/// network.
+fn emoji_cell_packs_present_with(has_file: impl Fn(&str) -> bool) -> bool {
+    emoji_sheets()
+        .iter()
+        .all(|(url, count, columns, prefix)| has_file(&cell_pack_url(url, *count, *columns, prefix)))
+}
+
+/// Whether both emoji sheets' cells are currently on disk as packs, so the picker's cells can go and come back without
+/// the network. Checked live against disk (two `stat` calls when idle cells exist) so pruned packs are noticed.
 pub(crate) fn emoji_cell_packs_kept() -> bool {
-    static KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !keeps_cell_packs() {
-        return false;
-    }
-    if KEPT.load(std::sync::atomic::Ordering::Relaxed) {
-        return true;
-    }
-    let kept = emoji_sheets().iter().all(|(url, count, columns, prefix)| {
-        crate::ui::shop::art_cache::has_raw(&cell_pack_url(url, *count, *columns, prefix))
-    });
-    KEPT.store(kept, std::sync::atomic::Ordering::Relaxed);
-    kept
+    keeps_cell_packs() && emoji_cell_packs_present_with(crate::ui::shop::art_cache::has_raw)
 }
 
 /// The composer's emoji button is one cell of this mask sprite, at -180px -36px in a 360x72 layout, 18px square.
@@ -4396,11 +4391,29 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                     Ok(Ok(cells)) => {
                                         let _ = updates.send(Update::Images(cells));
                                     }
-                                    Ok(Err(error)) => warn!("emoji sheet failed: {error}"),
-                                    Err(error) => warn!("emoji sheet failed: {error}"),
+                                    Ok(Err(error)) => {
+                                        warn!("emoji sheet failed: {error}");
+                                        let _ = updates.send(Update::ImageFailed {
+                                            key: "emoji-sheet".to_owned(),
+                                            failure: crate::ui::image_retry::Failure::Transient,
+                                        });
+                                    }
+                                    Err(error) => {
+                                        warn!("emoji sheet failed: {error}");
+                                        let _ = updates.send(Update::ImageFailed {
+                                            key: "emoji-sheet".to_owned(),
+                                            failure: crate::ui::image_retry::Failure::Transient,
+                                        });
+                                    }
                                 }
                             }
-                            Err(error) => warn!("emoji sheet failed: {error}"),
+                            Err(error) => {
+                                warn!("emoji sheet failed: {error}");
+                                let _ = updates.send(Update::ImageFailed {
+                                    key: "emoji-sheet".to_owned(),
+                                    failure: crate::ui::image_retry::Failure::Transient,
+                                });
+                            }
                         }
                     });
                 }
@@ -7015,6 +7028,22 @@ mod sheet_tests {
             let cells = sheet_cells(&bytes, count, columns, "sprite").unwrap();
             assert_eq!(decoded(&cells), cut_whole(&bytes, count, columns), "{item}");
         }
+    }
+
+    #[test]
+    fn emoji_cell_packs_check_requires_both_packs_and_reflects_removals() {
+        let mut present = std::collections::HashSet::new();
+        for (url, count, columns, prefix) in super::emoji_sheets() {
+            present.insert(super::cell_pack_url(url, count, columns, prefix));
+        }
+        assert_eq!(present.len(), 2);
+        assert!(super::emoji_cell_packs_present_with(|u| present.contains(u)));
+        let removed = present.iter().next().cloned().unwrap();
+        present.remove(&removed);
+        assert!(
+            !super::emoji_cell_packs_present_with(|u| present.contains(u)),
+            "pruning either pack must stop cell eviction immediately"
+        );
     }
 
     #[test]

@@ -595,6 +595,41 @@ impl Cache {
         }
     }
 
+    /// Drops every tile's cached replay loop and returns `(retired_frames, views_to_wake)`:
+    /// `Some(vec![])` when only off-screen/inactive loops were dropped, `Some(views)` for the owning views of active
+    /// loops that must restart on the next frame, or `None` when an active loop had no recorded view.
+    fn take_kept_loops(&mut self) -> (Vec<Arc<RenderImage>>, Option<Vec<EntityId>>) {
+        let mut images = Vec::new();
+        let mut views = Some(Vec::new());
+        for (key, tile) in &mut self.entries {
+            if tile.cached_loop.is_some() {
+                lost!(RELEASED_LOOPS);
+                let active = tile.playing_now
+                    || (tile.wanted
+                        && !tile.ended
+                        && self.visible.get(key).copied().unwrap_or(false));
+                if active {
+                    match (&mut views, tile.view) {
+                        (Some(list), Some(view)) => {
+                            if !list.contains(&view) {
+                                list.push(view);
+                            }
+                        }
+                        (_, None) => views = None,
+                        (None, _) => {}
+                    }
+                }
+                Self::stop(tile, &mut images);
+                tile.clock = Playback::default();
+            }
+        }
+        if !matches!(&views, Some(list) if list.is_empty()) {
+            self.deadline = None;
+            self.generation = self.generation.wrapping_add(1);
+        }
+        (images, views)
+    }
+
     /// Ends a tile's playing: the decoder thread stops at its next frame (its channel is gone) and the poster shows.
     fn stop(tile: &mut Tile, retired: &mut Vec<Arc<RenderImage>>) {
         if let Some(mut stream) = tile.stream.take()
@@ -1555,26 +1590,30 @@ impl super::Root {
     }
 
     /// Lets go of the decoded frames kept to replay looping animations (`memory_release.rs`): such a tile shows its
-    /// poster and starts again, decoding as it plays.
+    /// poster and starts again, decoding as it plays. Active looping tiles wake their owning views so `Moderate`
+    /// releases (which do not redraw every window) never freeze visible animations.
     pub(super) fn release_kept_loops(&mut self, cx: &mut gpui::App) {
-        let images: Vec<_> = {
-            let mut cache = self.gif_tiles.borrow_mut();
-            let mut images = Vec::new();
-            for tile in cache.entries.values_mut() {
-                if tile.cached_loop.is_some() {
-                    lost!(RELEASED_LOOPS);
-                    Cache::stop(tile, &mut images);
-                    tile.clock = Playback::default();
-                }
-            }
-            images
-        };
-        if images.is_empty() {
+        let (images, views) = self.gif_tiles.borrow_mut().take_kept_loops();
+        let wake_needed = !matches!(&views, Some(list) if list.is_empty());
+        if images.is_empty() && !wake_needed {
             return;
         }
         cx.defer(move |cx| {
             for image in images {
                 cx.drop_image(image, None);
+            }
+            match views {
+                Some(views) if !views.is_empty() => {
+                    let any_external = views
+                        .iter()
+                        .any(|view| !super::regions::is_region_view(*view));
+                    super::regions::wake_views(cx, &views);
+                    if any_external {
+                        super::regions::wake_main(cx);
+                    }
+                }
+                Some(_) => {}
+                None => super::regions::notify_root(cx),
             }
         });
     }
@@ -2155,5 +2194,65 @@ mod tests {
             coalesce_deadline(Some(near_b), Some(near_a), now),
             Some(near_b)
         );
+    }
+
+    #[test]
+    fn releasing_kept_loops_wakes_only_active_tiles_and_clears_deadline() {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Gif,
+            gif(2, 10, Some(0)),
+        ));
+        let frame = || render_image(RgbaImage::new(2, 2));
+        let mut cache = Cache::default();
+        cache.register("idle", &image, (2, 2), true, None, true);
+        cache.entries.get_mut("idle").unwrap().cached_loop = Some(CachedLoop {
+            frames: vec![(Duration::from_millis(50), frame())],
+            bytes: 16,
+            index: 0,
+            due: None,
+            shortest: Duration::from_millis(50),
+            shown: 1,
+        });
+        let (images, views) = cache.take_kept_loops();
+        assert_eq!(images.len(), 1);
+        assert_eq!(views, Some(vec![]), "off-screen loop needs no redraw");
+
+        cache.register("playing", &image, (2, 2), true, None, true);
+        let tile = cache.entries.get_mut("playing").unwrap();
+        tile.cached_loop = Some(CachedLoop {
+            frames: vec![(Duration::from_millis(50), frame())],
+            bytes: 16,
+            index: 0,
+            due: None,
+            shortest: Duration::from_millis(50),
+            shown: 1,
+        });
+        tile.playing_now = true;
+        tile.view = None;
+        cache.deadline = Some(Instant::now() + Duration::from_millis(50));
+        let before_gen = cache.generation;
+        let (images, views) = cache.take_kept_loops();
+        assert_eq!(images.len(), 1);
+        assert_eq!(views, None, "active loop without recorded view wakes root");
+        assert!(cache.deadline.is_none());
+        assert_ne!(cache.generation, before_gen);
+        assert!(!cache.entries["playing"].playing_now);
+
+        // Visible + wanted tile (e.g. AlwaysAnimate) with a known view wakes that specific view.
+        cache.register("visible", &image, (2, 2), true, None, true);
+        cache.visible.insert("visible".to_owned(), true);
+        let view_id = EntityId::from(42u64);
+        let tile = cache.entries.get_mut("visible").unwrap();
+        tile.cached_loop = Some(CachedLoop {
+            frames: vec![(Duration::from_millis(50), frame())],
+            bytes: 16,
+            index: 0,
+            due: None,
+            shortest: Duration::from_millis(50),
+            shown: 1,
+        });
+        tile.view = Some(view_id);
+        let (_, views) = cache.take_kept_loops();
+        assert_eq!(views, Some(vec![view_id]));
     }
 }

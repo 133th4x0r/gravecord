@@ -43,6 +43,9 @@ const FETCHED_TOTAL_THRESHOLD: usize = 256;
 const FETCHED_PROFILE_CAP: usize = 128;
 const FETCHED_ACTIVITY_CAP: usize = 150;
 const FETCHED_PINS_CAP: usize = 32;
+/// Upper bound on visible users whose `profile:*` JSON is protected for active chat/row profile plugins
+/// (`BannersEverywhere`, `UserMessagesPronouns`, `ShowBadgesInChat`).
+const MAX_PLUGIN_PROFILES: usize = 256;
 
 /// Whether drawn pictures give up their encoded bytes once the atlas holds them (a perf run can measure without it:
 /// `GRAVECORD_PERF_LEGACY=thin`).
@@ -112,6 +115,7 @@ impl Root {
 
     fn trim_memory_with(&mut self, pressure: bool, cx: &mut gpui::App) {
         let now = Instant::now();
+        super::image_cache::sync_painted();
         self.sticker_ui.player.borrow_mut().trim_idle(now);
         self.profile_effects.borrow_mut().trim_idle(now);
         super::lottie_icon::trim_idle(now);
@@ -192,10 +196,12 @@ impl Root {
         let cells_shown = self.picker.is_some()
             || self.autocomplete.open.is_some()
             || self.inventory_popout_is_open();
+        let now_ms = super::image_retry::now_ms();
         if !cells_shown
+            && self.images.has_idle_cells(now_ms, CELLS_IDLE_MS)
             && crate::net::emoji_cell_packs_kept()
             && self.images.drop_idle_cells(
-                super::image_retry::now_ms(),
+                now_ms,
                 CELLS_IDLE_MS,
                 &super::image_cache::tracked_ids(),
             )
@@ -203,20 +209,75 @@ impl Root {
             // The next surface to draw a cell asks for the sheet again, which reads the cells' pack.
             self.requested.remove("emoji-sheet");
         }
+        let gone = self.images.take_gone_ids();
+        if !gone.is_empty() {
+            super::image_cache::forget_unpainted(&gone, cx);
+        }
         self.truncate_closed_channels();
         self.prune_ephemeral_fetched();
     }
 
-    /// The people whose fetched profile is on screen: this account, the open profiles, the open DM's recipient.
-    fn shown_users(&self) -> [Option<dc_state::Id>; 4] {
-        [
-            self.stores.current_user.as_ref().map(|user| user.id),
-            self.profile.as_ref().map(|profile| profile.user),
-            self.full_profile.as_ref().map(|profile| profile.user),
+    /// Channels directly displayed in the main pane, thread split, or `SidebarChat` (docked or popped out).
+    fn open_channel_set(&self) -> std::collections::HashSet<dc_state::Id> {
+        let mut shown = std::collections::HashSet::new();
+        shown.extend(self.channel);
+        shown.extend(self.thread_side.as_ref().map(|side| side.thread));
+        shown.extend(super::plugin_hooks::sidebar_chat::shown_channels());
+        shown
+    }
+
+    /// The people whose fetched profile is on screen: this account, the open profiles, the open DM's recipient, and
+    /// (bounded by [`MAX_PLUGIN_PROFILES`]) visible message authors / DM recipients / member-list rows when a plugin
+    /// reading cached `profile:*` entries is active.
+    fn shown_users(&self) -> std::collections::HashSet<dc_state::Id> {
+        let mut keep = std::collections::HashSet::new();
+        keep.extend(self.stores.current_user.as_ref().map(|user| user.id));
+        keep.extend(self.profile.as_ref().map(|profile| profile.user));
+        keep.extend(self.full_profile.as_ref().map(|profile| profile.user));
+        keep.extend(
             self.current_dm()
                 .and_then(|channel| self.stores.dm_recipient(channel))
                 .map(|user| user.id),
-        ]
+        );
+        let chat_profile_plugin = super::plugin_hooks::message_pronouns::on()
+            || super::plugin_hooks::show_badges_in_chat::on();
+        let banners_plugin = super::plugin_hooks::banners_everywhere::config().is_some();
+        if chat_profile_plugin {
+            let channels = self.open_channel_set();
+            for channel in channels {
+                if let Some(messages) = self.stores.messages.get(&channel) {
+                    for message in messages.iter().rev() {
+                        if keep.len() >= MAX_PLUGIN_PROFILES {
+                            return keep;
+                        }
+                        keep.insert(message.author.id);
+                    }
+                }
+            }
+        }
+        if banners_plugin {
+            for dm in &self.stores.private_channels {
+                for &recipient in &dm.recipients {
+                    if keep.len() >= MAX_PLUGIN_PROFILES {
+                        return keep;
+                    }
+                    keep.insert(recipient);
+                }
+            }
+            if let Some(guild) = self.guild
+                && let Some(list) = self.stores.member_lists.get(&guild)
+            {
+                for row in &list.rows {
+                    if keep.len() >= MAX_PLUGIN_PROFILES {
+                        return keep;
+                    }
+                    if let dc_state::member_list::Row::Member { user, .. } = row {
+                        keep.insert(user.id);
+                    }
+                }
+            }
+        }
+        keep
     }
 
     /// Forgets the messages of every channel that no surface shows, as the store does for a channel whose kept links
@@ -224,10 +285,7 @@ impl Root {
     /// server cannot give back is kept: a message being sent or that failed, an ephemeral message, a message the
     /// message logger kept.
     fn clear_unshown_channels(&mut self) {
-        let mut shown: std::collections::HashSet<dc_state::Id> = std::collections::HashSet::new();
-        shown.extend(self.channel);
-        shown.extend(self.thread_side.as_ref().map(|side| side.thread));
-        shown.extend(super::plugin_hooks::sidebar_chat::shown_channels());
+        let mut shown = self.open_channel_set();
         // A shown channel's "started a thread" cards and the thread browser's cards show their threads' latest
         // message, which is not fetched again while they stay open.
         let referenced: Vec<dc_state::Id> = shown
@@ -251,12 +309,7 @@ impl Root {
             .messages
             .iter()
             .filter(|(channel, messages)| {
-                !shown.contains(*channel)
-                    && messages.iter().all(|message| {
-                        message.state == dc_state::MessageState::Sent
-                            && message.flags & FLAG_EPHEMERAL == 0
-                            && !logged.contains(&message.id)
-                    })
+                !shown.contains(*channel) && all_server_recoverable(messages, &logged)
             })
             .map(|(channel, _)| *channel)
             .collect();
@@ -276,13 +329,15 @@ impl Root {
         );
     }
 
-    /// A channel that is not open and holds more than [`MESSAGE_LIMIT`] messages keeps its newest
-    /// [`KEEP_MESSAGES`]. Its older messages are fetched again when it is opened and scrolled back.
+    /// A channel that is not shown in the main pane, thread split, or `SidebarChat`, holds no server-absent messages
+    /// (unsent/failed, ephemeral, or message-logger entries), and holds more than [`MESSAGE_LIMIT`] messages keeps its
+    /// newest [`KEEP_MESSAGES`]. Its older messages are fetched again when it is opened and scrolled back.
     fn truncate_closed_channels(&mut self) {
-        let open = self.channel;
+        let shown = self.open_channel_set();
+        let logged = super::plugin_hooks::message_logger_logged();
         // `truncateTop(60)`: the older messages go to the window's cache and `hasMoreBefore` is true again.
         for (channel, messages) in &mut self.stores.messages {
-            if Some(*channel) != open && messages.len() > MESSAGE_LIMIT {
+            if can_truncate_channel(*channel, messages, &shown, &logged) {
                 self.stores
                     .windows
                     .entry(*channel)
@@ -310,11 +365,33 @@ fn shown_picker_ids(
 /// `EPHEMERAL` of the message flags.
 const FLAG_EPHEMERAL: u64 = 1 << 6;
 
+fn all_server_recoverable(
+    messages: &[dc_state::Message],
+    logged: &std::collections::HashSet<dc_state::Id>,
+) -> bool {
+    messages.iter().all(|message| {
+        message.state == dc_state::MessageState::Sent
+            && message.flags & FLAG_EPHEMERAL == 0
+            && !logged.contains(&message.id)
+    })
+}
+
+fn can_truncate_channel(
+    channel: dc_state::Id,
+    messages: &[dc_state::Message],
+    shown: &std::collections::HashSet<dc_state::Id>,
+    logged: &std::collections::HashSet<dc_state::Id>,
+) -> bool {
+    !shown.contains(&channel)
+        && messages.len() > MESSAGE_LIMIT
+        && all_server_recoverable(messages, logged)
+}
+
 /// Drops every fetched profile but those of `keep_users`; a profile opened later is fetched again.
 fn prune_profiles(
     fetched: &mut std::collections::HashMap<String, serde_json::Value>,
     requested: &mut std::collections::HashSet<String>,
-    keep_users: &[Option<dc_state::Id>],
+    keep_users: &std::collections::HashSet<dc_state::Id>,
 ) {
     let gone: Vec<String> = fetched
         .keys()
@@ -324,7 +401,7 @@ fn prune_profiles(
                     .split(':')
                     .next()
                     .and_then(|s| s.parse::<dc_state::Id>().ok());
-                !id.is_some_and(|id| keep_users.iter().flatten().any(|kept| *kept == id))
+                !id.is_some_and(|id| keep_users.contains(&id))
             })
         })
         .cloned()
@@ -338,7 +415,7 @@ fn prune_profiles(
 fn prune_ephemeral_keys(
     fetched: &mut std::collections::HashMap<String, serde_json::Value>,
     requested: &mut std::collections::HashSet<String>,
-    keep_users: &[Option<dc_state::Id>],
+    keep_users: &std::collections::HashSet<dc_state::Id>,
     open_channel: Option<dc_state::Id>,
     keep_game_profiles: bool,
 ) {
@@ -372,7 +449,7 @@ fn prune_ephemeral_keys(
                 .split(':')
                 .next()
                 .and_then(|s| s.parse::<dc_state::Id>().ok());
-            if !id.is_some_and(|id| keep_users.iter().flatten().any(|kept| *kept == id)) {
+            if !id.is_some_and(|id| keep_users.contains(&id)) {
                 gone.push(key.clone());
             }
         } else if (drop_games && key.starts_with("game-profile:"))
@@ -445,7 +522,11 @@ mod tests {
             fetched.insert(key.to_owned(), serde_json::json!({}));
             requested.insert(key.to_owned());
         }
-        prune_profiles(&mut fetched, &mut requested, &[Some(7), None]);
+        prune_profiles(
+            &mut fetched,
+            &mut requested,
+            &std::collections::HashSet::from([7]),
+        );
         let mut left: Vec<_> = fetched.keys().cloned().collect();
         left.sort();
         assert_eq!(left, vec!["pins:3", "profile:7"]);
@@ -470,12 +551,54 @@ mod tests {
         for i in 1..=40u64 {
             fetched.insert(format!("pins:{}", 100 + i), serde_json::json!([]));
         }
-        prune_ephemeral_keys(&mut fetched, &mut requested, &[Some(7)], Some(42), false);
+        prune_ephemeral_keys(
+            &mut fetched,
+            &mut requested,
+            &std::collections::HashSet::from([7]),
+            Some(42),
+            false,
+        );
         assert!(fetched.contains_key("profile:7"));
         assert!(!fetched.contains_key("profile:8"));
         assert!(!fetched.contains_key("game-profile:1"));
         assert!(!requested.contains("game-profile:1"));
         assert!(fetched.contains_key("pins:42"));
         assert!(!fetched.contains_key("pins:101"));
+    }
+
+    #[test]
+    fn truncate_protects_thread_side_sidebar_chat_and_logged_messages() {
+        let base_msg = dc_state::Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "30",
+            "content": "",
+            "timestamp": "2026-01-01T00:00:00+00:00",
+            "author": {"id": "1", "username": "u"},
+        }))
+        .expect("message");
+        let mut messages: Vec<dc_state::Message> = (1..=(MESSAGE_LIMIT as u64 + 5))
+            .map(|id| {
+                let mut msg = base_msg.clone();
+                msg.id = id;
+                msg
+            })
+            .collect();
+        let shown = std::collections::HashSet::from([10u64, 20u64]);
+        let empty = std::collections::HashSet::new();
+        assert!(!can_truncate_channel(10, &messages, &shown, &empty));
+        assert!(!can_truncate_channel(20, &messages, &shown, &empty));
+        assert!(can_truncate_channel(30, &messages, &shown, &empty));
+
+        let logged = std::collections::HashSet::from([3u64]);
+        assert!(
+            !can_truncate_channel(30, &messages, &shown, &logged),
+            "channel with message-logger entries must not be truncated"
+        );
+
+        messages[0].flags = FLAG_EPHEMERAL;
+        assert!(!can_truncate_channel(30, &messages, &shown, &empty));
+        messages[0].flags = 0;
+        messages[0].state = dc_state::MessageState::Sending;
+        assert!(!can_truncate_channel(30, &messages, &shown, &empty));
     }
 }
