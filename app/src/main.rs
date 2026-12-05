@@ -16,6 +16,7 @@ mod fonts;
 mod games;
 #[cfg(feature = "capture")]
 mod harness;
+mod heap_trim;
 mod idle;
 mod inert;
 mod inline;
@@ -27,6 +28,7 @@ mod lottie;
 mod markup_preview;
 mod mem_report;
 mod mem_size;
+mod memory_pressure;
 mod mp4_info;
 mod net;
 mod notifications;
@@ -35,6 +37,7 @@ mod parity;
 #[cfg(feature = "capture")]
 mod perf;
 mod plugins;
+mod power;
 mod provenance;
 mod relaunch;
 mod release_key;
@@ -423,6 +426,7 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<()> {
     start_trace::init();
+    heap_trim::start();
     dc_proto::replay::set_stage_hook(start_trace::mark_ago);
     #[cfg(feature = "capture")]
     replay_switches();

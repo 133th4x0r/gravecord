@@ -2804,15 +2804,54 @@ pub async fn run(
                 let (working, private, private_peak) = crate::perf::memory();
                 let (heap, heap_peak) = crate::perf::heap();
                 let (image, mapped, committed_private) = crate::perf::committed();
+                let private_ws = crate::perf::private_working_set();
                 let _ = writeln!(
                     output,
-                    "perf sample {}: wall_ms={} cpu_ms={} ui_thread_cpu_ms={} working_set={working} private={private} private_peak={private_peak} heap={heap} heap_peak={heap_peak} commit_image={image} commit_mapped={mapped} commit_private={committed_private} threads={} renders={renders}",
+                    "perf sample {}: wall_ms={} cpu_ms={} ui_thread_cpu_ms={} working_set={working} private={private} private_peak={private_peak} private_ws={private_ws} heap={heap} heap_peak={heap_peak} commit_image={image} commit_mapped={mapped} commit_private={committed_private} threads={} renders={renders}",
                     label.join(" "),
                     crate::perf::since_process_start_ms(),
                     crate::perf::cpu_ms(),
                     crate::perf::thread_cpu_ms(),
                     crate::perf::threads(),
                 );
+            }
+            // `perf release <reason>`: what the window leaving sight or memory pressure releases
+            // (`ui::memory_release`), as if that had happened.
+            ["perf", "release", reason] => {
+                let reason = match *reason {
+                    "unfocused" => Some(crate::ui::memory_release::Reason::Unfocused),
+                    "hidden" => Some(crate::ui::memory_release::Reason::Hidden),
+                    "hidden-again" => Some(crate::ui::memory_release::Reason::HiddenAgain),
+                    "moderate" => Some(crate::ui::memory_release::Reason::Moderate),
+                    "critical" => Some(crate::ui::memory_release::Reason::Critical),
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    root.update(cx, |root, cx| root.release_memory(reason, cx));
+                }
+                let _ = writeln!(output, "perf release: {reason:?}");
+            }
+            // `perf heaptrim`: the heap-return thread's calls so far and the time they took.
+            ["perf", "heaptrim"] => {
+                let _ = writeln!(output, "perf heaptrim: {}", crate::heap_trim::stats());
+            }
+            // `perf power`: the process's EcoQoS state as Windows reports it.
+            ["perf", "power"] => {
+                let _ = writeln!(output, "perf power: {}", crate::power::describe());
+            }
+            // `perf memreport <label>`: the memory report (`--mem-report`) now, labelled.
+            ["perf", "memreport", label @ ..] => {
+                let label = label.join(" ");
+                let written = match crate::mem_report::requested_path() {
+                    Some(path) => {
+                        let rows = root.read_with(cx, |root, cx| root.mem_report_rows(cx));
+                        let unfocused = cx.update(|cx| cx.active_window().is_none());
+                        crate::mem_report::write(&path, &rows, unfocused, &label);
+                        path.display().to_string()
+                    }
+                    None => "not asked for".to_owned(),
+                };
+                let _ = writeln!(output, "perf memreport {label}: {written}");
             }
             // `perf ticks <ms> <label>`: what the window does by itself for `ms` (see `ticks.rs`).
             // `perf pace <ms> <view> <label>`: frames the window paces itself, against its monitor's rate (see `pace.rs`).

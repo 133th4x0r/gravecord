@@ -257,6 +257,7 @@ mod member_avatars;
 mod member_filters;
 mod member_onboarding;
 pub(crate) mod mem_report;
+pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
 mod menu;
 mod menu_slider;
@@ -19735,9 +19736,17 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);
             }
+            // Once focus has settled: it may only have moved to another window of the client.
+            cx.defer_in(window, move |this, _, cx| {
+                this.update_power_mode(cx);
+                if !active && memory_release::client_unfocused(cx) {
+                    this.release_memory(memory_release::Reason::Unfocused, cx);
+                }
+            });
         })
         .detach();
     });
+    memory_release::watch_window(root, window);
 }
 
 /// Built-in sections; anything else is a hoisted role, named from the guild's roles.

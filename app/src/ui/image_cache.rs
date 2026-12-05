@@ -216,6 +216,14 @@ impl<V> Tracker<V> {
         dropped
     }
 
+    /// Removes and returns every picture, on screen or not. The windows' latest pictures stay recorded as on
+    /// screen, so their encoded bytes stay pinned until those windows paint again.
+    pub(super) fn take_all(&mut self) -> Vec<V> {
+        self.used = 0;
+        self.evicted += self.entries.len();
+        self.entries.drain().map(|(_, entry)| entry.value).collect()
+    }
+
     /// Whether a later sweep can still drop something: a picture that no window shows in its latest frames.
     /// Pictures that are on screen are only released once their window paints without them, which comes with a draw.
     pub(super) fn has_unprotected(&self) -> bool {
@@ -287,6 +295,30 @@ pub(super) fn sweep(cx: &mut App) -> bool {
 /// Drops the decoded copies of these pictures now, unless a window shows them: their encoded pictures left memory.
 pub(super) fn release(ids: &HashSet<u64>, cx: &mut App) {
     let dropped = CACHE.with(|cache| cache.borrow_mut().release(ids));
+    for (image, render) in dropped {
+        cx.drop_image(render, None);
+        image.remove_asset(cx);
+    }
+}
+
+/// Drops the decoded copies of every picture no window shows in its latest frames, now.
+pub(super) fn release_not_drawn(cx: &mut App) {
+    let dropped = CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .evict_idle(Instant::now(), Duration::ZERO)
+    });
+    drop_pictures(dropped, cx);
+}
+
+/// Drops the decoded copies of every picture, those on screen too: a window draws them again from their encoded
+/// bytes, which stay.
+pub(super) fn release_all(cx: &mut App) {
+    let dropped = CACHE.with(|cache| cache.borrow_mut().take_all());
+    drop_pictures(dropped, cx);
+}
+
+fn drop_pictures(dropped: Vec<PaintedImage>, cx: &mut App) {
     for (image, render) in dropped {
         cx.drop_image(render, None);
         image.remove_asset(cx);
@@ -375,6 +407,24 @@ mod tests {
         let dropped = cache.release(&HashSet::from([1, 2]));
         assert_eq!(dropped, vec![1], "picture 2 is on screen");
         assert_eq!(cache.used(), 10);
+    }
+
+    /// A release of what is not drawn keeps the latest frame's pictures however recent the others are; a release of
+    /// everything takes those too but keeps them counted on screen.
+    #[test]
+    fn releases_take_what_is_not_drawn_or_everything() {
+        let (mut cache, base) = tracker();
+        cache.painted(1, [(1, 1, 10), (2, 2, 10)], at(base, 0));
+        cache.painted(1, [(2, 2, 10)], at(base, 1));
+        let mut dropped = cache.evict_idle(at(base, 1), Duration::ZERO);
+        dropped.sort_unstable();
+        assert_eq!(dropped, vec![1]);
+        cache.painted(1, [(2, 2, 10), (3, 3, 10)], at(base, 2));
+        let mut all = cache.take_all();
+        all.sort_unstable();
+        assert_eq!(all, vec![2, 3]);
+        assert_eq!(cache.used(), 0);
+        assert_eq!(cache.protected_ids(), HashSet::from([2, 3]));
     }
 
     /// The sweep timer stops once every picture left is on screen: nothing can go until a window paints again.

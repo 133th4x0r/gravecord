@@ -117,6 +117,8 @@ pub(crate) struct ThreadGroup {
 #[derive(Default, Debug)]
 pub(crate) struct Process {
     pub working_set: u64,
+    /// The part of the working set private to the process.
+    pub private_working_set: u64,
     pub private: u64,
     pub peak_private: u64,
     /// Bytes the process heaps have committed and handed out (`HeapSummary`), the Rust heap among them.
@@ -184,10 +186,11 @@ pub(crate) fn render(
         if unfocused { "unfocused" } else { "focused" }
     ));
     out.push_str(&format!(
-        "process: private {} (peak {}), working set {}, threads {}\n",
+        "process: private {} (peak {}), working set {} (private {}), threads {}\n",
         mib(process.private),
         mib(process.peak_private),
         mib(process.working_set),
+        mib(process.private_working_set),
         process.threads
     ));
     out.push_str(&format!(
@@ -304,7 +307,9 @@ pub(crate) fn process() -> Process {
         MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_GUARD,
         PROCESS_HEAP_ENTRY, VirtualQuery,
     };
-    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+    };
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, GetThreadDescription, GetThreadTimes, OpenThread,
         THREAD_QUERY_INFORMATION,
@@ -323,15 +328,23 @@ pub(crate) fn process() -> Process {
     }
 
     let mut process = Process::default();
-    let mut counters = PROCESS_MEMORY_COUNTERS {
-        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
         ..Default::default()
     };
-    if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) }.is_ok() {
+    let read = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            std::ptr::from_mut(&mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    };
+    if read.is_ok() {
         process.working_set = counters.WorkingSetSize as u64;
         // The pagefile usage of a process is its private (committed) bytes.
         process.private = counters.PagefileUsage as u64;
         process.peak_private = counters.PeakPagefileUsage as u64;
+        process.private_working_set = counters.PrivateWorkingSetSize as u64;
     }
 
     let mut heaps = vec![HANDLE::default(); 64];
