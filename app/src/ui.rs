@@ -1660,6 +1660,8 @@ pub struct Root {
     ptt_hook: Option<dc_hotkey::Hook>,
     /// Global Raw Input mouse listener while recording a voice, keybind, or clip shortcut.
     mouse_record_tap: Option<dc_hotkey::MouseTap>,
+    /// Global side-specific modifier listener while recording a voice, keybind, or clip shortcut.
+    modifier_record_tap: Option<dc_hotkey::ModifierTap>,
     /// Push to talk is down, as far as the sounds know.
     ptt_down: bool,
     /// Users the voice connection reports as speaking.
@@ -2331,6 +2333,7 @@ impl Root {
             updates,
             ptt_hook: None,
             mouse_record_tap: None,
+            modifier_record_tap: None,
             ptt_down: false,
             self_mute: false,
             self_deaf: false,
@@ -3368,6 +3371,12 @@ impl Root {
                     && let Some(button) = Self::mouse_button_from_code(code)
                 {
                     self.voice_mouse(button, down, cx);
+                }
+            }
+            Update::RawModifierKey { code, down } => {
+                // Always deliver releases so a modifier started while focused (e.g. Right Win) cannot stay stuck.
+                if self.is_recording_shortcut() && (!down || motion::window_active()) {
+                    self.record_raw_modifier(code, down, cx);
                 }
             }
             Update::ClipSaveKey => self.clips_save_key(cx),
