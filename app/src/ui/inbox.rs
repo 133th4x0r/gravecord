@@ -199,6 +199,13 @@ pub(super) fn collect_unread_channels(
         }
     }
     out.retain(|(_, channel)| !inbox_read.contains(channel));
+    // `sortOrder` of module 713024, its first steps: DMs, then channels that mention you, then the rest in server order
+    // (the sort is stable).
+    out.sort_by_key(|(guild, channel)| match guild {
+        None => 1,
+        Some(_) if stores.read_states.mentions(*channel) > 0 => 2,
+        Some(_) => 4,
+    });
     out
 }
 
@@ -2233,6 +2240,7 @@ mod tests {
             }),
         );
         let found = collect_unread_channels(&stores, &Default::default(), chrono::Utc::now());
-        assert_eq!(found, vec![(Some(1), 100), (Some(1), 200), (None, 300)]);
+        // The DM first, as `sortOrder` puts private channels before the server's.
+        assert_eq!(found, vec![(None, 300), (Some(1), 100), (Some(1), 200)]);
     }
 }
