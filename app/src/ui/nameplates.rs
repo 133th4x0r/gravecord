@@ -588,13 +588,52 @@ fn compose_scaled(picture: &RgbaImage, spec: Spec) -> RgbaImage {
     })
 }
 
+/// The download key of `sku`'s animation.
+fn animation_key(sku: Id) -> String {
+    format!("{ANIMATION_PREFIX}{sku}")
+}
+
+/// Lets go of every clip, painted frame and downloaded animation `cache` holds. The animations it forgets are asked for
+/// again when their plates play next, so their keys leave `requested`: a key left there would make that download look
+/// already asked for, and the plate would keep its still picture for good.
+fn release_all(cache: &mut Cache, requested: &mut HashSet<String>) -> Vec<Arc<RenderImage>> {
+    let preparation = cache.prepare(&[], &[], &HashSet::new());
+    tracing::debug!(
+        animations = preparation.forgotten.len(),
+        frames = preparation.retired.len(),
+        "nameplates released"
+    );
+    for sku in preparation.forgotten {
+        requested.remove(&animation_key(sku));
+    }
+    preparation.retired
+}
+
+/// An animation arrived: it is kept for decoding, and its download is no longer tracked as in flight, so asking for it
+/// again after it is let go sends a new request.
+fn animation_arrived(
+    cache: &mut Cache,
+    retries: &mut super::image_retry::Retries,
+    key: &str,
+    bytes: Vec<u8>,
+) -> bool {
+    let Some(sku) = key
+        .strip_prefix(ANIMATION_PREFIX)
+        .and_then(|id| id.parse().ok())
+    else {
+        return false;
+    };
+    // As `Root::image_arrived`: an arrival after failures says the network works again.
+    if retries.arrived(key) {
+        retries.online(super::image_retry::now_ms());
+    }
+    cache.encoded.insert(sku, Arc::new(bytes));
+    true
+}
+
 impl Root {
     pub(super) fn release_nameplates(&mut self, cx: &mut gpui::App) {
-        let images = self
-            .nameplates
-            .borrow_mut()
-            .prepare(&[], &[], &HashSet::new())
-            .retired;
+        let images = release_all(&mut self.nameplates.borrow_mut(), &mut self.requested);
         // The active window is back in App's window map when deferred effects run.
         cx.defer(move |cx| {
             for image in images {
@@ -628,14 +667,13 @@ impl Root {
         bytes: Vec<u8>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(sku) = key
-            .strip_prefix(ANIMATION_PREFIX)
-            .and_then(|id| id.parse().ok())
-        {
-            self.nameplates
-                .borrow_mut()
-                .encoded
-                .insert(sku, Arc::new(bytes));
+        let kept = animation_arrived(
+            &mut self.nameplates.borrow_mut(),
+            &mut self.images.retries,
+            key,
+            bytes,
+        );
+        if kept {
             cx.notify();
         }
     }
@@ -773,11 +811,11 @@ impl Root {
             cx.drop_image(image, Some(window));
         }
         for sku in preparation.forgotten {
-            self.requested.remove(&format!("{ANIMATION_PREFIX}{sku}"));
+            self.requested.remove(&animation_key(sku));
         }
         for sku in preparation.fetch {
             self.request_image(
-                format!("{ANIMATION_PREFIX}{sku}"),
+                animation_key(sku),
                 format!("https://cdn.discordapp.com/media/v1/collectibles-shop/{sku}/animated"),
             );
         }
@@ -1134,6 +1172,132 @@ mod tests {
         assert!(cache.animations.is_empty());
         assert!(work.deadline.is_none());
         assert!(work.decode.is_empty() && work.fetch.is_empty());
+    }
+
+    /// A looping GIF of three 80 ms frames.
+    fn animated_gif() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            encoder
+                .set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
+            let frames = (0..3).map(|i| {
+                image::Frame::from_parts(
+                    RgbaImage::from_pixel(32, 16, Rgba([i * 40, 120, 200, 255])),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(80, 1),
+                )
+            });
+            encoder.encode_frames(frames).unwrap();
+        }
+        bytes
+    }
+
+    /// One render of a plate on screen that always plays: the downloads it asks for go through `request_image_in`, the
+    /// decodes it starts finish at once. Returns how many downloads went out.
+    fn render_playing(
+        cache: &mut Cache,
+        images: &mut super::super::image_retry::Images,
+        requested: &mut HashSet<String>,
+    ) -> usize {
+        cache.seen.insert(1);
+        let work = cache.prepare(&[(1, 10, true)], &[(1, 10)], &HashSet::new());
+        let mut sent = 0;
+        for sku in work.fetch {
+            super::super::request_image_in(
+                images,
+                requested,
+                |_| sent += 1,
+                animation_key(sku),
+                format!("https://cdn.discordapp.com/media/v1/collectibles-shop/{sku}/animated"),
+            );
+        }
+        for (sku, bytes, height) in work.decode {
+            cache.decoding.remove(&sku);
+            cache
+                .animations
+                .insert(sku, nameplate_animation::decode_for_height(&bytes, height));
+        }
+        sent
+    }
+
+    #[test]
+    fn a_plate_plays_again_after_a_critical_release_let_go_of_its_animation() {
+        let mut images = super::super::image_retry::Images::default();
+        let mut requested = HashSet::new();
+        let mut cache = Cache::default();
+        assert_eq!(render_playing(&mut cache, &mut images, &mut requested), 1);
+        assert!(animation_arrived(
+            &mut cache,
+            &mut images.retries,
+            &animation_key(10),
+            animated_gif()
+        ));
+        render_playing(&mut cache, &mut images, &mut requested);
+        render_playing(&mut cache, &mut images, &mut requested);
+        assert_eq!(cache.playing, [1]);
+        // `memory_release`'s critical release takes the clip and the downloaded file.
+        let retired = release_all(&mut cache, &mut requested);
+        assert!(cache.encoded.is_empty() && cache.animations.is_empty());
+        assert!(cache.playing.is_empty());
+        drop(retired);
+        // Drawn again, the plate asks for its animation once more, and plays when it is back.
+        assert_eq!(
+            render_playing(&mut cache, &mut images, &mut requested),
+            1,
+            "the released animation is downloaded again"
+        );
+        assert!(animation_arrived(
+            &mut cache,
+            &mut images.retries,
+            &animation_key(10),
+            animated_gif()
+        ));
+        render_playing(&mut cache, &mut images, &mut requested);
+        render_playing(&mut cache, &mut images, &mut requested);
+        assert_eq!(cache.playing, [1]);
+        let clip = cache.animations[&10].clone().unwrap();
+        assert_eq!(clip.frames.len(), 3);
+        let (_, clock) = &cache.clocks[&1];
+        assert!(clock.playing);
+        // Its clock runs from the start again and a wake is set for the next frame.
+        let ms = std::time::Duration::from_millis;
+        assert!(clock.elapsed < ms(80));
+        assert_ne!(
+            clip.frame_at(clock.elapsed),
+            clip.frame_at(clock.elapsed + ms(80))
+        );
+        cache.seen.insert(1);
+        let work = cache.prepare(&[(1, 10, true)], &[(1, 10)], &HashSet::new());
+        assert!(work.deadline.is_some());
+        // 100 ms on, the plate shows its next frame.
+        let shown = cache.frozen[&1].1;
+        cache.epoch -= ms(100);
+        render_playing(&mut cache, &mut images, &mut requested);
+        assert_ne!(cache.frozen[&1].1, shown);
+    }
+
+    #[test]
+    fn an_arrived_animation_is_no_longer_in_flight() {
+        let mut images = super::super::image_retry::Images::default();
+        let key = animation_key(10);
+        images.retries.sent(&key, "https://cdn.discordapp.com/x");
+        let mut cache = Cache::default();
+        assert!(animation_arrived(
+            &mut cache,
+            &mut images.retries,
+            &key,
+            vec![1]
+        ));
+        assert!(!images.retries.is_tracked(&key));
+        assert!(!animation_arrived(
+            &mut cache,
+            &mut images.retries,
+            "nameplate-animation:x",
+            vec![1]
+        ));
     }
 
     #[test]
