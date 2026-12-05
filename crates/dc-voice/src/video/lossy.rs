@@ -439,6 +439,11 @@ pub(crate) struct Setup {
     pub late_feedback: bool,
     /// Independent loss, in percent, of every media datagram past the bottleneck (a lossy last mile).
     pub loss: f64,
+    /// Pictures from one periodic keyframe of [`Pictures::Cbr`] to the next; 0 makes keyframes only when asked for.
+    pub gop: u64,
+    /// A periodic keyframe's size in average pictures, when it differs from a requested one (0: the same). The
+    /// hardware encoder makes periodic ones several times larger (`bench_screen_keyframe_sizes_by_rate`).
+    pub periodic_key: f64,
 }
 
 /// What the encoder makes.
@@ -479,6 +484,8 @@ const ORIGINAL: Setup = Setup {
     reorder: None,
     late_feedback: true,
     loss: 0.0,
+    gop: GOP,
+    periodic_key: 0.0,
 };
 /// As it is now: probing, the call's start rate, the screen share's pacing and the pacer clock.
 const NOW: Setup = Setup {
@@ -496,6 +503,8 @@ const NOW: Setup = Setup {
     reorder: None,
     late_feedback: true,
     loss: 0.0,
+    gop: GOP,
+    periodic_key: 0.0,
 };
 
 /// What [`run_capacity`] saw.
@@ -554,6 +563,8 @@ pub(crate) fn run_capacity(phases: &[(u64, u32)], setup: Setup) -> LinkRun {
     let mut waiting: std::collections::VecDeque<(Vec<u8>, u32, bool)> = Default::default();
     let mut held = false;
     let mut encoded = 0u64;
+    // Pictures still paying a keyframe back, and the share of an average picture each gives up.
+    let mut payback = (0u64, 0.0f64);
     let mut samples = Vec::new();
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
@@ -614,12 +625,36 @@ pub(crate) fn run_capacity(phases: &[(u64, u32)], setup: Setup) -> LinkRun {
                             (force_key, size)
                         }
                         Pictures::Cbr { key, vbv } => {
-                            let keyframe = force_key || encoded.is_multiple_of(GOP);
-                            let key = vbv.map_or(key, |vbv| key.min(vbv));
-                            let delta = (GOP as f64 - key) / (GOP as f64 - 1.0);
+                            let periodic = setup.gop > 0 && encoded.is_multiple_of(setup.gop);
+                            let keyframe = force_key || periodic;
+                            let cap = |ratio: f64| vbv.map_or(ratio, |vbv| ratio.min(vbv));
+                            let requested = cap(key);
+                            let scheduled = cap(if setup.periodic_key > 0.0 {
+                                setup.periodic_key
+                            } else {
+                                key
+                            });
+                            let ratio = if periodic && !force_key {
+                                scheduled
+                            } else {
+                                requested
+                            };
+                            let delta = if setup.gop > 0 {
+                                (setup.gop as f64 - scheduled) / (setup.gop as f64 - 1.0)
+                            } else if payback.0 > 0 {
+                                payback.0 -= 1;
+                                (1.0 - payback.1).max(0.2)
+                            } else {
+                                1.0
+                            };
+                            if keyframe && setup.gop == 0 {
+                                // Without a group of pictures the rate control pays a keyframe back over the second
+                                // after it (`bench_screen_requested_keyframe_payback`).
+                                payback = (FPS, (ratio - 1.0).max(0.0) / FPS as f64);
+                            }
                             let spread = 0.9 + f64::from(random.next() % 2001) / 10_000.0;
                             let size = if keyframe {
-                                average * key
+                                average * ratio
                             } else {
                                 average * delta * spread
                             };
@@ -1511,38 +1546,51 @@ fn a_stable_link_with_random_loss_keeps_the_estimate_near_capacity() {
     assert!(mean >= 6_000_000, "mean target {mean}");
 }
 
+/// A still screen share over a link with 1% loss, with keyframe sizes measured on the hardware encoder at 1080p 60
+/// (`dc-media`'s `bench_screen_keyframe_sizes_by_rate` and `bench_screen_requested_keyframe_payback`): a requested
+/// keyframe is some 6 average pictures, a periodic one of the two-second group 24 to 37. Each periodic keyframe left
+/// as a burst that the delay-based estimate read as congestion; without them the estimate holds near the link and no
+/// picture is skipped. Before (2 s group) and after (keyframes on request only), mean target from 30 s on:
+/// 8 Mb/s 6.43 -> 7.34 Mb/s (2.11 -> 0 skipped a second, 57 -> 5 overuses), 2 Mb/s 1.01 -> 1.82 Mb/s,
+/// 1.2 Mb/s 0.53 (the 500 kb/s floor) -> 1.07 Mb/s. The pacing factor is not what cut it: at 1.0 and 1.5 the
+/// periodic keyframes cost as much, and 1.0 skips some 8 pictures a second behind them.
 #[test]
-#[ignore = "prints how the estimate holds on a wide link with screen keyframes"]
-fn explore_wide_link_screen_keyframes() {
-    for (key, loss, factor) in [
-        (8.5, 1.0, 2.5),
-        (60.0, 0.0, 2.5),
-        (60.0, 1.0, 2.5),
-        (60.0, 1.0, 1.0),
-        (30.0, 1.0, 2.5),
+fn a_screen_share_without_periodic_keyframes_keeps_its_estimate_near_the_link() {
+    for (link, periodic_key, key) in [
+        (8_000_000u32, 24.0, 5.6),
+        (2_000_000, 37.0, 6.7),
+        (1_200_000, 26.0, 6.1),
     ] {
-        let run = run_capacity(
-            &[(10, 8_000_000), (120, 8_000_000)],
-            Setup {
-                pictures: Pictures::Cbr { key, vbv: None },
-                loss,
-                pacing: Pacing {
-                    factor,
-                    ..SCREEN_PACING
+        let run = |gop| {
+            let run = run_capacity(
+                &[(10, 9_000_000), (120, link)],
+                Setup {
+                    pictures: Pictures::Cbr { key, vbv: None },
+                    loss: 1.0,
+                    gop,
+                    periodic_key,
+                    ..NOW
                 },
-                ..NOW
-            },
-        );
-        let targets: Vec<u32> = run
-            .seconds
-            .iter()
-            .filter(|s| s.second % 10 == 9)
-            .map(|s| s.target / 1000)
-            .collect();
-        let smooth = smoothness(&run, 15_000);
+            );
+            let late: Vec<u64> = run
+                .seconds
+                .iter()
+                .filter(|s| s.second >= 30)
+                .map(|s| u64::from(s.target))
+                .collect();
+            let mean = late.iter().sum::<u64>() / late.len().max(1) as u64;
+            (mean, smoothness(&run, 15_000), run.estimation.overuses)
+        };
+        let (before, before_smooth, before_overuses) = run(GOP);
+        let (after, after_smooth, after_overuses) = run(0);
         println!(
-            "WIDE key {key}x loss {loss}% pacing {factor}: targets {targets:?} {smooth:?} overuses {}",
-            run.estimation.overuses
+            "{link} b/s: periodic {before} b/s {before_smooth:?} {before_overuses} overuses; on request {after} b/s {after_smooth:?} {after_overuses} overuses"
         );
+        assert!(after * 10 >= u64::from(link) * 8, "{link}: {after}");
+        assert!(
+            after > before + u64::from(link) / 10,
+            "{link}: {after} against {before}"
+        );
+        assert_eq!(after_smooth.skipped_per_second, 0.0, "{link}");
     }
 }

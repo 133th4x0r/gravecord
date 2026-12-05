@@ -636,6 +636,8 @@ pub(crate) async fn run(
     let mut capture_task: Option<tokio::task::JoinHandle<Result<Capture, &'static str>>> = None;
     // The clip buffer's tap while this sender runs; dropping it, on any exit, frees the buffer.
     let mut _clip_guard: Option<dc_clips::TapGuard> = None;
+    // When a keyframe was last asked for the clip buffer's cut points.
+    let mut clip_keyframe_asked: Option<Instant> = None;
     let mut sender: Option<VideoSender> = None;
     let overrides = source_overrides(source);
     // The server's keyframe interval (op 4 or 14) or plugin override, applied to the sender when it starts.
@@ -1071,6 +1073,18 @@ pub(crate) async fn run(
                         && sender.periodic_keyframe_due(now)
                     {
                         send_watch.forced(Force::Periodic);
+                        capture.force_keyframe();
+                    }
+                    if let (Some(sender), Some(capture)) = (sender.as_ref(), &capture)
+                        && secure
+                        && clip_keyframe_due(
+                            _clip_guard.as_ref().is_some_and(|guard| guard.0.recording()),
+                            sender.since_keyframe(now),
+                            clip_keyframe_asked.map(|at| now.saturating_duration_since(at)),
+                        )
+                    {
+                        clip_keyframe_asked = Some(now);
+                        send_watch.forced(Force::Clip);
                         capture.force_keyframe();
                     }
                     // System audio: stereo 20 ms frames into Opus, DAVE, soundshare.
@@ -2136,12 +2150,30 @@ pub(crate) async fn run(
     }
 }
 
+/// How far apart the clip buffer wants keyframes while clipping is on: a clip's window starts on the last keyframe
+/// before it, and the buffer drops nothing newer than the oldest keyframe a clip needs. The screen encoder makes none
+/// of its own, so the stream asks for them. Two seconds, the group of pictures the encoder had before.
+const CLIP_KEYFRAME_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Whether the clip buffer needs a keyframe now: clipping records, the last keyframe left at least
+/// [`CLIP_KEYFRAME_INTERVAL`] ago (or none did), and the last request for one is that old too.
+fn clip_keyframe_due(
+    recording: bool,
+    since_keyframe: Option<Duration>,
+    since_asked: Option<Duration>,
+) -> bool {
+    recording
+        && since_keyframe.is_none_or(|since| since >= CLIP_KEYFRAME_INTERVAL)
+        && since_asked.is_none_or(|since| since >= CLIP_KEYFRAME_INTERVAL)
+}
+
 /// Why the encoder was asked for a keyframe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Force {
     Viewer,
     NewViewer,
     Periodic,
+    Clip,
     Awaiting,
     Escalated,
     Unsecure,
@@ -2231,6 +2263,21 @@ impl SendWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyframes_are_asked_for_the_clip_buffer_only_while_clipping_and_at_most_every_two_seconds() {
+        let s = Duration::from_secs;
+        let ms = Duration::from_millis;
+        // Clipping off: the screen encoder's own keyframes (on request only) are all there is.
+        assert!(!clip_keyframe_due(false, Some(s(30)), None));
+        // Clipping on: a keyframe two seconds after the last, and none before.
+        assert!(clip_keyframe_due(true, Some(s(2)), None));
+        assert!(!clip_keyframe_due(true, Some(ms(1999)), None));
+        assert!(clip_keyframe_due(true, None, None));
+        // Asked already: not again on every tick while the encoder makes it.
+        assert!(!clip_keyframe_due(true, Some(ms(2100)), Some(ms(100))));
+        assert!(clip_keyframe_due(true, Some(s(4)), Some(s(2))));
+    }
 
     #[test]
     fn an_overdue_keyframe_is_asked_for_again_every_second_and_counted_by_cause() {

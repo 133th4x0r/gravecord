@@ -77,20 +77,33 @@ impl Config {
         Ok(())
     }
 
-    /// Pictures from one keyframe to the next when nothing asks for one: two seconds, our own rule. Measured against
-    /// one keyframe a minute (`quality::quality_of_a_long_group_of_pictures`, hardware encoder, 9 Mb/s): without the
-    /// periodic ones the 4-second mean is 2 to 3 dB higher at 1440p 60 (each periodic keyframe comes out about 11 dB
-    /// below the pictures before it), but when the share opens at 2 Mb/s and then climbs, as a real one does, still
-    /// text in the last second is 0.7 to 1.2 dB lower: the encoder leaves unchanged blocks alone, so only a keyframe
-    /// redraws a page at the higher rate. The clip buffer also cuts its windows at keyframes. So they stay.
+    /// Pictures from one keyframe to the next when nothing asks for one. A camera keeps two seconds, our own rule.
+    ///
+    /// A screen share makes keyframes only when asked for, as the official engine does by default (`keyframeInterval=0`
+    /// in module 31595; only the server's `keyframe_interval` turns periodic ones on, and the sender then asks for
+    /// them). The encoder APIs have no portable "never", so the interval is [`SCREEN_GOP`] pictures. The two-second
+    /// group it replaces cost the stream its bandwidth: on the hardware encoder a periodic keyframe of a still screen
+    /// is 24 to 37 average pictures, four times a requested one (`bench::bench_screen_keyframe_sizes_by_rate`,
+    /// `bench_screen_requested_keyframe_payback`), and every one of them read as congestion to the delay-based
+    /// estimate (`video::lossy::explore_wide_link_screen_keyframes` in dc-voice: on a 1.2 Mb/s link with 1% loss the
+    /// target sat on its 500 kb/s floor). It also lowered the picture: the 4-second mean is 2 to 3 dB higher without
+    /// it at 1440p 60, as each periodic keyframe comes out about 11 dB below the pictures before it
+    /// (`quality::quality_of_a_long_group_of_pictures`). What it still did, the clip buffer's cut points, the stream
+    /// asks for while clipping is on.
     fn gop(&self) -> u32 {
         #[cfg(test)]
         if LONG_GOP.with(std::cell::Cell::get) {
             return self.fps * 60;
         }
-        self.fps * 2
+        match self.content {
+            Content::Camera => self.fps * 2,
+            Content::Screen => SCREEN_GOP,
+        }
     }
 }
+
+/// The group of pictures of a screen share: 65 535 pictures, 18 minutes at 60 fps.
+const SCREEN_GOP: u32 = u16::MAX as u32;
 
 #[cfg(test)]
 thread_local! {
