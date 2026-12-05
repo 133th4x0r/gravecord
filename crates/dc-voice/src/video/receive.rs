@@ -1365,6 +1365,66 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_source_is_not_frozen_and_resumes_with_a_fresh_keyframe_and_watch() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let is_pli = |(header, _): &([u8; 8], Vec<u8>)| header[1] == 206 && header[0] & 31 == 1;
+        let mut receivers = Receivers::default();
+        receivers.announce(5, 100, 101).unwrap();
+        let mut out = Vec::new();
+        receivers.push(rtp(101, 100, 1, true, &[0x65, 1]), at(0));
+        receivers.drain(at(0), &mut out);
+        assert!(receivers.accept(5, true));
+        let mut sequence = 1u16;
+        // Ten seconds paused while the sender keeps sending delta pictures: no freeze, no restart, no request.
+        receivers.set_paused(true);
+        for step in 1..=100u64 {
+            let now = at(step * 100);
+            sequence += 1;
+            receivers.push(rtp(101, 100, sequence, true, &[0x41, 1]), now);
+            receivers.drain(now, &mut out);
+            assert!(!receivers.feedback(7, now).iter().any(is_pli));
+        }
+        let tally = receivers.tally();
+        assert_eq!(
+            (tally.freezes, tally.resyncs),
+            (0, 0),
+            "a pause is not a freeze"
+        );
+        // Resumed with a decoder state that is stale: a keyframe is asked for at once, deltas wait for it.
+        receivers.set_paused(false);
+        let resumed = at(10_050);
+        assert!(
+            receivers.feedback(7, resumed).iter().any(is_pli),
+            "asked at once"
+        );
+        assert!(!receivers.accept(5, false));
+        // The freeze watch starts from the resume: no keyframe for 2 s after it is a freeze, not before.
+        for step in 1..=25u64 {
+            let now = resumed + Duration::from_millis(step * 100);
+            sequence += 1;
+            receivers.push(rtp(101, 100, sequence, true, &[0x41, 1]), now);
+            receivers.drain(now, &mut out);
+            let _ = receivers.feedback(7, now);
+            let warned = receivers.tally().freezes;
+            if step < 20 {
+                assert_eq!(warned, 0, "not frozen {} ms after the resume", step * 100);
+            }
+        }
+        assert_eq!(receivers.tally().freezes, 1, "frozen 2 s after the resume");
+        // The keyframe ends it; only the time since the resume counts as frozen.
+        assert!(receivers.accept(5, true));
+        let _ = receivers.feedback(7, resumed + Duration::from_millis(2_600));
+        let tally = receivers.tally();
+        assert!(
+            (2_000..=2_600).contains(&tally.frozen_ms),
+            "frozen from the resume: {}",
+            tally.frozen_ms
+        );
+        assert!(receivers.accept(5, false));
+    }
+
+    #[test]
     fn plis_are_capped_and_rtx_of_strangers_is_ignored() {
         let now = Instant::now();
         let mut receivers = Receivers::default();
