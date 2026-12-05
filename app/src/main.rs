@@ -560,9 +560,11 @@ fn run() -> Result<()> {
     }
     // An update is installed before the main window opens (`updater::launch`): a setup an earlier session staged at
     // once, else one the feed offers within the check's deadline. The setup starts the new version.
-    let launch = updater::launch::begin(process_started, instance.is_some());
     #[cfg(feature = "capture")]
-    let launch = updater::launch::scripted().unwrap_or(launch);
+    let launch = updater::launch::scripted()
+        .unwrap_or_else(|| updater::launch::begin(process_started, instance.is_some()));
+    #[cfg(not(feature = "capture"))]
+    let launch = updater::launch::begin(process_started, instance.is_some());
     if let updater::launch::Start::Installed = launch {
         return Ok(());
     }
