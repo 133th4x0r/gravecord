@@ -365,7 +365,7 @@ impl Root {
                     (Some((width, height, fps)), Some(content)) => {
                         sim.peer_stream_start(name, width, height, fps, content)
                     }
-                    _ => "usage: callsim peer <name> stream start 1440p60 motion|static|text".to_owned(),
+                    _ => "usage: callsim peer <name> stream start 1440p60 motion|static|text|bars".to_owned(),
                 }
             }
             ["peer", name, "stream", "stop"] => sim.peer_stream_stop(name),
