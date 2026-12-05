@@ -150,6 +150,7 @@ struct Sent {
     at: Instant,
     size: u16,
     acked: bool,
+    reported_missing: bool,
     /// A feedback message described it, received or lost: it is no longer in flight.
     settled: bool,
     probe: Option<ProbeTag>,
@@ -221,6 +222,7 @@ impl SentHistory {
             at: now,
             size: size.min(usize::from(u16::MAX)) as u16,
             acked: false,
+            reported_missing: false,
             settled: false,
             probe: self.probe,
         });
@@ -290,10 +292,11 @@ impl SentHistory {
                     });
                 }
                 None => {
-                    // A packet reported lost may still be reported received by a later message.
-                    if sent.acked {
+                    // Feedback can cover the same hole again. Emit its first miss, and still accept a late ack.
+                    if sent.acked || sent.reported_missing {
                         continue;
                     }
+                    sent.reported_missing = true;
                     self.lost += 1;
                     out.push(PacketResult {
                         seq_id: sent.seq_id,
@@ -718,8 +721,8 @@ impl LinkCapacity {
     }
 }
 
-/// `aimd_rate_control.cc`: `kDefaultRtt` (200 ms, the round trip it assumes without RTCP round trip times, which this
-/// client never measures since it sends no sender reports), `kDefaultBackoffFactor` (0.85), the 5 kb/s extra backoff,
+/// `aimd_rate_control.cc`: `kDefaultRtt` (200 ms until an RTCP round trip is measured), `kDefaultBackoffFactor` (0.85),
+/// the 5 kb/s extra backoff,
 /// the increase limit of 1.5 times the acknowledged rate plus 10 kb/s, the 8% a second multiplicative increase with its
 /// 1 kb/s minimum, and `GetNearMaxIncreaseRateBpsPerSecond` (`kFrameInterval` 1/30 s, `kPacketSize` 1200 bytes, a 100 ms
 /// detector delay, twice the response time, `kMinIncreaseRateBpsPerSecond` 4000).
@@ -915,6 +918,10 @@ pub(crate) struct DelayBased {
 }
 
 impl DelayBased {
+    pub fn set_round_trip(&mut self, rtt: Duration) {
+        self.rate.rtt = rtt;
+    }
+
     pub fn new(start: u32, minimum: u32, now: Instant) -> Self {
         Self {
             epoch: now,
@@ -2001,6 +2008,8 @@ mod tests {
         assert_eq!(results[0].size, 1001);
         assert_eq!(results[1].received, None);
         assert_eq!((history.acked, history.lost, history.unknown), (2, 1, 1));
+        assert!(history.feedback(&report).is_empty(), "repeated hole");
+        assert_eq!(history.lost, 1);
         // The next message wraps the 24-bit reference forwards by one tick (64 ms) and reports 2 after all.
         let report = TransportCc {
             base: 2,

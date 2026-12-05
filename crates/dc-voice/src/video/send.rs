@@ -476,6 +476,8 @@ pub(crate) struct History {
     packets: VecDeque<Sent>,
     bytes: usize,
     pending: VecDeque<u16>,
+    /// A second request for the same packet can cross the first repair in flight.
+    repair_rtt: Option<Duration>,
     /// The packet padding resends (`PaddingMode::kRecentLargePacket`, which libwebrtc's RTP module uses): the newest one
     /// about as large as the largest seen, kept after it left the history.
     large: Option<Packet>,
@@ -496,6 +498,10 @@ const RTX_HEADER: usize = 2;
 /// all of it for video).
 const MAX_PADDING_LENGTH: usize = 255;
 impl History {
+    pub fn set_round_trip(&mut self, rtt: Option<Duration>) {
+        self.repair_rtt = rtt;
+    }
+
     pub fn clear(&mut self) {
         self.packets.clear();
         self.pending.clear();
@@ -598,6 +604,10 @@ impl History {
     /// A cache miss needs an IDR instead of resending media outside the repair window.
     pub fn request(&mut self, sequences: &[u16], now: Instant) -> bool {
         self.expire(now);
+        let retry_spacing = self
+            .repair_rtt
+            .unwrap_or(RESEND_SPACING)
+            .max(RESEND_SPACING);
         let mut missing = false;
         for &seq in sequences.iter().take(128) {
             let Some(sent) = self
@@ -616,7 +626,7 @@ impl History {
                 && !self.pending.contains(&seq)
                 && sent
                     .last_retry
-                    .is_none_or(|at| now.duration_since(at) >= RESEND_SPACING)
+                    .is_none_or(|at| now.duration_since(at) >= retry_spacing)
             {
                 self.pending.push_back(seq);
             }
@@ -829,6 +839,36 @@ mod tests {
         // Half a second after the first, the window has room again.
         let later = start + Duration::from_millis(900);
         assert!(pacer.allow_repair(later, 1_000_000));
+    }
+
+    #[test]
+    fn repeating_a_nack_does_not_retry_before_the_prior_repair_can_arrive() {
+        let start = Instant::now();
+        let mut history = History::default();
+        let mut repair_sequence = 100;
+        let rtt = Duration::from_millis(70);
+        history.set_round_trip(Some(rtt));
+        history.remember(
+            Packet {
+                header: crate::rtp::video_header(crate::rtp::H264_PAYLOAD_TYPE, true, 42, 5, 9),
+                payload: vec![1, 2, 3],
+            },
+            start,
+        );
+        assert!(!history.request(&[42], start));
+        assert!(history.repair(11, &mut repair_sequence, start).is_some());
+
+        let before_rtt = start + Duration::from_millis(30);
+        assert!(!history.request(&[42], before_rtt));
+        assert!(
+            history
+                .repair(11, &mut repair_sequence, before_rtt)
+                .is_none()
+        );
+
+        let at_rtt = start + rtt;
+        assert!(!history.request(&[42], at_rtt));
+        assert!(history.repair(11, &mut repair_sequence, at_rtt).is_some());
     }
 
     #[test]
