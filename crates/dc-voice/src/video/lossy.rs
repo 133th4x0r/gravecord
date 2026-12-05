@@ -446,6 +446,10 @@ pub(crate) struct Setup {
     pub periodic_key: f64,
     /// The congestion window's pushback drops pictures (`VideoSender::set_congestion_window`).
     pub cwnd: bool,
+    /// Independent loss, in percent, of every RTCP message on the way back to the sender.
+    pub feedback_loss: f64,
+    /// From which second until which no RTCP message reaches the sender.
+    pub feedback_outage: Option<(u64, u64)>,
     /// Mixed into the random source of loss, reordering, picture sizes and wakes; 0 is the runs' usual draw.
     pub seed: u32,
 }
@@ -491,6 +495,8 @@ const ORIGINAL: Setup = Setup {
     gop: GOP,
     periodic_key: 0.0,
     cwnd: false,
+    feedback_loss: 0.0,
+    feedback_outage: None,
     seed: 0,
 };
 /// As it is now: probing, the call's start rate, the screen share's pacing and the pacer clock.
@@ -512,6 +518,8 @@ const NOW: Setup = Setup {
     gop: GOP,
     periodic_key: 0.0,
     cwnd: true,
+    feedback_loss: 0.0,
+    feedback_outage: None,
     seed: 0,
 };
 
@@ -528,6 +536,8 @@ pub(crate) struct LinkRun {
     pub shown_at: Vec<u64>,
     /// Each media packet's arrival less its picture's capture and the one-way delay: (arrival ms, delay ms).
     pub delays: Vec<(u64, u64)>,
+    /// Bytes no feedback had described at the end (the congestion window's data in flight).
+    pub in_flight: usize,
 }
 
 /// One second of [`run_capacity`].
@@ -782,6 +792,12 @@ pub(crate) fn run_capacity(phases: &[(u64, u32)], setup: Setup) -> LinkRun {
             if !keep {
                 continue;
             }
+            let outage = setup
+                .feedback_outage
+                .is_some_and(|(from, until)| now_ms >= from * 1000 && now_ms < until * 1000);
+            if outage || (setup.feedback_loss > 0.0 && random.chance(setup.feedback_loss)) {
+                continue;
+            }
             if setup.returned == Returned::AllPaddedTwcc
                 && header[1] == 205
                 && (header[0] & 0x1f) == 15
@@ -843,6 +859,7 @@ pub(crate) fn run_capacity(phases: &[(u64, u32)], setup: Setup) -> LinkRun {
         skipped_at,
         shown_at,
         delays,
+        in_flight: tx.sent.in_flight(),
     }
 }
 
@@ -1635,6 +1652,48 @@ fn a_screen_share_without_periodic_keyframes_keeps_its_estimate_near_the_link() 
             after_smooth.skipped_per_second < 0.5,
             "{link}: {after_smooth:?}"
         );
+    }
+}
+
+/// Feedback lost on the way back: 5% of RTCP messages, and none at all for three seconds from 40 s, over links with
+/// 1% loss. A packet only a lost transport-wide message described stayed in flight until the history forgot it, so
+/// the congestion window read as overfilled and kept dropping pictures; the next message now takes every packet up to
+/// the newest it describes out of flight (`TransportFeedbackAdapter`'s `last_ack_seq_num_`). Before and after, from
+/// 50 s: 8 Mb/s 30 -> 0 pictures skipped a second (every second one), encoder rate at the end 3.58 -> 7.21 Mb/s,
+/// 420 -> 97 kB in flight; 2 Mb/s 30 -> 0 skipped a second, 0.93 -> 1.68 Mb/s, 639 -> 23 kB in flight.
+#[test]
+fn lost_feedback_leaves_nothing_in_flight_once_a_later_message_arrives() {
+    for (link, key) in [(8_000_000u32, 5.6), (2_000_000, 6.7)] {
+        let run = run_capacity(
+            &[(10, 9_000_000), (90, link)],
+            Setup {
+                pictures: Pictures::Cbr { key, vbv: None },
+                loss: 1.0,
+                gop: 0,
+                feedback_loss: 5.0,
+                feedback_outage: Some((40, 43)),
+                ..NOW
+            },
+        );
+        let late: Vec<u64> = run
+            .seconds
+            .iter()
+            .filter(|s| s.second >= 50)
+            .map(|s| u64::from(s.target))
+            .collect();
+        let mean = late.iter().sum::<u64>() / late.len().max(1) as u64;
+        let smooth = smoothness(&run, 50_000);
+        println!(
+            "FEEDBACK {link} b/s: mean target {mean} b/s, {smooth:?}, {} bytes in flight at the end",
+            run.in_flight
+        );
+        assert!(
+            run.in_flight < link as usize / 8 / 4,
+            "{link}: {} bytes in flight",
+            run.in_flight
+        );
+        assert!(smooth.skipped_per_second < 0.5, "{link}: {smooth:?}");
+        assert!(mean * 10 >= u64::from(link) * 8, "{link}: {mean}");
     }
 }
 
