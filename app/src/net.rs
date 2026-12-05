@@ -1906,6 +1906,96 @@ impl<'a> SheetRows<'a> {
     }
 }
 
+/// The cells of a sheet, once cut, kept on disk as one file beside the pictures (`img-cache`): the picker lets go of
+/// its cells a while after it closes, and opening it again reads them back in a few milliseconds instead of decoding
+/// the 3360 by 3120 sheet and encoding 2,000 PNGs again.
+const CELL_PACK_MAGIC: &[u8; 8] = b"GVCELLS1";
+
+/// The name the pack of `url`'s cells is kept under: the sheet's address with what was cut from it.
+fn cell_pack_url(url: &str, count: u32, columns: u32, prefix: &str) -> String {
+    format!("{url}?cells={prefix}-{count}-{columns}")
+}
+
+/// `cells` as one file: the magic, the count, then each key and PNG with their lengths.
+fn encode_cell_pack(cells: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let total: usize = cells.iter().map(|(key, png)| 8 + key.len() + png.len()).sum();
+    let mut out = Vec::with_capacity(12 + total);
+    out.extend_from_slice(CELL_PACK_MAGIC);
+    out.extend_from_slice(&(cells.len() as u32).to_le_bytes());
+    for (key, png) in cells {
+        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        out.extend_from_slice(key.as_bytes());
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        out.extend_from_slice(png);
+    }
+    out
+}
+
+/// The cells of a pack written by [`encode_cell_pack`], or `None` when it is not one (a file cut short or of an
+/// older layout is cut again from the sheet).
+fn decode_cell_pack(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    let rest = bytes.strip_prefix(CELL_PACK_MAGIC.as_slice())?;
+    let (count, mut rest) = rest.split_first_chunk::<4>()?;
+    let count = u32::from_le_bytes(*count) as usize;
+    let take = |rest: &mut &[u8]| -> Option<Vec<u8>> {
+        let (length, tail) = rest.split_first_chunk::<4>()?;
+        let length = u32::from_le_bytes(*length) as usize;
+        let (body, tail) = (tail.get(..length)?, tail.get(length..)?);
+        *rest = tail;
+        Some(body.to_vec())
+    };
+    let mut cells = Vec::with_capacity(count.min(1 << 16));
+    for _ in 0..count {
+        let key = String::from_utf8(take(&mut rest)?).ok()?;
+        let png = take(&mut rest)?;
+        cells.push((key, png));
+    }
+    rest.is_empty().then_some(cells)
+}
+
+/// Whether the sheets' cells are kept as a pack on disk, beside the disk cache the sheets themselves are read from (a
+/// perf run can measure without it: `GRAVECORD_PERF_LEGACY=cells`).
+pub(crate) fn keeps_cell_packs() -> bool {
+    #[cfg(feature = "capture")]
+    if crate::perf::legacy("cells") {
+        return false;
+    }
+    crate::ui::start_cache::enabled()
+}
+
+/// The two emoji sheets of the picker: address, cells, cells to a row and key prefix.
+fn emoji_sheets() -> [(&'static str, u32, u32, &'static str); 2] {
+    let count = |diversity: bool| {
+        dc_tokens::emoji_data::EMOJIS
+            .iter()
+            .filter(|emoji| emoji.has_diversity == diversity)
+            .filter_map(|emoji| emoji.sprite)
+            .max()
+            .map_or(0, |last| u32::from(last) + 1)
+    };
+    [
+        (EMOJI_SHEET, count(false), SHEET_COLUMNS, "sprite"),
+        (DIVERSITY_SHEET, count(true), DIVERSITY_COLUMNS, "dsprite"),
+    ]
+}
+
+/// Whether both emoji sheets' cells are on disk as packs, so the picker's cells can go and come back without the
+/// network.
+pub(crate) fn emoji_cell_packs_kept() -> bool {
+    static KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !keeps_cell_packs() {
+        return false;
+    }
+    if KEPT.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let kept = emoji_sheets().iter().all(|(url, count, columns, prefix)| {
+        crate::ui::shop::art_cache::has_raw(&cell_pack_url(url, *count, *columns, prefix))
+    });
+    KEPT.store(kept, std::sync::atomic::Ordering::Relaxed);
+    kept
+}
+
 /// The composer's emoji button is one cell of this mask sprite, at -180px -36px in a 360x72 layout, 18px square.
 const EMOJI_SPRITE: &str = "https://discordapp.com/assets/decf85f79e02d276.png";
 /// `spriteColored_SjG8Ug` (module 346089): the same 20 by 4 layout in color.
@@ -4251,26 +4341,36 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 });
             }
             Request::EmojiSheet => {
-                let count = |diversity: bool| {
-                    dc_tokens::emoji_data::EMOJIS
-                        .iter()
-                        .filter(|emoji| emoji.has_diversity == diversity)
-                        .filter_map(|emoji| emoji.sprite)
-                        .max()
-                        .map_or(0, |last| u32::from(last) + 1)
-                };
-                let sheets = [
-                    (EMOJI_SHEET, count(false), SHEET_COLUMNS, "sprite"),
-                    (DIVERSITY_SHEET, count(true), DIVERSITY_COLUMNS, "dsprite"),
-                ];
-                for (url, count, columns, prefix) in sheets {
+                for (url, count, columns, prefix) in emoji_sheets() {
                     let client = client.clone();
                     let updates = updates.clone();
                     tokio::spawn(async move {
+                        let pack = cell_pack_url(url, count, columns, prefix);
+                        if keeps_cell_packs() {
+                            let at = pack.clone();
+                            let kept = tokio::task::spawn_blocking(move || {
+                                crate::ui::shop::art_cache::read_raw(&at)
+                                    .and_then(|cached| decode_cell_pack(&cached.bytes))
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            if let Some(cells) = kept {
+                                let _ = updates.send(Update::Images(cells));
+                                return;
+                            }
+                        }
                         match fetch_cached_sheet(&client, url).await {
                             Ok(bytes) => {
                                 let cut = tokio::task::spawn_blocking(move || {
-                                    sheet_cells(&bytes, count, columns, prefix)
+                                    let cells = sheet_cells(&bytes, count, columns, prefix)?;
+                                    if keeps_cell_packs() {
+                                        crate::ui::shop::art_cache::write_raw(
+                                            &pack,
+                                            &encode_cell_pack(&cells),
+                                        );
+                                    }
+                                    Ok::<_, image::ImageError>(cells)
                                 })
                                 .await;
                                 match cut {
@@ -6783,7 +6883,22 @@ async fn resolve_redirect(url: &str) -> String {
 
 #[cfg(test)]
 mod sheet_tests {
-    use super::{SHEET_CELL, sheet_cells};
+    use super::{SHEET_CELL, decode_cell_pack, encode_cell_pack, sheet_cells};
+
+    #[test]
+    fn a_cell_pack_reads_back_its_cells_and_refuses_a_file_cut_short() {
+        let cells = vec![
+            ("sprite:0".to_owned(), vec![1, 2, 3]),
+            ("sprite:1".to_owned(), Vec::new()),
+            ("dsprite:7".to_owned(), vec![9; 300]),
+        ];
+        let pack = encode_cell_pack(&cells);
+        assert_eq!(decode_cell_pack(&pack), Some(cells));
+        assert_eq!(decode_cell_pack(&pack[..pack.len() - 1]), None);
+        assert_eq!(decode_cell_pack(&[pack.as_slice(), &[0]].concat()), None);
+        assert_eq!(decode_cell_pack(b"GVCELLS0\0\0\0\0"), None);
+        assert_eq!(decode_cell_pack(&encode_cell_pack(&[])), Some(Vec::new()));
+    }
 
     /// The cells as they were cut before the sheets were read in bands: the whole sheet decoded, then cropped.
     fn cut_whole(sheet: &[u8], count: u32, columns: u32) -> Vec<image::RgbaImage> {

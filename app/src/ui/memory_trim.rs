@@ -36,6 +36,9 @@ const PRESSURE_ENCODED_RECENT_MS: u64 = 30_000;
 /// Shop pictures idle off-screen while the Shop is closed expire after 10s, their decoded copies with them (they come
 /// back from the shop-art disk cache): leaving the Shop gives its memory back within one or two passes.
 const SHOP_CLOSED_IDLE_MS: u64 = 10_000;
+/// The emoji sheet's cells go once no surface drew one for this long (ours: three passes of the timer). Opening a
+/// picker again reads them back from their disk pack in a few milliseconds.
+const CELLS_IDLE_MS: u64 = 30_000;
 const FETCHED_TOTAL_THRESHOLD: usize = 256;
 const FETCHED_PROFILE_CAP: usize = 128;
 const FETCHED_ACTIVITY_CAP: usize = 150;
@@ -151,6 +154,20 @@ impl Root {
                 super::gif_tiles::losses::bump(&super::gif_tiles::losses::EVICTED_PICKER);
             }
             self.requested.remove(&key);
+        }
+        let cells_shown = self.picker.is_some()
+            || self.autocomplete.open.is_some()
+            || self.inventory_popout_is_open();
+        if !cells_shown
+            && crate::net::emoji_cell_packs_kept()
+            && self.images.drop_idle_cells(
+                super::image_retry::now_ms(),
+                CELLS_IDLE_MS,
+                &super::image_cache::tracked_ids(),
+            )
+        {
+            // The next surface to draw a cell asks for the sheet again, which reads the cells' pack.
+            self.requested.remove("emoji-sheet");
         }
         self.truncate_closed_channels();
         self.prune_ephemeral_fetched();

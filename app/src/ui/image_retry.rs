@@ -533,6 +533,38 @@ impl Images {
         dropped
     }
 
+    /// Lets go of the emoji sheet's cells once none was drawn for `idle_ms`: every surface that draws them (the picker,
+    /// the autocomplete, the inventory's hotrail) is closed. Cells in `keep` (the sprite atlas still holds them) stay,
+    /// so the cells last seen draw at once when a picker opens again; the rest come back from the cells' disk pack
+    /// when one asks for the sheet again. Whether any went.
+    pub(super) fn drop_idle_cells(&mut self, at_ms: u64, idle_ms: u64, keep: &HashSet<u64>) -> bool {
+        let is_cell = |key: &str| key.starts_with("sprite:") || key.starts_with("dsprite:");
+        let touched = self.touched.borrow();
+        let newest = self
+            .map
+            .keys()
+            .filter(|key| is_cell(key))
+            .filter_map(|key| touched.get(key).copied())
+            .max();
+        drop(touched);
+        let Some(newest) = newest else {
+            return false;
+        };
+        if at_ms.saturating_sub(newest) < idle_ms {
+            return false;
+        }
+        let before = self.map.len();
+        let mut touched = self.touched.borrow_mut();
+        self.map.retain(|key, image| {
+            let gone = is_cell(key) && !keep.contains(&image.id);
+            if gone {
+                touched.remove(key);
+            }
+            !gone
+        });
+        self.map.len() != before
+    }
+
     /// The resting or evicted pictures the views missed since the last call, each once.
     pub(super) fn take_misses(&self) -> Vec<String> {
         let mut misses = std::mem::take(&mut *self.misses.borrow_mut());
@@ -1009,6 +1041,30 @@ mod tests {
                 .existing_if_identical("guild:missing", &[7u8; 32])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn sheet_cells_go_once_none_was_drawn_for_a_while_except_those_the_atlas_holds() {
+        let mut images = Images::default();
+        let drawn = dummy_image(1, 60);
+        let keep = HashSet::from([drawn.id]);
+        images.insert_at("sprite:0".into(), drawn, 1_000);
+        images.insert_at("sprite:1".into(), dummy_image(2, 60), 1_000);
+        images.insert_at("dsprite:0".into(), dummy_image(3, 60), 1_000);
+        images.insert_at("avatar:1".into(), dummy_image(4, 60), 1_000);
+        // One cell drawn recently keeps them all.
+        images.touch_at("sprite:1", 20_000);
+        assert!(!images.drop_idle_cells(40_000, 30_000, &keep));
+        assert_eq!(images.values().count(), 4);
+        assert!(images.drop_idle_cells(50_001, 30_000, &keep));
+        assert!(images.contains_key("sprite:0"), "the atlas still holds it");
+        assert!(!images.contains_key("sprite:1"));
+        assert!(!images.contains_key("dsprite:0"));
+        assert!(images.contains_key("avatar:1"), "not a cell");
+        // Once the atlas let it go, the last cell goes too.
+        assert!(images.drop_idle_cells(60_000, 30_000, &HashSet::new()));
+        assert!(!images.contains_key("sprite:0"));
+        assert!(!images.drop_idle_cells(70_000, 30_000, &HashSet::new()));
     }
 
     #[test]

@@ -175,6 +175,11 @@ pub(crate) fn read_raw(url: &str) -> Option<Cached> {
     read_in("img-cache", url, None)
 }
 
+/// Whether `img-cache` holds a copy of `url` (fresh or not).
+pub(crate) fn has_raw(url: &str) -> bool {
+    dir_for("img-cache").is_some_and(|dir| dir.join(file_name(url, None)).is_file())
+}
+
 /// Writes the copy through a temporary file, so a failed write never leaves half a picture.
 pub(crate) fn write(url: &str, box_: Option<(f32, f32, f32)>, bytes: &[u8]) {
     static PRUNED: std::sync::Once = std::sync::Once::new();
