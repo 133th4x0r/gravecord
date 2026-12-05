@@ -3306,6 +3306,14 @@ pub async fn run(
                 let report = root.read_with(cx, |root, _| root.gif_favorites_report());
                 let _ = writeln!(output, "gif favorites: {report}");
             }
+            // `gif losses`: why tiles lost their pictures so far, and how many posters and streams started.
+            ["gif", "losses"] => {
+                let _ = writeln!(
+                    output,
+                    "gif losses: {}",
+                    crate::ui::gif_tiles::losses::report()
+                );
+            }
             ["gif", "state"] => {
                 let report = root.read_with(cx, |root, _| root.gif_report());
                 let _ = writeln!(output, "gif state: {report}");

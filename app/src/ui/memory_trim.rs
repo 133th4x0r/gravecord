@@ -146,6 +146,10 @@ impl Root {
             super::image_cache::release(&released, cx);
         }
         for key in dropped {
+            #[cfg(feature = "capture")]
+            if crate::net::is_picker_image(&key) {
+                super::gif_tiles::losses::bump(&super::gif_tiles::losses::EVICTED_PICKER);
+            }
             self.requested.remove(&key);
         }
         self.truncate_closed_channels();

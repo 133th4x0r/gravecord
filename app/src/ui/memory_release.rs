@@ -257,8 +257,16 @@ impl Root {
                 (Stage::DecodedImages, NotDrawn) if reason == Unfocused => {
                     super::image_cache::start(cx);
                 }
-                (Stage::DecodedImages, NotDrawn) => super::image_cache::release_not_drawn(cx),
-                (Stage::DecodedImages, All) => super::image_cache::release_all(cx),
+                // The first frames GIF picker tiles keep while scrolled out of view are decoded pictures no window
+                // draws.
+                (Stage::DecodedImages, NotDrawn) => {
+                    super::image_cache::release_not_drawn(cx);
+                    self.release_off_screen_posters(cx);
+                }
+                (Stage::DecodedImages, All) => {
+                    super::image_cache::release_all(cx);
+                    self.release_off_screen_posters(cx);
+                }
                 // The composites of animated avatars, decorations and nameplates. The official table also releases them
                 // all when the window is hidden, stays hidden or suspends hidden; here only a critical release does.
                 // Each frame already lets go of those not drawn, so what is left is what the window showed, and
