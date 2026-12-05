@@ -220,6 +220,11 @@ impl Root {
                 self.leave_voice(cx);
                 "left".to_owned()
             }
+            // The latest decoded picture of a stream we watch, raw, for colour comparisons made outside the app.
+            ["picture", name, path] => match user_of(name) {
+                Some(owner) => self.video_write_picture(owner, std::path::Path::new(path)),
+                None => format!("no participant {name}"),
+            },
             ["watch", name] => match user_of(name) {
                 Some(owner) => {
                     sim.my_board().arm(owner, "stream");

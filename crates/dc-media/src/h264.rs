@@ -77,6 +77,9 @@ pub struct VideoSignal {
     pub primaries: Option<u8>,
     pub transfer: Option<u8>,
     pub matrix: Option<u8>,
+    /// `chroma_sample_loc_type_top_field` when the VUI has `chroma_loc_info` (section E.2.1, figure E-1): 0 (the
+    /// default) puts the chroma samples on the even luma columns, 1 half way between columns.
+    pub chroma_location: Option<u8>,
 }
 
 /// Reads an RBSP bit by bit, emulation prevention bytes removed.
@@ -471,11 +474,17 @@ pub fn video_signal(sps: &[u8]) -> Option<VideoSignal> {
     } else {
         (None, None, None)
     };
+    // `chroma_loc_info_present_flag` follows; a unit cut short here still has its signal type.
+    let chroma_location = match bits.flag() {
+        Some(true) => bits.ue().and_then(|value| u8::try_from(value).ok()),
+        _ => None,
+    };
     Some(VideoSignal {
         full_range,
         primaries,
         transfer,
         matrix,
+        chroma_location,
     })
 }
 
@@ -637,6 +646,7 @@ mod tests {
                 primaries: Some(1),
                 transfer: Some(1),
                 matrix: Some(1),
+                chroma_location: None,
             })
         );
         // High profile, full range without a colour description, after an aspect ratio and overscan.
@@ -655,7 +665,24 @@ mod tests {
                 primaries: None,
                 transfer: None,
                 matrix: None,
+                chroma_location: None,
             })
+        );
+        // BT.601 limited range with the chroma samples half way between luma columns (`chroma_loc_info`, type 1).
+        let mut w = sps_head(77);
+        w.bits(1, 1).bits(0, 1).bits(0, 1).bits(1, 1);
+        w.bits(5, 3)
+            .bits(0, 1)
+            .bits(1, 1)
+            .bits(1, 8)
+            .bits(1, 8)
+            .bits(6, 8)
+            .bits(1, 1)
+            .ue(1)
+            .ue(1);
+        assert_eq!(
+            video_signal(&w.nal()).and_then(|signal| signal.chroma_location),
+            Some(1)
         );
         // No VUI, a VUI without a signal type, and units that are not an SPS.
         let mut w = sps_head(77);

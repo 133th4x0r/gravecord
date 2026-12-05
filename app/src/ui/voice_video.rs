@@ -845,6 +845,7 @@ impl Root {
                     colour: gpui::Nv12Colour {
                         bt709: colour.bt709,
                         full_range: colour.full_range,
+                        chroma_centred: colour.chroma_centred,
                     },
                 };
                 let frame = Arc::new(frame);
@@ -1124,6 +1125,43 @@ impl Root {
         .into_any_element()
     }
 
+    /// Writes the latest decoded picture of `owner`'s stream to `path`: one text line (width, height, layout, matrix,
+    /// range, the tile's bounds in logical pixels and the window scale), then the samples as they are. Says what it
+    /// wrote.
+    pub(super) fn video_write_picture(&self, owner: u64, path: &std::path::Path) -> String {
+        let key: Key = (owner, VideoSource::Stream(owner));
+        let Some((seq, picture, colour)) = self
+            .video
+            .frames
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        else {
+            return "no picture".to_owned();
+        };
+        let bounds = self.video.tile_bounds.borrow().get(&key).map(|b| edges(*b));
+        let header = format!(
+            "width={} height={} layout={:?} bt709={} full_range={} chroma_centred={} seq={} tile={:?} scale={}\n",
+            picture.width,
+            picture.height,
+            picture.layout,
+            colour.bt709,
+            colour.full_range,
+            colour.chroma_centred,
+            seq,
+            bounds,
+            self.video.scale.get(),
+        );
+        let mut bytes = header.clone().into_bytes();
+        bytes.extend_from_slice(&picture.data);
+        match std::fs::write(path, bytes) {
+            Ok(()) => header.trim_end().to_owned(),
+            Err(error) => format!("not written: {error}"),
+        }
+    }
+
     /// Whether a source has a picture to show: an NV12 one the GPU draws or a BGRA image.
     pub(super) fn video_has_picture(&self, key: &Key) -> bool {
         self.video.nv12.contains_key(key) || self.video.images.image(key).is_some()
@@ -1135,6 +1173,11 @@ impl Root {
         if self.video_tile_covered(&key) {
             return;
         }
+        self.video_nv12_shown(key);
+    }
+
+    /// A view other than the call view's tile (picture in picture) draws `key`'s NV12 picture this frame.
+    pub(super) fn video_nv12_shown(&self, key: Key) {
         let now = std::time::Instant::now();
         self.video.health.borrow_mut().drawn(key, now);
         let was = self.video.nv12_drawn.borrow_mut().insert(key, now);
@@ -1146,6 +1189,14 @@ impl Root {
     /// The call view's element for an NV12 picture: drawn by the GPU, fitted inside its bounds as `ObjectFit::Contain`
     /// fits an image.
     pub(super) fn video_nv12_view(frame: Arc<gpui::Nv12Frame>) -> gpui::Canvas<()> {
+        Self::video_nv12_view_rounded(frame, gpui::Pixels::ZERO)
+    }
+
+    /// [`Self::video_nv12_view`] with the fitted picture's corners rounded, as `img(..).rounded(..)` rounds them.
+    pub(super) fn video_nv12_view_rounded(
+        frame: Arc<gpui::Nv12Frame>,
+        corner_radius: gpui::Pixels,
+    ) -> gpui::Canvas<()> {
         gpui::canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {
@@ -1156,7 +1207,7 @@ impl Root {
                         gpui::DevicePixels(frame.height as i32),
                     ),
                 );
-                window.paint_nv12(fitted, frame);
+                window.paint_nv12_rounded(fitted, corner_radius, frame);
             },
         )
     }
@@ -2607,7 +2658,14 @@ mod gpu_colour_tests {
     #[test]
     fn the_coefficients_are_the_standard_ones() {
         let close = |a: [f32; 6], b: [f32; 6]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.002);
-        let of = |bt709, full_range| gpui::Nv12Colour { bt709, full_range }.coefficients();
+        let of = |bt709, full_range| {
+            gpui::Nv12Colour {
+                bt709,
+                full_range,
+                chroma_centred: false,
+            }
+            .coefficients()
+        };
         assert!(close(
             of(false, false),
             [16. / 255., 1.164, 1.596, 2.018, 0.391, 0.813]
@@ -2675,10 +2733,21 @@ mod gpu_colour_tests {
         for (bt709, full_range) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut cpu = vec![0u8; width * height * 4];
             picture
-                .write_bgra_in(&mut cpu, dc_media::Colour { bt709, full_range })
+                .write_bgra_in(
+                    &mut cpu,
+                    dc_media::Colour {
+                        bt709,
+                        full_range,
+                        chroma_centred: false,
+                    },
+                )
                 .unwrap();
-            let [black, luma, cr_r, cb_b, cb_g, cr_g] =
-                gpui::Nv12Colour { bt709, full_range }.coefficients();
+            let [black, luma, cr_r, cb_b, cb_g, cr_g] = gpui::Nv12Colour {
+                bt709,
+                full_range,
+                chroma_centred: false,
+            }
+            .coefficients();
             for (bar, (y, cb, cr)) in BARS.iter().enumerate() {
                 let l = (f32::from(*y) / 255. - black) * luma;
                 let (cb, cr) = (
