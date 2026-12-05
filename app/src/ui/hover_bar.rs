@@ -165,6 +165,40 @@ pub(super) fn probe(message: Id, bar: bool) -> gpui::AnyElement {
     .into_any_element()
 }
 
+/// Makes the row the pointer rests on the hovered one. The hover state follows mouse-move events, so a wheel turn or a
+/// list shift that slides another row under a still pointer left the bar on the row that moved away (or on none), while
+/// the row's own tint, which follows the pointer every frame, showed where it was.
+pub(super) fn pointer_probe(message: Id, root: gpui::WeakEntity<Root>) -> gpui::AnyElement {
+    use gpui::{IntoElement, Styled};
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, cx| {
+            if !hitbox.is_hovered(window) {
+                return;
+            }
+            let at = window.mouse_position();
+            let root = root.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = root.update(cx, |this, cx| {
+                    if this.hovered == Some(message) || this.message_hover_locked() {
+                        return;
+                    }
+                    let next = hover_after(message, true, this.hovered, at);
+                    if next != this.hovered {
+                        this.hovered = next;
+                        cx.notify();
+                    }
+                });
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
 /// Zero-width inline sentinel placed at the end of a hovered cozy group-start header to measure its right edge.
 pub(super) fn header_probe(message: Id) -> gpui::AnyElement {
     use gpui::{IntoElement, Styled};

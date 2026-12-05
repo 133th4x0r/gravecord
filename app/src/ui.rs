@@ -14292,7 +14292,8 @@ impl Root {
                             ))
                         },
                     )
-                    .when(hovered, |this| this.child(hover_bar::probe(id, false)));
+                    .when(hovered, |this| this.child(hover_bar::probe(id, false)))
+                    .child(hover_bar::pointer_probe(id, cx.weak_entity()));
                 // `.buttonContainer_2i8Bfm` is the last child of `.wrapper_2i8Bfm` (module 491182), after the avatar,
                 // header and content, so `.container_V_VY9Q` (`z-index: 1`) paints and hit-tests above them.
                 let cozy_group_header =
@@ -14944,6 +14945,7 @@ impl Root {
                     )
                     .child(line)
                     .when(hovered, |this| this.child(hover_bar::probe(id, false)))
+                    .child(hover_bar::pointer_probe(id, cx.weak_entity()))
                     .when(hovered, |this| {
                         // A system line is never `isHeader` (module 143413), so its bar is 25px up.
                         this.child(self.message_toolbar_at(
