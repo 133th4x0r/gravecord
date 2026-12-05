@@ -1991,7 +1991,21 @@ impl Root {
                             cx.stop_propagation();
                         }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        // Module 340851 `onDoubleClick`: the second press on a streaming row watches its stream.
+                        if event.click_count() >= 2
+                            && this.voice_row_double_click(
+                                VoiceUserTarget {
+                                    guild,
+                                    channel,
+                                    user: member,
+                                },
+                                event.click_count(),
+                                cx,
+                            )
+                        {
+                            return;
+                        }
                         // A left click opens the person's profile popout to the right of the row.
                         let anchor = this
                             .tip_anchors
