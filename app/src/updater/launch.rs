@@ -44,6 +44,12 @@ const WAIT_GRACE: Duration = Duration::from_millis(250);
 pub(super) const STAGED_RECORD: &str = "staged.json";
 /// The note of the last install started at launch.
 pub(super) const ATTEMPT_RECORD: &str = "attempt.json";
+/// The launch's arguments, left for the version the setup starts (`winsys::launch` starts it with none).
+pub(super) const RELAUNCH_RECORD: &str = "relaunch.json";
+/// How old [`RELAUNCH_RECORD`] may be when the new version reads it. Chosen here (the official host starts the new
+/// version with no arguments at all): long enough for a slow install, short enough that a start long after a failed
+/// one is never made minimized by it.
+pub(super) const CARRY_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// Why this start does not update by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +123,101 @@ pub(super) struct StagedRecord {
 pub(super) struct AttemptRecord {
     pub version: String,
     pub from: String,
+}
+
+/// The arguments of a start that the version an update starts keeps: started minimized or inactive (the `Run` value at
+/// sign-in) and the `discord://` link it was opened with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carried {
+    pub minimized: bool,
+    pub inactive: bool,
+    pub link: Option<String>,
+}
+
+impl Carried {
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
+        let args: Vec<String> = args.into_iter().collect();
+        let flags = crate::autostart::LaunchFlags::parse(args.iter().cloned());
+        Self {
+            minimized: flags.minimized,
+            inactive: flags.inactive,
+            link: crate::deep_link::url_from_args(args)
+                .filter(|url| crate::deep_link::parse(url).is_some()),
+        }
+    }
+
+    /// These arguments with those an update carried to this start: an update that follows another keeps both.
+    pub fn merged(self, carried: Option<Carried>) -> Self {
+        let Some(carried) = carried else {
+            return self;
+        };
+        Self {
+            minimized: self.minimized || carried.minimized,
+            inactive: self.inactive || carried.inactive,
+            link: self.link.or(carried.link),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.minimized && !self.inactive && self.link.is_none()
+    }
+}
+
+/// What [`RELAUNCH_RECORD`] says: the arguments, the versions the install goes from and to, and when it was written
+/// (seconds since the Unix epoch).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct RelaunchRecord {
+    pub from: String,
+    pub to: String,
+    pub written: u64,
+    pub carried: Carried,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Takes the arguments an update left for this start, once: the note is deleted whatever it says, and used only when
+/// it was written for this version, by an older version, within [`CARRY_FOR`] of `now`. A link is checked again.
+pub(super) fn take_relaunch(dir: &Path, current: &Version, now: u64) -> Option<Carried> {
+    let path = dir.join(RELAUNCH_RECORD);
+    let record: Option<RelaunchRecord> = read_json(&path);
+    let _ = std::fs::remove_file(&path);
+    let record = record?;
+    let fresh = record.written <= now.saturating_add(60)
+        && now.saturating_sub(record.written) <= CARRY_FOR.as_secs();
+    let to = Version::parse(&record.to).ok();
+    let from = Version::parse(&record.from).ok();
+    if !fresh || to.as_ref() != Some(current) || from.as_ref().is_none_or(|from| from >= current) {
+        tracing::info!(
+            fresh,
+            "launch update: the arguments left by an install are not for this start; ignored"
+        );
+        return None;
+    }
+    let mut carried = record.carried;
+    carried.link = carried
+        .link
+        .filter(|url| crate::deep_link::parse(url).is_some());
+    tracing::info!(
+        minimized = carried.minimized,
+        inactive = carried.inactive,
+        link = carried.link.is_some(),
+        "launch update: this start keeps the arguments of the start that installed it"
+    );
+    Some(carried)
+}
+
+/// The arguments the last update carried to this start, for the process holding the single-instance claim; never in
+/// a capture run.
+pub fn carried_at_start(primary: bool) -> Option<Carried> {
+    if !primary || crate::storage::is_capture_run() {
+        return None;
+    }
+    let dir = crate::storage::data_dir()?.join("update");
+    take_relaunch(&dir, &super::current_version(), unix_now())
 }
 
 fn hex(hash: &[u8; 32]) -> String {
@@ -244,6 +345,8 @@ pub(super) struct Env<'a> {
     pub public_key: &'a [u8; 32],
     pub current: &'a Version,
     pub channel: Channel,
+    /// The arguments the started version keeps ([`RELAUNCH_RECORD`]).
+    pub carried: &'a Carried,
     pub run: &'a dyn Fn(&Path, &[OsString]) -> std::io::Result<()>,
 }
 
@@ -256,10 +359,29 @@ pub(super) fn install(env: &Env<'_>, ready: &Ready) -> Result<()> {
             from: env.current.to_string(),
         },
     )?;
+    let relaunch = env.dir.join(RELAUNCH_RECORD);
+    if env.carried.is_empty() {
+        let _ = std::fs::remove_file(&relaunch);
+    } else if let Err(error) = write_json(
+        &relaunch,
+        &RelaunchRecord {
+            from: env.current.to_string(),
+            to: ready.manifest.version.to_string(),
+            written: unix_now(),
+            carried: env.carried.clone(),
+        },
+    ) {
+        // The update goes on: the new version then starts as a plain launch would.
+        tracing::warn!(error = %format!("{error:#}"), "launch update: the launch's arguments were not kept");
+    }
     tracing::info!(version = %ready.manifest.version, "launch update: starting the setup");
-    super::apply_with(ready, env.install_dir, false, |path, args| {
+    let result = super::apply_with(ready, env.install_dir, false, |path, args| {
         (env.run)(path, args)
-    })
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(relaunch);
+    }
+    result
 }
 
 /// What the staged step did.
@@ -347,6 +469,8 @@ pub enum Phase {
     Start,
     /// The setup was started: the app quits so it can replace it.
     Quit,
+    /// A setup staged by an earlier session was started before any window: the app quits so it can replace it.
+    Handover,
 }
 
 #[derive(Default)]
@@ -356,6 +480,13 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// The progress of a start that already started a staged setup.
+    pub fn handed_over() -> Arc<Self> {
+        let progress = Arc::new(Self::default());
+        progress.set(Phase::Handover);
+        progress
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
             .lock()
@@ -364,7 +495,7 @@ impl Progress {
             .unwrap_or(Phase::Checking)
     }
 
-    pub(super) fn set(&self, phase: Phase) {
+    pub(crate) fn set(&self, phase: Phase) {
         if let Ok(mut current) = self.phase.lock() {
             *current = Some(phase);
         }
@@ -413,7 +544,8 @@ impl Progress {
 pub enum Start {
     /// Open the main window.
     Normal,
-    /// The staged setup was started: quit at once.
+    /// The staged setup was started: the splash shows it until the setup closes the app (or at once without a
+    /// window).
     Installed,
     /// The feed is being asked: wait for [`Progress::wait_decided`] until the deadline.
     Checking {
@@ -422,8 +554,9 @@ pub enum Start {
     },
 }
 
-/// The start's update step. `primary` is whether this process holds the single-instance claim.
-pub fn begin(started: Instant, primary: bool) -> Start {
+/// The start's update step. `primary` is whether this process holds the single-instance claim; `carried` are the
+/// arguments the version an update starts keeps.
+pub fn begin(started: Instant, primary: bool, carried: Carried) -> Start {
     let exe = std::env::current_exe().ok();
     let install_dir = exe.as_deref().and_then(super::installed_dir);
     if let Err(skip) = gate(&Gate {
@@ -449,6 +582,7 @@ pub fn begin(started: Instant, primary: bool) -> Start {
         public_key: &crate::release_key::PUBLIC_KEY,
         current: &current,
         channel,
+        carried: &carried,
         run: &super::spawn_detached,
     };
     match staged_step(&env) {
@@ -479,6 +613,7 @@ pub fn begin(started: Instant, primary: bool) -> Start {
                 &install_dir,
                 current,
                 channel,
+                &carried,
                 until,
                 &thread_progress,
             ));
@@ -499,7 +634,14 @@ pub fn begin(started: Instant, primary: bool) -> Start {
 /// the splash shows a download that never touches the network, then the main window opens. Nothing is installed.
 #[cfg(feature = "capture")]
 pub fn scripted() -> Option<Start> {
-    std::env::var_os("GRAVECORD_SCRIPTED_LAUNCH_UPDATE")?;
+    let script = std::env::var_os("GRAVECORD_SCRIPTED_LAUNCH_UPDATE")?;
+    // `handover`: as if a staged setup had just been started (none is): the splash holds, then the app quits.
+    if script == "handover" {
+        tracing::info!(
+            "launch update: a staged install scripted for a capture run; nothing is installed"
+        );
+        return Some(Start::Installed);
+    }
     let progress = Arc::new(Progress::default());
     let thread_progress = progress.clone();
     std::thread::spawn(move || {
@@ -547,6 +689,7 @@ async fn check_and_install(
     install_dir: &Path,
     current: Version,
     channel: Channel,
+    carried: &Carried,
     until: Instant,
     progress: &Progress,
 ) {
@@ -559,7 +702,18 @@ async fn check_and_install(
             );
             Phase::Start
         }
-        Some(_) => checked(dir, install_dir, &current, channel, until, progress).await,
+        Some(_) => {
+            checked(
+                dir,
+                install_dir,
+                &current,
+                channel,
+                carried,
+                until,
+                progress,
+            )
+            .await
+        }
     };
     // The slot is free, and a kept setup staged, before the start hears the outcome: the worker the main window
     // starts then finds both.
@@ -572,6 +726,7 @@ async fn checked(
     install_dir: &Path,
     current: &Version,
     channel: Channel,
+    carried: &Carried,
     until: Instant,
     progress: &Progress,
 ) -> Phase {
@@ -604,6 +759,7 @@ async fn checked(
         public_key: &crate::release_key::PUBLIC_KEY,
         current,
         channel,
+        carried,
         run: &super::spawn_detached,
     };
     let (kept, phase) = run_check(
@@ -739,7 +895,7 @@ pub(super) async fn run_check(
 pub(super) fn is_note(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name == STAGED_RECORD || name == ATTEMPT_RECORD)
+        .is_some_and(|name| [STAGED_RECORD, ATTEMPT_RECORD, RELAUNCH_RECORD].contains(&name))
 }
 
 /// Forgets the staged note (a channel switch drops the staged setup).

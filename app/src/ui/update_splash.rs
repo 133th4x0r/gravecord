@@ -4,6 +4,10 @@
 //! drags it (`-webkit-app-region: drag`). gravecord shows it while an update found at launch downloads and installs
 //! (`updater::launch`); when the main window opens instead, the splash closes 100 ms after it, as `pageReady` does.
 //!
+//! Once a setup is started (one just downloaded, or one an earlier session staged: "Installing updates…") the splash
+//! stays until the setup closes it (`winsys::ask_to_close` posts `WM_CLOSE` to the app's windows once the setup has
+//! checked itself), at most [`HOLD_FOR_SETUP`]; the copy itself happens after the app has quit, with nothing on screen.
+//!
 //! Not as the official one: the 200 x 200 picture is `videos/connecting.webp`, a file of the official host that is not
 //! bundled here. The slot shows the connecting screen's spinner (`crate::spinner`, the web client's `AppSpinner`, kept
 //! from the CDN by an earlier session) when it is on disk, and stays empty otherwise. There is no `update-failure`
@@ -32,6 +36,10 @@ pub const HEIGHT: f32 = 350.;
 const CLOSE_AFTER_MAIN: Duration = Duration::from_millis(100);
 /// How often the splash reads the launch's progress.
 const POLL: Duration = Duration::from_millis(50);
+/// How long the splash stays after the setup was started, unless the setup closes it first. Chosen here (the official
+/// host quits at once): the setup gives a running app 8 s to exit after asking, so this ends well within that even
+/// when the setup asked before the splash existed.
+pub const HOLD_FOR_SETUP: Duration = Duration::from_secs(5);
 
 /// `--account-grey`, the window and `#splash`.
 const ACCOUNT_GREY: u32 = 0x282b30;
@@ -83,6 +91,11 @@ impl Status {
             },
             Phase::Installing | Phase::Quit => Self::Installing {
                 current: 1,
+                total: 1,
+            },
+            // The host's `installing-updates` with no count of its own.
+            Phase::Handover => Self::Installing {
+                current: 0,
                 total: 1,
             },
             Phase::Start => Self::Launching,
@@ -340,8 +353,43 @@ fn open(
     Some(window)
 }
 
-/// Shows the splash while the launch update runs: quits once the setup is started, or opens the main window
-/// (`open_main`) when there is nothing to install after all, closing the splash after it.
+/// What the splash does at a reading of the launch's progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Wait,
+    /// Nothing to install after all: the main window opens and the splash closes after it.
+    OpenMain,
+    /// The setup was started: the app quits.
+    Quit,
+}
+
+/// The step for `phase`. `shown` is whether a splash is on screen; `held` is how long it has shown a started setup.
+pub(crate) fn step(phase: Phase, shown: bool, held: Option<Duration>) -> Step {
+    match phase {
+        Phase::Start => Step::OpenMain,
+        Phase::Quit | Phase::Handover => {
+            if shown && held.is_none_or(|held| held < HOLD_FOR_SETUP) {
+                Step::Wait
+            } else {
+                Step::Quit
+            }
+        }
+        Phase::Checking | Phase::Downloading { .. } | Phase::Installing => Step::Wait,
+    }
+}
+
+/// Whether closing the splash ends the app: always before the main window opened, as the official `closed` handler
+/// does (also how the setup's `WM_CLOSE` ends a held splash); never after.
+pub(crate) fn closing_quits(main_opened: bool) -> bool {
+    !main_opened
+}
+
+/// How the splash ends the app; the start passes one that also stops the session it kept.
+pub(crate) type Quit = Rc<dyn Fn(&mut App)>;
+
+/// Shows the splash while the launch update runs: quits once the setup is started (and has closed the splash, or
+/// [`HOLD_FOR_SETUP`] passed), or opens the main window (`open_main`) when there is nothing to install after all,
+/// closing the splash after it.
 pub(crate) fn run(
     cx: &mut App,
     progress: Arc<Progress>,
@@ -349,33 +397,51 @@ pub(crate) fn run(
     fonts: &RefCell<Option<std::thread::JoinHandle<anyhow::Result<()>>>>,
     restore: crate::RestoreTarget,
     open_main: Box<dyn FnOnce(&mut App)>,
+    quit: Quit,
 ) {
     let Some(window) = open(cx, Status::from_phase(progress.phase()), show, fonts, true) else {
         // No splash: the update goes on without one.
-        wait_without_window(cx, progress, open_main);
+        wait_without_window(cx, progress, open_main, quit);
         return;
     };
     *restore.borrow_mut() = Some((window.into(), None));
-    // Closing the splash before the main window opens ends the app, as the official `closed` handler does.
     let launched = Rc::new(Cell::new(false));
     let closed_before = launched.clone();
     let splash_id = window.window_id();
+    let closed_quit = quit.clone();
     cx.on_window_closed(move |cx, closed| {
-        if closed == splash_id && !closed_before.get() {
-            cx.quit();
+        if closed == splash_id && closing_quits(closed_before.get()) {
+            closed_quit(cx);
         }
     })
     .detach();
     let mut open_main = Some(open_main);
     cx.spawn(async move |cx| {
+        let mut held_since: Option<Instant> = None;
         loop {
             cx.background_executor().timer(POLL).await;
             let phase = progress.phase();
-            let _ = window.update(cx, |view, _, cx| {
-                view.set_status(Status::from_phase(phase), cx)
-            });
-            match phase {
-                Phase::Start => {
+            if window
+                .update(cx, |view, _, cx| {
+                    view.set_status(Status::from_phase(phase), cx)
+                })
+                .is_err()
+            {
+                // The splash is gone (closed, or by the setup): its closed handler decided.
+                break;
+            }
+            // The executor's clock (a test's fake one), not the wall clock.
+            let now = cx.background_executor().now();
+            if matches!(phase, Phase::Quit | Phase::Handover) && held_since.is_none() {
+                held_since = Some(now);
+            }
+            match step(
+                phase,
+                show,
+                held_since.map(|since| now.duration_since(since)),
+            ) {
+                Step::Wait => {}
+                Step::OpenMain => {
                     launched.set(true);
                     if let Some(open_main) = open_main.take() {
                         cx.update(open_main);
@@ -384,39 +450,45 @@ pub(crate) fn run(
                     let _ = window.update(cx, |_, window, _| window.remove_window());
                     break;
                 }
-                Phase::Quit => {
-                    cx.update(|cx| cx.quit());
+                Step::Quit => {
+                    if held_since.is_some() {
+                        tracing::info!(
+                            "launch update: the setup did not close the splash in time; quitting"
+                        );
+                    }
+                    cx.update(|cx| quit(cx));
                     break;
                 }
-                Phase::Checking | Phase::Downloading { .. } | Phase::Installing => {}
             }
         }
     })
     .detach();
 }
 
-/// The launch update without a splash window (it could not open): the same ending.
+/// The launch update without a splash on screen (started minimized, or it could not open): the same ending, with no
+/// wait for the setup.
 fn wait_without_window(
     cx: &mut App,
     progress: Arc<Progress>,
     open_main: Box<dyn FnOnce(&mut App)>,
+    quit: Quit,
 ) {
     let mut open_main = Some(open_main);
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL).await;
-            match progress.phase() {
-                Phase::Start => {
+            match step(progress.phase(), false, None) {
+                Step::Wait => {}
+                Step::OpenMain => {
                     if let Some(open_main) = open_main.take() {
                         cx.update(open_main);
                     }
                     break;
                 }
-                Phase::Quit => {
-                    cx.update(|cx| cx.quit());
+                Step::Quit => {
+                    cx.update(|cx| quit(cx));
                     break;
                 }
-                _ => {}
             }
         }
     })
@@ -514,7 +586,216 @@ mod tests {
             assert_eq!(status.text(), "Installing update 1 of 1\u{2026}");
             assert_eq!(status.progress(), None);
         }
+        // A staged setup: the host's count-less words.
+        assert_eq!(
+            Status::from_phase(Phase::Handover).text(),
+            "Installing updates\u{2026}"
+        );
         assert_eq!(Status::from_phase(Phase::Start), Status::Launching);
         assert_eq!(Status::Checking.progress(), None);
+    }
+
+    #[test]
+    fn a_started_setup_holds_a_shown_splash_until_it_closes_it_or_the_hold_ends() {
+        let just = Some(Duration::ZERO);
+        let almost = Some(HOLD_FOR_SETUP - Duration::from_millis(1));
+        for phase in [Phase::Quit, Phase::Handover] {
+            assert_eq!(step(phase, true, None), Step::Wait);
+            assert_eq!(step(phase, true, just), Step::Wait);
+            assert_eq!(step(phase, true, almost), Step::Wait);
+            assert_eq!(step(phase, true, Some(HOLD_FOR_SETUP)), Step::Quit);
+            // Started minimized: nothing on screen to hold, the app quits at once.
+            assert_eq!(step(phase, false, None), Step::Quit);
+        }
+        for shown in [true, false] {
+            assert_eq!(step(Phase::Start, shown, None), Step::OpenMain);
+            for phase in [
+                Phase::Checking,
+                Phase::Downloading { done: 1, total: 2 },
+                Phase::Installing,
+            ] {
+                assert_eq!(step(phase, shown, None), Step::Wait);
+            }
+        }
+        assert!(closing_quits(false));
+        assert!(!closing_quits(true));
+    }
+}
+
+/// The splash's run against gpui's test platform: windows, the clock and the quit are the test's.
+#[cfg(all(test, feature = "capture"))]
+mod run_tests {
+    use super::*;
+    use gpui::{AnyWindowHandle, TestAppContext};
+
+    struct Main;
+    impl Render for Main {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        quit_at: Cell<Option<Duration>>,
+        main: RefCell<Option<AnyWindowHandle>>,
+    }
+
+    struct Run {
+        progress: Arc<Progress>,
+        seen: Rc<Seen>,
+        restore: crate::RestoreTarget,
+        started: Instant,
+    }
+
+    fn start(cx: &mut TestAppContext, phase: Phase, show: bool) -> Run {
+        let progress = Arc::new(Progress::default());
+        progress.set(phase);
+        let seen = Rc::new(Seen::default());
+        let restore: crate::RestoreTarget = Rc::default();
+        let started = cx.executor().now();
+        let executor = cx.executor();
+        let (on_quit, on_main, target) = (seen.clone(), seen.clone(), restore.clone());
+        cx.update(|cx| {
+            let quit: Quit = Rc::new(move |_| {
+                on_quit
+                    .quit_at
+                    .set(Some(executor.now().duration_since(started)))
+            });
+            let open_main = Box::new(move |cx: &mut App| {
+                let window = cx
+                    .open_window(WindowOptions::default(), |_, cx| cx.new(|_| Main))
+                    .unwrap();
+                *on_main.main.borrow_mut() = Some(window.into());
+                *target.borrow_mut() = Some((window.into(), None));
+            });
+            run(
+                cx,
+                progress.clone(),
+                show,
+                &RefCell::new(None),
+                restore.clone(),
+                open_main,
+                quit,
+            );
+        });
+        Run {
+            progress,
+            seen,
+            restore,
+            started,
+        }
+    }
+
+    /// Moves the clock on by `time`, a poll at a time, running what each poll wakes.
+    fn pass(cx: &mut TestAppContext, time: Duration) {
+        let mut passed = Duration::ZERO;
+        while passed < time {
+            cx.executor().advance_clock(POLL);
+            cx.run_until_parked();
+            passed += POLL;
+        }
+    }
+
+    fn splash(run: &Run) -> AnyWindowHandle {
+        run.restore
+            .borrow()
+            .as_ref()
+            .expect("a window to restore")
+            .0
+    }
+
+    fn open(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+        cx.update(|cx| cx.windows().contains(&window))
+    }
+
+    #[gpui::test]
+    fn closing_the_splash_before_the_main_window_quits_and_never_opens_it(cx: &mut TestAppContext) {
+        let run = start(cx, Phase::Downloading { done: 1, total: 4 }, true);
+        pass(cx, POLL * 2);
+        let window = splash(&run);
+        assert_eq!(run.seen.quit_at.get(), None);
+        cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        pass(cx, POLL * 4);
+        assert!(run.seen.quit_at.get().is_some());
+        // The download finishing later opens nothing.
+        run.progress.set(Phase::Start);
+        pass(cx, POLL * 4);
+        assert!(run.seen.main.borrow().is_none());
+    }
+
+    #[gpui::test]
+    fn started_minimized_an_update_never_holds_and_a_fallback_opens_the_main_window(
+        cx: &mut TestAppContext,
+    ) {
+        // A staged setup handed over with no splash on screen: the app quits at the first reading.
+        let staged = start(cx, Phase::Handover, false);
+        pass(cx, POLL);
+        assert_eq!(staged.seen.quit_at.get(), Some(POLL));
+        assert!(staged.seen.main.borrow().is_none());
+        // A download that ends with nothing to install opens the main window, minimized or not.
+        let fallback = start(cx, Phase::Downloading { done: 0, total: 4 }, false);
+        pass(cx, POLL * 2);
+        fallback.progress.set(Phase::Start);
+        pass(cx, POLL * 2);
+        assert!(fallback.seen.main.borrow().is_some());
+        assert_eq!(fallback.seen.quit_at.get(), None);
+    }
+
+    #[gpui::test]
+    fn a_shown_splash_waits_for_the_setup_to_close_it_at_most_the_hold(cx: &mut TestAppContext) {
+        let unanswered = start(cx, Phase::Handover, true);
+        pass(cx, HOLD_FOR_SETUP - POLL * 2);
+        assert_eq!(unanswered.seen.quit_at.get(), None);
+        pass(cx, POLL * 4);
+        let quit_at = unanswered.seen.quit_at.get().expect("the hold ended");
+        assert!(quit_at >= HOLD_FOR_SETUP && quit_at <= HOLD_FOR_SETUP + POLL * 3);
+        assert!(unanswered.started <= cx.executor().now());
+        // The setup closes the splash a second in: the app quits then.
+        let answered = start(cx, Phase::Quit, true);
+        pass(cx, Duration::from_secs(1));
+        let window = splash(&answered);
+        cx.update(|cx| window.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        let quit_at = answered.seen.quit_at.get().expect("closed by the setup");
+        assert!(quit_at < Duration::from_secs(2));
+        assert!(answered.seen.main.borrow().is_none());
+    }
+
+    #[gpui::test]
+    fn a_second_launch_while_the_splash_shows_brings_the_splash_then_the_main_window(
+        cx: &mut TestAppContext,
+    ) {
+        let run = start(cx, Phase::Downloading { done: 1, total: 4 }, true);
+        pass(cx, POLL);
+        let window = splash(&run);
+        assert!(run.restore.borrow().as_ref().unwrap().1.is_none());
+        // Another window has the focus, as the window the user was in when launching again.
+        let other = cx
+            .update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Main)))
+            .unwrap();
+        cx.update(|cx| other.update(cx, |_, window, _| window.activate_window()))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(other.into()));
+        let (requests, received) = tokio::sync::mpsc::channel(4);
+        let target = run.restore.clone();
+        cx.update(|cx| crate::serve_restore_requests(received, target, None, cx));
+        requests.try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(window));
+        // Nothing to install after all: the main window opens, becomes the window a later launch restores, and the
+        // splash closes after it.
+        run.progress.set(Phase::Start);
+        pass(cx, POLL);
+        let main = run.seen.main.borrow().expect("the main window opened");
+        assert_eq!(run.restore.borrow().as_ref().unwrap().0, main);
+        assert!(open(cx, window));
+        pass(cx, CLOSE_AFTER_MAIN + POLL);
+        assert!(!open(cx, window));
+        assert!(open(cx, main));
+        assert_eq!(run.seen.quit_at.get(), None);
     }
 }

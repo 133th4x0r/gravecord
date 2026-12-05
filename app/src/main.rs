@@ -77,8 +77,8 @@ use gpui::{
 use gpui_platform::application;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Icons live in `app/assets/icons`, geometry extracted from the pinned build.
 struct Assets {
@@ -431,8 +431,9 @@ fn serve_restore_requests(
         while requests.recv().await.is_some() {
             let current = target.borrow().clone();
             if let Some((window, shell)) = current {
+                let main = shell.is_some();
                 if window
-                    .update(cx, |_, window, _| notifications::restore_window(window))
+                    .update(cx, |_, window, _| restore_target_window(window, main))
                     .is_err()
                 {
                     break;
@@ -453,6 +454,16 @@ fn serve_restore_requests(
         }
     })
     .detach();
+}
+
+/// Brings back the window a later launch asked for: the main window through its own restore (tray, minimized), the
+/// update splash, which has neither, by activating it.
+fn restore_target_window(window: &mut gpui::Window, main: bool) {
+    if main {
+        notifications::restore_window(window);
+    } else {
+        window.activate_window();
+    }
 }
 
 /// Waits for the core faces to be registered; the first window to paint calls it, later calls do nothing.
@@ -558,16 +569,20 @@ fn run() -> Result<()> {
     if let Some(error) = instance_error {
         tracing::warn!(%error, "single-instance claim unavailable");
     }
+    // The launch's arguments, with those of the start that installed this version when an update just did: the setup
+    // starts the new version plainly, so the old one left them (`updater::launch::Carried`).
+    let primary = instance.is_some();
+    let carry = updater::launch::Carried::from_args(std::env::args())
+        .merged(updater::launch::carried_at_start(primary));
     // An update is installed before the main window opens (`updater::launch`): a setup an earlier session staged at
     // once, else one the feed offers within the check's deadline. The setup starts the new version.
     #[cfg(feature = "capture")]
     let launch = updater::launch::scripted()
-        .unwrap_or_else(|| updater::launch::begin(process_started, instance.is_some()));
+        .unwrap_or_else(|| updater::launch::begin(process_started, primary, carry.clone()));
     #[cfg(not(feature = "capture"))]
-    let launch = updater::launch::begin(process_started, instance.is_some());
-    if let updater::launch::Start::Installed = launch {
-        return Ok(());
-    }
+    let launch = updater::launch::begin(process_started, primary, carry.clone());
+    // A staged setup was started: the splash shows it until the setup closes the app; no session or cache is started.
+    let handing_over = matches!(launch, updater::launch::Start::Installed);
     if storage::is_capture_run() {
         tracing::info!("single instance (capture no-op)");
         // A capture run plays voice messages without a speaker: nothing is audible.
@@ -594,11 +609,13 @@ fn run() -> Result<()> {
     // With a stored login the network starts now, beside the fonts and the window: the gateway's connection, its
     // READY and the open channel's page do not wait for the first frame.
     let session = match &start {
-        shell::Start::Token(token) => Some(net::Session::start(runtime.handle(), token.clone())),
+        shell::Start::Token(token) if !handing_over => {
+            Some(net::Session::start(runtime.handle(), token.clone()))
+        }
         _ => None,
     };
     let cache_task = match &start {
-        shell::Start::Token(token) => {
+        shell::Start::Token(token) if !handing_over => {
             let account = ui::start_cache::token_account(token.expose());
             let requests = session.as_ref().map(|session| session.requests.clone());
             Some(std::thread::spawn(move || {
@@ -620,7 +637,11 @@ fn run() -> Result<()> {
     let handle = runtime.handle().clone();
     // The Run value's arguments (`--start-minimized`, `--start-inactive`). Minimized only means anything with a signed
     // in session: the tray icon that brings the window back exists from then on, and the login screen has none.
-    let flags = autostart::LaunchFlags::parse(std::env::args());
+    let flags = autostart::LaunchFlags {
+        minimized: carry.minimized,
+        inactive: carry.inactive,
+    };
+    let launch_link = carry.link;
     let hidden = flags.minimized
         && tray::AVAILABLE
         && !storage::is_capture_run()
@@ -690,16 +711,12 @@ fn run() -> Result<()> {
                         _ => Some(progress),
                     }
                 }
-                _ => None,
+                updater::launch::Start::Installed => Some(updater::launch::Progress::handed_over()),
+                updater::launch::Start::Normal => None,
             };
-            // A session the update would only close is not kept connected behind the splash; the shell starts a new
-            // one if the main window opens after all.
-            let mut session = session;
-            if updating.is_some()
-                && let Some(running) = session.take()
-            {
-                running.task.abort();
-            }
+            // The session started beside the check stays connected behind the splash and goes to the main window when
+            // it opens: one gateway session either way. Quitting for the setup stops it first.
+            let kept_session = Rc::new(RefCell::new(session));
             // The first window to paint joins the fonts: the splash of a launch update, else the main window.
             let fonts_added = Rc::new(RefCell::new(Some(fonts_added)));
             // A later launch restores whichever window is up: the splash while an update runs, the main window after.
@@ -721,7 +738,9 @@ fn run() -> Result<()> {
             }
             let main_fonts = fonts_added.clone();
             let main_target = restore_target.clone();
+            let main_session = kept_session.clone();
             let open_main = move |cx: &mut App| {
+                let session = main_session.borrow_mut().take();
                 let deferred_text_system = cx.text_system().clone();
                 let deferred_handle = handle.clone();
                 // Where the window was when it closed, when kept; else 1280 by 720, centred.
@@ -865,14 +884,17 @@ fn run() -> Result<()> {
                     cx.activate(true);
                 }
 
-                // A `discord://` link this launch was started with opens once the main view is ready.
-                if !storage::is_capture_run()
-                    && let Some(url) = deep_link::url_from_args(std::env::args())
-                    && deep_link::parse(&url).is_some()
-                {
-                    let target = shell.clone();
-                    cx.spawn(async move |cx| open_link_when_ready(target, url, cx).await)
-                        .detach();
+                // A second launch can leave a link while the splash or the installer is taking over.
+                if !storage::is_capture_run() {
+                    let pending = primary
+                        .then(storage::data_dir)
+                        .flatten()
+                        .and_then(|dir| deep_link::take_pending(&dir));
+                    if let Some(url) = pending.or(launch_link) {
+                        let target = shell.clone();
+                        cx.spawn(async move |cx| open_link_when_ready(target, url, cx).await)
+                            .detach();
+                    }
                 }
                 *main_target.borrow_mut() = Some((window.into(), Some(shell.clone())));
 
@@ -947,14 +969,23 @@ fn run() -> Result<()> {
             };
             match updating {
                 None => open_main(cx),
-                Some(progress) => ui::update_splash::run(
-                    cx,
-                    progress,
-                    !hidden,
-                    &fonts_added,
-                    restore_target,
-                    Box::new(open_main),
-                ),
+                Some(progress) => {
+                    let quit: ui::update_splash::Quit = Rc::new(move |cx: &mut App| {
+                        if let Some(session) = kept_session.borrow_mut().take() {
+                            session.task.abort();
+                        }
+                        cx.quit();
+                    });
+                    ui::update_splash::run(
+                        cx,
+                        progress,
+                        !hidden,
+                        &fonts_added,
+                        restore_target,
+                        Box::new(open_main),
+                        quit,
+                    )
+                }
             }
         });
     // Release the claim before media teardown, which can wait for a device driver.

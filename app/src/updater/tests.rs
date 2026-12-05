@@ -1703,9 +1703,16 @@ mod at_launch {
             public_key: public,
             current,
             channel: Channel::Stable,
+            carried: &NO_ARGS,
             run,
         }
     }
+
+    static NO_ARGS: Carried = Carried {
+        minimized: false,
+        inactive: false,
+        link: None,
+    };
 
     #[test]
     fn a_staged_newer_setup_is_installed_once_and_left_to_the_button_after() {
@@ -1845,14 +1852,159 @@ mod at_launch {
     #[test]
     fn sweeping_keeps_the_launch_notes() {
         let folder = Folder::new("sweep-notes");
-        for name in [STAGED_RECORD, ATTEMPT_RECORD, "old.exe"] {
+        for name in [STAGED_RECORD, ATTEMPT_RECORD, RELAUNCH_RECORD, "old.exe"] {
             std::fs::write(folder.0.join(name), b"x").unwrap();
         }
         sweep(&folder.0, &[]);
         assert_eq!(
             files_in(&folder.0),
-            vec![ATTEMPT_RECORD.to_owned(), STAGED_RECORD.to_owned()]
+            vec![
+                ATTEMPT_RECORD.to_owned(),
+                RELAUNCH_RECORD.to_owned(),
+                STAGED_RECORD.to_owned()
+            ]
         );
+    }
+
+    // ---- the launch's arguments across the update ----
+
+    const LINK: &str = "discord://-/channels/1/2/3";
+
+    fn args(list: &[&str]) -> Vec<String> {
+        std::iter::once("gravecord.exe")
+            .chain(list.iter().copied())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_launchs_arguments_are_read_and_merged_with_those_an_update_carried() {
+        let plain = Carried::from_args(args(&[]));
+        assert_eq!(plain, NO_ARGS.clone());
+        let boot = Carried::from_args(args(&["--start-inactive", "--start-minimized"]));
+        assert!(boot.minimized && boot.inactive && boot.link.is_none());
+        let link = Carried::from_args(args(&[LINK]));
+        assert_eq!(link.link.as_deref(), Some(LINK));
+        // A link the app does not open is not carried.
+        assert_eq!(Carried::from_args(args(&["discord-bad://x"])).link, None);
+        let merged = link.clone().merged(Some(boot.clone()));
+        assert!(merged.minimized && merged.inactive);
+        assert_eq!(merged.link.as_deref(), Some(LINK));
+        assert_eq!(boot.clone().merged(None), boot);
+    }
+
+    #[test]
+    fn an_install_leaves_the_arguments_for_the_new_version_once() {
+        let folder = Folder::new("carry");
+        let dir = &folder.0;
+        stage(dir, "0.5.0", Channel::Stable);
+        let public = test_key().verifying_key().to_bytes();
+        let current = version("0.4.0");
+        let runs = Runs::default();
+        let run = recorder(&runs);
+        let carried = Carried {
+            minimized: true,
+            inactive: true,
+            link: Some(LINK.to_owned()),
+        };
+        let mut with_args = env(dir, &public, &current, &run);
+        with_args.carried = &carried;
+        assert_eq!(staged_step(&with_args), StagedOutcome::Installed);
+        // The setup is started with its own arguments only.
+        assert_eq!(runs.lock().unwrap()[0].1, setup_args(dir));
+        let now = unix_now_for_tests();
+        // The old version reading it (the setup failed) ignores and drops it.
+        let written = std::fs::read(dir.join(RELAUNCH_RECORD)).unwrap();
+        assert_eq!(take_relaunch(dir, &current, now), None);
+        assert!(!dir.join(RELAUNCH_RECORD).exists());
+        // The new version takes it once.
+        std::fs::write(dir.join(RELAUNCH_RECORD), &written).unwrap();
+        assert_eq!(
+            take_relaunch(dir, &version("0.5.0"), now),
+            Some(carried.clone())
+        );
+        assert_eq!(take_relaunch(dir, &version("0.5.0"), now), None);
+    }
+
+    fn unix_now_for_tests() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn relaunch(dir: &Path, from: &str, to: &str, written: u64, link: &str) {
+        let record = RelaunchRecord {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            written,
+            carried: Carried {
+                minimized: true,
+                inactive: false,
+                link: Some(link.to_owned()),
+            },
+        };
+        std::fs::write(
+            dir.join(RELAUNCH_RECORD),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn carried_arguments_are_refused_when_stale_misdated_or_for_another_version() {
+        let folder = Folder::new("carry-refused");
+        let dir = &folder.0;
+        let now = 1_800_000_000;
+        let new = version("0.5.0");
+        let window = CARRY_FOR.as_secs();
+        for (from, to, written) in [
+            ("0.4.0", "0.5.0", now - window - 1),
+            ("0.4.0", "0.5.0", now + 3600),
+            ("0.4.0", "0.5.1", now),
+            ("0.5.0", "0.5.0", now),
+            ("x", "y", now),
+        ] {
+            relaunch(dir, from, to, written, LINK);
+            assert_eq!(
+                take_relaunch(dir, &new, now),
+                None,
+                "{from} -> {to} at {written}"
+            );
+            assert!(!dir.join(RELAUNCH_RECORD).exists());
+        }
+        std::fs::write(dir.join(RELAUNCH_RECORD), b"{not json").unwrap();
+        assert_eq!(take_relaunch(dir, &new, now), None);
+        assert!(!dir.join(RELAUNCH_RECORD).exists());
+        // Fresh and for this version, but its link is not one the app opens: the flags stay, the link does not.
+        relaunch(dir, "0.4.0", "0.5.0", now - window, "https://example.com/");
+        let carried = take_relaunch(dir, &new, now).unwrap();
+        assert!(carried.minimized);
+        assert_eq!(carried.link, None);
+    }
+
+    #[test]
+    fn an_install_without_arguments_drops_an_older_note() {
+        let folder = Folder::new("carry-none");
+        let dir = &folder.0;
+        stage(dir, "0.5.0", Channel::Stable);
+        relaunch(dir, "0.3.0", "0.4.0", 0, LINK);
+        let public = test_key().verifying_key().to_bytes();
+        let current = version("0.4.0");
+        let runs = Runs::default();
+        let run = recorder(&runs);
+        assert_eq!(
+            staged_step(&env(dir, &public, &current, &run)),
+            StagedOutcome::Installed
+        );
+        assert!(!dir.join(RELAUNCH_RECORD).exists());
+    }
+
+    #[test]
+    fn a_staged_install_is_handed_over_and_the_start_does_not_wait() {
+        let progress = Progress::handed_over();
+        assert_eq!(progress.phase(), Phase::Handover);
+        assert_eq!(progress.wait_decided(Instant::now()), Phase::Handover);
     }
 
     // ---- the check at launch ----
