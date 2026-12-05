@@ -443,6 +443,8 @@ enum Route {
     Redirect(String),
     /// Announces the whole body, sends the first `.1` bytes and closes the connection.
     Truncated(Vec<u8>, usize),
+    /// Answers nothing for this long, then closes the connection.
+    Stall(Duration),
 }
 
 struct Server {
@@ -524,6 +526,9 @@ fn handle(
         Some(Route::Redirect(to)) => {
             let extra = format!("Location: {to}\r\n");
             let _ = stream.write_all(head("302 Found", &extra, 0).as_bytes());
+        }
+        Some(Route::Stall(wait)) => {
+            std::thread::sleep(*wait);
         }
         Some(Route::Truncated(body, sent)) => {
             let _ = stream.write_all(head("200 OK", "", body.len()).as_bytes());
@@ -1511,6 +1516,7 @@ fn the_appimage_is_replaced_whole_and_started_again_but_never_from_a_capture_run
 mod at_launch {
     use super::super::launch::*;
     use super::*;
+    use std::time::Instant;
 
     /// A scratch folder under the build's target folder when it is named, else the system's temporary folder.
     struct Folder(PathBuf);
@@ -1847,5 +1853,191 @@ mod at_launch {
             files_in(&folder.0),
             vec![ATTEMPT_RECORD.to_owned(), STAGED_RECORD.to_owned()]
         );
+    }
+
+    // ---- the check at launch ----
+
+    struct Launch {
+        folder: Folder,
+        public: [u8; 32],
+        current: Version,
+        runs: Runs,
+        progress: Progress,
+    }
+
+    impl Launch {
+        fn new(tag: &str) -> Self {
+            Self {
+                folder: Folder::new(tag),
+                public: test_key().verifying_key().to_bytes(),
+                current: version("0.4.0"),
+                runs: Runs::default(),
+                progress: Progress::default(),
+            }
+        }
+
+        async fn check(
+            &self,
+            feed: &Url,
+            attempt: Option<&AttemptRecord>,
+            deadline: Duration,
+        ) -> Option<Ready> {
+            let client = client_for(feed);
+            let source = Source {
+                client: &client,
+                feed,
+                policy: Policy::loopback_for_tests(),
+                public_key: &self.public,
+                dir: &self.folder.0,
+                kind: Asset::Setup,
+                running: None,
+            };
+            let run = recorder(&self.runs);
+            let env = env(&self.folder.0, &self.public, &self.current, &run);
+            run_check(
+                &source,
+                &env,
+                None,
+                attempt,
+                tokio::time::Instant::now() + deadline,
+                &self.progress,
+            )
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn an_offered_update_is_downloaded_verified_and_installed_at_launch() {
+        let launch = Launch::new("check-install");
+        let setup = signed_setup(b"setup 0.5.0", "0.5.0", &test_key());
+        let server = serve_release("0.5.0", setup.clone());
+        let kept = launch
+            .check(&server.url("/update.json"), None, Duration::from_secs(5))
+            .await;
+        assert_eq!(kept, None);
+        assert_eq!(launch.progress.phase(), Phase::Quit);
+        let path = launch.folder.0.join("gravecord-setup-0.5.0.exe");
+        assert_eq!(std::fs::read(&path).unwrap(), setup);
+        assert_eq!(
+            launch.runs.lock().unwrap().clone(),
+            vec![(path, setup_args(&launch.folder.0))]
+        );
+        let attempt: AttemptRecord =
+            serde_json::from_slice(&std::fs::read(launch.folder.0.join(ATTEMPT_RECORD)).unwrap())
+                .unwrap();
+        assert_eq!(attempt, tried("0.5.0", "0.4.0"));
+    }
+
+    #[tokio::test]
+    async fn nothing_newer_or_a_bad_setup_starts_normally() {
+        let launch = Launch::new("check-none");
+        let server = serve_release("0.4.0", signed_setup(b"same", "0.4.0", &test_key()));
+        let kept = launch
+            .check(&server.url("/update.json"), None, Duration::from_secs(5))
+            .await;
+        assert_eq!(kept, None);
+        assert_eq!(launch.progress.phase(), Phase::Start);
+        assert_eq!(server.requests(), vec!["/update.json".to_owned()]);
+        // A newer release whose setup is signed with another key: downloaded, refused, deleted, never run.
+        let launch = Launch::new("check-badsig");
+        let other = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let server = serve_release("0.5.0", signed_setup(b"setup 0.5.0", "0.5.0", &other));
+        let kept = launch
+            .check(&server.url("/update.json"), None, Duration::from_secs(5))
+            .await;
+        assert_eq!(kept, None);
+        assert_eq!(launch.progress.phase(), Phase::Start);
+        assert!(launch.runs.lock().unwrap().is_empty());
+        assert_eq!(files_in(&launch.folder.0), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn an_offline_feed_starts_normally() {
+        let launch = Launch::new("check-offline");
+        // A port nothing listens on.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let feed = Url::parse(&format!("http://127.0.0.1:{port}/update.json")).unwrap();
+        let kept = launch.check(&feed, None, Duration::from_secs(5)).await;
+        assert_eq!(kept, None);
+        assert_eq!(launch.progress.phase(), Phase::Start);
+        assert!(launch.runs.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_feed_that_does_not_answer_is_given_up_at_the_deadline() {
+        let launch = Launch::new("check-stall");
+        let server = Server::start(HashMap::from([(
+            "/update.json",
+            Route::Stall(Duration::from_secs(4)),
+        )]));
+        let started = Instant::now();
+        let kept = launch
+            .check(
+                &server.url("/update.json"),
+                None,
+                Duration::from_millis(300),
+            )
+            .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(kept, None);
+        assert_eq!(launch.progress.phase(), Phase::Start);
+        assert!(launch.runs.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_version_tried_before_from_this_version_is_not_downloaded_again() {
+        let launch = Launch::new("check-tried");
+        let server = serve_release("0.5.0", signed_setup(b"setup 0.5.0", "0.5.0", &test_key()));
+        let attempt = tried("0.5.0", "0.4.0");
+        let kept = launch
+            .check(
+                &server.url("/update.json"),
+                Some(&attempt),
+                Duration::from_secs(5),
+            )
+            .await;
+        assert_eq!(kept, None);
+        assert_eq!(launch.progress.phase(), Phase::Start);
+        assert_eq!(server.requests(), vec!["/update.json".to_owned()]);
+        assert!(launch.runs.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_download_the_start_stopped_waiting_for_is_kept_for_the_button() {
+        let launch = Launch::new("check-abandoned");
+        // The start gave up waiting before the check offered anything.
+        assert_eq!(launch.progress.wait_decided(Instant::now()), Phase::Start);
+        let server = serve_release("0.5.0", signed_setup(b"setup 0.5.0", "0.5.0", &test_key()));
+        let kept = launch
+            .check(&server.url("/update.json"), None, Duration::from_secs(5))
+            .await;
+        let kept = kept.expect("the verified setup is handed back for the button");
+        assert_eq!(kept.manifest.version, version("0.5.0"));
+        assert!(
+            launch.runs.lock().unwrap().is_empty(),
+            "never installed once the start moved on"
+        );
+        assert!(!launch.folder.0.join(ATTEMPT_RECORD).exists());
+        assert_eq!(launch.progress.phase(), Phase::Start);
+    }
+
+    #[test]
+    fn the_start_waits_for_a_decision_until_its_deadline_only() {
+        let progress = Arc::new(Progress::default());
+        let started = Instant::now();
+        assert_eq!(
+            progress.wait_decided(started + Duration::from_millis(100)),
+            Phase::Start
+        );
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert_eq!(progress.phase(), Phase::Start);
     }
 }

@@ -15,6 +15,10 @@
 //! staged the hourly check goes on: a version newer than the staged one is downloaded and verified beside it, replaces
 //! it, and the old file is deleted. The staged setup stays installable throughout.
 //!
+//! The start updates too, before the main window opens (`launch`): a staged setup is installed at once, and the feed
+//! is asked with a short deadline; an update it offers downloads behind the update splash, is installed, and the new
+//! version starts in place of this one.
+//!
 //! On Linux the AppImage updates itself the same way (`cargo xtask package-linux --appimage`): the release carries
 //! `gravecord-<version>-x86_64.AppImage`, its zsync control file (`.zsync`) and its update manifest (`.manifest`),
 //! signed with the same release key. The manifest is checked first; then only the blocks the running AppImage lacks
