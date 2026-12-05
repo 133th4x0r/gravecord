@@ -1894,7 +1894,7 @@ mod at_launch {
             };
             let run = recorder(&self.runs);
             let env = env(&self.folder.0, &self.public, &self.current, &run);
-            run_check(
+            let (kept, phase) = run_check(
                 &source,
                 &env,
                 None,
@@ -1902,7 +1902,9 @@ mod at_launch {
                 tokio::time::Instant::now() + deadline,
                 &self.progress,
             )
-            .await
+            .await;
+            self.progress.set(phase);
+            kept
         }
     }
 

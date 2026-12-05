@@ -417,7 +417,8 @@ async fn open_link_when_ready(
 }
 
 /// The window a later launch brings back, and for the main window its view, which opens the link the launch carried.
-type RestoreTarget = Rc<RefCell<Option<(gpui::AnyWindowHandle, Option<gpui::Entity<shell::Shell>>)>>>;
+type RestoreTarget =
+    Rc<RefCell<Option<(gpui::AnyWindowHandle, Option<gpui::Entity<shell::Shell>>)>>>;
 
 /// Answers later launches (`instance`): restores the window `target` names and tells the launch it was handled.
 fn serve_restore_requests(
@@ -560,6 +561,8 @@ fn run() -> Result<()> {
     // An update is installed before the main window opens (`updater::launch`): a setup an earlier session staged at
     // once, else one the feed offers within the check's deadline. The setup starts the new version.
     let launch = updater::launch::begin(process_started, instance.is_some());
+    #[cfg(feature = "capture")]
+    let launch = updater::launch::scripted().unwrap_or(launch);
     if let updater::launch::Start::Installed = launch {
         return Ok(());
     }
@@ -588,7 +591,7 @@ fn run() -> Result<()> {
         .build()?;
     // With a stored login the network starts now, beside the fonts and the window: the gateway's connection, its
     // READY and the open channel's page do not wait for the first frame.
-    let mut session = match &start {
+    let session = match &start {
         shell::Start::Token(token) => Some(net::Session::start(runtime.handle(), token.clone())),
         _ => None,
     };
@@ -620,25 +623,6 @@ fn run() -> Result<()> {
         && tray::AVAILABLE
         && !storage::is_capture_run()
         && matches!(start, shell::Start::Token(_));
-
-    // The launch check ran beside the work above; the main window waits for its answer until the deadline.
-    let updating = match launch {
-        updater::launch::Start::Checking { progress, until } => {
-            match progress.wait_decided(until) {
-                updater::launch::Phase::Start => None,
-                _ => Some(progress),
-            }
-        }
-        _ => None,
-    };
-    // A session the update would only close is not kept connected behind the splash; it starts again if the main
-    // window opens after all.
-    let restart_session = updating.is_some() && session.is_some();
-    if updating.is_some()
-        && let Some(running) = session.take()
-    {
-        running.task.abort();
-    }
 
     // The memory before any window or graphics device exists, so the report can tell what they add.
     if let Some(path) = mem_report::requested_path() {
@@ -694,6 +678,26 @@ fn run() -> Result<()> {
                 perf::checkpoint("fonts_added");
                 Ok(())
             });
+            // The launch check ran beside the work above; the main window waits for its answer until the deadline.
+            let updating = match launch {
+                updater::launch::Start::Checking { progress, until } => {
+                    let decided = progress.wait_decided(until);
+                    start_trace::mark("launch_check_decided");
+                    match decided {
+                        updater::launch::Phase::Start => None,
+                        _ => Some(progress),
+                    }
+                }
+                _ => None,
+            };
+            // A session the update would only close is not kept connected behind the splash; the shell starts a new
+            // one if the main window opens after all.
+            let mut session = session;
+            if updating.is_some()
+                && let Some(running) = session.take()
+            {
+                running.task.abort();
+            }
             // The first window to paint joins the fonts: the splash of a launch update, else the main window.
             let fonts_added = Rc::new(RefCell::new(Some(fonts_added)));
             // A later launch restores whichever window is up: the splash while an update runs, the main window after.
@@ -716,13 +720,6 @@ fn run() -> Result<()> {
             let main_fonts = fonts_added.clone();
             let main_target = restore_target.clone();
             let open_main = move |cx: &mut App| {
-                // The session the splash closed starts again.
-                let session = session.or_else(|| match &start {
-                    shell::Start::Token(token) if restart_session => {
-                        Some(net::Session::start(&handle, token.clone()))
-                    }
-                    _ => None,
-                });
                 let deferred_text_system = cx.text_system().clone();
                 let deferred_handle = handle.clone();
                 // Where the window was when it closed, when kept; else 1280 by 720, centred.

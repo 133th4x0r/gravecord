@@ -364,7 +364,7 @@ impl Progress {
             .unwrap_or(Phase::Checking)
     }
 
-    fn set(&self, phase: Phase) {
+    pub(super) fn set(&self, phase: Phase) {
         if let Ok(mut current) = self.phase.lock() {
             *current = Some(phase);
         }
@@ -452,7 +452,12 @@ pub fn begin(started: Instant, primary: bool) -> Start {
         run: &super::spawn_detached,
     };
     match staged_step(&env) {
-        StagedOutcome::Installed => return Start::Installed,
+        StagedOutcome::Installed => {
+            tracing::info!(
+                "launch update: quitting so the setup can install and start the new version"
+            );
+            return Start::Installed;
+        }
         StagedOutcome::Kept(ready) => stage_for_button(&dir, *ready, channel),
         StagedOutcome::Nothing => {}
     }
@@ -490,6 +495,33 @@ pub fn begin(started: Instant, primary: bool) -> Start {
     }
 }
 
+/// Capture builds only: with `GRAVECORD_SCRIPTED_LAUNCH_UPDATE` set, the start behaves as if an update were offered:
+/// the splash shows a download that never touches the network, then the main window opens. Nothing is installed.
+#[cfg(feature = "capture")]
+pub fn scripted() -> Option<Start> {
+    std::env::var_os("GRAVECORD_SCRIPTED_LAUNCH_UPDATE")?;
+    let progress = Arc::new(Progress::default());
+    let thread_progress = progress.clone();
+    std::thread::spawn(move || {
+        const TOTAL: u64 = 1 << 20;
+        for step in 0..=10u64 {
+            thread_progress.advance(Phase::Downloading {
+                done: TOTAL * step / 10,
+                total: TOTAL,
+            });
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        thread_progress.advance(Phase::Installing);
+        std::thread::sleep(Duration::from_millis(300));
+        thread_progress.set(Phase::Start);
+    });
+    tracing::info!("launch update: scripted for a capture run; nothing is checked or installed");
+    Some(Start::Checking {
+        progress,
+        until: Instant::now() + CHECK_DEADLINE,
+    })
+}
+
 /// Puts a verified setup behind the title bar's button, as a finished download does.
 fn stage_for_button(dir: &Path, ready: Ready, channel: Channel) {
     record_staged(dir, &ready, channel);
@@ -518,14 +550,31 @@ async fn check_and_install(
     until: Instant,
     progress: &Progress,
 ) {
-    let Some(_slot) = CheckSlot::take() else {
-        tracing::info!(
-            reason = "a check is already running",
-            "launch update: skipped"
-        );
-        progress.set(Phase::Start);
-        return;
+    let slot = CheckSlot::take();
+    let phase = match &slot {
+        None => {
+            tracing::info!(
+                reason = "a check is already running",
+                "launch update: skipped"
+            );
+            Phase::Start
+        }
+        Some(_) => checked(dir, install_dir, &current, channel, until, progress).await,
     };
+    // The slot is free, and a kept setup staged, before the start hears the outcome: the worker the main window
+    // starts then finds both.
+    drop(slot);
+    progress.set(phase);
+}
+
+async fn checked(
+    dir: &Path,
+    install_dir: &Path,
+    current: &Version,
+    channel: Channel,
+    until: Instant,
+    progress: &Progress,
+) -> Phase {
     let prepared = (|| -> Result<_> {
         let feed = configured_feed()?;
         let client = build_client(&feed, Policy::STRICT)?;
@@ -535,8 +584,7 @@ async fn check_and_install(
         Ok(prepared) => prepared,
         Err(error) => {
             tracing::info!(error = %format!("{error:#}"), "launch update: skipped");
-            progress.set(Phase::Start);
-            return;
+            return Phase::Start;
         }
     };
     let staged = READY.lock().ok().and_then(|ready| ready.clone());
@@ -554,11 +602,11 @@ async fn check_and_install(
         dir,
         install_dir,
         public_key: &crate::release_key::PUBLIC_KEY,
-        current: &current,
+        current,
         channel,
         run: &super::spawn_detached,
     };
-    let outcome = run_check(
+    let (kept, phase) = run_check(
         &source,
         &env,
         staged.as_ref(),
@@ -567,13 +615,15 @@ async fn check_and_install(
         progress,
     )
     .await;
-    if let Some(ready) = outcome {
+    if let Some(ready) = kept {
         stage_for_button(dir, ready, channel);
     }
+    phase
 }
 
-/// The check and what follows it. Returns a verified setup that should stay behind the button: the start gave up on
-/// the check while it downloaded, or the setup did not start.
+/// The check and what follows it. Returns a verified setup that should stay behind the button (the start gave up on
+/// the check while it downloaded, or the setup did not start) and the phase to end in, `Start` or `Quit`, which the
+/// caller publishes once the setup is staged.
 pub(super) async fn run_check(
     source: &Source<'_>,
     env: &Env<'_>,
@@ -581,7 +631,7 @@ pub(super) async fn run_check(
     attempt: Option<&AttemptRecord>,
     until: tokio::time::Instant,
     progress: &Progress,
-) -> Option<Ready> {
+) -> (Option<Ready>, Phase) {
     let committed = AtomicBool::new(false);
     let started = Instant::now();
     let refuse = |offered: &Version| {
@@ -639,13 +689,11 @@ pub(super) async fn run_check(
                 deadline_ms = CHECK_DEADLINE.as_millis() as u64,
                 "launch update: the check did not answer in time; starting normally"
             );
-            progress.set(Phase::Start);
-            return None;
+            return (None, Phase::Start);
         }
         Some(Err(error)) => {
             tracing::info!(error = %format!("{error:#}"), "launch update: the check or download failed; starting normally");
-            progress.set(Phase::Start);
-            return None;
+            return (None, Phase::Start);
         }
         Some(Ok(None)) => {
             tracing::info!(
@@ -653,8 +701,7 @@ pub(super) async fn run_check(
                 channel = env.channel.key(),
                 "launch update: nothing to install; starting normally"
             );
-            progress.set(Phase::Start);
-            return None;
+            return (None, Phase::Start);
         }
         Some(Ok(Some(ready))) => ready,
     };
@@ -668,7 +715,7 @@ pub(super) async fn run_check(
         tracing::info!(
             "launch update: the start no longer waits; the update stays behind the title bar's button"
         );
-        return Some(ready);
+        return (Some(ready), Phase::Start);
     }
     match install(env, &ready) {
         Ok(()) => {
@@ -676,16 +723,14 @@ pub(super) async fn run_check(
                 version = %ready.manifest.version,
                 "launch update: quitting so the setup can install and start the new version"
             );
-            progress.set(Phase::Quit);
-            None
+            (None, Phase::Quit)
         }
         Err(error) => {
             tracing::info!(
                 error = %format!("{error:#}"),
                 "launch update: the setup did not start; starting normally with the update behind the title bar's button"
             );
-            progress.set(Phase::Start);
-            Some(ready)
+            (Some(ready), Phase::Start)
         }
     }
 }
