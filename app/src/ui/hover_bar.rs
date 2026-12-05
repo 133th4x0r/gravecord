@@ -136,13 +136,22 @@ pub(super) fn header_right(message: Id) -> Option<f32> {
     found
 }
 
+/// The bar's 1px border (`.popover_DpHsW6`), outside the box an overlay inside it covers.
+const BAR_BORDER: f32 = 1.;
+
+/// The bar's whole box from the box an overlay inside its border covers. The pointer on the border is on the bar (its
+/// hitbox), and its message must not take that for leaving: it did, and the bar went away as the pointer reached it.
+fn bar_box(inside: Bounds<Pixels>) -> Bounds<Pixels> {
+    inside.dilate(px(BAR_BORDER))
+}
+
 /// An empty overlay that records the box of `message` (`record_row`), or of its bar (`record_bar`).
 pub(super) fn probe(message: Id, bar: bool) -> gpui::AnyElement {
     use gpui::{IntoElement, Styled};
     gpui::canvas(
         move |bounds, window, _| {
             if bar {
-                record_bar(message, bounds);
+                record_bar(message, bar_box(bounds));
             } else if record_row(message, bounds) {
                 window.refresh();
             }
@@ -977,6 +986,18 @@ mod tests {
             hover_after(1, true, Some(7), point(px(5.), px(5.))),
             Some(7)
         );
+    }
+
+    /// Coming up from its message, the pointer reaches the bar's border first: still the bar, so the message keeps it.
+    #[test]
+    fn the_bars_border_is_the_bar() {
+        let inside = Bounds::new(point(px(1038.5), px(436.)), gpui::size(px(88.), px(32.)));
+        record_bar(5, bar_box(inside));
+        // The bottom border row, under the overlay's box.
+        let border = point(px(1082.), px(468.));
+        assert!(!inside.contains(&border));
+        assert_eq!(hover_after(5, false, Some(5), border), Some(5));
+        begin_frame();
     }
 
     /// A wheel turn over the bar scrolls its message away: the next frame draws no bar for it, so the message now
