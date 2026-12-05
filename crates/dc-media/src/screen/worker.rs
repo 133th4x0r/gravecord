@@ -57,6 +57,9 @@ struct State {
     pending: AtomicBool,
     /// The network side is behind: frames are skipped before they are encoded, never after.
     held: AtomicBool,
+    /// One picture in this many is dropped before it is read back (the sender's congestion window); 0 drops none.
+    drop_every: AtomicU32,
+    drop_counter: AtomicU32,
     /// System audio capture (`AudioCapture`) failed to start while video capture kept running.
     soundshare_failed: AtomicBool,
     origin: Instant,
@@ -109,6 +112,8 @@ impl Worker {
             cadence: Cadence::new(settings.fps),
             pending: AtomicBool::new(false),
             held: AtomicBool::new(false),
+            drop_every: AtomicU32::new(0),
+            drop_counter: AtomicU32::new(0),
             soundshare_failed: AtomicBool::new(false),
             origin: Instant::now(),
         });
@@ -195,6 +200,14 @@ impl Worker {
     /// keyframe, one never encoded costs nothing but a lower rate for a moment.
     pub fn hold(&self, held: bool) {
         self.state.held.store(held, Ordering::Release);
+    }
+
+    /// Drops one picture in `interval` before it is captured, at most every second one, for the sender's congestion
+    /// window: the encoder's rate falls by the same share, so the pictures that go keep their quality. `None` drops
+    /// none.
+    pub fn drop_every(&self, interval: Option<u32>) {
+        let interval = interval.map_or(0, |interval| interval.max(2));
+        self.state.drop_every.store(interval, Ordering::Release);
     }
 
     /// Makes the next picture a keyframe: a viewer asked for one, or joined.
@@ -422,7 +435,16 @@ fn run(
         {
             return false;
         }
-        gate.cadence.admit(micros(gate.origin).max(1))
+        if !gate.cadence.admit(micros(gate.origin).max(1)) {
+            return false;
+        }
+        // `cwnd_frame_counter_++ % cwnd_frame_drop_interval_ == 0` of libwebrtc's `VideoStreamEncoder::OnFrame`.
+        let every = gate.drop_every.load(Ordering::Acquire);
+        every == 0
+            || !gate
+                .drop_counter
+                .fetch_add(1, Ordering::AcqRel)
+                .is_multiple_of(every)
     };
     let delivered = state.clone();
     let deliver = move |frame: Frame| {

@@ -125,6 +125,16 @@ pub(crate) struct VideoSender {
     last_timestamp: u32,
     /// What became of the viewers' keyframe requests and repair requests, for the log.
     pub keyframes: KeyframeTally,
+    /// The congestion window's pushback, when the source can drop pictures for it.
+    cwnd: crate::bwe::CongestionWindow,
+    cwnd_enabled: bool,
+    /// Every this many pictures one is dropped for the window; the capture counts them as `cwnd_frame_counter_` counts.
+    cwnd_drop: Option<u32>,
+    /// The simulations' picture counter for the window.
+    #[cfg(test)]
+    cwnd_counter: u32,
+    /// The encoder rate last handed out by [`Self::tick_rate`].
+    reported_encoder: Option<u32>,
 }
 
 /// The keyframe side of a sender, for the log: requests taken, answered and held back, and why.
@@ -270,6 +280,12 @@ impl VideoSender {
             plis: 0,
             last_timestamp: 0,
             keyframes: KeyframeTally::default(),
+            cwnd: crate::bwe::CongestionWindow::default(),
+            cwnd_enabled: false,
+            cwnd_drop: None,
+            #[cfg(test)]
+            cwnd_counter: 0,
+            reported_encoder: None,
         };
         sender.rate.set_start(start);
         sender
@@ -357,6 +373,7 @@ impl VideoSender {
         if self.started.is_none() {
             return;
         }
+        self.update_pushback();
         let cause = LimitedCause::of(self.delay.usage());
         let target = self.rate.target;
         if self.reported_network == Some((target, cause)) {
@@ -368,6 +385,48 @@ impl VideoSender {
             .probes
             .set_estimated_bitrate(f64::from(target), cause, now);
         self.add_probes(&clusters, now);
+    }
+
+    /// The congestion window's verdict on the target (`MaybeTriggerOnNetworkChanged` with the window in drop-frame-only
+    /// mode): the target stays, and the share the window takes off is dropped as whole pictures.
+    fn update_pushback(&mut self) {
+        if !self.cwnd_enabled || !self.feedback_seen {
+            self.cwnd_drop = None;
+            return;
+        }
+        let target = self.rate.target;
+        let pushed = self.cwnd.pushback(target, self.minimum);
+        let reduce = f64::from(target.saturating_sub(pushed)) / f64::from(target.max(1));
+        self.cwnd_drop = crate::bwe::cwnd_drop_interval(target, reduce, self.minimum);
+    }
+
+    /// The congestion window's pushback drops pictures of this source (`QueueSize:350,MinBitrate:30000,DropFrame:true`,
+    /// on by default in the pinned engine). Only a source that can skip a picture before encoding takes it.
+    pub fn set_congestion_window(&mut self, enabled: bool) {
+        self.cwnd_enabled = enabled;
+        self.update_pushback();
+    }
+
+    /// Bytes the connection sent that no transport-wide feedback described yet (`UpdateOutstandingData`).
+    pub fn set_in_flight(&mut self, bytes: usize) {
+        self.cwnd.set_outstanding(bytes);
+    }
+
+    /// One picture in this many is dropped for the congestion window, when it drops any.
+    pub fn cwnd_drop_interval(&self) -> Option<u32> {
+        self.cwnd_drop
+    }
+
+    /// The simulations' capture: whether the next picture is encoded, false for every picture the congestion window
+    /// drops (`cwnd_frame_counter_++ % cwnd_frame_drop_interval_ == 0`).
+    #[cfg(test)]
+    pub fn take_picture(&mut self) -> bool {
+        let Some(interval) = self.cwnd_drop else {
+            return true;
+        };
+        let drop = self.cwnd_counter.is_multiple_of(interval);
+        self.cwnd_counter = self.cwnd_counter.wrapping_add(1);
+        !drop
     }
 
     /// The simulation's "before" run: loss-based control only, as this sender was without the delay-based estimator.
@@ -448,9 +507,14 @@ impl VideoSender {
         self.rate.target
     }
 
-    /// The encoder's rate: the target less the packets' overhead.
+    /// The encoder's rate: the target less the packets' overhead, and less the share of pictures the congestion window
+    /// drops, so each picture keeps its size.
     pub fn encoder_bitrate(&self) -> u32 {
-        payload_bitrate(self.rate.target, self.fps)
+        let target = self.rate.target;
+        let target = self
+            .cwnd_drop
+            .map_or(target, |interval| target - target / interval.max(1));
+        payload_bitrate(target, self.fps)
     }
 
     /// Whether the next encoded frame can be taken: the pacer's queue is within its time limit. A loop that checked
@@ -618,6 +682,7 @@ impl VideoSender {
             self.bytes_sent += wire.len() as u64;
             self.media_sent(packet, now);
         }
+        self.set_in_flight(transport.sent.in_flight());
         Ok(())
     }
 
@@ -697,6 +762,7 @@ impl VideoSender {
             .iter()
             .map(|report| transport.sent.feedback(report))
             .collect();
+        self.set_in_flight(transport.sent.in_flight());
         self.feedback_resolved(feedback, &transport_packets, now)
     }
 
@@ -741,6 +807,7 @@ impl VideoSender {
                 self.probes.set_alr_ended_time(now);
             }
             self.previously_in_alr = alr_start.is_some();
+            self.cwnd.feedback(packets, self.rate.target, now);
             let update = self.delay.feedback(packets, now, alr_start.is_some());
             if !self.delay_enabled {
                 continue;
@@ -808,11 +875,7 @@ impl VideoSender {
         {
             self.enter_fallback();
         }
-        let fps = self.fps;
-        let moved = self
-            .rate
-            .tick(now)
-            .map(|target| payload_bitrate(target, fps));
+        let moved = self.rate.tick(now).is_some();
         if self.probing && self.started.is_some() {
             // No periodic probe in the region before feedback shows the far end measures it.
             let alr_start = self.alr.start().filter(|_| self.feedback_seen);
@@ -821,7 +884,17 @@ impl VideoSender {
             self.add_probes(&clusters, now);
         }
         self.network_changed(now);
-        moved
+        let encoder = self.encoder_bitrate();
+        if moved
+            || self
+                .reported_encoder
+                .is_some_and(|reported| reported != encoder)
+        {
+            self.reported_encoder = Some(encoder);
+            return Some(encoder);
+        }
+        self.reported_encoder.get_or_insert(encoder);
+        None
     }
 
     /// Drops everything in flight: the encryption epoch changed, or the pacer stalled.

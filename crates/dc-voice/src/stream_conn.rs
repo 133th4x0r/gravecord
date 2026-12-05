@@ -247,6 +247,13 @@ impl Capture {
             share.source.set_bitrate(bitrate);
         }
     }
+    /// The congestion window drops one picture in `interval` before encoding. The synthetic and simulated sources
+    /// encode every picture.
+    fn drop_every(&self, interval: Option<u32>) {
+        if let Self::Screen(worker) = self {
+            worker.drop_every(interval);
+        }
+    }
     fn hold(&self, held: bool) {
         if let Self::Screen(worker) = self {
             worker.hold(held);
@@ -638,6 +645,8 @@ pub(crate) async fn run(
     let mut _clip_guard: Option<dc_clips::TapGuard> = None;
     // When a keyframe was last asked for the clip buffer's cut points.
     let mut clip_keyframe_asked: Option<Instant> = None;
+    // One picture in this many the capture drops for the sender's congestion window.
+    let mut cwnd_drop: Option<u32> = None;
     let mut sender: Option<VideoSender> = None;
     let overrides = source_overrides(source);
     // The server's keyframe interval (op 4 or 14) or plugin override, applied to the sender when it starts.
@@ -1009,6 +1018,7 @@ pub(crate) async fn run(
                         let mut video = VideoSender::new(video_ssrc, rtx_ssrc, min_bitrate, start, bitrate);
                         video.set_keyframe_interval(keyframe_interval);
                         video.set_screen_share(true);
+                        video.set_congestion_window(true);
                         video.set_framerate(source.limits().framerate);
                         sender = Some(video);
                         text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::video(ssrc, Some((video_ssrc, rtx_ssrc, Context::Stream, Some(source.limits()))))).await?;
@@ -1067,6 +1077,14 @@ pub(crate) async fn run(
                     {
                         capture.set_bitrate(bitrate);
                         debug!(bitrate, "stream bit rate steered");
+                    }
+                    if let (Some(sender), Some(capture)) = (sender.as_ref(), &capture) {
+                        let interval = sender.cwnd_drop_interval();
+                        if interval != cwnd_drop {
+                            debug!(?interval, "stream congestion window drop interval changed");
+                            cwnd_drop = interval;
+                            capture.drop_every(interval);
+                        }
                     }
                     if let (Some(sender), Some(capture)) = (sender.as_ref(), &capture)
                         && secure
@@ -1662,6 +1680,9 @@ pub(crate) async fn run(
                     {
                         if let Some(cum) = feedback.cumulative_lost {
                             video_packets_lost = video_packets_lost.max(cum);
+                        }
+                        if let Some(crypto) = transport.as_ref() {
+                            sender.set_in_flight(crypto.sent.in_flight());
                         }
                         if sender.feedback_resolved(&feedback, &resolved_twcc, now)
                             && let Some(capture) = &capture
