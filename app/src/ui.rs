@@ -5069,7 +5069,14 @@ impl Root {
             self.stream_privacy_code_modal.is_some(),
             self.vv.invite_suggestions_open,
             self.quest_bar_bounty.is_some(),
-            self.quests.activity_panel_card.is_some(),
+            self.quests
+                .activity_panel_card
+                .as_ref()
+                .is_some_and(|card| {
+                    plugin_hooks::questify::allows_account_panel_quest(
+                        card.enrolled || card.completed,
+                    )
+                }),
             self.quests.video_modal.is_some(),
             self.event_rsvp_picker.is_some(),
             self.quests.split_modal.is_some(),

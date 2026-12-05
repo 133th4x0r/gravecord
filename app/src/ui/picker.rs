@@ -1277,6 +1277,9 @@ impl Root {
         if !keep_open {
             self.picker = None;
         }
+        if refocus_composer_after_emoji(target, keep_open) {
+            self.keys.pending_composer_focus = true;
+        }
         cx.notify();
     }
 
@@ -2965,6 +2968,12 @@ impl Root {
     }
 }
 
+/// Whether inserting an emoji should focus the main composer on the next frame (even if it was unfocused before
+/// opening the picker). Shift-click (`keep_open`) leaves focus inside the picker.
+fn refocus_composer_after_emoji(target: Target, keep_open: bool) -> bool {
+    matches!(target, Target::Composer) && !keep_open
+}
+
 /// Module 335588: returns `(start, end)` gradient stops for the Nitro bottom-sheet upsell
 /// (`nitro-pink` when `is_emoji_picker_overlay || use_nitro_gradient`, else `green`).
 pub(crate) fn nitro_upsell_gradient_stops(
@@ -3062,5 +3071,20 @@ mod toggle_tests {
             "Take your emoji game to the next level"
         );
         assert!(dc_intl::t("dURIzS").contains("Nitro"));
+    }
+
+    #[test]
+    fn emoji_insert_refocuses_composer_only_when_closing_composer_picker() {
+        assert!(refocus_composer_after_emoji(Target::Composer, false));
+        assert!(!refocus_composer_after_emoji(Target::Composer, true));
+        assert!(!refocus_composer_after_emoji(Target::ForwardNote, false));
+        assert!(!refocus_composer_after_emoji(Target::Field, false));
+        assert!(!refocus_composer_after_emoji(
+            Target::Reaction {
+                channel: 1,
+                message: 2,
+            },
+            false,
+        ));
     }
 }
