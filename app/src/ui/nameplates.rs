@@ -598,6 +598,11 @@ fn animation_key(sku: Id) -> String {
 /// already asked for, and the plate would keep its still picture for good.
 fn release_all(cache: &mut Cache, requested: &mut HashSet<String>) -> Vec<Arc<RenderImage>> {
     let preparation = cache.prepare(&[], &[], &HashSet::new());
+    tracing::debug!(
+        animations = preparation.forgotten.len(),
+        frames = preparation.retired.len(),
+        "nameplates released"
+    );
     for sku in preparation.forgotten {
         requested.remove(&animation_key(sku));
     }
@@ -1267,6 +1272,11 @@ mod tests {
         cache.seen.insert(1);
         let work = cache.prepare(&[(1, 10, true)], &[(1, 10)], &HashSet::new());
         assert!(work.deadline.is_some());
+        // 100 ms on, the plate shows its next frame.
+        let shown = cache.frozen[&1].1;
+        cache.epoch -= ms(100);
+        render_playing(&mut cache, &mut images, &mut requested);
+        assert_ne!(cache.frozen[&1].1, shown);
     }
 
     #[test]
