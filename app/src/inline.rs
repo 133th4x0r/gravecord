@@ -1574,10 +1574,11 @@ impl Inline {
                         .boxed
                         .as_ref()
                         .and_then(|style| style.group);
-                    // The piece under the pointer, or another of its group (an empty piece shares its start with
-                    // the next one, so the piece index decides).
-                    let inside = over.flatten().is_some_and(|(at, piece)| {
-                        (at == fragment.start && piece == fragment.piece)
+                    // The piece under the pointer, whichever line of it, or another of its group (an empty piece
+                    // shares its start with the next one, so the piece index decides). A link that wraps is one
+                    // piece in several fragments, all underlined together (`a:hover` underlines every line box).
+                    let inside = over.flatten().is_some_and(|(_, piece)| {
+                        piece == fragment.piece
                             || group.is_some_and(|group| {
                                 pieces[piece].boxed.as_ref().and_then(|style| style.group)
                                     == Some(group)
