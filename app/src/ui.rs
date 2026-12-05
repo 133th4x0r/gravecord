@@ -4842,6 +4842,9 @@ impl Root {
     }
 
     fn select(&mut self, guild: Id, channel: Option<Id>) {
+        // Going to a server without naming a channel lands on the one last open there, else its default
+        // (778858 `transitionToGuildSync` never routes to a server without a channel).
+        let channel = channel.or_else(|| self.last_channel_of(guild));
         let same_channel = channel == self.channel;
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         self.better_backreading_save_current();
