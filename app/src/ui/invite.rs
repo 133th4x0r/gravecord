@@ -311,6 +311,15 @@ impl Root {
     }
 
     /// Opens the instant invite modal for a specific channel & target (module 520006 / 137811).
+    /// An event's invite open while the events dialog is: it draws over that dialog.
+    pub(super) fn invite_over_events(&self) -> bool {
+        self.guild_events.is_some()
+            && self
+                .invite
+                .as_ref()
+                .is_some_and(|invite| matches!(invite.target, InviteTarget::Event { .. }))
+    }
+
     pub(super) fn open_invite_for(
         &mut self,
         channel: Id,
