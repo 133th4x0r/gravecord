@@ -966,6 +966,25 @@ static IMAGE_DRAWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6
 /// a time draw a picker's forty stills in about 150 ms instead of 90, and the picker fills in as soon (one at a time
 /// left some cells blank 100 ms longer).
 static LOTTIE_STILLS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Reads and writes of the picture cache on disk at once. Each ran on its own blocking thread: a settings page asking
+/// for a hundred pictures started a hundred threads (45 to 160), and the heap kept what they had touched.
+static DISK_CACHE_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// Runs `work` (a read of the picture cache on disk) on a blocking thread once one of the [`DISK_CACHE_IO`] slots is
+/// free.
+async fn disk_cache_io<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    #[cfg(feature = "capture")]
+    if crate::perf::legacy("diskio") {
+        return tokio::task::spawn_blocking(work).await.ok();
+    }
+    let _slot = DISK_CACHE_IO.acquire().await.ok();
+    tokio::task::spawn_blocking(work).await.ok()
+}
+
+/// Writes to the picture cache on disk behind the [`DISK_CACHE_IO`] slots, without waiting for the write.
+fn save_to_disk_cache(work: impl FnOnce() + Send + 'static) {
+    tokio::spawn(disk_cache_io(work));
+}
 /// Pure classification of whether an asset kind is suitable for `img-cache` raw disk persistence.
 pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
     if url.starts_with("data:")
@@ -1073,15 +1092,15 @@ pub(crate) fn is_immutable_cdn_url(url: &str) -> bool {
 async fn fetch_cached_sheet(client: &Arc<Client>, url: &str) -> Result<Vec<u8>, dc_http::Error> {
     if crate::ui::start_cache::enabled() {
         let lookup = url.to_owned();
-        if let Ok(Some(cached)) =
-            tokio::task::spawn_blocking(move || crate::ui::shop::art_cache::read_raw(&lookup)).await
+        if let Some(Some(cached)) =
+            disk_cache_io(move || crate::ui::shop::art_cache::read_raw(&lookup)).await
         {
             if cached.stale {
                 let refresh_client = Arc::clone(client);
                 let refresh_url = url.to_owned();
                 tokio::spawn(async move {
                     if let Ok(fresh) = refresh_client.fetch_public(&refresh_url).await {
-                        tokio::task::spawn_blocking(move || {
+                        save_to_disk_cache(move || {
                             crate::ui::shop::art_cache::write_raw(&refresh_url, &fresh);
                         });
                     }
@@ -1094,7 +1113,7 @@ async fn fetch_cached_sheet(client: &Arc<Client>, url: &str) -> Result<Vec<u8>, 
     if crate::ui::start_cache::enabled() {
         let save_url = url.to_owned();
         let save_bytes = bytes.clone();
-        tokio::task::spawn_blocking(move || {
+        save_to_disk_cache(move || {
             crate::ui::shop::art_cache::write_raw(&save_url, &save_bytes);
         });
     }
@@ -4409,11 +4428,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         !key.starts_with("shop:img:") && disk_cacheable_raw_image(&key, &url);
                     if key.starts_with("shop:img:") {
                         let (at, drawn_in) = (url.clone(), shop_box);
-                        let cached = tokio::task::spawn_blocking(move || {
+                        let cached = disk_cache_io(move || {
                             crate::ui::shop::art_cache::read(&at, drawn_in)
                         })
                         .await
-                        .ok()
                         .flatten();
                         if let Some(cached) = cached {
                             let flattened_anim = is_shop_animated_url(&url)
@@ -4431,12 +4449,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     } else if cache_raw {
                         let at = url.clone();
                         let lottie_still = is_lottie_still(&key, &at);
-                        let cached = tokio::task::spawn_blocking(move || {
-                            crate::ui::shop::art_cache::read_raw(&at)
-                        })
-                        .await
-                        .ok()
-                        .flatten();
+                        let cached =
+                            disk_cache_io(move || crate::ui::shop::art_cache::read_raw(&at))
+                                .await
+                                .flatten();
                         if let Some(cached) = cached {
                             let needs_mp4_decode =
                                 is_picker_image(&key) && cached.bytes.get(4..8) == Some(b"ftyp");
@@ -4641,7 +4657,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 Ok(Some(bytes)) => {
                                     if let Some(raw) = raw_for_cache {
                                         let at = url.clone();
-                                        tokio::task::spawn_blocking(move || {
+                                        save_to_disk_cache(move || {
                                             crate::ui::shop::art_cache::write_raw(&at, &raw);
                                         });
                                     }
@@ -4684,7 +4700,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             match fitted {
                                 Ok(bytes) => {
                                     let (at, written) = (url.clone(), bytes.clone());
-                                    tokio::task::spawn_blocking(move || {
+                                    save_to_disk_cache(move || {
                                         crate::ui::shop::art_cache::write(&at, shop_box, &written)
                                     });
                                     let _ = updates.send(Update::Image { key, bytes });
@@ -4704,7 +4720,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         {
                             if cache_raw {
                                 let (at, written) = (url.clone(), bytes.clone());
-                                tokio::task::spawn_blocking(move || {
+                                save_to_disk_cache(move || {
                                     crate::ui::shop::art_cache::write_raw(&at, &written);
                                 });
                             }
@@ -4756,7 +4772,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         Ok(bytes) => {
                             if cache_raw {
                                 let (at, written) = (url.clone(), bytes.clone());
-                                tokio::task::spawn_blocking(move || {
+                                save_to_disk_cache(move || {
                                     crate::ui::shop::art_cache::write_raw(&at, &written);
                                 });
                             }
