@@ -112,6 +112,10 @@ impl Stickers {
     pub(crate) fn has_staged(&self) -> bool {
         self.staged.is_some()
     }
+
+    pub(super) fn clear_picker(&mut self) {
+        self.picker = None;
+    }
 }
 
 /// Module 378058 `zg`: the picture's address for a sticker.
