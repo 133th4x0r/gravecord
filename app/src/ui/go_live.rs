@@ -998,6 +998,17 @@ pub(super) fn is_blank(picture: &dc_media::Picture) -> bool {
         })
 }
 
+/// Drains cached source-picker thumbnails and releases the map's backing allocation.
+fn drain_listing_thumbs() -> Vec<Arc<RenderImage>> {
+    LISTING.with(|listing| {
+        let mut listing = listing.borrow_mut();
+        let drained: Vec<Arc<RenderImage>> =
+            listing.thumbs.drain().map(|(_, image)| image).collect();
+        listing.thumbs.shrink_to_fit();
+        drained
+    })
+}
+
 /// The listed sources of the last listing, for the picker's refresh order.
 fn listing_order(tab: Tab) -> Vec<SourceId> {
     LISTING.with(|listing| {
@@ -1042,7 +1053,17 @@ impl Root {
         cx.notify();
     }
 
-    /// Closes the picker. The listing and its pictures stay for the next open.
+    /// Drops cached Go Live source-picker thumbnails when the picker modal is closed.
+    pub(super) fn clear_go_live_thumbnails(&self, cx: &mut gpui::App) {
+        if self.go_live.is_some() {
+            return;
+        }
+        for image in drain_listing_thumbs() {
+            cx.drop_image(image, None);
+        }
+    }
+
+    /// Closes the picker and releases its cached preview and thumbnail images.
     pub(super) fn close_go_live(&mut self, cx: &mut Context<Self>) {
         if let Some(state) = self.go_live.take() {
             state.pick_cancel.store(true, Ordering::Release);
@@ -1052,7 +1073,11 @@ impl Root {
             if let Some(preview) = state.preview {
                 cx.drop_image(preview, None);
             }
+            if let Some(preview) = state.game.and_then(|game| game.preview) {
+                cx.drop_image(preview, None);
+            }
         }
+        self.clear_go_live_thumbnails(cx);
         cx.notify();
     }
 
@@ -1390,6 +1415,21 @@ impl Root {
         audio_apps: Vec<AudioApp>,
         cx: &mut Context<Self>,
     ) -> Option<Tab> {
+        let alive = self
+            .go_live
+            .as_ref()
+            .is_some_and(|state| state.generation == generation);
+        if !alive {
+            for (_, image) in icons {
+                cx.drop_image(image, None);
+            }
+            for app in audio_apps {
+                if let Some(icon) = app.icon {
+                    cx.drop_image(icon, None);
+                }
+            }
+            return None;
+        }
         let mut dropped = Vec::new();
         LISTING.with(|listing| {
             let mut listing = listing.borrow_mut();
@@ -1443,10 +1483,11 @@ impl Root {
             .as_ref()
             .is_some_and(|state| state.generation == generation);
         if let Some(image) = image {
-            let listed = LISTING.with(|listing| {
-                let listing = listing.borrow();
-                listing.sources.iter().any(|source| source.id == id)
-            });
+            let listed = alive
+                && LISTING.with(|listing| {
+                    let listing = listing.borrow();
+                    listing.sources.iter().any(|source| source.id == id)
+                });
             if listed {
                 if let Some(old) =
                     LISTING.with(|listing| listing.borrow_mut().thumbs.insert(id, image))
@@ -4124,5 +4165,27 @@ mod tests {
                 30
             ));
         }
+    }
+
+    #[test]
+    fn drain_listing_thumbs_returns_all_images_and_shrinks_map() {
+        let make_img = || {
+            let buf = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+            Arc::new(RenderImage::new(vec![image::Frame::new(buf)]).transient())
+        };
+        LISTING.with(|listing| {
+            let mut listing = listing.borrow_mut();
+            listing.thumbs.clear();
+            listing.thumbs.insert(SourceId::Display(1), make_img());
+            listing.thumbs.insert(SourceId::Window(2), make_img());
+        });
+        let drained = drain_listing_thumbs();
+        assert_eq!(drained.len(), 2);
+        LISTING.with(|listing| {
+            let listing = listing.borrow();
+            assert!(listing.thumbs.is_empty());
+            assert_eq!(listing.thumbs.capacity(), 0);
+        });
+        assert!(drain_listing_thumbs().is_empty());
     }
 }

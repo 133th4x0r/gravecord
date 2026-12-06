@@ -36,6 +36,9 @@ const INLINE_HIDE_SECS: f64 = 3.0;
 const FULLSCREEN_HIDE_SECS: f64 = 1.0;
 const CENTER_POP_MS: f64 = 400.0;
 const MAX_CACHED_PLAYERS: usize = 16;
+/// How long a paused VOD player keeps its background `dc-video-vod` worker, decoder, decoded lookahead ring, and
+/// audio clip alive before suspending them while keeping its currently displayed frame and playhead.
+pub(super) const IDLE_PAUSED_RELEASE: Duration = Duration::from_secs(30);
 /// While a video plays the page is drawn again when its next frame is due, read at each display refresh; at the
 /// latest this long after the last draw, for the clock and the progress bar when no frame comes (the picture ended
 /// before the sound, or the decoder is behind).
@@ -89,6 +92,8 @@ struct Entry {
     has_clicked_play: bool,
     mouse_inside: bool,
     last_interaction: Instant,
+    /// When a running worker last became paused/stopped, cleared while playing or suspended.
+    paused_since: Option<Instant>,
     center_flash: Option<(&'static str, Instant)>,
     scrub_bounds: Bounds<Pixels>,
     scrub_hover: Option<f32>,
@@ -134,6 +139,7 @@ impl Entry {
             has_clicked_play: auto_play,
             mouse_inside: false,
             last_interaction: Instant::now(),
+            paused_since: None,
             center_flash: None,
             scrub_bounds: Bounds::default(),
             scrub_hover: None,
@@ -391,6 +397,7 @@ impl VideoHub {
                 entry.src = src.to_owned();
                 entry.aspect_size = aspect_size;
                 entry.has_clicked_play = auto_play;
+                entry.paused_since = None;
                 entry.player = VodPlayer::new(engine_key, src, preloaded);
                 if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
                     entry.player.set_playback_rate(
@@ -416,9 +423,11 @@ impl VideoHub {
     }
 
     fn pause_others(&mut self, active_key: &str) {
+        let now = Instant::now();
         for (key, entry) in &mut self.entries {
             if key != active_key && entry.player.playing() {
                 entry.player.pause();
+                entry.paused_since = entry.player.has_worker().then_some(now);
             }
         }
     }
@@ -439,6 +448,7 @@ impl VideoHub {
             entry.last_interaction = now;
             if was_playing {
                 entry.player.pause();
+                entry.paused_since = entry.player.has_worker().then_some(now);
                 entry.center_flash = Some(("clips_pause", now));
             } else {
                 if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
@@ -447,6 +457,7 @@ impl VideoHub {
                     );
                 }
                 entry.player.play(volume, muted);
+                entry.paused_since = None;
                 entry.center_flash = Some((if ended { "media_replay" } else { "clips_play" }, now));
             }
             entry.tick = entry.player.tick();
@@ -470,6 +481,7 @@ impl VideoHub {
         let pos = entry.tick.position;
         if entry.player.playing() {
             entry.player.pause();
+            entry.paused_since = entry.player.has_worker().then(Instant::now);
         }
         entry.tick = entry.player.tick();
         Some(pos)
@@ -542,10 +554,14 @@ impl VideoHub {
         };
         let (volume, muted) = (self.volume, self.muted);
         if let Some(entry) = self.entries.get_mut(&drag.key) {
+            let now = Instant::now();
             if drag.resume_after {
                 entry.player.play(volume, muted);
+                entry.paused_since = None;
+            } else {
+                entry.paused_since = entry.player.has_worker().then_some(now);
             }
-            entry.last_interaction = Instant::now();
+            entry.last_interaction = now;
             entry.tick = entry.player.tick();
         }
     }
@@ -698,6 +714,11 @@ impl VideoHub {
             let tick = entry.player.tick();
             retired.extend(tick.retired.iter().cloned());
             entry.tick = tick;
+            if entry.tick.playing || !entry.player.has_worker() {
+                entry.paused_since = None;
+            } else if entry.paused_since.is_none() {
+                entry.paused_since = Some(now);
+            }
 
             // A playing video is followed at the display's refresh rather than by a timer, whose period on Windows
             // is the system tick (15.6 ms): a 16 ms timer fired every other tick, about 32 times a second and
@@ -789,6 +810,7 @@ impl VideoHub {
                 self.pending_retired.extend(images);
             }
         }
+        self.prune_unused_preloaded();
     }
 
     /// Whether a lightbox or full-screen video plays (its sound is the shared engine's).
@@ -810,11 +832,69 @@ impl VideoHub {
     }
 
     pub(super) fn pause_all(&mut self) {
+        let now = Instant::now();
         for entry in self.entries.values_mut() {
             if entry.player.playing() {
                 entry.player.pause();
+                entry.paused_since = entry.player.has_worker().then_some(now);
             }
         }
+    }
+
+    fn prune_unused_preloaded(&mut self) {
+        if self.preloaded.is_empty() {
+            return;
+        }
+        let entries = &self.entries;
+        self.preloaded
+            .retain(|src, _| entries.values().any(|entry| entry.src == *src));
+        self.preloaded.shrink_to_fit();
+    }
+
+    /// Suspends idle paused `dc-video-vod` workers that have remained paused for at least `min_idle`, returning the
+    /// number of suspended workers and any retired lookahead textures to drop from GPUI. Currently displayed paused
+    /// frames, playheads, durations, and `media_info` stay intact so resuming is seamless with zero blank flash.
+    pub(super) fn release_idle_paused(
+        &mut self,
+        now: Instant,
+        min_idle: Duration,
+        lightbox_open: bool,
+        pip_source_key: Option<&str>,
+    ) -> (usize, Vec<Arc<RenderImage>>) {
+        let fullscreen = self.fullscreen.as_ref().map(|fs| fs.key.clone());
+        let scrubbing = self.scrub_drag.as_ref().map(|drag| drag.key.clone());
+        let mut suspended = 0usize;
+        let mut retired = std::mem::take(&mut self.pending_retired);
+        for (key, entry) in &mut self.entries {
+            if entry.player.playing() || !entry.player.has_worker() {
+                entry.paused_since = None;
+                continue;
+            }
+            if fullscreen.as_deref() == Some(key.as_str())
+                || (lightbox_open && key.starts_with("lb:"))
+                || pip_source_key == Some(key.as_str())
+                || scrubbing.as_deref() == Some(key.as_str())
+            {
+                continue;
+            }
+            if !min_idle.is_zero() {
+                let since = *entry.paused_since.get_or_insert(now);
+                if now.saturating_duration_since(since) < min_idle {
+                    continue;
+                }
+            }
+            let (did_suspend, images) = entry.player.suspend_idle();
+            retired.extend(images);
+            if did_suspend {
+                suspended += 1;
+                entry.paused_since = None;
+                let tick = entry.player.tick();
+                retired.extend(tick.retired.iter().cloned());
+                entry.tick = tick;
+            }
+        }
+        self.prune_unused_preloaded();
+        (suspended, retired)
     }
 
     pub(super) fn release_prefix(&mut self, prefix: &str) -> Vec<Arc<RenderImage>> {
@@ -830,6 +910,7 @@ impl VideoHub {
                 out.extend(entry.player.take_all_images());
             }
         }
+        self.prune_unused_preloaded();
         out
     }
 }
@@ -1004,6 +1085,35 @@ impl Root {
         });
     }
 
+    /// Suspends idle paused VOD workers (immediately under hide/pressure, or after [`IDLE_PAUSED_RELEASE`] on the
+    /// periodic trim tick), releases retired lookahead images, and trims conversion scratch and GPU/heap pools when
+    /// any worker stopped.
+    pub(super) fn release_idle_paused_videos(&mut self, immediate: bool, cx: &mut gpui::App) -> usize {
+        let min_idle = if immediate {
+            Duration::ZERO
+        } else {
+            IDLE_PAUSED_RELEASE
+        };
+        let pip_key = super::plugin_hooks::picture_in_picture::active_source_key();
+        let (suspended, retired) = self.video_hub.borrow_mut().release_idle_paused(
+            Instant::now(),
+            min_idle,
+            self.lightbox.is_some(),
+            pip_key.as_deref(),
+        );
+        for image in retired {
+            cx.drop_image(image, None);
+        }
+        if suspended > 0 {
+            dc_media::trim_scratch();
+            cx.defer(|cx| {
+                super::memory_trim::trim_gpui_buffers(cx);
+                crate::heap_trim::wake();
+            });
+        }
+        suspended
+    }
+
     pub(super) fn release_lightbox_videos(
         &mut self,
         window: Option<&mut Window>,
@@ -1166,6 +1276,7 @@ impl Root {
         if let Some(entry) = hub.entries.get_mut(key) {
             entry.player.seek(pos);
             entry.player.play(vol, muted);
+            entry.paused_since = None;
             entry.tick = entry.player.tick();
         }
         cx.notify();
@@ -3807,5 +3918,129 @@ mod tests {
         hub.ensure_entry(key, other, (64, 48), false);
         assert_ne!(hub.entries[key].player.engine_key(), engine_a);
         hub.release_inline();
+    }
+
+    #[test]
+    fn video_hub_releases_idle_paused_workers_and_respects_exclusions() {
+        let palette = [
+            [230, 30, 30],
+            [230, 30, 30],
+            [30, 220, 30],
+            [30, 220, 30],
+            [30, 80, 235],
+            [30, 80, 235],
+        ];
+        let mp4 = Arc::new(synthetic_mp4(64, 48, 2, &palette, 2).expect("synthetic mp4"));
+        let mut hub = VideoHub::new();
+
+        let wait_entry = |hub: &mut VideoHub, key: &str| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Some(entry) = hub.entries.get_mut(key) {
+                    entry.tick = entry.player.tick();
+                    if matches!(entry.tick.status, LoadStatus::Ready) && entry.tick.frame.is_some()
+                    {
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("entry {key} did not reach ready frame");
+        };
+
+        let keys = [
+            ("att:idle", "https://example.test/idle.mp4"),
+            ("att:playing", "https://example.test/playing.mp4"),
+            ("att:fs", "https://example.test/fs.mp4"),
+            ("lb:att:box", "https://example.test/box.mp4"),
+            ("att:pip", "https://example.test/pip.mp4"),
+            ("att:scrub", "https://example.test/scrub.mp4"),
+        ];
+        for (key, src) in keys {
+            hub.seed_bytes(src, mp4.clone());
+            hub.ensure_entry(key, src, (64, 48), true);
+            wait_entry(&mut hub, key);
+        }
+        // Extra unreferenced preloaded blob must be evicted when idle sweep runs.
+        hub.seed_bytes("https://example.test/orphan.mp4", mp4);
+
+        let base = Instant::now();
+        // Pause all except `att:playing`, seek `att:idle` to 1.0 s so position retention is verified.
+        for (key, _) in keys {
+            if key == "att:playing" {
+                let (vol, muted) = (hub.volume, hub.muted);
+                let entry = hub.entries.get_mut(key).unwrap();
+                if !entry.player.playing() {
+                    entry.player.play(vol, muted);
+                }
+                entry.paused_since = None;
+                continue;
+            }
+            let entry = hub.entries.get_mut(key).unwrap();
+            entry.player.pause();
+            if key == "att:idle" {
+                entry.player.seek(1.0);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    entry.tick = entry.player.tick();
+                    if entry.tick.frame.is_some() && (entry.tick.position - 1.0).abs() < 1e-6 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            entry.paused_since = Some(base);
+        }
+        hub.fullscreen = Some(FullscreenVideo {
+            key: "att:fs".to_owned(),
+            src: "https://example.test/fs.mp4".to_owned(),
+            aspect_size: (64, 48),
+            poster_key: None,
+        });
+        hub.scrub_drag = Some(ScrubDrag {
+            key: "att:scrub".to_owned(),
+            fraction: 0.25,
+            resume_after: false,
+        });
+
+        // Before IDLE_PAUSED_RELEASE elapses, no worker is suspended (unreferenced preloaded entry is pruned).
+        let (early, _) = hub.release_idle_paused(
+            base + IDLE_PAUSED_RELEASE - Duration::from_secs(1),
+            IDLE_PAUSED_RELEASE,
+            true,
+            Some("att:pip"),
+        );
+        assert_eq!(early, 0);
+        assert!(hub.entries["att:idle"].player.has_worker());
+        assert!(!hub.preloaded.contains_key("https://example.test/orphan.mp4"));
+
+        // After IDLE_PAUSED_RELEASE, only `att:idle` suspends while preserving its frame & position.
+        let (suspended, _) = hub.release_idle_paused(
+            base + IDLE_PAUSED_RELEASE,
+            IDLE_PAUSED_RELEASE,
+            true,
+            Some("att:pip"),
+        );
+        assert_eq!(suspended, 1);
+        assert!(!hub.entries["att:idle"].player.has_worker());
+        assert!(hub.entries["att:idle"].tick.frame.is_some());
+        assert!((hub.entries["att:idle"].tick.position - 1.0).abs() < 1e-6);
+
+        // Excluded entries keep their workers alive.
+        assert!(hub.entries["att:playing"].player.has_worker());
+        assert!(hub.entries["att:fs"].player.has_worker());
+        assert!(hub.entries["lb:att:box"].player.has_worker());
+        assert!(hub.entries["att:pip"].player.has_worker());
+        assert!(hub.entries["att:scrub"].player.has_worker());
+
+        // Once lightbox closes, the paused `lb:` worker suspends cleanly as well.
+        let (lb_suspended, _) = hub.release_idle_paused(
+            base + IDLE_PAUSED_RELEASE,
+            IDLE_PAUSED_RELEASE,
+            false,
+            Some("att:pip"),
+        );
+        assert_eq!(lb_suspended, 1);
+        assert!(!hub.entries["lb:att:box"].player.has_worker());
     }
 }

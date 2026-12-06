@@ -214,6 +214,8 @@ pub(crate) struct VodPlayer {
     url: String,
     sync: Arc<SyncState>,
     started: bool,
+    /// `true` after [`Self::suspend_idle`] stopped the worker while keeping the displayed paused frame and position.
+    suspended: bool,
     playing: bool,
     ended: bool,
     position_secs: f64,
@@ -257,6 +259,7 @@ impl VodPlayer {
                 wake: Condvar::new(),
             }),
             started: false,
+            suspended: false,
             playing: false,
             ended: false,
             position_secs: 0.0,
@@ -331,6 +334,7 @@ impl VodPlayer {
             shared.shutdown = false;
         }
         self.started = true;
+        self.suspended = false;
         let sync = self.sync.clone();
         let url = self.url.clone();
         let key = self.key.clone();
@@ -425,8 +429,78 @@ impl VodPlayer {
         self.playing
     }
 
+    pub(crate) fn has_worker(&self) -> bool {
+        self.started && self.worker.is_some()
+    }
+
     pub(crate) fn ended(&self) -> bool {
         self.ended
+    }
+
+    /// Shuts down an idle paused `dc-video-vod` worker, its decoder, decoded lookahead ring, and decoded audio clip
+    /// while preserving `current_frame`, `position_secs`, duration, dimensions, and `media_info` so the paused tile
+    /// keeps painting without a blank flash and transparently restarts on Play or Seek.
+    pub(crate) fn suspend_idle(&mut self) -> (bool, Vec<Arc<RenderImage>>) {
+        if self.playing || !self.has_worker() {
+            return (false, Vec::new());
+        }
+        let mut retired = Vec::new();
+        let preserved = match self.sync.shared.lock() {
+            Ok(mut shared) => {
+                shared.shutdown = true;
+                shared.clear_ring();
+                retired.append(&mut shared.retired);
+                shared.audio = None;
+                let status = match &shared.status {
+                    LoadStatus::Loading => LoadStatus::Idle,
+                    other => other.clone(),
+                };
+                WorkerShared {
+                    status,
+                    preloaded: shared.preloaded.clone(),
+                    dimensions: shared.dimensions,
+                    duration_secs: shared.duration_secs,
+                    audio: None,
+                    media: shared.media.clone(),
+                    decoded_frames: shared.decoded_frames,
+                    dropped_frames: shared.dropped_frames,
+                    late_before: None,
+                    loaded_at: shared.loaded_at,
+                    ring: VecDeque::new(),
+                    retired: Vec::new(),
+                    pending_seek_secs: None,
+                    seek_generation: shared.seek_generation,
+                    eof_decoded: false,
+                    shutdown: false,
+                    #[cfg(feature = "capture")]
+                    forced_clock_secs: shared.forced_clock_secs,
+                }
+            }
+            Err(_) => return (false, retired),
+        };
+        let old_sync = std::mem::replace(
+            &mut self.sync,
+            Arc::new(SyncState {
+                shared: Mutex::new(preserved),
+                wake: Condvar::new(),
+            }),
+        );
+        old_sync.wake.notify_all();
+        drop(self.worker.take());
+        self.started = false;
+        self.suspended = true;
+        if self.audio_started {
+            let engine = self.audio_engine();
+            let status = engine.status();
+            let still_ours = status.key.as_deref() == Some(&self.key)
+                || self.engine_asked.is_some_and(|(seq, _)| status.play_seq < seq);
+            if still_ours {
+                engine.stop();
+            }
+            self.audio_started = false;
+            self.engine_asked = None;
+        }
+        (true, retired)
     }
 
     pub(crate) fn play(&mut self, volume: f32, muted: bool) {
@@ -455,7 +529,7 @@ impl VodPlayer {
             }
             self.started = false;
         }
-        self.start_load();
+        let was_suspended = self.suspended;
         let (audio, duration) = self
             .sync
             .shared
@@ -465,6 +539,18 @@ impl VodPlayer {
         let restart = self.ended
             || duration
                 .is_some_and(|dur| dur > 0.0 && self.position_secs >= dur - SEEK_END_EPSILON);
+        if was_suspended && !restart {
+            if self.position_secs > 0.0
+                && let Ok(mut shared) = self.sync.shared.lock()
+            {
+                shared.seek_generation = shared.seek_generation.wrapping_add(1);
+                self.active_seek_generation = shared.seek_generation;
+                shared.pending_seek_secs = Some(self.position_secs);
+                shared.late_before = None;
+            }
+            self.frame_stale = self.current_frame.is_some();
+        }
+        self.start_load();
         if restart {
             self.seek(0.0);
         }
@@ -2258,5 +2344,93 @@ mod tests {
             "dropping an ended VodPlayer must unload the engine clip (got {:?})",
             engine.status().key
         );
+    }
+
+    #[test]
+    fn suspend_idle_stops_worker_preserves_frame_and_resumes_at_saved_position() {
+        let palette = [
+            [220, 40, 40],
+            [220, 40, 40],
+            [40, 220, 40],
+            [40, 220, 40],
+            [40, 80, 220],
+            [40, 80, 220],
+        ];
+        let mp4 = Arc::new(synthetic_mp4(64, 48, 2, &palette, 2).expect("synthetic mp4"));
+        let engine = Arc::new(voice_player::Engine::start(true));
+        let mut player = VodPlayer::new(
+            "video:test-suspend-idle",
+            "https://example.invalid/suspend.mp4",
+            Some(mp4),
+        );
+        player.test_engine = Some(engine.clone());
+        player.start_load();
+        let ready = wait_ready(&mut player);
+        assert!(ready.frame.is_some());
+        assert!(player.has_worker());
+        let saved_duration = ready.duration;
+        let saved_media = player.media_info().expect("media info loaded").file_size;
+
+        player.attach_audio_for_test(Arc::new(Clip::from_samples(vec![0.1; 48_000 * 3])));
+        player.play(1.0, false);
+        for _ in 0..50 {
+            let _ = player.tick();
+            if player.audio_started
+                && engine.status().key.as_deref() == Some("video:test-suspend-idle")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Playing player must not be suspended.
+        let (suspended_while_playing, _) = player.suspend_idle();
+        assert!(!suspended_while_playing);
+        assert!(player.has_worker());
+
+        player.pause();
+        player.seek(1.0);
+        let seek_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < seek_deadline {
+            let tick = player.tick();
+            if !player.frame_stale && tick.frame.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let (suspended, _retired) = player.suspend_idle();
+        assert!(suspended);
+        assert!(!player.has_worker());
+        assert!(!player.suspend_idle().0, "second suspend is a no-op");
+
+        let paused_tick = player.tick();
+        assert!(paused_tick.frame.is_some(), "paused frame stays visible");
+        assert!((paused_tick.position - 1.0).abs() < 1e-6);
+        assert_eq!(paused_tick.duration, saved_duration);
+        assert_eq!(
+            player.media_info().map(|info| info.file_size),
+            Some(saved_media)
+        );
+        assert!(!paused_tick.needs_redraw);
+
+        // Shared audio engine clip is released when suspended.
+        let mut unloaded = false;
+        for _ in 0..40 {
+            if engine.status().key.is_none() {
+                unloaded = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(unloaded, "suspending must release engine audio clip");
+
+        // Resuming transparently spawns a fresh worker at the preserved position without dropping the frame.
+        player.play(1.0, false);
+        assert!(player.has_worker());
+        assert!(player.tick().frame.is_some());
+        let resumed = wait_ready(&mut player);
+        assert!(resumed.frame.is_some());
+        assert!(resumed.position >= 1.0);
     }
 }

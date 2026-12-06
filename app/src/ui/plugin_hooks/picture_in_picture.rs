@@ -20,11 +20,17 @@ use std::time::Duration;
 thread_local! {
     static PIP_WINDOW: RefCell<Option<WindowHandle<PiPWindow>>> = const { RefCell::new(None) };
     static PIP_PLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PIP_SOURCE_KEY: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Whether the floating PictureInPicture window is currently playing video.
 pub(in crate::ui) fn is_playing() -> bool {
     PIP_PLAYING.get()
+}
+
+/// Source key of the video currently open in the floating PictureInPicture window, if any.
+pub(in crate::ui) fn active_source_key() -> Option<String> {
+    PIP_SOURCE_KEY.with(|slot| slot.borrow().clone())
 }
 
 pub(in crate::ui) fn on() -> bool {
@@ -54,6 +60,11 @@ impl Drop for PiPWindow {
     fn drop(&mut self) {
         self.player.pause();
         PIP_PLAYING.set(false);
+        PIP_SOURCE_KEY.with(|slot| {
+            if slot.borrow().as_deref() == Some(self.source_key.as_str()) {
+                *slot.borrow_mut() = None;
+            }
+        });
         PIP_WINDOW.with(|slot| *slot.borrow_mut() = None);
     }
 }
@@ -70,6 +81,11 @@ impl PiPWindow {
                 this.update_power_mode(cx);
             });
         }
+        PIP_SOURCE_KEY.with(|slot| {
+            if slot.borrow().as_deref() == Some(src_key.as_str()) {
+                *slot.borrow_mut() = None;
+            }
+        });
         PIP_WINDOW.with(|slot| *slot.borrow_mut() = None);
         window.remove_window();
     }
@@ -368,6 +384,7 @@ impl Root {
 
         let bounds = Bounds::centered(None, size(px(pip_w), px(pip_h)), cx);
         let root_weak = cx.entity().downgrade();
+        let pip_source_key = video_key.clone();
         let handle = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -396,6 +413,7 @@ impl Root {
         );
         if let Ok(h) = handle {
             PIP_WINDOW.with(|slot| *slot.borrow_mut() = Some(h));
+            PIP_SOURCE_KEY.with(|slot| *slot.borrow_mut() = Some(pip_source_key));
             PIP_PLAYING.set(true);
             self.update_power_mode(cx);
         }

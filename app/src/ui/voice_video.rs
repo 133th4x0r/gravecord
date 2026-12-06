@@ -41,6 +41,9 @@ fn camera_failure_text(reason: &str) -> String {
 /// It used to poll for pictures every 33 ms instead. gpui's timers on Windows run on thread-pool timers at the 15.6 ms
 /// system tick, so that poll came every 47 ms: about 21 repaints a second, unevenly spaced, whatever the stream sent.
 const IDLE_CHECK: Duration = Duration::from_millis(250);
+/// Follow-up delay after leaving a call or stopping the last stream so asynchronously stopping capture, encoder, and
+/// decoder threads have exited before a final scratch/DXGI/heap trim runs.
+const MEDIA_RECLAIM_FOLLOWUP: Duration = Duration::from_millis(1500);
 /// A capture-only stream (the harness's `stream start`) ends by itself after this long.
 #[cfg(feature = "capture")]
 const HARNESS_STREAM_LIMIT: Duration = Duration::from_secs(10);
@@ -73,6 +76,8 @@ pub(super) struct Frames {
     /// Pictures each source delivered so far and when the last one came, for the tile health log.
     arrived: Mutex<HashMap<Key, (u64, std::time::Instant)>>,
     dirty: AtomicBool,
+    /// Rejects late frames from asynchronously stopping decoder threads after a call ends.
+    stopped: AtomicBool,
     seen: AtomicU64,
     /// Wakes the picture task. A wake with nobody waiting is kept for the next wait, so none is lost.
     wake: tokio::sync::Notify,
@@ -80,6 +85,13 @@ pub(super) struct Frames {
 
 impl Frames {
     fn store(&self, frame: RemoteFrame) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
         let seq = self.seen.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut arrived = self.arrived.lock().unwrap_or_else(|e| e.into_inner());
@@ -89,13 +101,11 @@ impl Frames {
             entry.0 += 1;
             entry.1 = std::time::Instant::now();
         }
-        self.latest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                (frame.user, frame.source),
-                (seq, Arc::new(frame.picture), frame.colour),
-            );
+        latest.insert(
+            (frame.user, frame.source),
+            (seq, Arc::new(frame.picture), frame.colour),
+        );
+        drop(latest);
         if !self.dirty.swap(true, Ordering::AcqRel) {
             self.wake.notify_one();
         }
@@ -136,15 +146,43 @@ impl Frames {
         self.dirty.swap(false, Ordering::AcqRel)
     }
 
-    fn clear(&self) {
-        self.latest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        self.arrived
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+    pub(super) fn reset_for_call(&self) {
+        let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        self.stopped.store(false, Ordering::Release);
+        latest.clear();
+        let mut arrived = self.arrived.lock().unwrap_or_else(|e| e.into_inner());
+        arrived.clear();
+        drop(arrived);
+        drop(latest);
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            self.wake.notify_one();
+        }
+    }
+
+    pub(super) fn stop_and_clear(&self) {
+        let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        self.stopped.store(true, Ordering::Release);
+        latest.clear();
+        latest.shrink_to_fit();
+        let mut arrived = self.arrived.lock().unwrap_or_else(|e| e.into_inner());
+        arrived.clear();
+        arrived.shrink_to_fit();
+        drop(arrived);
+        drop(latest);
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            self.wake.notify_one();
+        }
+    }
+
+    pub(super) fn clear(&self) {
+        let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        latest.clear();
+        latest.shrink_to_fit();
+        let mut arrived = self.arrived.lock().unwrap_or_else(|e| e.into_inner());
+        arrived.clear();
+        arrived.shrink_to_fit();
+        drop(arrived);
+        drop(latest);
         if !self.dirty.swap(true, Ordering::AcqRel) {
             self.wake.notify_one();
         }
@@ -336,6 +374,18 @@ pub(super) struct Video {
     held: Vec<Key>,
     /// When a redraw was last asked for to learn whether a held source is still drawn somewhere (`PROBE_EVERY`).
     probed: HashMap<Key, std::time::Instant>,
+    /// Monotonic token cancelling stale delayed post-call / post-stream memory reclaim timers.
+    reclaim_generation: u64,
+}
+
+fn should_run_delayed_media_reclaim(
+    scheduled_generation: u64,
+    current_generation: u64,
+    in_call: bool,
+    active_streams: usize,
+    require_no_call: bool,
+) -> bool {
+    scheduled_generation == current_generation && active_streams == 0 && (!require_no_call || !in_call)
 }
 
 /// A CPU-backed NV12 picture's bytes, shared with the decoded picture rather than copied.
@@ -797,8 +847,9 @@ impl Root {
         if self.call.is_none() {
             return;
         }
+        self.video.reclaim_generation = self.video.reclaim_generation.wrapping_add(1);
         let frames = self.video.frames.clone();
-        frames.clear();
+        frames.reset_for_call();
         self.video_release(cx);
         // A new call's engine decodes until told otherwise.
         self.video.decode_paused = false;
@@ -1471,22 +1522,85 @@ impl Root {
     pub(super) fn video_release(&mut self, cx: &mut Context<Self>) {
         self.video.tile_bounds.borrow_mut().clear();
         self.video.spares.clear();
+        self.video.spares.shrink_to_fit();
         self.video.nv12.clear();
+        self.video.nv12.shrink_to_fit();
         let surfaces: Vec<u64> = self
             .video
             .nv12_surfaces
             .drain()
             .map(|(_, surface)| surface)
             .collect();
-        self.video.nv12_drawn.borrow_mut().clear();
+        self.video.nv12_surfaces.shrink_to_fit();
+        {
+            let mut drawn = self.video.nv12_drawn.borrow_mut();
+            drawn.clear();
+            drawn.shrink_to_fit();
+        }
         self.video.held.clear();
+        self.video.held.shrink_to_fit();
         self.video.probed.clear();
-        self.video.regrow.borrow_mut().clear();
+        self.video.probed.shrink_to_fit();
+        {
+            let mut regrow = self.video.regrow.borrow_mut();
+            regrow.clear();
+            regrow.shrink_to_fit();
+        }
         self.video.debug_preview.set(None);
         for image in self.video.images.clear() {
             cx.drop_image(image, None);
         }
         self.release_nv12_surfaces(surfaces, cx);
+    }
+
+    /// Reclaims `dc-media` conversion scratch, GPUI/DXGI staging pools, and freed heap pages immediately (after any
+    /// deferred image or NV12 surface drops queued right before this call) and once more after [`MEDIA_RECLAIM_FOLLOWUP`]
+    /// so asynchronously stopping capture, encoder, and decoder threads have finished tearing down.
+    pub(super) fn schedule_media_memory_reclaim(
+        &mut self,
+        require_no_call: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.video.reclaim_generation = self.video.reclaim_generation.wrapping_add(1);
+        let generation = self.video.reclaim_generation;
+        dc_media::trim_scratch();
+        cx.defer(|cx| {
+            super::memory_trim::trim_gpui_buffers(cx);
+            crate::heap_trim::wake();
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(MEDIA_RECLAIM_FOLLOWUP)
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if !should_run_delayed_media_reclaim(
+                    generation,
+                    root.video.reclaim_generation,
+                    root.call.is_some(),
+                    root.video.streams.len(),
+                    require_no_call,
+                ) {
+                    return;
+                }
+                if root.call.is_none() {
+                    root.video.frames.stop_and_clear();
+                    root.video_release(cx);
+                }
+                root.clear_go_live_thumbnails(cx);
+                dc_media::trim_scratch();
+                cx.defer(|cx| {
+                    super::memory_trim::trim_gpui_buffers(cx);
+                    crate::heap_trim::wake();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Drops buffered remote video frames immediately and rejects late frames from teardown threads until the next
+    /// call starts.
+    pub(super) fn video_stop_frames(&self) {
+        self.video.frames.stop_and_clear();
     }
 
     /// The picture, image, and NV12 state of `owner`'s stream belong to one stream session: when it ends or a new one
@@ -1684,6 +1798,7 @@ impl Root {
             return;
         }
         let generation = STREAM_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        self.video.reclaim_generation = self.video.reclaim_generation.wrapping_add(1);
         self.video_forget_stream(me, cx);
         let controls = StreamControls::new();
         controls.set_previews(self.stream_previews_on());
@@ -1970,6 +2085,7 @@ impl Root {
         };
         let role = if watch { Role::Watch } else { Role::Send };
         let generation = STREAM_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        self.video.reclaim_generation = self.video.reclaim_generation.wrapping_add(1);
         let tracker = Tracker::new(key, role, me, session, Instant::now());
         let last = tracker.current();
         self.video.streams.insert(
@@ -2171,6 +2287,10 @@ impl Root {
             op: Op::StreamDelete,
             data: streams::delete(&key),
         });
+        if self.video.streams.is_empty() && self.video.pending_restart.is_none() {
+            self.clear_go_live_thumbnails(cx);
+            self.schedule_media_memory_reclaim(false, cx);
+        }
         cx.notify();
     }
 
@@ -2183,6 +2303,7 @@ impl Root {
             return;
         }
         let generation = STREAM_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        self.video.reclaim_generation = self.video.reclaim_generation.wrapping_add(1);
         self.video_forget_stream(key.owner(), cx);
         self.video.watched_owners.insert(key.owner());
         let tracker = Tracker::new(key, Role::Watch, me, session, Instant::now());
@@ -3298,5 +3419,46 @@ mod camera_text_tests {
             LWA_ALPHA,
             LWA_COLORKEY
         ));
+    }
+
+    #[test]
+    fn delayed_media_reclaim_guard_cancels_on_rejoin_or_new_stream() {
+        use super::should_run_delayed_media_reclaim;
+        // Post-call reclaim runs only when generation matches, no call is active, and no streams remain.
+        assert!(should_run_delayed_media_reclaim(5, 5, false, 0, true));
+        assert!(!should_run_delayed_media_reclaim(5, 6, false, 0, true));
+        assert!(!should_run_delayed_media_reclaim(5, 5, true, 0, true));
+        assert!(!should_run_delayed_media_reclaim(5, 5, false, 1, true));
+
+        // Post-stream reclaim inside an active call runs when no streams remain and generation matches.
+        assert!(should_run_delayed_media_reclaim(7, 7, true, 0, false));
+        assert!(!should_run_delayed_media_reclaim(7, 8, true, 0, false));
+        assert!(!should_run_delayed_media_reclaim(7, 7, true, 1, false));
+    }
+
+    #[test]
+    fn frames_stop_and_clear_drops_late_frames_until_next_call() {
+        use super::{Frames, RemoteFrame, VideoSource};
+        let frames = Frames::default();
+        let make = |user| RemoteFrame {
+            user,
+            source: VideoSource::Stream(user),
+            picture: dc_media::Picture::rgba(2, 2, vec![255; 16]).expect("rgba"),
+            colour: dc_media::Colour::default(),
+        };
+        frames.store(make(1));
+        assert!(frames.latest(1, VideoSource::Stream(1)).is_some());
+
+        frames.stop_and_clear();
+        assert!(frames.latest(1, VideoSource::Stream(1)).is_none());
+        assert_eq!(frames.latest.lock().unwrap().capacity(), 0);
+        // Late decoder callback arriving after end_voice must not retain a new frame.
+        frames.store(make(2));
+        assert!(frames.latest(2, VideoSource::Stream(2)).is_none());
+
+        // Starting the next call re-enables frame delivery.
+        frames.reset_for_call();
+        frames.store(make(3));
+        assert!(frames.latest(3, VideoSource::Stream(3)).is_some());
     }
 }

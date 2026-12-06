@@ -139,7 +139,9 @@ impl<T> Slots<T> {
     }
 
     pub fn clear(&mut self) -> Vec<T> {
-        self.retain(|_| false)
+        let dropped = self.retain(|_| false);
+        self.slots.shrink_to_fit();
+        dropped
     }
 
     #[cfg(test)]
@@ -421,7 +423,9 @@ impl TileBounds {
 
     pub fn clear(&mut self) {
         self.current.clear();
+        self.current.shrink_to_fit();
         self.previous.clear();
+        self.previous.shrink_to_fit();
     }
 }
 
