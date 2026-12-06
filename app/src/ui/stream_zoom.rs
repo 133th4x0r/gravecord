@@ -178,6 +178,10 @@ impl State {
         }
     }
 
+    pub fn owner(&self) -> Option<u64> {
+        self.owner
+    }
+
     pub fn of(&self, owner: u64) -> Zoom {
         if self.owner == Some(owner) {
             self.zoom

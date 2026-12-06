@@ -642,7 +642,7 @@ impl Root {
             self.video_nv12_shown(key);
             None
         } else {
-            self.video_shown(key, super::video_tiles::Shown::Whole);
+            self.video_shown_unmasked(key, super::video_tiles::Shown::Whole);
             self.video.images.image(&key).cloned()
         };
         let user = self.user_of(person);

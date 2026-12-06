@@ -24,8 +24,8 @@ struct Slot<T> {
     image: Option<T>,
     /// The picture sequence number `image` was made from.
     shown: u64,
-    /// A conversion of a newer picture is running, since then.
-    pending: Option<std::time::Instant>,
+    /// A conversion of a newer picture (`seq`) is running, since then.
+    pending: Option<(u64, std::time::Instant)>,
 }
 
 /// A conversion that has not come back after this long is given up, so one lost conversion cannot hold a tile on its
@@ -58,7 +58,7 @@ impl<T> Slots<T> {
             shown: 0,
             pending: None,
         });
-        if let Some(since) = slot.pending {
+        if let Some((_, since)) = slot.pending {
             if now.saturating_duration_since(since) < CONVERSION_LOST {
                 return false;
             }
@@ -72,14 +72,20 @@ impl<T> Slots<T> {
             slot.pending = None;
             return false;
         }
-        slot.pending = Some(now);
+        slot.pending = Some((latest, now));
         true
     }
 
     /// How long the conversion of `key` has been running, if one is.
     pub fn pending_for(&self, key: &Key, now: std::time::Instant) -> Option<std::time::Duration> {
-        let since = self.slots.get(key)?.pending?;
+        let (_, since) = self.slots.get(key)?.pending?;
         Some(now.saturating_duration_since(since))
+    }
+
+    /// Whether a finished conversion of `seq` will be accepted into `key`'s slot (the slot still exists and no newer
+    /// picture is already shown). Must be checked before updating a shared atlas tile in place.
+    pub fn accepts(&self, key: &Key, seq: u64) -> bool {
+        self.slots.get(key).is_some_and(|slot| seq >= slot.shown)
     }
 
     /// The conversion of picture `seq` is done (`None` when the picture was invalid). The image it replaces comes
@@ -89,7 +95,12 @@ impl<T> Slots<T> {
         let Some(slot) = self.slots.get_mut(&key) else {
             return image;
         };
-        slot.pending = None;
+        if slot
+            .pending
+            .is_some_and(|(pending_seq, _)| pending_seq == seq)
+        {
+            slot.pending = None;
+        }
         let image = image?;
         if seq < slot.shown {
             return Some(image);
@@ -359,6 +370,58 @@ impl Cover {
         let in_corner_columns = l < left + radius || r > right - radius;
         let in_corner_rows = t < top + radius || b > bottom - radius;
         !(in_corner_columns && in_corner_rows)
+    }
+}
+
+/// Main-window call-view tile rectangles tagged by render generation, double-buffered across frames so unmounted call
+/// tiles never linger and mask PiP or secondary windows when an opaque cover (such as Settings) is present.
+#[derive(Default)]
+pub(super) struct TileBounds {
+    generation: u64,
+    current: HashMap<Key, (f32, f32, f32, f32)>,
+    previous: HashMap<Key, (f32, f32, f32, f32)>,
+}
+
+impl TileBounds {
+    /// Advances to a new main-window frame: the completed frame's layout moves to `previous` (checked while the new
+    /// frame is built), and `current` is cleared for the new frame's probes.
+    pub fn begin_frame(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        std::mem::swap(&mut self.previous, &mut self.current);
+        self.current.clear();
+        self.generation
+    }
+
+    /// The generation of the active main-window frame.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Records `key`'s laid-out rectangle for `generation`, ignoring probes from older frames.
+    pub fn record(&mut self, generation: u64, key: Key, rect: (f32, f32, f32, f32)) {
+        if generation == self.generation {
+            self.current.insert(key, rect);
+        }
+    }
+
+    /// Rectangle of `key` laid out in the frame before the one currently being built (`render` time).
+    pub fn previous_of(&self, key: &Key) -> Option<(f32, f32, f32, f32)> {
+        self.previous.get(key).copied()
+    }
+
+    /// Rectangle of `key` laid out in the most recent frame (outside `render`).
+    pub fn current_of(&self, key: &Key) -> Option<(f32, f32, f32, f32)> {
+        self.current.get(key).copied()
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(&Key) -> bool) {
+        self.current.retain(|key, _| keep(key));
+        self.previous.retain(|key, _| keep(key));
+    }
+
+    pub fn clear(&mut self) {
+        self.current.clear();
+        self.previous.clear();
     }
 }
 
@@ -843,5 +906,69 @@ mod tests {
                 .size(0),
             whole.size(0)
         );
+    }
+
+    #[test]
+    fn late_bgra_conversion_is_rejected_before_in_place_atlas_replace() {
+        let start = std::time::Instant::now();
+        let mut slots: Slots<&'static str> = Slots::default();
+        let key = (42, VideoSource::Stream(42));
+        assert!(!slots.accepts(&key, 1), "missing slot rejects completion");
+        assert!(slots.wanted(key, 1, start));
+        assert!(slots.accepts(&key, 1));
+        assert_eq!(slots.finish(key, 1, Some("v1")), None);
+
+        // seq 2 stalls past CONVERSION_LOST and seq 9 finishes first.
+        assert!(slots.wanted(key, 2, start));
+        let lost = start + CONVERSION_LOST + std::time::Duration::from_millis(1);
+        assert!(slots.wanted(key, 9, lost));
+        assert!(slots.accepts(&key, 9));
+        assert_eq!(slots.finish(key, 9, Some("v9")), Some("v1"));
+
+        // A third conversion (seq 12) starts; late seq 2 returns.
+        assert!(slots.wanted(key, 12, lost));
+        assert!(
+            !slots.accepts(&key, 2),
+            "older seq must fail accepts before replace_image touches the GPU atlas"
+        );
+        // Completing late seq 2 with None must not wipe seq 12's in-flight pending state or slot image.
+        assert_eq!(slots.finish(key, 2, None), None);
+        assert_eq!(slots.image(&key), Some(&"v9"));
+        assert!(
+            slots.pending_for(&key, lost).is_some(),
+            "newer in-flight conversion stays pending"
+        );
+        assert!(slots.accepts(&key, 12));
+        assert_eq!(slots.finish(key, 12, Some("v12")), Some("v9"));
+        assert_eq!(slots.pending_for(&key, lost), None);
+    }
+
+    #[test]
+    fn stale_tile_bounds_from_unmounted_call_view_never_cover_pip_or_overlay() {
+        let modal = Cover {
+            rect: (0., 0., 1280., 720.),
+            radius: 0.,
+        };
+        let key = (7, VideoSource::Stream(7));
+        let mut bounds = TileBounds::default();
+
+        // Frame 1: call view tile lays out under the modal cover.
+        let gen1 = bounds.begin_frame();
+        bounds.record(gen1, key, (100., 100., 800., 500.));
+        assert!(bounds.current_of(&key).is_some_and(|r| modal.hides(r)));
+
+        // Frame 2: user leaves the call channel (e.g. switches to text channel with PiP); no probe runs.
+        let _gen2 = bounds.begin_frame();
+        // Ignoring a late probe carrying Frame 1's generation.
+        bounds.record(gen1, key, (100., 100., 800., 500.));
+        assert_eq!(
+            bounds.current_of(&key),
+            None,
+            "unmounted call tile must not stay covered between frames"
+        );
+        // Frame 3: previous frame also has no call tile bounds left.
+        let _gen3 = bounds.begin_frame();
+        assert_eq!(bounds.previous_of(&key), None);
+        assert_eq!(bounds.current_of(&key), None);
     }
 }
