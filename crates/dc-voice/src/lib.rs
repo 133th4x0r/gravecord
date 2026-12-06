@@ -403,6 +403,7 @@ impl StreamControls {
                 stop: false,
                 paused: false,
                 previews: true,
+                local_preview: true,
             })
             .0,
         ))
@@ -421,6 +422,12 @@ impl StreamControls {
     pub fn set_previews(&self, previews: bool) {
         self.0
             .send_if_modified(|state| std::mem::replace(&mut state.previews, previews) != previews);
+    }
+    /// Whether the sender reads back frames for its own local preview tile (`false` while unfocused, occluded, or hidden).
+    pub fn set_local_preview(&self, enabled: bool) {
+        self.0.send_if_modified(|state| {
+            std::mem::replace(&mut state.local_preview, enabled) != enabled
+        });
     }
     /// Ends the connection these controls drive and returns controls for its replacement, paused and previews as
     /// they were (the stream moved to another server).

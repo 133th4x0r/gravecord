@@ -179,6 +179,7 @@ impl Worker {
     pub fn drop_every(&self, _interval: Option<u32>) {}
     pub fn force_keyframe(&self) {}
     pub fn set_local_sink(&self, _sink: Option<LocalSink>) {}
+    pub fn set_local_preview_enabled(&self, _enabled: bool) {}
     pub fn take_preview(&self) -> Option<Picture> {
         None
     }

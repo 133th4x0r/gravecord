@@ -288,6 +288,7 @@ struct State {
     skipped: AtomicU64,
     encoder_restarts: AtomicU64,
     local: Mutex<Option<LocalSink>>,
+    local_preview_disabled: AtomicBool,
     preview: Mutex<Option<Picture>>,
 }
 
@@ -385,13 +386,15 @@ impl Source {
                             }
                         }
                         let picture = Picture::from_bytes(width, height, Layout::I420, yuv.clone());
-                        let local = worker
-                            .local
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone();
-                        if let Some(local) = local {
-                            local(picture.clone());
+                        if !worker.local_preview_disabled.load(Ordering::Acquire) {
+                            let local = worker
+                                .local
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
+                            if let Some(local) = local {
+                                local(picture.clone());
+                            }
                         }
                         // The preview is read a few times a minute at most: keeping one every 200 ms is enough.
                         if last_preview
@@ -441,6 +444,13 @@ impl Source {
     /// Every picture drawn goes here too, as I420, for the sharer's own tile.
     pub fn set_local_sink(&self, sink: Option<LocalSink>) {
         *self.state.local.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+
+    /// Gates local preview delivery (`false` while the owner's preview tile is paused or hidden).
+    pub fn set_local_preview_enabled(&self, enabled: bool) {
+        self.state
+            .local_preview_disabled
+            .store(!enabled, Ordering::Release);
     }
 
     /// The newest picture, taken (the screen worker's `take_preview`).
