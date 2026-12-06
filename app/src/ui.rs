@@ -157,6 +157,7 @@ mod inventory_feed;
 mod inventory_popout;
 mod integration_apps;
 mod invite;
+mod gift_box_player;
 mod gift_embed;
 mod invite_embed;
 mod join_request_page;
@@ -4578,6 +4579,8 @@ impl Root {
                     self.profile_effect_art_failed(&key, failure, cx);
                 } else if key.starts_with(sticker_player::PREFIX) {
                     self.sticker_art_failed(&key);
+                } else if key.starts_with(gift_box_player::PREFIX) {
+                    self.gift_box_art_failed(&key, cx);
                 } else if key.starts_with(inline_video::PREFIX) {
                     self.inline_video_failed(&key);
                     cx.notify();
@@ -4600,6 +4603,9 @@ impl Root {
             }
             Update::Image { key, bytes } if key.starts_with(sticker_player::PREFIX) => {
                 self.sticker_art_fetched(&key, bytes, cx);
+            }
+            Update::Image { key, bytes } if key.starts_with(gift_box_player::PREFIX) => {
+                self.gift_box_art_fetched(&key, bytes, cx);
             }
             Update::Image { key, bytes } if key.starts_with(inline_video::PREFIX) => {
                 self.inline_video_fetched(&key, bytes);

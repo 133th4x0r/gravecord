@@ -749,6 +749,7 @@ pub(crate) fn is_high_priority_image(key: &str) -> bool {
         || key.starts_with("lightbox:")
         || key.starts_with("sticker:")
         || key.starts_with("stickeranim:")
+        || key.starts_with("giftboxanim:")
         || key.starts_with("custom:")
         || key.starts_with("custom-animated:")
         || key.starts_with("emoji-id:")
@@ -1045,6 +1046,7 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || key.starts_with("badge:")
         || key.starts_with("badge-art:")
         || key.starts_with("nitro")
+        || key.starts_with("giftboxanim:")
         || key.starts_with("profile-game:")
         || url.contains("/collectibles-shop/")
         || url.contains("/avatar-decoration-presets/")
@@ -1386,21 +1388,8 @@ impl Drop for SettingsWrite {
 /// longer side. The renderer has no merge paths (`mm`, the "Zipper" layer): they are left out, which keeps the
 /// shapes' own fills and strokes.
 pub(crate) fn gift_box_png(json: &[u8], side: u32, frame: f32) -> Option<Vec<u8>> {
-    fn strip(value: &mut Value) {
-        match value {
-            Value::Object(map) => {
-                if let Some(Value::Array(items)) = map.get_mut("it") {
-                    items.retain(|item| item["ty"] != "mm");
-                }
-                map.values_mut().for_each(strip);
-            }
-            Value::Array(list) => list.iter_mut().for_each(strip),
-            _ => {}
-        }
-    }
-    let mut document: Value = serde_json::from_slice(json).ok()?;
-    strip(&mut document);
-    crate::lottie::frame_png(&serde_json::to_vec(&document).ok()?, side, Some(frame))
+    let cleaned = crate::lottie::strip_merge_paths(json)?;
+    crate::lottie::frame_png(&cleaned, side, Some(frame))
 }
 
 fn account_route(route: &str) -> bool {
@@ -5666,6 +5655,7 @@ pub(crate) fn in_flight() -> usize {
 
 pub(crate) fn is_lottie_still(key: &str, url: &str) -> bool {
     !key.starts_with("stickeranim:")
+        && !key.starts_with("giftboxanim:")
         && url
             .split('?')
             .next()
