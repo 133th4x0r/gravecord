@@ -1,8 +1,8 @@
 //! The expression picker's GIFs tab, measured in `design/dom/pickers/gif-darker-cozy.json` (categories) and
-//! `gif-trending-darker-cozy.json` (a result list). Data from module 497685: `GET /gifs/trending` gives the category
-//! tiles, `GET /gifs/trending-gifs` and `GET /gifs/search?q=` the results (Klipy, `media_format=webm`). Picking a GIF
-//! posts `POST /gifs/select {id, q}` and sends its page URL as the message, as recorded in `TRAFFIC/gif-send.json`.
-//! gpui cannot play webm, so tiles show the provider's still/animated `gif_src` image.
+//! `gif-trending-darker-cozy.json` (a result list). Data from module 497685 / 821102: `GET /gifs/trending` gives the
+//! category tiles, `GET /gifs/trending-gifs` and `GET /gifs/search?q=` the results (`media_format=tinywebp`). Picking a
+//! GIF posts `POST /gifs/select {id, q}` and sends its page URL as the message, as recorded in `TRAFFIC/gif-send.json`.
+//! gpui cannot play webm, so tiles prefer decodable image `src` (`tinywebp`) and fall back to `gif_src`.
 
 use super::{Root, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
@@ -27,6 +27,8 @@ const SEARCH_DEBOUNCE_MS: u64 = 250;
 /// How far beyond the list's view tiles ask for their pictures: one view above and below, as the masonry list keeps
 /// a chunk of items mounted around what shows.
 const LOAD_AHEAD: f32 = 1.;
+/// Maximum category cover tiles prefetched immediately when `/gifs/trending` arrives; remaining covers load on scroll.
+const EAGER_CATEGORY_COVERS: usize = 12;
 /// Capture only: when the picker's view last changed, for the harness's `gif wait`.
 #[cfg(feature = "capture")]
 static VIEW_CHANGED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -47,6 +49,8 @@ pub(crate) struct Gifs {
     pub favorites_search: Entity<Editor>,
     _events: Subscription,
     _favorites_events: Subscription,
+    /// The scroll of the category grid: covers beyond the initial batch load as they approach the view.
+    pub categories_scroll: gpui::ScrollHandle,
     /// The scroll of the result list: only the tiles in or near its view ask for their pictures.
     pub results_scroll: gpui::ScrollHandle,
     /// Counts the search field's edits: a search goes out once the typing has rested (`debounce(y, 250)`).
@@ -92,8 +96,18 @@ pub(crate) struct Gif {
     pub id: String,
     pub url: String,
     pub picture: String,
+    /// Full-resolution source (`gif_src`) when `picture` is a compact preview (e.g. `tinywebp`), used on demand by
+    /// `GifMaker` and `image_crop`.
+    pub full_picture: Option<String>,
     pub width: f32,
     pub height: f32,
+}
+
+impl Gif {
+    /// Full-resolution image address (`gif_src` when distinct from the preview, else `picture`).
+    pub(crate) fn full_picture_url(&self) -> &str {
+        self.full_picture.as_deref().unwrap_or(&self.picture)
+    }
 }
 
 /// Target payload for the official GIF Favorite Star button (`439401` / `343552`).
@@ -107,19 +121,45 @@ pub(super) struct FavoriteTarget {
     pub format: u32,
 }
 
+fn is_decodable_image_url(url: &str) -> bool {
+    let Some(path) = url.split(['?', '#']).next() else {
+        return false;
+    };
+    let lower = path.to_ascii_lowercase();
+    [".webp", ".gif", ".png", ".jpg", ".jpeg"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn is_webm_url(url: &str) -> bool {
+    url.split(['?', '#'])
+        .next()
+        .is_some_and(|path| path.to_ascii_lowercase().ends_with(".webm"))
+}
+
 /// One result of `/gifs/search` or `/gifs/trending-gifs`.
+/// Prefers a decodable image `src` (compact `tinywebp`), rejecting `.webm` and preferring a decodable image `gif_src`
+/// over `.mp4` so recorded `media_format=webm` fixtures and plugin providers never render blank tiles.
 pub(crate) fn gifs_of(body: &Value) -> Vec<Gif> {
     body.as_array()
         .into_iter()
         .flatten()
         .filter_map(|entry| {
+            let src = entry["src"].as_str().filter(|s| !s.is_empty());
+            let gif_src = entry["gif_src"].as_str().filter(|s| !s.is_empty());
+            let picture = src
+                .filter(|s| is_decodable_image_url(s))
+                .or_else(|| gif_src.filter(|g| is_decodable_image_url(g)))
+                .or_else(|| gif_src.filter(|g| !is_webm_url(g)))
+                .or_else(|| src.filter(|s| !is_webm_url(s)))?;
+            let full_picture = gif_src
+                .filter(|g| !is_webm_url(g) && *g != picture)
+                .map(str::to_owned);
             Some(Gif {
                 id: entry["id"].as_str()?.to_owned(),
                 url: entry["url"].as_str()?.to_owned(),
-                picture: entry["gif_src"]
-                    .as_str()
-                    .or_else(|| entry["src"].as_str())?
-                    .to_owned(),
+                picture: picture.to_owned(),
+                full_picture,
                 width: entry["width"].as_f64().unwrap_or(1.) as f32,
                 height: entry["height"].as_f64().unwrap_or(1.) as f32,
             })
@@ -169,7 +209,10 @@ pub(crate) fn preview_gif_url(src: &str) -> String {
         && let Some((dir, file)) = base.rsplit_once('/')
         && let Some((prefix, id_seg)) = dir.rsplit_once('/')
         && id_seg.len() > 5
-        && matches!(&id_seg[id_seg.len() - 5..], "AAAAC" | "AAAPo" | "AAAPs")
+        && matches!(
+            &id_seg[id_seg.len() - 5..],
+            "AAAAC" | "AAAPo" | "AAAPs" | "AAAP1" | "AAAP3" | "AAAAd" | "AAAAe"
+        )
     {
         let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
         if !stem.is_empty() {
@@ -182,7 +225,7 @@ pub(crate) fn preview_gif_url(src: &str) -> String {
     if base.contains(".giphy.com/media/") {
         for tail in ["/giphy.gif", "/giphy.mp4", "/giphy.webp"] {
             if let Some(prefix) = base.strip_suffix(tail) {
-                return format!("{prefix}/200w.gif{suffix}");
+                return format!("{prefix}/200w.webp{suffix}");
             }
         }
     }
@@ -281,6 +324,7 @@ impl Root {
             gifs.view = GifView::Categories;
             gifs.search_edits += 1;
             gifs.shown_search = None;
+            gifs.categories_scroll = gpui::ScrollHandle::new();
             gifs.results_scroll = gpui::ScrollHandle::new();
             gifs.search.update(cx, |editor, _| editor.set_text(""));
             gifs.favorites_search
@@ -341,6 +385,7 @@ impl Root {
                 favorites_search,
                 _events: events,
                 _favorites_events: favorites_events,
+                categories_scroll: gpui::ScrollHandle::new(),
                 results_scroll: gpui::ScrollHandle::new(),
                 search_edits: 0,
                 shown_search: None,
@@ -350,7 +395,7 @@ impl Root {
         if !self.fetched.contains_key(TRENDING_KEY) {
             self.gif_fetch(
                 TRENDING_KEY.to_owned(),
-                "/gifs/trending?locale=en-US&media_format=webm".to_owned(),
+                "/gifs/trending?locale=en-US&media_format=tinywebp".to_owned(),
                 crate::plugins::gif_provider::Ask::Categories,
             );
         }
@@ -430,27 +475,23 @@ impl Root {
         cx.notify();
     }
 
-    /// Each frame: when the favourites list differs from the one last seen (the account's settings arrived after
-    /// the picker opened, another device changed them, the cache's list was replaced), the pictures it needs are
-    /// asked for. Before, they were asked only when the Favorites view opened, so a list that arrived later stayed
-    /// blank until something else requested them.
+    /// Each frame: when the favourites cover tile differs from the one last seen (the account's settings arrived after
+    /// the picker opened, another device changed them, or a new favourite was added), only that single cover tile is
+    /// fetched eagerly for the Categories card. Individual favourite tiles load in viewport order via `gif_results()`.
     pub(super) fn prepare_gif_favorites(&mut self) {
         if self.gifs.is_none() {
             return;
         }
         let list = self.favorite_gif_list();
-        let stamp: Vec<(String, String)> = list
-            .iter()
-            .map(|favorite| (favorite.url.clone(), favorite.src.clone()))
-            .collect();
+        let cover = list
+            .last()
+            .map(|favorite| (favorite.url.clone(), favorite.src.clone()));
+        let stamp: Vec<(String, String)> = cover.iter().cloned().collect();
         if !super::changed(&mut self.prepared.gif_favorites, stamp) {
             return;
         }
-        for favorite in &list {
-            self.request_image(
-                format!("gif:{}", favorite.url),
-                runtime_gif_url(&favorite.src),
-            );
+        if let Some((url, src)) = cover {
+            self.request_image(format!("gif:{url}"), runtime_gif_url(&src));
         }
     }
 
@@ -489,6 +530,7 @@ impl Root {
                 id: favorite.url.clone(),
                 url: favorite.url,
                 picture: favorite.src,
+                full_picture: None,
                 width: favorite.width.max(1) as f32,
                 height: favorite.height.max(1) as f32,
             })
@@ -606,7 +648,7 @@ impl Root {
     /// `toggle` in module 497685: the GIF joins the favourites or leaves them, and the whole message goes to the
     /// account's frecency settings (the server replaces `favorite_gifs` as one).
     fn toggle_favorite_gif(&mut self, gif: &Gif, cx: &mut Context<Self>) {
-        let video = gif.picture.contains(".mp4") || gif.picture.contains(".webm");
+        let video = is_mp4_picture(&gif.picture) || is_webm_url(&gif.picture);
         let target = FavoriteTarget {
             url: gif.url.clone(),
             src: gif.picture.clone(),
@@ -617,27 +659,38 @@ impl Root {
         self.toggle_favorite_gif_target(&target, cx);
     }
 
-    /// Pictures for a GIF answer that just arrived: category tiles and the trending preview, or result tiles.
+    /// Pictures for a GIF answer that just arrived: initial batch of category covers and the trending preview; remaining
+    /// category covers and result tiles ask for their pictures as they approach the viewport.
     pub(super) fn request_gif_images(&mut self, key: &str) {
         let Some(body) = self.fetched.get(key).cloned() else {
             return;
         };
         let mut wanted: Vec<(String, String)> = Vec::new();
         if key == TRENDING_KEY {
-            for entry in body["categories"].as_array().into_iter().flatten() {
-                if let (Some(name), Some(src)) = (entry["name"].as_str(), entry["src"].as_str()) {
-                    wanted.push((format!("gif-category:{name}"), runtime_gif_url(src)));
-                }
+            for (name, src) in body["categories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry["name"].as_str()?;
+                    let src = entry["src"].as_str()?;
+                    (!is_webm_url(src)).then_some((name, src))
+                })
+                .take(EAGER_CATEGORY_COVERS)
+            {
+                wanted.push((format!("gif-category:{name}"), runtime_gif_url(src)));
             }
             for gif in gifs_of(&json!([body["gifs"][0].clone()])) {
                 wanted.push((format!("gif:{}", gif.id), runtime_gif_url(&gif.picture)));
             }
-        } else if let Some(query) = key.strip_prefix(SEARCH_PREFIX)
-            && let Some(gifs) = self.gifs.as_mut()
-            && gifs.view == GifView::Search(query.to_owned())
-        {
-            // The result tiles ask for their own pictures as they come into view (`gif_results`).
-            gifs.shown_search = Some(query.to_owned());
+        } else if let Some(query) = key.strip_prefix(SEARCH_PREFIX) {
+            super::memory_trim::touch_gif_search_key(key);
+            if let Some(gifs) = self.gifs.as_mut()
+                && gifs.view == GifView::Search(query.to_owned())
+            {
+                // The result tiles ask for their own pictures as they come into view (`gif_results`).
+                gifs.shown_search = Some(query.to_owned());
+            }
         }
         for (image, url) in wanted {
             self.request_image(image, url);
@@ -841,22 +894,24 @@ impl Root {
                 self.gif_fetch(
                     TRENDING_GIFS_KEY.to_owned(),
                     format!(
-                        "/gifs/trending-gifs?media_format=webm&locale=en-US&limit={SEARCH_LIMIT}"
+                        "/gifs/trending-gifs?media_format=tinywebp&locale=en-US&limit={SEARCH_LIMIT}"
                     ),
                     crate::plugins::gif_provider::Ask::Trending,
                 );
             }
-            GifView::Search(query)
-                if !self
-                    .fetched
-                    .contains_key(&format!("{SEARCH_PREFIX}{query}")) =>
-            {
-                let encoded = encode_query(query);
-                self.gif_fetch(
-                    format!("{SEARCH_PREFIX}{query}"),
-                    format!("/gifs/search?q={encoded}&media_format=webm&locale=en-US&limit={SEARCH_LIMIT}"),
-                    crate::plugins::gif_provider::Ask::Search(query.clone()),
-                );
+            GifView::Search(query) => {
+                let key = format!("{SEARCH_PREFIX}{query}");
+                super::memory_trim::touch_gif_search_key(&key);
+                if !self.fetched.contains_key(&key) {
+                    let encoded = encode_query(query);
+                    self.gif_fetch(
+                        key,
+                        format!(
+                            "/gifs/search?q={encoded}&media_format=tinywebp&locale=en-US&limit={SEARCH_LIMIT}"
+                        ),
+                        crate::plugins::gif_provider::Ask::Search(query.clone()),
+                    );
+                }
             }
             _ => {}
         }
@@ -901,6 +956,7 @@ impl Root {
                         id,
                         url,
                         picture: src,
+                        full_picture: None,
                         width: w as f32,
                         height: h as f32,
                     })
@@ -1109,7 +1165,19 @@ impl Root {
             );
         }
         let only_collections = super::plugin_hooks::gif_collections::only_show_collections();
+        let (columns, _) = self.gif_grid();
+        let categories_scroll = self
+            .gifs
+            .as_ref()
+            .map(|gifs| gifs.categories_scroll.clone())
+            .unwrap_or_default();
         if !only_collections {
+            if let Some(gif) = preview.as_ref() {
+                let key = format!("gif:{}", gif.id);
+                if !self.images.contains_key(&key) {
+                    self.want_image(key, runtime_gif_url(&gif.picture), cx);
+                }
+            }
             tiles.push(
                 self.gif_tile(
                     "gif-favorites".to_owned(),
@@ -1156,6 +1224,27 @@ impl Root {
                 .on_click(cx.listener(|this, _, _, cx| this.show_gif_view(GifView::Trending, cx)))
                 .into_any_element(),
             );
+            let leading = tiles.len();
+            let (scroll_top, view_height) = (
+                -f32::from(categories_scroll.offset().y),
+                f32::from(categories_scroll.bounds().size.height),
+            );
+            let row_stride = 110. + GAP;
+            let missing: Vec<Option<(f32, f32)>> = categories
+                .iter()
+                .enumerate()
+                .map(|(index, (name, src))| {
+                    let key = format!("gif-category:{name}");
+                    (!self.images.contains_key(&key) && !is_webm_url(src)).then(|| {
+                        let row = (leading + index) / columns;
+                        (row as f32 * row_stride, 110.)
+                    })
+                })
+                .collect();
+            for index in request_order(&missing, scroll_top, view_height) {
+                let (name, src) = &categories[index];
+                self.want_image(format!("gif-category:{name}"), runtime_gif_url(src), cx);
+            }
             for (name, _) in categories {
                 let query = name.clone();
                 tiles.push(
@@ -1183,6 +1272,7 @@ impl Root {
         div()
             .id("gif-categories")
             .size_full()
+            .track_scroll(&categories_scroll)
             .overflow_y_scroll()
             .p(px(12.))
             .flex()
@@ -1346,6 +1436,7 @@ impl Root {
                 let link = gif.url.clone();
                 let picked = (
                     gif.picture.clone(),
+                    gif.full_picture_url().to_owned(),
                     format!("gif:{}", gif.id),
                     (gif.width, gif.height),
                 );
@@ -1443,14 +1534,14 @@ impl Root {
                             this.context.gc_gif = Some((
                                 link.clone(),
                                 picked.0.clone(),
-                                picked.2.0.round().max(1.) as u32,
-                                picked.2.1.round().max(1.) as u32,
+                                picked.3.0.round().max(1.) as u32,
+                                picked.3.1.round().max(1.) as u32,
                             ));
                             // Not in the pinned client: GifMaker's Edit GIF (`plugin_hooks/gif_maker.rs`).
                             super::plugin_hooks::gif_maker_picker(
-                                &picked.0,
-                                picked.1.clone(),
-                                picked.2,
+                                &picked.1,
+                                picked.2.clone(),
+                                picked.3,
                             );
                             let target = if in_collection {
                                 this.context.gc_item_id = Some(chosen_id.clone());
@@ -1737,6 +1828,7 @@ mod tests {
             id: String::new(),
             url: String::new(),
             picture: String::new(),
+            full_picture: None,
             width,
             height,
         };
@@ -1775,7 +1867,65 @@ mod tests {
             "src": "a.webm", "gif_src": "a.webp", "width": 640, "height": 370}]);
         let list = gifs_of(&body);
         assert_eq!(list[0].picture, "a.webp");
+        assert_eq!(list[0].full_picture, None);
+        assert_eq!(list[0].full_picture_url(), "a.webp");
         assert_eq!(list[0].url, "https://klipy.com/gifs/life-saturday");
+    }
+
+    #[test]
+    fn results_prefer_tinywebp_src_keep_full_gif_src_and_reject_webm() {
+        let body = json!([
+            {
+                "id": "klipy-tiny",
+                "url": "https://klipy.com/gifs/life-saturday",
+                "src": "https://static.klipy.com/ii/abc/tiny.WEBP?v=1#frag",
+                "gif_src": "https://static.klipy.com/ii/abc/full.webp",
+                "width": 220,
+                "height": 127
+            },
+            {
+                "id": "giphy-mp4",
+                "url": "https://giphy.com/gifs/a",
+                "src": "https://media.giphy.com/media/a/200.mp4",
+                "gif_src": "https://media.giphy.com/media/a/giphy.gif",
+                "width": 200,
+                "height": 100
+            },
+            {
+                "id": "tenor-webm-only",
+                "url": "https://tenor.com/view/only-webm",
+                "src": "https://media.tenor.com/x/tiny.webm?c=1",
+                "width": 200,
+                "height": 100
+            },
+            {
+                "id": "mp4-only",
+                "url": "https://example.com/clip",
+                "src": "https://cdn.example.com/clip.mp4",
+                "width": 200,
+                "height": 100
+            }
+        ]);
+        let list = gifs_of(&body);
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            list[0].picture,
+            "https://static.klipy.com/ii/abc/tiny.WEBP?v=1#frag"
+        );
+        assert_eq!(
+            list[0].full_picture.as_deref(),
+            Some("https://static.klipy.com/ii/abc/full.webp")
+        );
+        assert_eq!(list[0].url, "https://klipy.com/gifs/life-saturday");
+        // Decodable image `gif_src` is preferred over `.mp4` `src`.
+        assert_eq!(
+            list[1].picture,
+            "https://media.giphy.com/media/a/giphy.gif"
+        );
+        assert_eq!(list[1].full_picture, None);
+        // MP4-only entry is retained for inline clip fallback; webm-only entry is dropped.
+        assert_eq!(list[2].id, "mp4-only");
+        assert_eq!(list[2].picture, "https://cdn.example.com/clip.mp4");
     }
 
     #[test]
@@ -1790,7 +1940,7 @@ mod tests {
             preview_gif_url(
                 "https://images-ext-2.discordapp.net/external/abc/https/media1.giphy.com/media/v1.x/XYZ/giphy.mp4"
             ),
-            "https://media1.giphy.com/media/v1.x/XYZ/200w.gif"
+            "https://media1.giphy.com/media/v1.x/XYZ/200w.webp"
         );
         let other = "https://images-ext-1.discordapp.net/external/abc/https/example.com/clip.mp4";
         assert_eq!(preview_gif_url(other), other);
@@ -1810,13 +1960,23 @@ mod tests {
             preview_gif_url("https://media1.tenor.com/m/qrsAAAPs/cat.webm"),
             "https://media1.tenor.com/m/qrsAAAAM/cat.gif"
         );
+        for tag in ["AAAP1", "AAAP3", "AAAAd", "AAAAe"] {
+            assert_eq!(
+                preview_gif_url(&format!("https://media.tenor.com/id{tag}/clip.gif?k=2")),
+                "https://media.tenor.com/idAAAAM/clip.gif?k=2"
+            );
+        }
         assert_eq!(
             preview_gif_url("https://media.giphy.com/media/1TOSaJsWtnhe0/giphy.gif"),
-            "https://media.giphy.com/media/1TOSaJsWtnhe0/200w.gif"
+            "https://media.giphy.com/media/1TOSaJsWtnhe0/200w.webp"
         );
         assert_eq!(
             preview_gif_url("https://media2.giphy.com/media/v1.abc/XYZ/giphy.mp4"),
-            "https://media2.giphy.com/media/v1.abc/XYZ/200w.gif"
+            "https://media2.giphy.com/media/v1.abc/XYZ/200w.webp"
+        );
+        assert_eq!(
+            preview_gif_url("https://media3.giphy.com/media/XYZ/giphy.webp?cid=9"),
+            "https://media3.giphy.com/media/XYZ/200w.webp?cid=9"
         );
         assert_eq!(
             preview_gif_url("https://static.klipy.com/gifs/life-saturday.webp"),

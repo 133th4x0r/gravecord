@@ -90,6 +90,10 @@ const UNPAINTED_IDLE_MS: u64 = 15_000;
 /// Duplicate raw `shop:*` and `discover:*` catalog JSON responses (already parsed into typed stores) are cleared once
 /// the user has been off those routes for this long.
 const CATALOG_JSON_IDLE: Duration = Duration::from_secs(60);
+/// `gifs:trending-gifs` and the most recent `gifs:search:*` JSON responses stay warm across the 30 s UI-state trim
+/// for instant picker re-open, evicting after 5 minutes idle or immediately under memory pressure / `HiddenAgain`.
+const GIF_JSON_IDLE: Duration = Duration::from_secs(300);
+const GIF_SEARCH_JSON_CAP: usize = 8;
 const FETCHED_TOTAL_THRESHOLD: usize = 256;
 const FETCHED_ACTIVITY_CAP: usize = 150;
 const FETCHED_PINS_CAP: usize = 32;
@@ -124,18 +128,27 @@ thread_local! {
     static DISCOVER_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static STICKER_PICKER_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static GIF_PICKER_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static GIF_JSON_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static DISCOVER_ATLAS_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static SETTINGS_ATLAS_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static QUESTS_ATLAS_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static STICKERS_ATLAS_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static NITRO_ATLAS_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static PROFILE_LRU: std::cell::RefCell<ProfileLru> = std::cell::RefCell::new(ProfileLru::default());
+    static GIF_SEARCH_LRU: std::cell::RefCell<ProfileLru> = std::cell::RefCell::new(ProfileLru::default());
 }
 
 /// Records recent use/arrival of a `profile:*` key in `Root::fetched` for LRU eviction.
 pub(super) fn touch_profile_key(key: &str) {
     if key.starts_with("profile:") {
         PROFILE_LRU.with(|lru| lru.borrow_mut().touch(key));
+    }
+}
+
+/// Records recent use/arrival of a `gifs:search:*` key in `Root::fetched` for LRU retention across short picker closes.
+pub(super) fn touch_gif_search_key(key: &str) {
+    if key.starts_with("gifs:search:") {
+        GIF_SEARCH_LRU.with(|lru| lru.borrow_mut().touch(key));
     }
 }
 
@@ -569,16 +582,31 @@ impl Root {
         {
             self.sticker_ui.clear_picker();
         }
-        if (!gif_picker_open && pressure)
+        let drop_gif_ui = (!gif_picker_open && pressure)
             || elapsed_off_route(
                 &GIF_PICKER_LEFT_AT,
                 gif_picker_open,
                 now,
                 CLOSED_SURFACE_IDLE,
-            )
-        {
+            );
+        let drop_gif_json = (!gif_picker_open && pressure)
+            || elapsed_off_route(&GIF_JSON_LEFT_AT, gif_picker_open, now, GIF_JSON_IDLE);
+        if drop_gif_ui {
             self.gifs = None;
-            prune_idle_gif_search_json(&mut self.fetched);
+        }
+        if drop_gif_json {
+            GIF_SEARCH_LRU.with(|lru| {
+                prune_idle_gif_search_json(&mut self.fetched, &mut lru.borrow_mut(), false, 0);
+            });
+        } else if drop_gif_ui {
+            GIF_SEARCH_LRU.with(|lru| {
+                prune_idle_gif_search_json(
+                    &mut self.fetched,
+                    &mut lru.borrow_mut(),
+                    true,
+                    GIF_SEARCH_JSON_CAP,
+                );
+            });
         }
         let can_drop_shop = !shop_open
             && self.shop.modal.is_none()
@@ -1045,10 +1073,49 @@ fn is_discover_catalog_key(key: &str) -> bool {
         || key.starts_with("discover:profile:")
 }
 
-/// Drops transient GIF search and trending-GIF result lists once the GIF picker has been closed.
-/// Keeps `gifs:trending` categories, account frecency favorites, and `GifCollections` intact.
-fn prune_idle_gif_search_json(fetched: &mut std::collections::HashMap<String, serde_json::Value>) {
-    fetched.retain(|key, _| key != "gifs:trending-gifs" && !key.starts_with("gifs:search:"));
+/// Prunes transient GIF search and trending-GIF result lists once the GIF picker is closed.
+/// On the short 30 s idle pass (`keep_trending_gifs = true`, `keep_recent_searches = 8`), keeps
+/// `gifs:trending-gifs` and the 8 most recent `gifs:search:*` payloads warm for instant re-open.
+/// After `GIF_JSON_IDLE` (5 min) or under memory pressure / `HiddenAgain`, drops all of them.
+/// Always keeps `gifs:trending` categories, account frecency favorites, and `GifCollections` intact.
+fn prune_idle_gif_search_json(
+    fetched: &mut std::collections::HashMap<String, serde_json::Value>,
+    lru: &mut ProfileLru,
+    keep_trending_gifs: bool,
+    keep_recent_searches: usize,
+) {
+    if !keep_trending_gifs {
+        fetched.remove("gifs:trending-gifs");
+    }
+    if keep_recent_searches == 0 {
+        fetched.retain(|key, _| !key.starts_with("gifs:search:"));
+        lru.order.clear();
+        super::image_retry::shrink_map_if_sparse(&mut lru.order);
+        return;
+    }
+    lru.order.retain(|key, _| fetched.contains_key(key));
+    let mut keys: Vec<String> = fetched
+        .keys()
+        .filter(|key| key.starts_with("gifs:search:"))
+        .cloned()
+        .collect();
+    keys.sort_unstable();
+    let mut tracked: Vec<(u64, String)> = keys
+        .into_iter()
+        .map(|key| {
+            let seq = lru.ensure_known(&key);
+            (seq, key)
+        })
+        .collect();
+    if tracked.len() > keep_recent_searches {
+        let excess = tracked.len() - keep_recent_searches;
+        tracked.sort_unstable();
+        for (_, key) in tracked.into_iter().take(excess) {
+            fetched.remove(&key);
+            lru.order.remove(&key);
+        }
+    }
+    super::image_retry::shrink_map_if_sparse(&mut lru.order);
 }
 
 /// Releases idle `shop:*` and `discover:*` catalog JSON from both `fetched` and `requested` after their parsed view
@@ -1393,21 +1460,46 @@ mod tests {
     }
 
     #[test]
-    fn idle_gif_search_prune_keeps_categories_and_frecency() {
+    fn idle_gif_search_prune_keeps_recent_on_short_idle_and_drops_on_full_prune() {
         let mut fetched = std::collections::HashMap::from([
-            ("gifs:trending".to_owned(), serde_json::json!({"categories": []})),
+            (
+                "gifs:trending".to_owned(),
+                serde_json::json!({"categories": []}),
+            ),
             ("gifs:trending-gifs".to_owned(), serde_json::json!([])),
-            ("gifs:search:cats".to_owned(), serde_json::json!([])),
             (
                 super::super::actions::FRECENCY_KEY.to_owned(),
                 serde_json::json!({"settings": "abc"}),
             ),
         ]);
-        prune_idle_gif_search_json(&mut fetched);
+        let mut lru = ProfileLru::default();
+        for i in 0..10 {
+            let key = format!("gifs:search:q{i}");
+            fetched.insert(key.clone(), serde_json::json!([i]));
+            lru.touch(&key);
+        }
+        // Re-touch q0 so q1 and q2 become the two oldest searches.
+        lru.touch("gifs:search:q0");
+
+        // Short 30 s idle pass keeps trending-gifs and the 8 most recent searches.
+        prune_idle_gif_search_json(&mut fetched, &mut lru, true, GIF_SEARCH_JSON_CAP);
+        assert!(fetched.contains_key("gifs:trending"));
+        assert!(fetched.contains_key("gifs:trending-gifs"));
+        assert!(fetched.contains_key(super::super::actions::FRECENCY_KEY));
+        assert!(fetched.contains_key("gifs:search:q0"));
+        assert!(!fetched.contains_key("gifs:search:q1"));
+        assert!(!fetched.contains_key("gifs:search:q2"));
+        for i in 3..10 {
+            assert!(fetched.contains_key(&format!("gifs:search:q{i}")));
+        }
+
+        // Full 5 min idle or pressure/HiddenAgain pass drops trending-gifs and all searches, keeping categories/frecency.
+        prune_idle_gif_search_json(&mut fetched, &mut lru, false, 0);
         assert!(fetched.contains_key("gifs:trending"));
         assert!(fetched.contains_key(super::super::actions::FRECENCY_KEY));
         assert!(!fetched.contains_key("gifs:trending-gifs"));
-        assert!(!fetched.contains_key("gifs:search:cats"));
+        assert!(!fetched.keys().any(|key| key.starts_with("gifs:search:")));
+        assert!(lru.order.is_empty());
     }
 
     #[test]

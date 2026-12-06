@@ -1265,20 +1265,31 @@ pub(super) struct StreamJob {
 
 type Frames = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
 
-fn frames_of(bytes: &[u8]) -> Option<Frames> {
+/// Zero-copy `AsRef<[u8]>` adapter over a shared `gpui::Image` so animated decoders read compressed bytes directly
+/// without cloning the entire buffer on poster decode or loop wraparound.
+struct ImageBytes(Arc<gpui::Image>);
+
+impl AsRef<[u8]> for ImageBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.bytes()
+    }
+}
+
+fn frames_of(image: &Arc<gpui::Image>) -> Option<Frames> {
+    let bytes = image.bytes();
+    let cursor = Cursor::new(ImageBytes(Arc::clone(image)));
     if bytes.starts_with(b"GIF8") {
-        let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes.to_vec())).ok()?;
+        let decoder = image::codecs::gif::GifDecoder::new(cursor).ok()?;
         Some(Box::new(decoder.into_frames()))
     } else if bytes.starts_with(b"RIFF") {
-        let mut decoder =
-            image::codecs::webp::WebPDecoder::new(Cursor::new(bytes.to_vec())).ok()?;
+        let mut decoder = image::codecs::webp::WebPDecoder::new(cursor).ok()?;
         if !decoder.has_animation() {
             return None;
         }
         let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
         Some(Box::new(decoder.into_frames()))
     } else {
-        let decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes.to_vec())).ok()?;
+        let decoder = image::codecs::png::PngDecoder::new(cursor).ok()?;
         if !decoder.is_apng().ok()? {
             return None;
         }
@@ -1313,23 +1324,22 @@ fn prepared(
 
 /// The first frame of an animation, ready for the renderer.
 fn poster(
-    bytes: &[u8],
+    image: &Arc<gpui::Image>,
     size: (u32, u32),
     cover_fit: bool,
     post: Option<&Post>,
 ) -> Option<RgbaImage> {
-    let frame = frames_of(bytes)?.next()?.ok()?;
+    let frame = frames_of(image)?.next()?.ok()?;
     Some(prepared(frame, size, cover_fit, post).1)
 }
 
 /// The decoder thread: frames in order, as many rounds as the file plays, blocking while `AHEAD` wait unshown. It
 /// ends when the tile drops its end of the channel.
 fn stream(job: StreamJob) {
-    let bytes = job.image.bytes();
-    let rounds = plays(bytes);
+    let rounds = plays(job.image.bytes());
     let mut round = 0u32;
     loop {
-        let Some(frames) = frames_of(bytes) else {
+        let Some(frames) = frames_of(&job.image) else {
             let _ = job.sender.send(Decoded::End);
             return;
         };
@@ -1484,7 +1494,7 @@ impl super::Root {
             cx.spawn(async move |this, cx| {
                 let decoded = cx
                     .background_executor()
-                    .spawn(async move { poster(image.bytes(), size, cover_fit, post.as_ref()) })
+                    .spawn(async move { poster(&image, size, cover_fit, post.as_ref()) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     let view = this
@@ -1868,7 +1878,7 @@ impl Cache {
 
     pub(super) fn decode_posters_for_test(&mut self, work: &TestWork) {
         for (key, image, size, cover_fit, post, generation) in &work.posters {
-            let decoded = poster(image.bytes(), *size, *cover_fit, post.as_ref());
+            let decoded = poster(image, *size, *cover_fit, post.as_ref());
             self.poster_decoded(key, *generation, decoded);
         }
     }
@@ -2068,7 +2078,7 @@ mod tests {
         cache.poster_decoded(
             "a",
             work.posters[0].5,
-            poster(image.bytes(), (2, 2), true, None),
+            poster(&image, (2, 2), true, None),
         );
         // Plays: frames arrive in order, 40 ms apart, past the end of the file and round again.
         let start = Instant::now();
@@ -2100,7 +2110,7 @@ mod tests {
         cache.poster_decoded(
             "a",
             work.posters[0].5,
-            poster(image.bytes(), (2, 2), true, None),
+            poster(&image, (2, 2), true, None),
         );
         let start = Instant::now();
         for tick in 0..400u64 {
@@ -2154,7 +2164,7 @@ mod tests {
         cache.poster_decoded(
             "small",
             work.posters[0].5,
-            poster(image.bytes(), (2, 2), true, None),
+            poster(&image, (2, 2), true, None),
         );
         let start = Instant::now();
         let mut promoted_at = None;
@@ -2234,7 +2244,7 @@ mod tests {
         cache.poster_decoded(
             "friends",
             work.posters[0].5,
-            poster(image.bytes(), (40, 40), true, None),
+            poster(&image, (40, 40), true, None),
         );
         // Next frame: both regions register again, only the friends avatar is on screen.
         cache.register("rail", &image, (40, 40), true, None, true);
@@ -2268,7 +2278,7 @@ mod tests {
         cache.poster_decoded(
             "avatar",
             work.posters[0].5,
-            poster(image.bytes(), (40, 40), true, None),
+            poster(&image, (40, 40), true, None),
         );
         assert!(cache.has_frame("avatar"));
     }
@@ -2353,7 +2363,7 @@ mod tests {
 
     fn decode_posters(cache: &mut Cache, work: &Work) {
         for (key, image, size, cover_fit, post, generation) in &work.posters {
-            let decoded = poster(image.bytes(), *size, *cover_fit, post.as_ref());
+            let decoded = poster(image, *size, *cover_fit, post.as_ref());
             cache.poster_decoded(key, *generation, decoded);
         }
     }
@@ -2564,7 +2574,7 @@ mod tests {
         cache.poster_decoded(
             "avatar",
             work.posters[0].5,
-            poster(img1.bytes(), (40, 40), true, None),
+            poster(&img1, (40, 40), true, None),
         );
         assert!(cache.has_frame_for("avatar", &img1, (40, 40), true));
 
@@ -2577,7 +2587,7 @@ mod tests {
         cache.poster_decoded(
             "avatar",
             work.posters[0].5,
-            poster(img2.bytes(), (40, 40), true, None),
+            poster(&img2, (40, 40), true, None),
         );
         assert!(cache.has_frame_for("avatar", &img2, (40, 40), true));
 
@@ -2600,7 +2610,7 @@ mod tests {
         cache.poster_decoded(
             "avatar",
             work.posters[0].5,
-            poster(img3.bytes(), (40, 40), true, None),
+            poster(&img3, (40, 40), true, None),
         );
         // Registered while clipped out (not painted into `seen`) drops its poster while keeping the entry;
         // returning on screen via `warm` requests a notify once without spinning.
@@ -2637,7 +2647,7 @@ mod tests {
         cache.poster_decoded(
             "loop",
             work.posters[0].5,
-            poster(image.bytes(), (2, 2), true, None),
+            poster(&image, (2, 2), true, None),
         );
         let mut now = start;
         for tick in 0..400u64 {
@@ -2796,5 +2806,21 @@ mod tests {
         assert!(cache.entries["held"].cached_loop.is_none());
         assert!(cache.entries["held"].frame.is_none());
         assert_eq!(w.retired.len(), 3);
+    }
+
+    #[test]
+    fn image_bytes_borrows_arc_buffer_without_cloning() {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Gif,
+            gif(3, 5, Some(0)),
+        ));
+        let view = ImageBytes(Arc::clone(&image));
+        assert_eq!(view.as_ref().as_ptr(), image.bytes().as_ptr());
+        assert_eq!(view.as_ref().len(), image.bytes().len());
+        let decoded: Vec<_> = frames_of(&image)
+            .expect("animated GIF frames")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("all frames decode");
+        assert_eq!(decoded.len(), 3);
     }
 }

@@ -1026,13 +1026,13 @@ impl Root {
         let (key, route) = if trimmed.is_empty() {
             (
                 format!("{GIF_FETCH_PREFIX}trending"),
-                "/gifs/trending-gifs?media_format=gif&locale=en-US&limit=24".to_owned(),
+                "/gifs/trending-gifs?media_format=tinywebp&locale=en-US&limit=24".to_owned(),
             )
         } else {
             let encoded = percent_encode_gif_query(trimmed);
             (
                 format!("{GIF_FETCH_PREFIX}search:{trimmed}"),
-                format!("/gifs/search?q={encoded}&media_format=gif&locale=en-US&limit=24"),
+                format!("/gifs/search?q={encoded}&media_format=tinywebp&locale=en-US&limit=24"),
             )
         };
         if let Some(picker) = self
@@ -1416,8 +1416,9 @@ impl Root {
                                 .gap(px(8.))
                                 .children(picker.results.iter().enumerate().map(|(index, item)| {
                                     let gif_id = item.id.clone();
-                                    let gif_url = item.picture.clone();
-                                    let picture = self.images.get(&gif_url).cloned();
+                                    let thumb_key = item.picture.clone();
+                                    let gif_url = item.full_picture_url().to_owned();
+                                    let picture = self.images.get(&thumb_key).cloned();
                                     div()
                                         .id(("crop-gif-item", index))
                                         .w(px(134.))
