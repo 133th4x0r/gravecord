@@ -69,12 +69,12 @@ impl Root {
     #[cfg(feature = "capture")]
     pub(in crate::ui) fn camera_test_synthetic(&mut self, cx: &mut Context<Self>) {
         self.camera_test_stop(cx);
-        let picture = Picture {
-            width: 640,
-            height: 360,
-            layout: dc_media::Layout::I420,
-            data: dc_media::synthetic::pattern_i420(640, 360, 7),
-        };
+        let picture = Picture::from_bytes(
+            640,
+            360,
+            dc_media::Layout::I420,
+            dc_media::synthetic::pattern_i420(640, 360, 7),
+        );
         self.voice.camera.test = Some(Test {
             camera: None,
             latest: Arc::new(Mutex::new(None)),

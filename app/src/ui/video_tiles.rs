@@ -697,12 +697,7 @@ mod tests {
         let picture = dc_media::Picture::rgba(2, 1, vec![1, 2, 3, 255, 10, 20, 30, 255]).unwrap();
         let image = render_image(&picture).unwrap();
         assert_eq!(image.as_bytes(0).unwrap(), [3, 2, 1, 255, 30, 20, 10, 255]);
-        let bad = dc_media::Picture {
-            width: 4,
-            height: 4,
-            layout: dc_media::Layout::Rgba,
-            data: vec![0; 3],
-        };
+        let bad = dc_media::Picture::from_bytes(4, 4, dc_media::Layout::Rgba, vec![0; 3]);
         assert!(render_image(&bad).is_none());
     }
 
