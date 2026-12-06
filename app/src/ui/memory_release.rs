@@ -375,6 +375,22 @@ impl Root {
         }
         if trims_stores(reason) {
             self.trim_memory_under_pressure(&pre_release_protected, cx);
+        } else if reason == Hidden {
+            super::image_cache::sync_painted();
+            let protected = self.protected_image_ids();
+            let tracked = super::image_cache::tracked_ids();
+            self.evict_closed_surface_encoded(
+                super::image_retry::now_ms(),
+                0,
+                &protected,
+                &tracked,
+            );
+            let gone = self.images.take_gone_ids();
+            if !gone.is_empty() {
+                super::image_cache::forget_unpainted(&gone, cx);
+            }
+            self.images.shrink_sparse();
+            super::image_retry::shrink_set_if_sparse(&mut self.requested);
         }
         let redraw = redraws(reason);
         let detach_hidden = matches!(reason, Hidden | HiddenAgain);
