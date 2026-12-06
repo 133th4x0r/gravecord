@@ -539,14 +539,14 @@ fn run() -> Result<()> {
     let restore_requests = instance
         .as_mut()
         .and_then(instance::Instance::take_requests);
-    // Start reading cached core fonts immediately so disk I/O overlaps with startup and GPUI platform init.
+    // Start checking cached core font paths immediately so filesystem stat overlaps with startup and GPUI init.
     let font_read_task = std::thread::Builder::new()
         .name("fonts-read".to_owned())
         .spawn(|| {
             if cfg!(feature = "capture") {
-                fonts::load_cached()
+                fonts::load_cached_paths()
             } else {
-                fonts::load_cached_core()
+                fonts::load_cached_core_paths()
             }
         })
         .ok();
@@ -672,20 +672,20 @@ fn run() -> Result<()> {
                     .flatten()
                     .or_else(|| {
                         if cfg!(feature = "capture") {
-                            fonts::load_cached()
+                            fonts::load_cached_paths()
                         } else {
-                            fonts::load_cached_core()
+                            fonts::load_cached_core_paths()
                         }
                     });
-                let faces = match cached {
-                    Some(faces) => faces,
+                let paths = match cached {
+                    Some(paths) => paths,
                     None => {
                         // The fonts are public files: no login is needed (or known) yet.
                         let font_client = dc_http::Client::new(Token::new(""), Identity::new())?;
                         if cfg!(feature = "capture") {
-                            font_handle.block_on(fonts::load_all(&font_client))?
+                            font_handle.block_on(fonts::load_all_paths(&font_client))?
                         } else {
-                            font_handle.block_on(fonts::load_core(&font_client))?
+                            font_handle.block_on(fonts::load_core_paths(&font_client))?
                         }
                     }
                 };
@@ -695,7 +695,7 @@ fn run() -> Result<()> {
                 #[cfg(feature = "capture")]
                 perf::checkpoint("fonts_read");
                 text_system
-                    .add_fonts(faces.into_iter().map(Cow::Owned).collect())
+                    .add_font_files(paths)
                     .context("gg sans must load")?;
                 #[cfg(feature = "capture")]
                 perf::checkpoint("fonts_added");
@@ -819,19 +819,17 @@ fn run() -> Result<()> {
                     let deferred = cx
                         .background_executor()
                         .spawn(async move {
-                            fonts::load_cached_deferred().or_else(|| {
+                            fonts::load_cached_deferred_paths().or_else(|| {
                                 let font_client =
                                     dc_http::Client::new(Token::new(""), Identity::new()).ok()?;
                                 deferred_handle
-                                    .block_on(fonts::load_deferred(&font_client))
+                                    .block_on(fonts::load_deferred_paths(&font_client))
                                     .ok()
                             })
                         })
                         .await;
-                    if let Some(faces) = deferred {
-                        match deferred_text_system
-                            .add_fonts(faces.into_iter().map(Cow::Owned).collect())
-                        {
+                    if let Some(paths) = deferred {
+                        match deferred_text_system.add_font_files(paths) {
                             Ok(()) => {
                                 cx.update(|cx| cx.refresh_windows());
                             }
