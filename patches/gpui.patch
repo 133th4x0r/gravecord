@@ -1281,7 +1281,7 @@ index 0000000..ee490b5
 +    }
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..0750168 100644
+index b84bcc5..a7fb938 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1290,6 +1290,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -1297,7 +1297,16 @@ index b84bcc5..0750168 100644
      /// Requests that the operating system draw attention to this window.
      fn request_attention(&self) {}
      fn is_active(&self) -> bool;
-@@ -1688,6 +1694,7 @@ impl PlatformTextSystem for NoopTextSystem {
+@@ -1327,6 +1333,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
+     fn draw(&self, scene: &Scene);
++    #[cfg(target_os = "windows")]
++    fn drop_nv12_surface(&self, _surface: u64) {}
+     fn schedule_frame(&self) {}
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+     fn is_subpixel_rendering_supported(&self) -> bool;
+@@ -1688,6 +1696,7 @@ impl PlatformTextSystem for NoopTextSystem {
              runs.push(ShapedRun {
                  font_id: FontId(0),
                  glyphs,
@@ -1305,7 +1314,7 @@ index b84bcc5..0750168 100644
              });
          } else {
              position = px(0.);
-@@ -1803,6 +1810,13 @@ pub trait PlatformAtlas {
+@@ -1803,6 +1812,13 @@ pub trait PlatformAtlas {
      ) -> Result<Option<AtlasTile>>;
      fn remove(&self, key: &AtlasKey);
  
@@ -1319,7 +1328,7 @@ index b84bcc5..0750168 100644
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, _key: &AtlasKey) -> bool {
          false
-@@ -1819,6 +1833,11 @@ pub trait AtlasBackend {
+@@ -1819,6 +1835,11 @@ pub trait AtlasBackend {
      ) -> Result<AtlasTile>;
  
      fn remove(&mut self, tile: AtlasTile);
@@ -1331,7 +1340,7 @@ index b84bcc5..0750168 100644
  }
  
  #[doc(hidden)]
-@@ -1878,6 +1897,18 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+@@ -1878,6 +1899,18 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
              self.backend.remove(tile);
          }
      }
@@ -1350,7 +1359,7 @@ index b84bcc5..0750168 100644
  }
  
  /// A sprite atlas for windows without a GPU. It hands out uniquely identified
-@@ -3095,6 +3126,42 @@ pub enum CursorStyle {
+@@ -3095,6 +3128,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -1393,7 +1402,7 @@ index b84bcc5..0750168 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3703,6 +3770,7 @@ mod atlas_tests {
+@@ -3703,6 +3772,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -2491,7 +2500,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..9ca9373 100644
+index 4e2e1a7..f992a7d 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -3908,7 +3917,7 @@ index 4e2e1a7..9ca9373 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6280,176 @@ impl Window {
+@@ -5421,15 +6280,187 @@ impl Window {
          });
      }
  
@@ -3978,6 +3987,17 @@ index 4e2e1a7..9ca9373 100644
 +        self.needs_present.set(true);
 +        self.invalidator.wake_platform();
 +        true
++    }
++
++    /// Releases the cached GPU textures for one NV12 video surface id and drops it from the last drawn scene so a
++    /// subsequent re-present cannot recreate them.
++    #[cfg(target_os = "windows")]
++    pub fn drop_nv12_surface(&mut self, surface: u64) {
++        self.rendered_frame
++            .scene
++            .surfaces
++            .retain(|item| item.nv12.surface != surface);
++        self.platform_window.drop_nv12_surface(surface);
 +    }
 +
 +    /// The largest side of an animation whose frames are scaled to the size they show at.
@@ -4085,7 +4105,7 @@ index 4e2e1a7..9ca9373 100644
          }
  
          Ok(())
-@@ -5444,6 +6464,7 @@ impl Window {
+@@ -5444,6 +6475,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -4093,7 +4113,7 @@ index 4e2e1a7..9ca9373 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6546,7 @@ impl Window {
+@@ -5525,6 +6557,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -4101,7 +4121,7 @@ index 4e2e1a7..9ca9373 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5665,6 +6687,11 @@ impl Window {
+@@ -5665,6 +6698,11 @@ impl Window {
          }
      }
  
@@ -4113,7 +4133,7 @@ index 4e2e1a7..9ca9373 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +6891,7 @@ impl Window {
+@@ -5864,6 +6902,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -4121,7 +4141,7 @@ index 4e2e1a7..9ca9373 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6918,6 +7946,13 @@ impl Window {
+@@ -6918,6 +7957,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -4135,7 +4155,7 @@ index 4e2e1a7..9ca9373 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +7960,31 @@ impl Window {
+@@ -6925,14 +7971,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -4167,7 +4187,7 @@ index 4e2e1a7..9ca9373 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8209,21 @@ impl Window {
+@@ -7157,6 +8220,21 @@ impl Window {
          }
      }
  
@@ -4189,7 +4209,7 @@ index 4e2e1a7..9ca9373 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -10517,6 +11584,69 @@ mod tests {
+@@ -10517,6 +11595,69 @@ mod tests {
      }
  }
  
@@ -4259,7 +4279,7 @@ index 4e2e1a7..9ca9373 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +11807,121 @@ mod inspector_tests {
+@@ -10677,4 +11818,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -5696,7 +5716,7 @@ index 622c1cb..0de7f25 100644
      }
  
 diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 4cce3e0..7d71dffb 100644
+index 4cce3e0..0805249 100644
 --- a/crates/gpui_windows/src/directx_renderer.rs
 +++ b/crates/gpui_windows/src/directx_renderer.rs
 @@ -29,6 +29,14 @@ const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -5937,7 +5957,7 @@ index 4cce3e0..7d71dffb 100644
      pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
          try_to_recover_from_device_lost(|| {
              self.handle_device_lost_impl(directx_devices)
-@@ -261,7 +406,10 @@ impl DirectXRenderer {
+@@ -261,7 +406,13 @@ impl DirectXRenderer {
      }
  
      fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -5946,10 +5966,13 @@ index 4cce3e0..7d71dffb 100644
 +        // Draws stay skipped until the recovery below has succeeded and a forced render clears this: should any step
 +        // fail, the renderer is left without devices, and a draw must not reach for them.
 +        self.skip_draws = true;
++        // Release lost-device NV12 texture and SRV COM refs before reporting live objects or tearing down the device,
++        // so they do not stay pinned if recovery fails mid-way.
++        self.nv12_textures.clear();
  
          unsafe {
              #[cfg(debug_assertions)]
-@@ -286,6 +434,10 @@ impl DirectXRenderer {
+@@ -286,6 +437,10 @@ impl DirectXRenderer {
              self.devices.take();
          }
  
@@ -5960,15 +5983,7 @@ index 4cce3e0..7d71dffb 100644
          let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
              .context("Recreating DirectX devices")?;
          let resources = DirectXResources::new(
-@@ -323,6 +475,7 @@ impl DirectXRenderer {
-         self.globals = globals;
-         self.pipelines = pipelines;
-         self.direct_composition = direct_composition;
-+        self.nv12_textures.clear();
-         self.skip_draws = true;
-         Ok(())
-     }
-@@ -335,8 +488,13 @@ impl DirectXRenderer {
+@@ -335,8 +490,13 @@ impl DirectXRenderer {
          if self.skip_draws {
              // skip drawing this frame, we just recovered from a device lost event
              // and so likely do not have the textures anymore that are required for drawing
@@ -5982,7 +5997,7 @@ index 4cce3e0..7d71dffb 100644
          self.render(scene, background_appearance)?;
          self.present()
      }
-@@ -356,6 +514,10 @@ impl DirectXRenderer {
+@@ -356,6 +516,10 @@ impl DirectXRenderer {
              _ => [0.0f32; 4],
          })?;
          self.upload_scene_buffers(scene)?;
@@ -5993,7 +6008,7 @@ index 4cce3e0..7d71dffb 100644
  
          let annotation = self
              .devices
-@@ -368,6 +530,9 @@ impl DirectXRenderer {
+@@ -368,6 +532,9 @@ impl DirectXRenderer {
                  .map(|annotation| Annotation::new(annotation, HSTRING::from(batch.label())));
              match batch {
                  PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
@@ -6003,7 +6018,7 @@ index 4cce3e0..7d71dffb 100644
                  PrimitiveBatch::Quads(range) => self.draw_quads(range.start, range.len()),
                  PrimitiveBatch::Paths(range) => {
                      let paths = &scene.paths[range];
-@@ -389,9 +554,10 @@ impl DirectXRenderer {
+@@ -389,9 +556,10 @@ impl DirectXRenderer {
              .with_context(|| {
                  format!(
                      "scene too large:\
@@ -6015,7 +6030,7 @@ index 4cce3e0..7d71dffb 100644
                      scene.quads.len(),
                      scene.underlines.len(),
                      scene.monochrome_sprites.len(),
-@@ -596,6 +762,224 @@ impl DirectXRenderer {
+@@ -596,6 +764,224 @@ impl DirectXRenderer {
          )
      }
  
@@ -6240,7 +6255,7 @@ index 4cce3e0..7d71dffb 100644
      fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
          if len == 0 {
              return Ok(());
-@@ -618,18 +1002,26 @@ impl DirectXRenderer {
+@@ -618,18 +1004,26 @@ impl DirectXRenderer {
          }
  
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -6276,7 +6291,7 @@ index 4cce3e0..7d71dffb 100644
          }
  
          // Collect all vertices and sprites for a single draw call
-@@ -660,9 +1052,9 @@ impl DirectXRenderer {
+@@ -660,9 +1054,9 @@ impl DirectXRenderer {
          // Resolve MSAA to non-MSAA intermediate texture
          unsafe {
              devices.device_context.ResolveSubresource(
@@ -6288,7 +6303,7 @@ index 4cce3e0..7d71dffb 100644
                  0,
                  RENDER_TARGET_FORMAT,
              );
-@@ -704,6 +1096,10 @@ impl DirectXRenderer {
+@@ -704,6 +1098,10 @@ impl DirectXRenderer {
  
          let devices = self.devices.as_ref().context("devices missing")?;
          let resources = self.resources.as_ref().context("resources missing")?;
@@ -6299,7 +6314,7 @@ index 4cce3e0..7d71dffb 100644
          self.pipelines.path_sprite_pipeline.update_buffer(
              &devices.device,
              &devices.device_context,
-@@ -713,7 +1109,7 @@ impl DirectXRenderer {
+@@ -713,7 +1111,7 @@ impl DirectXRenderer {
          // Draw the sprites with the path texture
          self.pipelines.path_sprite_pipeline.draw_with_texture(
              &devices.device_context,
@@ -6308,7 +6323,7 @@ index 4cce3e0..7d71dffb 100644
              slice::from_ref(&self.globals.sampler),
              sprites.len() as u32,
          )
-@@ -813,13 +1209,103 @@ impl DirectXRenderer {
+@@ -813,13 +1211,112 @@ impl DirectXRenderer {
          )
      }
  
@@ -6378,6 +6393,15 @@ index 4cce3e0..7d71dffb 100644
 +            .batch_params_buffer
 +            .as_ref()
 +            .context("batch params buffer missing")?;
++        struct UnbindChroma<'a>(&'a ID3D11DeviceContext);
++        impl Drop for UnbindChroma<'_> {
++            fn drop(&mut self) {
++                unsafe {
++                    self.0.PSSetShaderResources(2, Some(&[None]));
++                }
++            }
++        }
++        let _unbind_chroma = UnbindChroma(&devices.device_context);
 +        for (index, (luma, chroma)) in views.into_iter().enumerate() {
 +            unsafe {
 +                devices
@@ -6393,14 +6417,14 @@ index 4cce3e0..7d71dffb 100644
 +                1,
 +            )?;
 +        }
-+        unsafe {
-+            devices
-+                .device_context
-+                .PSSetShaderResources(2, Some(&[None]));
-+        }
          Ok(())
      }
  
++    /// Releases the cached luma and chroma textures for one NV12 surface id.
++    pub(crate) fn drop_nv12_surface(&mut self, surface: u64) {
++        self.nv12_textures.remove(&surface);
++    }
++
 +    /// Lets go of the textures of surfaces not drawn for a while (their source ended or is off screen).
 +    fn sweep_nv12_textures(&mut self) {
 +        const KEEP_FRAMES: u64 = 120;
@@ -6412,7 +6436,7 @@ index 4cce3e0..7d71dffb 100644
      pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
          let devices = self.devices.as_ref().context("devices missing")?;
          let desc = unsafe { devices.adapter.GetDesc1() }?;
-@@ -857,8 +1343,14 @@ impl DirectXRenderer {
+@@ -857,8 +1354,14 @@ impl DirectXRenderer {
              let render_params: IDWriteRenderingParams1 =
                  factory.CreateRenderingParams().unwrap().cast().unwrap();
              FontInfo {
@@ -6429,7 +6453,7 @@ index 4cce3e0..7d71dffb 100644
                  subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
                  is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
              }
-@@ -866,7 +1358,10 @@ impl DirectXRenderer {
+@@ -866,7 +1369,10 @@ impl DirectXRenderer {
      }
  
      pub(crate) fn mark_drawable(&mut self) {
@@ -6441,7 +6465,7 @@ index 4cce3e0..7d71dffb 100644
      }
  }
  
-@@ -889,29 +1384,53 @@ impl DirectXResources {
+@@ -889,29 +1395,53 @@ impl DirectXResources {
              )?
          };
  
@@ -6508,7 +6532,7 @@ index 4cce3e0..7d71dffb 100644
      #[inline]
      fn recreate_resources(
          &mut self,
-@@ -919,21 +1438,13 @@ impl DirectXResources {
+@@ -919,21 +1449,13 @@ impl DirectXResources {
          width: u32,
          height: u32,
      ) -> Result<()> {
@@ -6535,7 +6559,7 @@ index 4cce3e0..7d71dffb 100644
          self.viewport = viewport;
          Ok(())
      }
-@@ -948,6 +1459,13 @@ impl DirectXRenderPipelines {
+@@ -948,6 +1470,13 @@ impl DirectXRenderPipelines {
              4,
              create_blend_state(device)?,
          )?;
@@ -6549,7 +6573,7 @@ index 4cce3e0..7d71dffb 100644
          let quad_pipeline = PipelineState::new(
              device,
              "quad_pipeline",
-@@ -998,8 +1516,18 @@ impl DirectXRenderPipelines {
+@@ -998,8 +1527,18 @@ impl DirectXRenderPipelines {
              create_blend_state(device)?,
          )?;
  
@@ -6568,7 +6592,7 @@ index 4cce3e0..7d71dffb 100644
              quad_pipeline,
              path_rasterization_pipeline,
              path_sprite_pipeline,
-@@ -1057,10 +1585,29 @@ impl DirectXGlobalElements {
+@@ -1057,10 +1596,29 @@ impl DirectXGlobalElements {
              output
          };
  
@@ -6598,7 +6622,7 @@ index 4cce3e0..7d71dffb 100644
          })
      }
  }
-@@ -1281,6 +1828,23 @@ struct PathSprite {
+@@ -1281,6 +1839,23 @@ struct PathSprite {
      bounds: Bounds<ScaledPixels>,
  }
  
@@ -6622,7 +6646,7 @@ index 4cce3e0..7d71dffb 100644
  impl Drop for DirectXRenderer {
      fn drop(&mut self) {
          #[cfg(debug_assertions)]
-@@ -1359,20 +1923,12 @@ fn create_resources(
+@@ -1359,20 +1934,12 @@ fn create_resources(
      width: u32,
      height: u32,
  ) -> Result<(
@@ -6643,7 +6667,7 @@ index 4cce3e0..7d71dffb 100644
      let viewport = D3D11_VIEWPORT {
          TopLeftX: 0.0,
          TopLeftY: 0.0,
-@@ -1381,15 +1937,7 @@ fn create_resources(
+@@ -1381,15 +1948,7 @@ fn create_resources(
          MinDepth: 0.0,
          MaxDepth: 1.0,
      };
@@ -6660,7 +6684,7 @@ index 4cce3e0..7d71dffb 100644
  }
  
  #[inline]
-@@ -1403,6 +1951,16 @@ fn create_render_target_and_its_view(
+@@ -1403,6 +1962,16 @@ fn create_render_target_and_its_view(
      Ok((render_target, render_target_view))
  }
  
@@ -6677,7 +6701,7 @@ index 4cce3e0..7d71dffb 100644
  #[inline]
  fn create_path_intermediate_texture(
      device: &ID3D11Device,
-@@ -1436,6 +1994,20 @@ fn create_path_intermediate_texture(
+@@ -1436,6 +2005,20 @@ fn create_path_intermediate_texture(
      Ok((texture, Some(shader_resource_view.unwrap())))
  }
  
@@ -6698,7 +6722,7 @@ index 4cce3e0..7d71dffb 100644
  #[inline]
  fn create_path_intermediate_msaa_texture_and_view(
      device: &ID3D11Device,
-@@ -1490,6 +2062,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
+@@ -1490,6 +2073,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
      Ok(())
  }
  
@@ -6717,7 +6741,7 @@ index 4cce3e0..7d71dffb 100644
  // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
  #[inline]
  fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
-@@ -1710,12 +2294,14 @@ pub(crate) mod shader_resources {
+@@ -1710,12 +2305,14 @@ pub(crate) mod shader_resources {
      pub(crate) enum ShaderModule {
          Quad,
          Shadow,
@@ -6732,7 +6756,7 @@ index 4cce3e0..7d71dffb 100644
      }
  
      #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-@@ -1765,6 +2351,10 @@ pub(crate) mod shader_resources {
+@@ -1765,6 +2362,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => SHADOW_VERTEX_BYTES,
                      ShaderTarget::Fragment => SHADOW_FRAGMENT_BYTES,
                  },
@@ -6743,7 +6767,7 @@ index 4cce3e0..7d71dffb 100644
                  ShaderModule::Underline => match target {
                      ShaderTarget::Vertex => UNDERLINE_VERTEX_BYTES,
                      ShaderTarget::Fragment => UNDERLINE_FRAGMENT_BYTES,
-@@ -1789,6 +2379,10 @@ pub(crate) mod shader_resources {
+@@ -1789,6 +2390,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                      ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
                  },
@@ -6754,7 +6778,7 @@ index 4cce3e0..7d71dffb 100644
              };
              Self { inner: bytes }
          }
-@@ -1863,12 +2457,14 @@ pub(crate) mod shader_resources {
+@@ -1863,12 +2468,14 @@ pub(crate) mod shader_resources {
              match self {
                  ShaderModule::Quad => "quad",
                  ShaderModule::Shadow => "shadow",
@@ -6769,7 +6793,7 @@ index 4cce3e0..7d71dffb 100644
              }
          }
      }
-@@ -2056,3 +2652,251 @@ mod dxgi {
+@@ -2056,3 +2663,251 @@ mod dxgi {
          ))
      }
  }
@@ -9402,7 +9426,7 @@ index 5121c41..8eb2964 100644
      }
  }
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 5d8415a..c37fab7 100644
+index 5d8415a..1907839 100644
 --- a/crates/gpui_windows/src/window.rs
 +++ b/crates/gpui_windows/src/window.rs
 @@ -55,6 +55,8 @@ pub struct WindowsWindowState {
@@ -9521,7 +9545,7 @@ index 5d8415a..c37fab7 100644
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
          self.state.callbacks.input.set(Some(callback));
      }
-@@ -1036,11 +1110,26 @@ impl PlatformWindow for WindowsWindow {
+@@ -1036,11 +1110,30 @@ impl PlatformWindow for WindowsWindow {
      }
  
      fn draw(&self, scene: &Scene) {
@@ -9550,6 +9574,10 @@ index 5d8415a..c37fab7 100644
 +                self.state.draw_failed(&error, reason);
 +            }
 +        }
++    }
++
++    fn drop_nv12_surface(&self, surface: u64) {
++        self.state.renderer.borrow_mut().drop_nv12_surface(surface);
      }
  
      #[cfg(feature = "test-support")]
