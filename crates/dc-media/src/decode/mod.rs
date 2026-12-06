@@ -204,7 +204,11 @@ impl Decoder {
 
     /// VOD decoder configured without low-latency flushing so Main/High MP4 B-frames reorder cleanly.
     pub fn new_vod() -> Result<Self> {
-        Self::hardware_vod().or_else(|error| {
+        Self::new_vod_with_hardware(true)
+    }
+
+    fn new_vod_with_hardware(prefer_d3d11: bool) -> Result<Self> {
+        Self::hardware_vod_with_d3d11(prefer_d3d11).or_else(|error| {
             tracing::debug!("hardware H.264 VOD decoder unavailable: {error}");
             Self::software_vod()
         })
@@ -236,16 +240,28 @@ impl Decoder {
 
     /// The Media Foundation decoder in VOD mode (full DPB B-frame reordering).
     pub fn hardware_vod() -> Result<Self> {
+        Self::hardware_vod_with_d3d11(true)
+    }
+
+    fn hardware_vod_with_d3d11(use_d3d11: bool) -> Result<Self> {
         #[cfg(windows)]
         {
+            let decoder = if use_d3d11 {
+                mf::Decoder::new_vod()?
+            } else {
+                mf::Decoder::new_vod_with_hardware(false)?
+            };
             Ok(Self::with(
-                Inner::Hardware(mf::Decoder::new_vod()?),
+                Inner::Hardware(decoder),
                 Backend::Hardware,
                 true,
             ))
         }
         #[cfg(not(windows))]
-        Err(Error::Unsupported("the hardware H.264 VOD decoder"))
+        {
+            let _ = use_d3d11;
+            Err(Error::Unsupported("the hardware H.264 VOD decoder"))
+        }
     }
 
     fn with(inner: Inner, backend: Backend, vod: bool) -> Self {
@@ -603,6 +619,7 @@ pub struct VodDecoder {
     config: VodConfig,
     backend: Backend,
     backend_name: &'static str,
+    prefer_hardware: bool,
     reorder: VodReorder,
     produced_frame: bool,
     _thread: PhantomData<*const ()>,
@@ -611,15 +628,32 @@ pub struct VodDecoder {
 impl VodDecoder {
     /// Opens the best available decoder for `config` (hardware/MF first, software fallback for H.264 and AV1).
     pub fn new(config: VodConfig) -> Result<Self> {
+        Self::with_hardware(config, true)
+    }
+
+    /// Opens a CPU-preferred decoder for one-shot tasks like single-frame thumbnails so idle chats avoid spinning up
+    /// and immediately tearing down the shared D3D11 video device. Falls back to hardware Media Foundation MFTs only
+    /// when a codec has no CPU decoder candidate on the system.
+    pub fn new_cpu(config: VodConfig) -> Result<Self> {
+        Self::with_hardware(config, false)
+    }
+
+    fn with_hardware(config: VodConfig, prefer_hardware: bool) -> Result<Self> {
         match config.codec {
             VideoCodec::H264 => {
                 // Linux: FFmpeg's decoder through GStreamer when gst-libav is there, openh264 otherwise.
                 #[cfg(target_os = "linux")]
-                match CodecDecoder::open(&config) {
+                match CodecDecoder::open_with_hardware(&config, prefer_hardware) {
                     Ok(dec) => {
                         let backend = dec.backend();
                         let name = dec.backend_name();
-                        return Ok(Self::wrap(VodInner::MfCodec(dec), config, backend, name));
+                        return Ok(Self::wrap(
+                            VodInner::MfCodec(dec),
+                            config,
+                            backend,
+                            name,
+                            prefer_hardware,
+                        ));
                     }
                     Err(error) => tracing::debug!("H.264 through GStreamer unavailable: {error}"),
                 }
@@ -630,7 +664,7 @@ impl VodDecoder {
                 let dec = if below_mf_min {
                     Decoder::software_vod()?
                 } else {
-                    Decoder::new_vod()?
+                    Decoder::new_vod_with_hardware(prefer_hardware)?
                 };
                 let backend = dec.backend();
                 let backend_name = dec.backend_label();
@@ -639,16 +673,39 @@ impl VodDecoder {
                     config,
                     backend,
                     backend_name,
+                    prefer_hardware,
                 ))
             }
             VideoCodec::Av1 => {
+                if !prefer_hardware {
+                    match av1::Av1SoftwareDecoder::new() {
+                        Ok(dec) => {
+                            return Ok(Self::wrap(
+                                VodInner::Av1Software(dec),
+                                config,
+                                Backend::Software,
+                                "rav1d",
+                                false,
+                            ));
+                        }
+                        Err(error) => {
+                            tracing::debug!("rav1d AV1 decoder unavailable: {error}");
+                        }
+                    }
+                }
                 #[cfg(any(windows, target_os = "linux"))]
                 {
-                    match CodecDecoder::open(&config) {
+                    match CodecDecoder::open_with_hardware(&config, prefer_hardware) {
                         Ok(dec) => {
                             let backend = dec.backend();
                             let name = dec.backend_name();
-                            return Ok(Self::wrap(VodInner::MfCodec(dec), config, backend, name));
+                            return Ok(Self::wrap(
+                                VodInner::MfCodec(dec),
+                                config,
+                                backend,
+                                name,
+                                prefer_hardware,
+                            ));
                         }
                         Err(error) => {
                             tracing::debug!(
@@ -659,7 +716,23 @@ impl VodDecoder {
                 }
                 Self::software(VideoCodec::Av1)
             }
-            VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Hevc => Self::hardware(config),
+            VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Hevc => {
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    let dec = CodecDecoder::open_with_hardware(&config, prefer_hardware)?;
+                    let backend = dec.backend();
+                    let name = dec.backend_name();
+                    Ok(Self::wrap(
+                        VodInner::MfCodec(dec),
+                        config,
+                        backend,
+                        name,
+                        prefer_hardware,
+                    ))
+                }
+                #[cfg(not(any(windows, target_os = "linux")))]
+                Err(Error::Unsupported("the hardware video decoder"))
+            }
         }
     }
 
@@ -674,6 +747,7 @@ impl VodDecoder {
                     config,
                     Backend::Hardware,
                     backend_name,
+                    true,
                 ))
             }
             #[cfg(any(windows, target_os = "linux"))]
@@ -681,7 +755,13 @@ impl VodDecoder {
                 let dec = CodecDecoder::open(&config)?;
                 let backend = dec.backend();
                 let name = dec.backend_name();
-                Ok(Self::wrap(VodInner::MfCodec(dec), config, backend, name))
+                Ok(Self::wrap(
+                    VodInner::MfCodec(dec),
+                    config,
+                    backend,
+                    name,
+                    true,
+                ))
             }
             #[cfg(not(any(windows, target_os = "linux")))]
             _ => Err(Error::Unsupported("the hardware video decoder")),
@@ -699,6 +779,7 @@ impl VodDecoder {
                     config,
                     Backend::Software,
                     "openh264",
+                    false,
                 ))
             }
             VideoCodec::Av1 => {
@@ -708,6 +789,7 @@ impl VodDecoder {
                     config,
                     Backend::Software,
                     "rav1d",
+                    false,
                 ))
             }
             VideoCodec::Hevc | VideoCodec::Vp8 | VideoCodec::Vp9 => Err(Error::unavailable(
@@ -721,12 +803,14 @@ impl VodDecoder {
         config: VodConfig,
         backend: Backend,
         backend_name: &'static str,
+        prefer_hardware: bool,
     ) -> Self {
         Self {
             inner,
             config,
             backend,
             backend_name,
+            prefer_hardware,
             reorder: VodReorder::new(0),
             produced_frame: false,
             _thread: PhantomData,
@@ -807,6 +891,23 @@ impl VodDecoder {
                             self.inner = VodInner::Av1Software(sw);
                             self.backend = Backend::Software;
                             self.backend_name = "rav1d";
+                            self.reorder.clear();
+                            return self.decode(packet, pts_100ns, is_keyframe);
+                        }
+                    }
+                    #[cfg(windows)]
+                    if !self.prefer_hardware && !self.produced_frame && !dec.uses_d3d11() {
+                        tracing::debug!(
+                            "MF {} CPU decode failed before first frame, retrying with D3D11: {error}",
+                            self.config.codec.label()
+                        );
+                        if let Ok(hw) = CodecDecoder::open_with_hardware(&self.config, true)
+                            && hw.uses_d3d11()
+                        {
+                            self.backend = hw.backend();
+                            self.backend_name = hw.backend_name();
+                            self.prefer_hardware = true;
+                            self.inner = VodInner::MfCodec(hw);
                             self.reorder.clear();
                             return self.decode(packet, pts_100ns, is_keyframe);
                         }
@@ -892,7 +993,10 @@ impl VodDecoder {
                         "MF {} flush failed, reopening: {error}",
                         self.config.codec.label()
                     );
-                    let replacement = CodecDecoder::open(&self.config)?;
+                    let replacement =
+                        CodecDecoder::open_with_hardware(&self.config, self.prefer_hardware)?;
+                    self.backend = replacement.backend();
+                    self.backend_name = replacement.backend_name();
                     self.inner = VodInner::MfCodec(replacement);
                 }
                 Ok(())
@@ -1293,5 +1397,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn vod_decoder_new_cpu_decodes_h264_without_d3d11_device() {
+        let (width, height) = (128usize, 96usize);
+        let planes = yuv(&test_card(width, height), width, height);
+        let mut enc = encoder(width as u32, height as u32);
+        let key = enc
+            .encode(&planes, Chroma::Planar, true)
+            .unwrap()
+            .expect("keyframe");
+
+        let cfg = VodConfig {
+            codec: VideoCodec::H264,
+            width: Some(width as u32),
+            height: Some(height as u32),
+            extra_data: Vec::new(),
+        };
+        let is_cpu_h264 = |name: &str| {
+            #[cfg(target_os = "linux")]
+            {
+                matches!(name, "GStreamer H.264 (FFmpeg)" | "openh264")
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                matches!(name, "MF H.264" | "openh264")
+            }
+        };
+        let mut vod = VodDecoder::new_cpu(cfg).unwrap();
+        assert!(
+            is_cpu_h264(vod.backend_name()),
+            "unexpected CPU backend: {}",
+            vod.backend_name()
+        );
+        assert!(!vod.prefer_hardware);
+
+        #[cfg(windows)]
+        if let VodInner::H264(ref dec) = vod.inner {
+            assert!(!dec.vod_prefer_d3d11);
+            if let Some(Inner::Hardware(ref mf_dec)) = dec.inner {
+                assert!(!mf_dec.uses_d3d11());
+                assert!(mf_dec.d3d11_device_id().is_none());
+            }
+        }
+
+        let mut frames = vod.decode(&key.data, 0, true).unwrap();
+        frames.extend(vod.finish().unwrap());
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            (frames[0].1.width, frames[0].1.height),
+            (width as u32, height as u32)
+        );
+        let rgba = frames[0].1.to_rgba().unwrap();
+        let inside = rgb_at(&rgba, width, 32, 32);
+        assert!(
+            inside[0] >= 255 - 24 && inside[1] <= 24 && inside[2] <= 24,
+            "red square decoded as {inside:?} ({})",
+            vod.backend_name()
+        );
+        assert!(is_cpu_h264(vod.backend_name()));
+
+        // Flush and rebuild stay on CPU without acquiring a D3D11 device.
+        vod.flush().unwrap();
+        assert!(is_cpu_h264(vod.backend_name()));
+        #[cfg(windows)]
+        if let VodInner::H264(ref mut dec) = vod.inner {
+            dec.rebuild().unwrap();
+            assert!(!dec.vod_prefer_d3d11);
+            if let Some(Inner::Hardware(ref mf_dec)) = dec.inner {
+                assert!(!mf_dec.uses_d3d11());
+                assert!(mf_dec.d3d11_device_id().is_none());
+            }
+        }
+
+        let av1 = VodDecoder::new_cpu(VodConfig::new(VideoCodec::Av1)).unwrap();
+        assert_eq!(av1.backend(), Backend::Software);
+        assert_eq!(av1.backend_name(), "rav1d");
     }
 }

@@ -53,6 +53,10 @@ fn caps(config: &VodConfig) -> Option<gst::Caps> {
 }
 
 impl GstDecoder {
+    pub(super) fn open_with_hardware(config: &VodConfig, _prefer_hardware: bool) -> Result<Self> {
+        Self::open(config)
+    }
+
     pub(super) fn open(config: &VodConfig) -> Result<Self> {
         if config.codec == VideoCodec::Av1 {
             return Err(Error::Unsupported("this codec through GStreamer"));
