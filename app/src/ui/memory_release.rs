@@ -517,13 +517,14 @@ impl Root {
             self.video_hub.borrow().media_playing(shown),
             dc_voice::voice_player::engine().status().playing,
             super::plugin_hooks::picture_in_picture::is_playing(),
+            dc_clips::recorder().has_source(),
         );
         crate::power::apply(mode, cx);
     }
 }
 
-/// Power mode decision from window focus, visible `AlwaysAnimate` playback, active voice call, and real-time media
-/// playback (including `VoiceMessagesInBackground` and `PictureInPicture`).
+/// Power mode decision from window focus, visible `AlwaysAnimate` playback, active voice call, real-time media
+/// playback (including `VoiceMessagesInBackground` and `PictureInPicture`), and active Clips recording.
 fn power_mode(
     focused: bool,
     always_animate_shown: bool,
@@ -531,11 +532,12 @@ fn power_mode(
     video_playing: bool,
     voice_message_playing: bool,
     pip_playing: bool,
+    clips_recording: bool,
 ) -> crate::power::Mode {
     crate::power::mode(
         focused || always_animate_shown,
         voice_connected,
-        video_playing || voice_message_playing || pip_playing,
+        video_playing || voice_message_playing || pip_playing || clips_recording,
     )
 }
 
@@ -629,51 +631,55 @@ mod tests {
     }
 
     #[test]
-    fn power_mode_covers_focus_idle_call_voice_messages_and_pip() {
+    fn power_mode_covers_focus_idle_call_voice_messages_pip_and_clips() {
         use crate::power::Mode as PowerMode;
 
-        // Focused always stays Full regardless of active call or media.
+        // Focused always stays Full regardless of active call, media, or clip recording.
         assert_eq!(
-            power_mode(true, false, false, false, false, false),
+            power_mode(true, false, false, false, false, false, false),
             PowerMode::Full
         );
         assert_eq!(
-            power_mode(true, false, true, false, false, false),
+            power_mode(true, false, true, false, false, false, false),
             PowerMode::Full
         );
         assert_eq!(
-            power_mode(true, false, false, true, true, true),
+            power_mode(true, false, false, true, true, true, true),
             PowerMode::Full
         );
 
         // Visible window with AlwaysAnimate stays Full even when unfocused.
         assert_eq!(
-            power_mode(false, true, false, false, false, false),
+            power_mode(false, true, false, false, false, false, false),
             PowerMode::Full
         );
 
         // Background with nothing active (or hidden even with AlwaysAnimate ON) enters IdleBackground.
         assert_eq!(
-            power_mode(false, false, false, false, false, false),
+            power_mode(false, false, false, false, false, false, false),
             PowerMode::IdleBackground
         );
 
-        // Background with a voice call, active video, VoiceMessagesInBackground, or PictureInPicture
-        // uses BackgroundMedia (normal priority + per-thread opt-out for real-time audio/video).
+        // Background with a voice call, active video, VoiceMessagesInBackground, PictureInPicture, or
+        // standalone Clips recording uses BackgroundMedia (normal priority + per-thread opt-out).
         assert_eq!(
-            power_mode(false, false, true, false, false, false),
+            power_mode(false, false, true, false, false, false, false),
             PowerMode::BackgroundMedia
         );
         assert_eq!(
-            power_mode(false, false, false, true, false, false),
+            power_mode(false, false, false, true, false, false, false),
             PowerMode::BackgroundMedia
         );
         assert_eq!(
-            power_mode(false, false, false, false, true, false),
+            power_mode(false, false, false, false, true, false, false),
             PowerMode::BackgroundMedia
         );
         assert_eq!(
-            power_mode(false, false, false, false, false, true),
+            power_mode(false, false, false, false, false, true, false),
+            PowerMode::BackgroundMedia
+        );
+        assert_eq!(
+            power_mode(false, false, false, false, false, false, true),
             PowerMode::BackgroundMedia
         );
     }
