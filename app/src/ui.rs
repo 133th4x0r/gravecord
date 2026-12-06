@@ -1665,6 +1665,8 @@ pub struct Root {
     mouse_record_tap: Option<dc_hotkey::MouseTap>,
     /// Global side-specific modifier listener while recording a voice, keybind, or clip shortcut.
     modifier_record_tap: Option<dc_hotkey::ModifierTap>,
+    /// Tracks whether `modifier_record_tap` has delivered a press in the current recording session.
+    raw_modifiers: settings::RawModifierTrack,
     /// Push to talk is down, as far as the sounds know.
     ptt_down: bool,
     /// Users the voice connection reports as speaking.
@@ -2338,6 +2340,7 @@ impl Root {
             ptt_hook: None,
             mouse_record_tap: None,
             modifier_record_tap: None,
+            raw_modifiers: settings::RawModifierTrack::default(),
             ptt_down: false,
             self_mute: false,
             self_deaf: false,
@@ -19861,6 +19864,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         let mut activation = ActivationTracker::new(initial_active, Instant::now());
         cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();
+            motion::set_window_active(active);
             this.notification_focus_changed(active, cx);
             // `APP_STATE_UPDATE` to active: the gateway and the call reset their backoff.
             if activation.observe(active, Instant::now()) {
