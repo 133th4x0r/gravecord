@@ -686,7 +686,7 @@ static IMAGE_FETCHES_BG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_
 static IMAGE_FETCHES_CHROME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
 /// The GIF picker's own lane: a picker opening or scrolling asks for its tiles by the dozen, and on the shared
 /// background lane they queued behind the Shop's and every other bulk picture.
-static IMAGE_FETCHES_PICKER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static IMAGE_FETCHES_PICKER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(12);
 /// The Shop's own lane. The official client asks for a Shop page's pictures all at once over one HTTP/2 connection;
 /// six at a time on the shared background lane, behind avatars and other bulk pictures, a page of fifty filled in for
 /// seconds.
@@ -779,6 +779,16 @@ pub(crate) fn is_chrome_priority_image(key: &str) -> bool {
 const PAGE_HEDGE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
 const IMAGE_HEADER_HEDGE: std::time::Duration = std::time::Duration::from_secs(2);
 const IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Shorter per-tile timeout for GIF picker fetches so stalled third-party CDNs do not pin picker slots for a minute.
+const IMAGE_PICKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+pub(crate) fn image_fetch_timeout(key: &str) -> std::time::Duration {
+    if is_picker_image(key) {
+        IMAGE_PICKER_TIMEOUT
+    } else {
+        IMAGE_TIMEOUT
+    }
+}
 /// Download slots not in use, for the harness's `badge state` line.
 #[cfg(feature = "capture")]
 pub(crate) fn image_permits_free() -> usize {
@@ -5143,10 +5153,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             #[cfg(feature = "capture")]
                             let started = std::time::Instant::now();
                             // The client has no timeout of its own: a request that stalls would hold its slot for ever
-                            // and its picture would never arrive. It fails after `IMAGE_TIMEOUT` instead, and the UI
-                            // asks again.
+                            // and its picture would never arrive. It fails after `timeout` instead (`IMAGE_PICKER_TIMEOUT`
+                            // for picker tiles, `IMAGE_TIMEOUT` elsewhere), and the UI asks again.
+                            let timeout = image_fetch_timeout(&key);
                             let answer = tokio::time::timeout(
-                                IMAGE_TIMEOUT,
+                                timeout,
                                 client.fetch_public_hedged(&url, IMAGE_HEADER_HEDGE),
                             )
                             .await;
@@ -5162,7 +5173,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                     if dc_http::plain::is_discord_url(&url) {
                                         client.reset_host_pool(&url);
                                     }
-                                    Err((format!("no answer in {} s", IMAGE_TIMEOUT.as_secs()), 0))
+                                    Err((format!("no answer in {} s", timeout.as_secs()), 0))
                                 }
                             };
                             // A body cut short (a connection dropped mid-transfer) would be stored and fail to decode for
@@ -7997,5 +8008,24 @@ mod sheet_tests {
         assert!(!is_shop_animated_url(
             "https://cdn.discordapp.com/media/v1/collectibles-shop/12345/static"
         ));
+    }
+
+    #[test]
+    fn picker_images_use_shorter_timeout_and_stay_disk_cacheable() {
+        use crate::net::{
+            IMAGE_PICKER_TIMEOUT, IMAGE_TIMEOUT, disk_cacheable_raw_image_kind,
+            image_fetch_timeout, is_picker_image,
+        };
+        for key in ["gif:123", "gif-category:happy", "gif-col:Favorites"] {
+            assert!(is_picker_image(key));
+            assert_eq!(image_fetch_timeout(key), IMAGE_PICKER_TIMEOUT);
+            assert!(disk_cacheable_raw_image_kind(
+                key,
+                "https://static.klipy.com/ii/abc/tiny.webp"
+            ));
+        }
+        assert_eq!(image_fetch_timeout("attachment:1"), IMAGE_TIMEOUT);
+        assert_eq!(image_fetch_timeout("avatar:1"), IMAGE_TIMEOUT);
+        assert_eq!(image_fetch_timeout("shop:img:1"), IMAGE_TIMEOUT);
     }
 }
