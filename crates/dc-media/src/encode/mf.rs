@@ -76,10 +76,14 @@ unsafe fn com_refcount<T: Interface>(object: &T) -> u32 {
     }
 }
 
+// Field order: transform interfaces and pooled MF samples release before `_activate` (`ShutdownObject`) and
+// `_runtime` (`MFShutdown`).
 pub(super) struct Encoder {
     transform: IMFTransform,
     events: IMFMediaEventGenerator,
     codec: ICodecAPI,
+    input_pool: Vec<PooledSample>,
+    output_pool: Vec<PooledSample>,
     _activate: Activated,
     _runtime: Runtime,
     /// The last input sample time, in 100 ns units: times must rise strictly for the transform.
@@ -92,8 +96,6 @@ pub(super) struct Encoder {
     max_bytes: usize,
     max_buffer_bytes: usize,
     size: usize,
-    input_pool: Vec<PooledSample>,
-    output_pool: Vec<PooledSample>,
     pending_outputs: VecDeque<Output>,
     force_next_keyframe: bool,
     sequence_header: Vec<u8>,
@@ -688,12 +690,26 @@ fn output_buffer_size(info: &MFT_OUTPUT_STREAM_INFO, limit: usize) -> Result<u32
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // SAFETY: stop immediately; unsent video is disposable and flushing avoids blocking teardown.
+        // SAFETY: stop immediately; unsent video is disposable, pooled MF samples release before MFT shutdown,
+        // and `IMFShutdown::Shutdown` tears down asynchronous worker queues and driver pools cleanly.
         unsafe {
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             let _ = self
                 .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = self
+                .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        }
+        self.pending_outputs = VecDeque::new();
+        self.input_pool = Vec::new();
+        self.output_pool = Vec::new();
+        self.sequence_header = Vec::new();
+        if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
+            // SAFETY: `shutdown` belongs to `self.transform` on the owning Media Foundation thread.
+            unsafe {
+                let _ = shutdown.Shutdown();
+            }
         }
     }
 }
@@ -1003,5 +1019,37 @@ mod tests {
             prepend_sequence_header_if_needed(idr_only.clone(), true, &header, 16),
             idr_only
         );
+    }
+
+    #[test]
+    fn hardware_encoder_flushes_and_shuts_down_cleanly_on_drop() {
+        let config = Config {
+            width: 320,
+            height: 180,
+            fps: 30,
+            bitrate: 500_000,
+            max_bytes: h264::MAX_ACCESS_UNIT,
+            profile: Profile::Main,
+            content: super::super::Content::Screen,
+        };
+        let Ok(mut encoder) = Encoder::new_with_gop(config, Some(30)) else {
+            return;
+        };
+        let nv12 = vec![128u8; 320 * 180 * 3 / 2];
+        let mut produced = false;
+        for frame in 0..8u64 {
+            if encoder
+                .encode(&nv12, frame == 0, Duration::from_millis(frame * 33))
+                .expect("hardware encode")
+                .is_some()
+            {
+                produced = true;
+                break;
+            }
+        }
+        if !produced {
+            let _ = encoder.take_pending_output().expect("pending output");
+        }
+        drop(encoder);
     }
 }

@@ -629,12 +629,24 @@ impl MfCodecDecoder {
 
 impl Drop for MfCodecDecoder {
     fn drop(&mut self) {
-        // SAFETY: stop streaming before releasing COM transform.
+        // SAFETY: stop streaming, detach any DXVA device manager so internal D3D11 surfaces release immediately,
+        // and shut down the transform before releasing COM references.
         unsafe {
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             let _ = self
                 .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = self
+                .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            if self.d3d11.is_some() {
+                let _ = self
+                    .transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+            }
+            if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
+                let _ = shutdown.Shutdown();
+            }
         }
     }
 }

@@ -227,9 +227,16 @@ struct AxisKey {
 
 type AxisCacheEntry = (AxisKey, Arc<Axes>);
 
+static AXIS_CACHE: OnceLock<Mutex<Option<AxisCacheEntry>>> = OnceLock::new();
+
+pub(crate) fn clear_axis_cache() {
+    if let Some(mutex) = AXIS_CACHE.get() {
+        *mutex.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 fn cached_axes(key: AxisKey) -> Arc<Axes> {
-    static CACHE: OnceLock<Mutex<Option<AxisCacheEntry>>> = OnceLock::new();
-    let mutex = CACHE.get_or_init(|| Mutex::new(None));
+    let mutex = AXIS_CACHE.get_or_init(|| Mutex::new(None));
     {
         let guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cached_key, axes)) = guard.as_ref()

@@ -457,6 +457,11 @@ impl Root {
             self.images.shrink_sparse();
             super::image_retry::shrink_set_if_sparse(&mut self.requested);
         }
+        if matches!(reason, Hidden | HiddenAgain | Moderate | Critical) {
+            self.clear_go_live_thumbnails(cx);
+            self.release_idle_paused_videos(true, cx);
+            dc_media::trim_scratch();
+        }
         let redraw = redraws(reason);
         let trim_now = trims_gpui_immediately(reason);
         let detach_now = reason == HiddenAgain;
