@@ -17383,7 +17383,7 @@ impl Render for Root {
             self.pref_on("reduced_motion", false),
             motion::cached_system_preference(),
         ));
-        let window_visible = window.visibility() != gpui::WindowVisibility::Hidden;
+        let window_visible = memory_release::window_effectively_visible(window);
         motion::set_window_active(window.is_window_active());
         motion::set_window_visible(window_visible);
         dc_http::set_focused(window.is_window_active());
@@ -19917,7 +19917,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
     // Without the system-wide hook, push to talk is only seen while the window is active.
     root.update(cx, |this, cx| {
         let initial_active = window.is_window_active();
-        motion::set_window_visible(window.visibility() != gpui::WindowVisibility::Hidden);
+        motion::set_window_visible(memory_release::window_effectively_visible(window));
         this.notification_focused = initial_active;
         this.start_inventory_idle_timer(cx);
         this.notification_runtime.attach(window);
@@ -19934,10 +19934,14 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             }
             this.schedule_inventory(cx);
             if active {
-                // Restore priority class and EcoQoS synchronously before flushing held updates so
-                // the focus-restore frame never runs throttled on efficiency cores.
+                // Clear occlusion and restore priority class / EcoQoS synchronously before flushing
+                // held updates so the focus-restore frame never runs throttled on efficiency cores.
+                let was_occluded = memory_release::on_window_focused();
                 this.update_power_mode(cx);
                 this.flush_held_updates(cx);
+                if was_occluded {
+                    cx.notify();
+                }
             } else {
                 // Pictures off screen go sooner while the client is in the background.
                 image_cache::start(cx);
@@ -19946,9 +19950,16 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.dismiss_transient_on_blur(cx);
                 // Once focus has settled: it may only have moved to another window of the client.
                 cx.defer_in(window, move |this, _, cx| {
-                    this.update_power_mode(cx);
                     if memory_release::client_unfocused(cx) {
+                        let became_unoccluded =
+                            memory_release::on_window_unfocused(this.weak.clone(), cx);
+                        this.update_power_mode(cx);
+                        if became_unoccluded {
+                            cx.notify();
+                        }
                         this.release_memory(memory_release::Reason::Unfocused, cx);
+                    } else {
+                        this.update_power_mode(cx);
                     }
                 });
             }

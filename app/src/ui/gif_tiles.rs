@@ -1461,7 +1461,7 @@ impl super::Root {
         // (and the harness's `dmcall fake-unfocused` draws the client as unfocused). With `AlwaysAnimate` enabled,
         // visible unfocused windows keep advancing and pause only when truly hidden.
         // The harness's `gifs still` holds every tile on its first frame, clearing loops as a hard stop.
-        let visible = window.visibility() != gpui::WindowVisibility::Hidden;
+        let visible = super::memory_release::window_effectively_visible(window);
         let always = super::plugin_hooks::always_animate_enabled();
         let fake_unfocused = super::voice_video::is_fake_unfocused();
         let still = held_still();

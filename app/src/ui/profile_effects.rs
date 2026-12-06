@@ -642,7 +642,7 @@ impl Root {
         if super::plugin_hooks::declutter::hides_profile_effect() {
             return None;
         }
-        let visible = window.visibility() != gpui::WindowVisibility::Hidden;
+        let visible = super::memory_release::window_effectively_visible(window);
         let always = super::plugin_hooks::always_animate_enabled()
             && !super::voice_video::is_fake_unfocused();
         let focused = super::motion::effective_focus(

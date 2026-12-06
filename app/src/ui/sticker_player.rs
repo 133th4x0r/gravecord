@@ -1003,7 +1003,7 @@ impl Root {
         cache.scale = window.scale_factor();
         let focused = super::motion::effective_focus(
             window.is_window_active(),
-            window.visibility() != gpui::WindowVisibility::Hidden,
+            super::memory_release::window_effectively_visible(window),
             super::plugin_hooks::always_animate_enabled()
                 && !super::voice_video::is_fake_unfocused(),
         );
