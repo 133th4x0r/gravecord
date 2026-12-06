@@ -374,14 +374,21 @@ impl Root {
                 protected.insert(image_id);
             }
         }
-        let gifs_open = self
+        let chat_gifs_open = self
             .picker
             .as_ref()
             .is_some_and(|picker| picker.tab == super::picker::Tab::Gifs);
-        if gifs_open && let Some(gifs) = self.gifs.as_ref() {
-            let shown = gifs.shown.borrow();
-            protected.extend(shown_picker_ids(&shown, |key| self.images.peek_id(key)));
-        }
+        let chat_shown = self.gifs.as_ref().map(|gifs| gifs.shown.borrow());
+        let crop_shown = self
+            .image_crop
+            .gif_picker()
+            .map(|gifs| gifs.shown.borrow());
+        protected.extend(active_gif_picker_shown_ids(
+            chat_gifs_open,
+            chat_shown.as_deref(),
+            crop_shown.as_deref(),
+            |key| self.images.peek_id(key),
+        ));
         for sticker_id in self.sticker_ui.player.borrow().active_sticker_ids() {
             if let Some(image_id) = self.images.peek_id(&super::stickers::art_key(sticker_id)) {
                 protected.insert(image_id);
@@ -568,10 +575,12 @@ impl Root {
             .picker
             .as_ref()
             .is_some_and(|picker| picker.tab == super::picker::Tab::Stickers);
-        let gif_picker_open = self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.tab == super::picker::Tab::Gifs);
+        let gif_picker_open = is_gif_picker_open(
+            self.picker
+                .as_ref()
+                .is_some_and(|picker| picker.tab == super::picker::Tab::Gifs),
+            self.image_crop.gif_picker_open(),
+        );
         if (!sticker_picker_open && pressure)
             || elapsed_off_route(
                 &STICKER_PICKER_LEFT_AT,
@@ -1030,6 +1039,28 @@ fn shown_picker_ids(
         .collect()
 }
 
+/// Whether any GIF picker surface (the chat expression picker's GIFs tab or the stacked `Choose GIF` modal) is open.
+fn is_gif_picker_open(chat_tab_is_gifs: bool, crop_gif_picker_open: bool) -> bool {
+    chat_tab_is_gifs || crop_gif_picker_open
+}
+
+/// Image IDs kept pinned for the currently open GIF picker surfaces (chat tab and/or `Choose GIF` crop modal).
+fn active_gif_picker_shown_ids(
+    chat_tab_is_gifs: bool,
+    chat_shown: Option<&std::collections::HashSet<String>>,
+    crop_shown: Option<&std::collections::HashSet<String>>,
+    id_of: impl Fn(&str) -> Option<u64>,
+) -> Vec<u64> {
+    let mut ids = Vec::new();
+    if chat_tab_is_gifs && let Some(shown) = chat_shown {
+        ids.extend(shown_picker_ids(shown, &id_of));
+    }
+    if let Some(shown) = crop_shown {
+        ids.extend(shown_picker_ids(shown, &id_of));
+    }
+    ids
+}
+
 /// `EPHEMERAL` of the message flags.
 #[cfg(test)]
 const FLAG_EPHEMERAL: u64 = dc_state::MESSAGE_FLAG_EPHEMERAL;
@@ -1254,6 +1285,44 @@ mod tests {
         let mut ids = shown_picker_ids(&shown, held);
         ids.sort_unstable();
         assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn open_crop_gif_modal_counts_as_active_gif_picker_and_pins_its_shown_tiles() {
+        assert!(!is_gif_picker_open(false, false));
+        assert!(is_gif_picker_open(true, false));
+        assert!(is_gif_picker_open(false, true));
+        assert!(is_gif_picker_open(true, true));
+
+        let chat_shown: std::collections::HashSet<String> =
+            ["gif:chat-1"].into_iter().map(str::to_owned).collect();
+        let crop_shown: std::collections::HashSet<String> = [
+            "gif:crop-1",
+            "gif-category:reactions",
+            "recent-avatar:ignored",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let held = |key: &str| match key {
+            "gif:chat-1" => Some(10),
+            "gif:crop-1" => Some(20),
+            "gif-category:reactions" => Some(21),
+            "recent-avatar:ignored" => Some(99),
+            _ => None,
+        };
+        // Chat GIF tab closed, crop GIF modal open: keeps crop modal tiles only.
+        let mut crop_only =
+            active_gif_picker_shown_ids(false, Some(&chat_shown), Some(&crop_shown), held);
+        crop_only.sort_unstable();
+        assert_eq!(crop_only, vec![20, 21]);
+        // Both closed: pins nothing.
+        assert!(active_gif_picker_shown_ids(false, Some(&chat_shown), None, held).is_empty());
+        // Both open: pins both.
+        let mut both =
+            active_gif_picker_shown_ids(true, Some(&chat_shown), Some(&crop_shown), held);
+        both.sort_unstable();
+        assert_eq!(both, vec![10, 20, 21]);
     }
 
     #[test]
