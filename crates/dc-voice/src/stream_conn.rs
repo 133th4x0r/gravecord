@@ -382,6 +382,19 @@ fn source_overrides(source: Option<StreamSource>) -> screen::Overrides {
 /// Starting bitrate for a Go Live stream: high-tier shares (> 720p or > 30 fps, 9 Mb/s cap) open at 2 Mb/s so the
 /// hardware encoder's initial frames stay crisp at 60 fps without choking the pacer and the first exponential probe pair
 /// reaches 9 Mb/s in one round; standard shares start at `CALL_START_BITRATE`.
+/// Fresh RTT for the Go Live sender, preferring the video SSRC's receiver reports and falling back to the
+/// connection's audio SSRC before the first video report arrives (matching `session.rs` for the camera).
+fn stream_round_trip(
+    loss_tracker: &crate::outbound_loss::OutboundLossTracker,
+    video_ssrc: u32,
+    audio_ssrc: u32,
+    now: Instant,
+) -> Option<Duration> {
+    loss_tracker
+        .receiver_rtt(video_ssrc, now)
+        .or_else(|| loss_tracker.receiver_rtt(audio_ssrc, now))
+}
+
 fn stream_start_bitrate(max_bitrate: u32) -> u32 {
     if max_bitrate > screen::BITRATE_STANDARD {
         2_000_000.min(max_bitrate)
@@ -1020,6 +1033,7 @@ pub(crate) async fn run(
                         video.set_screen_share(true);
                         video.set_congestion_window(true);
                         video.set_framerate(source.limits().framerate);
+                        video.set_round_trip(stream_round_trip(&loss_tracker, video_ssrc, ssrc, now));
                         sender = Some(video);
                         text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::video(ssrc, Some((video_ssrc, rtx_ssrc, Context::Stream, Some(source.limits()))))).await?;
                         announced = true;
@@ -1685,7 +1699,7 @@ pub(crate) async fn run(
                         if let Some(crypto) = transport.as_ref() {
                             sender.set_in_flight(crypto.sent.in_flight());
                         }
-                        sender.set_round_trip(loss_tracker.receiver_rtt(video_ssrc, now));
+                        sender.set_round_trip(stream_round_trip(&loss_tracker, video_ssrc, ssrc, now));
                         if sender.feedback_resolved(&feedback, &resolved_twcc, now)
                             && let Some(capture) = &capture
                         {
@@ -2370,6 +2384,82 @@ mod tests {
                 height: 180,
                 resolution: Some((320, 180)),
             }
+        );
+    }
+
+    #[test]
+    fn stream_round_trip_prefers_video_and_falls_back_to_audio_ssrc() {
+        let start = Instant::now();
+        let mut tracker = crate::outbound_loss::OutboundLossTracker::default();
+        let audio_ssrc = 1001;
+        let video_ssrc = 1002;
+        assert_eq!(
+            stream_round_trip(&tracker, video_ssrc, audio_ssrc, start),
+            None
+        );
+
+        // Before video RR arrives, audio SR/RR on the same transport supplies RTT.
+        tracker.record_sender_report(audio_ssrc, 0x0001_0000, start);
+        let at_audio_rr = start + Duration::from_millis(80);
+        tracker.observe_report_block(
+            rtp::OutboundReportBlock {
+                sender_ssrc: 0,
+                ssrc: audio_ssrc,
+                fraction_lost: 0,
+                cumulative_lost: 0,
+                highest_seq: 1,
+                jitter: 0,
+                last_sender_report: 0x0001_0000,
+                delay: 0,
+            },
+            at_audio_rr,
+        );
+        assert_eq!(
+            stream_round_trip(&tracker, video_ssrc, audio_ssrc, at_audio_rr),
+            Some(Duration::from_millis(80))
+        );
+
+        // Once video RR arrives, video RTT takes precedence over audio RTT.
+        tracker.record_sender_report(video_ssrc, 0x0002_0000, at_audio_rr);
+        let at_video_rr = at_audio_rr + Duration::from_millis(45);
+        tracker.observe_report_block(
+            rtp::OutboundReportBlock {
+                sender_ssrc: 0,
+                ssrc: video_ssrc,
+                fraction_lost: 0,
+                cumulative_lost: 0,
+                highest_seq: 1,
+                jitter: 0,
+                last_sender_report: 0x0002_0000,
+                delay: 0,
+            },
+            at_video_rr,
+        );
+        assert_eq!(
+            stream_round_trip(&tracker, video_ssrc, audio_ssrc, at_video_rr),
+            Some(Duration::from_millis(45))
+        );
+
+        // If video RTT expires while audio RTT is refreshed, audio RTT covers the gap.
+        let later = at_video_rr + Duration::from_secs(6);
+        tracker.record_sender_report(audio_ssrc, 0x0003_0000, later);
+        let at_audio_refresh = later + Duration::from_millis(62);
+        tracker.observe_report_block(
+            rtp::OutboundReportBlock {
+                sender_ssrc: 0,
+                ssrc: audio_ssrc,
+                fraction_lost: 0,
+                cumulative_lost: 0,
+                highest_seq: 2,
+                jitter: 0,
+                last_sender_report: 0x0003_0000,
+                delay: 0,
+            },
+            at_audio_refresh,
+        );
+        assert_eq!(
+            stream_round_trip(&tracker, video_ssrc, audio_ssrc, at_audio_refresh),
+            Some(Duration::from_millis(62))
         );
     }
 }
