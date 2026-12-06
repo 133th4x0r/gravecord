@@ -3292,6 +3292,9 @@ impl Root {
                 {
                     self.sync_guild_icon(gid);
                     self.request_role_icon_images();
+                    if name == "GUILD_UPDATE" {
+                        self.sync_community_overview(gid, &data, cx);
+                    }
                 }
                 if name == "GUILD_CREATE"
                     && let Some(joined) = self.pending_join
