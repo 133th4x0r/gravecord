@@ -58,7 +58,9 @@ pub(in crate::ui) mod voice_camera;
 pub(super) use actions::State as ActionsState;
 pub(super) use clips::ClipsState;
 pub(super) use keybinds::Source as KeybindSource;
-pub(super) use voice::{Profile, VoiceState, set_soundboard_volume, soundboard_volume};
+pub(super) use voice::{
+    Profile, RawModifierTrack, VoiceState, set_soundboard_volume, soundboard_volume,
+};
 
 use super::motion::Transitions as _;
 use super::{Root, SANS, avatar_source, color, kerning, motion, scrollbar};
