@@ -5019,10 +5019,32 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     } else if cache_raw {
                         let at = url.clone();
                         let lottie_still = is_lottie_still(&key, &at);
-                        let cached =
+                        let mut served_lottie_still = false;
+                        if lottie_still {
+                            let still_at = at.clone();
+                            let still = disk_cache_io(move || {
+                                crate::ui::shop::art_cache::read_lottie_still(&still_at)
+                            })
+                            .await
+                            .flatten();
+                            if let Some(still) = still {
+                                let _ = updates.send(Update::Image {
+                                    key: key.clone(),
+                                    bytes: still.bytes,
+                                });
+                                if disk_copy_is_final(&key, &url, still.stale) {
+                                    return;
+                                }
+                                served_lottie_still = true;
+                            }
+                        }
+                        let cached = if served_lottie_still {
+                            None
+                        } else {
                             disk_cache_io(move || crate::ui::shop::art_cache::read_raw(&at))
                                 .await
-                                .flatten();
+                                .flatten()
+                        };
                         if let Some(cached) = cached {
                             let needs_mp4_decode =
                                 is_picker_image(&key) && cached.bytes.get(4..8) == Some(b"ftyp");
@@ -5044,6 +5066,16 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 cached_image_bytes(&key, false, cached.bytes)
                             };
                             if let Some(bytes) = decoded {
+                                if lottie_still {
+                                    let still_at = url.clone();
+                                    let png_for_cache = bytes.clone();
+                                    save_to_disk_cache(move || {
+                                        crate::ui::shop::art_cache::write_lottie_still(
+                                            &still_at,
+                                            &png_for_cache,
+                                        );
+                                    });
+                                }
                                 let _ = updates.send(Update::Image {
                                     key: key.clone(),
                                     bytes,
@@ -5227,8 +5259,13 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 Ok(Some(bytes)) => {
                                     if let Some(raw) = raw_for_cache {
                                         let at = url.clone();
+                                        let png_for_cache = bytes.clone();
                                         save_to_disk_cache(move || {
                                             crate::ui::shop::art_cache::write_raw(&at, &raw);
+                                            crate::ui::shop::art_cache::write_lottie_still(
+                                                &at,
+                                                &png_for_cache,
+                                            );
                                         });
                                     }
                                     let _ = updates.send(Update::Image { key, bytes });

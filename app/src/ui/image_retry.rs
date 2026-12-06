@@ -570,6 +570,30 @@ impl Images {
             .collect()
     }
 
+    /// Returns atlas-tracked image ids that are not `protected` and whose `(key, url)` satisfies `predicate`.
+    pub(super) fn tracked_ids_matching(
+        &self,
+        tracked: &HashSet<u64>,
+        protected: &HashSet<u64>,
+        predicate: impl Fn(&str, &str) -> bool,
+    ) -> HashSet<u64> {
+        self.map
+            .iter()
+            .filter_map(|(key, image)| {
+                let id = image.id;
+                if protected.contains(&id)
+                    || !tracked.contains(&id)
+                    || is_pinned_chrome_key(key)
+                    || is_persistent_chrome_key(key)
+                {
+                    return None;
+                }
+                let url = self.urls.get(key)?;
+                predicate(key, url).then_some(id)
+            })
+            .collect()
+    }
+
     pub(super) fn take_evicted_url(&mut self, key: &str) -> Option<String> {
         self.evicted
             .remove(key)
