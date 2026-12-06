@@ -81,7 +81,7 @@ pub(super) struct Decoder {
     output: Option<OutputFormat>,
     provides_samples: bool,
     produced_frame: bool,
-    live_gpu_output: bool,
+    gpu_output: bool,
     consecutive_d3d11_errors: u32,
     replay: Option<FallbackReplay>,
     #[cfg(test)]
@@ -108,33 +108,57 @@ impl Decoder {
 
     /// Opt-in live call / screen-share decoder using shared D3D11VA zero-copy NV12 output on `adapter_luid` (or the
     /// default adapter when `None`), falling back cleanly to CPU Media Foundation if D3D11VA cannot open.
+    #[cfg(test)]
     pub(super) fn new_live_gpu(adapter_luid: Option<u64>) -> Result<Self> {
-        match Self::with_mode(true, true, true, adapter_luid) {
-            Ok(decoder) => Ok(decoder),
-            Err(error) => {
-                tracing::debug!(
-                    adapter_luid = ?adapter_luid,
-                    "Media Foundation H.264 live D3D11VA unavailable, falling back to CPU: {error}"
-                );
-                Self::with_mode(true, false, false, None)
+        Self::new_live_with_d3d11(true, adapter_luid)
+    }
+
+    /// Live call / screen-share decoder with explicit slot-controlled D3D11VA admission; when `use_d3d11` is `false`,
+    /// opens CPU Media Foundation directly without touching the shared D3D11 device.
+    pub(super) fn new_live_with_d3d11(use_d3d11: bool, adapter_luid: Option<u64>) -> Result<Self> {
+        if use_d3d11 {
+            match Self::with_mode(true, true, true, adapter_luid) {
+                Ok(decoder) => Ok(decoder),
+                Err(error) => {
+                    tracing::debug!(
+                        adapter_luid = ?adapter_luid,
+                        "Media Foundation H.264 live D3D11VA unavailable, falling back to CPU: {error}"
+                    );
+                    Self::with_mode(true, false, false, None)
+                }
             }
+        } else {
+            Self::with_mode(true, false, false, None)
         }
     }
 
     /// VOD decoder: omits `CODECAPI_AVLowLatencyMode` so B-frame DPB reordering works, trying shared D3D11VA first
     /// and falling back to CPU Media Foundation on open failure.
+    #[cfg(test)]
     pub(super) fn new_vod() -> Result<Self> {
         Self::new_vod_with_hardware(true)
     }
 
-    /// VOD decoder with explicit D3D11VA preference; when `use_d3d11` is true, falls back cleanly to CPU MF on open
-    /// failure.
+    /// VOD decoder with explicit D3D11VA preference (CPU staging readback); when `use_d3d11` is true, falls back
+    /// cleanly to CPU MF on open failure.
+    #[cfg(test)]
     pub(super) fn new_vod_with_hardware(use_d3d11: bool) -> Result<Self> {
+        Self::new_vod_with_options(use_d3d11, false, None)
+    }
+
+    /// VOD decoder with explicit D3D11VA preference, optional zero-copy shared NV12 export (`gpu_output`), and target
+    /// DXGI adapter LUID.
+    pub(super) fn new_vod_with_options(
+        use_d3d11: bool,
+        gpu_output: bool,
+        adapter_luid: Option<u64>,
+    ) -> Result<Self> {
         if use_d3d11 {
-            match Self::with_mode(false, true, false, None) {
+            match Self::with_mode(false, true, gpu_output, adapter_luid) {
                 Ok(decoder) => Ok(decoder),
                 Err(error) => {
                     tracing::debug!(
+                        adapter_luid = ?adapter_luid,
                         "Media Foundation H.264 VOD D3D11VA unavailable, falling back to CPU: {error}"
                     );
                     Self::with_mode(false, false, false, None)
@@ -147,6 +171,19 @@ impl Decoder {
 
     pub(super) fn uses_d3d11(&self) -> bool {
         self.d3d11.is_some()
+    }
+
+    pub(super) fn output_dimensions(&self) -> Option<(u32, u32)> {
+        // Ignore the MFT's pre-SPS placeholder `MF_MT_FRAME_SIZE` (e.g. 720x480 / 1920x1088) until a frame has
+        // actually been decoded after stream-change negotiation.
+        self.produced_frame
+            .then_some(self.output)
+            .flatten()
+            .map(|o| (o.crop.2, o.crop.3))
+    }
+
+    pub(super) fn adapter_luid(&self) -> Option<u64> {
+        self.d3d11.as_ref().map(D3d11Readback::adapter_luid)
     }
 
     #[cfg(test)]
@@ -166,7 +203,7 @@ impl Decoder {
     fn with_mode(
         low_latency: bool,
         use_d3d11: bool,
-        live_gpu_output: bool,
+        gpu_output: bool,
         adapter_luid: Option<u64>,
     ) -> Result<Self> {
         let runtime = Runtime::open()?;
@@ -220,7 +257,7 @@ impl Decoder {
                 output: None,
                 provides_samples: false,
                 produced_frame: false,
-                live_gpu_output: use_d3d11 && live_gpu_output,
+                gpu_output: use_d3d11 && gpu_output,
                 consecutive_d3d11_errors: 0,
                 replay: use_d3d11.then(FallbackReplay::default),
                 #[cfg(test)]
@@ -757,7 +794,7 @@ impl Decoder {
                 };
                 crop_nv12(bytes, surface_fmt)
             };
-            let maybe = if self.live_gpu_output {
+            let maybe = if self.gpu_output {
                 readback.export_or_read_sample_nv12(
                     sample,
                     format.crop,

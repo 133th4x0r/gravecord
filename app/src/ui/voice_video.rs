@@ -452,7 +452,7 @@ impl gpui::SharedD3d11Nv12 for SharedPicture {
     }
 }
 
-fn nv12_source(picture: Arc<dc_media::Picture>) -> gpui::Nv12Source {
+pub(crate) fn nv12_source(picture: Arc<dc_media::Picture>) -> gpui::Nv12Source {
     #[cfg(windows)]
     if let Some(shared) = picture.shared_nv12() {
         return gpui::Nv12Source::SharedD3d11(Arc::new(SharedPicture(shared.clone())));
@@ -462,13 +462,13 @@ fn nv12_source(picture: Arc<dc_media::Picture>) -> gpui::Nv12Source {
 
 /// Whether the call view draws decoded NV12 pictures on the GPU, which converts and scales them as it draws, rather
 /// than converting each to BGRA on the CPU first. `GRAVECORD_VIDEO_RGB` keeps the CPU path (for comparisons).
-fn gpu_video() -> bool {
+pub(crate) fn gpu_video() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| cfg!(windows) && std::env::var_os("GRAVECORD_VIDEO_RGB").is_none())
 }
 
 /// A picture the GPU path takes: NV12 of even sizes, which every hardware decode is.
-fn gpu_picture(picture: &dc_media::Picture) -> bool {
+pub(crate) fn gpu_picture(picture: &dc_media::Picture) -> bool {
     picture.layout == dc_media::Layout::Nv12
         && picture.width.is_multiple_of(2)
         && picture.height.is_multiple_of(2)
@@ -1465,6 +1465,20 @@ impl Root {
     /// fits an image.
     pub(super) fn video_nv12_view(frame: Arc<gpui::Nv12Frame>) -> gpui::Canvas<()> {
         Self::video_nv12_view_rounded(frame, gpui::Pixels::ZERO)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn nv12_source(picture: Arc<dc_media::Picture>) -> gpui::Nv12Source {
+        nv12_source(picture)
+    }
+
+    pub(crate) fn gpu_video() -> bool {
+        gpu_video()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn gpu_picture(picture: &dc_media::Picture) -> bool {
+        gpu_picture(picture)
     }
 
     /// [`Self::video_nv12_view`] with the fitted picture's corners rounded, as `img(..).rounded(..)` rounds them.
