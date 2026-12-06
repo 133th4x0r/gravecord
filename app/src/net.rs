@@ -1062,6 +1062,7 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || url.contains("/home-headers/")
         || url.contains("/promotions/premium-marketing/")
         || url.contains("/discovery-splashes/")
+        || url.contains("/splashes/")
         || url.contains("/icons/")
 }
 
@@ -1100,6 +1101,8 @@ pub(crate) fn is_immutable_cdn_url(url: &str) -> bool {
         "/collectibles-shop/",
         "/icons/",
         "/banners/",
+        "/splashes/",
+        "/discovery-splashes/",
         "/avatar-decoration-presets/",
         "/assets/content/",
         "/badge-icons/",

@@ -1522,6 +1522,7 @@ pub struct Root {
     profile_editor: Option<profile_editor::Open>,
     /// Invite codes already resolved or on their way.
     requested_invites: HashSet<String>,
+    expanded_invites: HashSet<String>,
     /// The command mentions of the loaded messages that are links here (module 990474), by id and name; worked out
     /// when the messages or the command index change, never while painting.
     command_mentions: Vec<(u64, String)>,
@@ -2257,6 +2258,7 @@ impl Root {
             full_profile: None,
             profile_editor: None,
             requested_invites: HashSet::new(),
+            expanded_invites: HashSet::new(),
             command_mentions: Vec::new(),
             generated_images: std::cell::RefCell::new(HashMap::new()),
             voice_backdrops: std::cell::RefCell::new(HashMap::new()),
@@ -4420,6 +4422,12 @@ impl Root {
                     }
                     self.invite_fetched(&key);
                     self.invite_click_resolved(&key, cx);
+                }
+                if let Some(gid) = key
+                    .strip_prefix("guildprof:")
+                    .and_then(|guild| guild.parse::<Id>().ok())
+                {
+                    self.request_guild_profile_images(gid);
                 }
                 if key.starts_with("command-index:") {
                     self.refresh_command_mentions();
@@ -19504,7 +19512,7 @@ impl Render for Root {
             .children(self.camera_error_modal(cx))
             .children(self.incoming_call_layer(window, cx))
             .children(self.search_filters_modal(cx))
-            .children(self.add_server_modal(cx))
+            .children(self.add_server_modal(window, cx))
             .children(
                 (!self.invite_over_events())
                     .then(|| self.invite_modal(cx))

@@ -634,6 +634,8 @@ pub struct Guild {
     pub banner: Option<String>,
     /// The server invite splash hash (`splash`), for module 140354 (`GuildOnboardingBlockedPage`).
     pub splash: Option<String>,
+    /// The server discovery splash hash (`discovery_splash`), used as the discoverable card banner (module 649640 `_3`).
+    pub discovery_splash: Option<String>,
     /// `description`, `preferred_locale` and `verification_level`, for ServerInfo.
     pub description: Option<String>,
     pub preferred_locale: Option<String>,
@@ -990,6 +992,25 @@ pub enum Badge {
     None,
 }
 
+impl Badge {
+    /// `K` in module 426983 over guild feature strings from module 176128.
+    pub fn from_features(features: &[String]) -> Self {
+        let has = |feature: &str| features.iter().any(|known| known == feature);
+        let verified = has("VERIFIED");
+        let partnered = has("PARTNERED");
+        let community = has("COMMUNITY");
+        match (verified, partnered) {
+            _ if has("INTERNAL_EMPLOYEE_ONLY") => Self::Staff,
+            (true, true) => Self::VerifiedAndPartnered,
+            (true, false) => Self::Verified,
+            (false, true) => Self::Partnered,
+            _ if community && has("DISCOVERABLE") => Self::Discoverable,
+            _ if community => Self::Community,
+            _ => Self::None,
+        }
+    }
+}
+
 impl Guild {
     /// GuildMemberStore's color role (696451, `Y`), ranked by 7864's role comparator.
     pub fn role_color(&self, roles: &[Id]) -> Option<u32> {
@@ -1044,6 +1065,7 @@ impl Guild {
             icon: text(&properties["icon"]),
             banner: text(&properties["banner"]),
             splash: text(&properties["splash"]),
+            discovery_splash: text(&properties["discovery_splash"]),
             description: text(&properties["description"]),
             preferred_locale: text(&properties["preferred_locale"]),
             verification_level: properties["verification_level"].as_u64(),
@@ -1142,6 +1164,9 @@ impl Guild {
         }
         if value.get("splash").is_some() {
             self.splash = text(&value["splash"]);
+        }
+        if value.get("discovery_splash").is_some() {
+            self.discovery_splash = text(&value["discovery_splash"]);
         }
         self.owner_id = id(&value["owner_id"]).or(self.owner_id);
         // GuildVerificationStore runs its check again on GUILD_UPDATE: the level and the role come with it.
@@ -1269,18 +1294,7 @@ impl Guild {
 
     /// `K` in module 426983 over the traits from 176128.
     pub fn badge(&self) -> Badge {
-        let verified = self.has_feature("VERIFIED");
-        let partnered = self.has_feature("PARTNERED");
-        let community = self.has_feature("COMMUNITY");
-        match (verified, partnered) {
-            _ if self.has_feature("INTERNAL_EMPLOYEE_ONLY") => Badge::Staff,
-            (true, true) => Badge::VerifiedAndPartnered,
-            (true, false) => Badge::Verified,
-            (false, true) => Badge::Partnered,
-            _ if community && self.has_feature("DISCOVERABLE") => Badge::Discoverable,
-            _ if community => Badge::Community,
-            _ => Badge::None,
-        }
+        Badge::from_features(&self.features)
     }
 
     pub fn premium(&self) -> bool {
@@ -6163,6 +6177,7 @@ mod tests {
             icon: None,
             banner: None,
             splash: None,
+            discovery_splash: None,
             description: None,
             preferred_locale: None,
             verification_level: None,
