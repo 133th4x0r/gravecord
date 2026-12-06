@@ -73,10 +73,12 @@ pub fn scaled_rgba(
     max_width: u32,
     max_height: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    if picture.width == 0
-        || picture.height == 0
-        || picture.data.len() != picture.layout.len(picture.width, picture.height)?
-    {
+    if picture.width == 0 || picture.height == 0 {
+        return None;
+    }
+    let expected = picture.layout.len(picture.width, picture.height)?;
+    let data = picture.materialize()?;
+    if data.len() != expected {
         return None;
     }
     let scale = (f64::from(max_width) / f64::from(picture.width))
@@ -96,23 +98,20 @@ pub fn scaled_rgba(
             let at = (y * out_width as usize + x) * 4;
             if picture.layout == Layout::Rgba {
                 let from = (source_y * width + source_x) * 4;
-                out[at..at + 4].copy_from_slice(&picture.data[from..from + 4]);
+                out[at..at + 4].copy_from_slice(&data[from..from + 4]);
                 continue;
             }
-            let luma = i32::from(picture.data[source_y * width + source_x]);
+            let luma = i32::from(data[source_y * width + source_x]);
             let (cx, cy) = (source_x / 2, source_y / 2);
             let plane = width * height;
             let (cb, cr) = match picture.layout {
                 Layout::Nv12 => {
                     let pair = plane + (cy * chroma_width + cx) * 2;
-                    (picture.data[pair], picture.data[pair + 1])
+                    (data[pair], data[pair + 1])
                 }
                 _ => {
                     let cb = plane + cy * chroma_width + cx;
-                    (
-                        picture.data[cb],
-                        picture.data[cb + chroma_width * chroma_height],
-                    )
+                    (data[cb], data[cb + chroma_width * chroma_height])
                 }
             };
             // BT.601 limited range in 8.8 fixed point.
@@ -139,10 +138,12 @@ pub fn scaled_rgba_area(
     if picture.layout == Layout::Rgba {
         return scaled_rgba(picture, max_width, max_height);
     }
-    if picture.width == 0
-        || picture.height == 0
-        || picture.data.len() != picture.layout.len(picture.width, picture.height)?
-    {
+    if picture.width == 0 || picture.height == 0 {
+        return None;
+    }
+    let expected = picture.layout.len(picture.width, picture.height)?;
+    let data = picture.materialize()?;
+    if data.len() != expected {
         return None;
     }
     let scale = (f64::from(max_width) / f64::from(picture.width))
@@ -181,7 +182,7 @@ pub fn scaled_rgba_area(
         for (x, (x0, x1)) in columns.iter().enumerate() {
             let mut luma_sum = 0u32;
             for row in *y0..*y1 {
-                let line = &picture.data[row * width + x0..row * width + x1];
+                let line = &data[row * width + x0..row * width + x1];
                 luma_sum += line.iter().map(|value| u32::from(*value)).sum::<u32>();
             }
             let luma = (luma_sum / ((y1 - y0) * (x1 - x0)) as u32) as i32;
@@ -191,8 +192,8 @@ pub fn scaled_rgba_area(
             for cy in cy0..cy1 {
                 for cx in cx0..cx1 {
                     let (cb, cr) = chroma_at(cx, cy);
-                    cb_sum += u32::from(picture.data[cb]);
-                    cr_sum += u32::from(picture.data[cr]);
+                    cb_sum += u32::from(data[cb]);
+                    cr_sum += u32::from(data[cr]);
                     count += 1;
                 }
             }
@@ -225,12 +226,7 @@ mod tests {
                 data.extend(vec![cr; chroma]);
             }
         }
-        Picture {
-            width,
-            height,
-            layout,
-            data,
-        }
+        Picture::from_bytes(width, height, layout, data)
     }
 
     #[test]
@@ -268,13 +264,17 @@ mod tests {
     fn area_sampling_averages_the_pixels_it_covers() {
         // Alternating black and white rows of luma: area sampling gives the mean, nearest sampling gives an extreme.
         let (width, height) = (8u32, 8u32);
-        let mut picture = flat(Layout::I420, width, height, 16, 128, 128);
+        let mut raw = flat(Layout::I420, width, height, 16, 128, 128)
+            .cpu_bytes()
+            .unwrap()
+            .to_vec();
         for row in 0..height as usize {
             let value = if row % 2 == 0 { 16 } else { 235 };
             for column in 0..width as usize {
-                picture.data[row * width as usize + column] = value;
+                raw[row * width as usize + column] = value;
             }
         }
+        let picture = Picture::from_bytes(width, height, Layout::I420, raw);
         let area = scaled_rgba_area(&picture, 4, 4).unwrap();
         assert_eq!((area.0, area.1), (4, 4));
         let mid = i32::from(area.2[0]);
@@ -293,8 +293,12 @@ mod tests {
 
     #[test]
     fn a_malformed_picture_gives_nothing() {
-        let mut picture = flat(Layout::I420, 8, 4, 16, 128, 128);
-        picture.data.pop();
+        let mut raw = flat(Layout::I420, 8, 4, 16, 128, 128)
+            .cpu_bytes()
+            .unwrap()
+            .to_vec();
+        raw.pop();
+        let picture = Picture::from_bytes(8, 4, Layout::I420, raw);
         assert!(scaled_rgba(&picture, 8, 4).is_none());
     }
 

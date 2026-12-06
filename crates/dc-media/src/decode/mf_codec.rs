@@ -740,13 +740,7 @@ fn crop_nv12(bytes: &[u8], format: OutputFormat) -> Result<Picture> {
         )
     })
     .ok_or_else(invalid)?;
-    let picture = Picture {
-        width: format.crop.2,
-        height: format.crop.3,
-        layout: Layout::Nv12,
-        data,
-    };
-    picture.is_valid().then_some(picture).ok_or_else(invalid)
+    Picture::nv12(format.crop.2, format.crop.3, data).ok_or_else(invalid)
 }
 
 /// Converts a 10-bit `P010` surface (little-endian `u16` samples left-aligned in the top 10 bits) into 8-bit `NV12`.
@@ -790,13 +784,7 @@ fn crop_p010_to_nv12(bytes: &[u8], format: OutputFormat) -> Result<Picture> {
             data.push(((v.saturating_add(128)) >> 8).min(255) as u8);
         }
     }
-    let picture = Picture {
-        width: format.crop.2,
-        height: format.crop.3,
-        layout: Layout::Nv12,
-        data,
-    };
-    picture.is_valid().then_some(picture).ok_or_else(invalid)
+    Picture::nv12(format.crop.2, format.crop.3, data).ok_or_else(invalid)
 }
 
 fn crop_i420(bytes: &[u8], format: OutputFormat) -> Result<Picture> {
@@ -854,11 +842,5 @@ fn crop_i420(bytes: &[u8], format: OutputFormat) -> Result<Picture> {
         )
     })
     .ok_or_else(invalid)?;
-    let picture = Picture {
-        width: format.crop.2,
-        height: format.crop.3,
-        layout: Layout::I420,
-        data,
-    };
-    picture.is_valid().then_some(picture).ok_or_else(invalid)
+    Picture::i420(format.crop.2, format.crop.3, data).ok_or_else(invalid)
 }

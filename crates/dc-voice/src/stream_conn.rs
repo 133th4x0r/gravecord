@@ -343,12 +343,8 @@ impl Capture {
             Self::Screen(worker) => worker.take_preview(),
             Self::Synthetic(_, width, height) => {
                 let yuv = synthetic::pattern_i420(*width, *height, 0);
-                let picture = dc_media::Picture {
-                    width: *width,
-                    height: *height,
-                    layout: dc_media::Layout::I420,
-                    data: yuv,
-                };
+                let picture =
+                    dc_media::Picture::from_bytes(*width, *height, dc_media::Layout::I420, yuv);
                 picture
                     .to_rgba()
                     .and_then(|rgba| dc_media::Picture::rgba(*width, *height, rgba))

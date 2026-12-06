@@ -1,9 +1,12 @@
 //! Media Foundation H.264 decoder transform (`CLSID_MSH264DecoderMFT`), giving NV12 cropped straight out of the
 //! output surface. Adapted from Serein's `crates/platform/src/video/live_windows.rs` (MIT OR Apache-2.0).
 //!
-//! Live call and screen-share decoding (`Decoder::new()`) stays strictly on the transform's multi-threaded CPU path:
-//! on a 2560x1440 Go Live stream, GPU read-back via `ConvertToContiguousBuffer` cost 42 ms a picture (worst 65 ms,
-//! `bench::bench_go_live_1440p60_picture_path`, RTX 3090) vs 7 ms a picture on CPU.
+//! Live call and screen-share decoding defaults to CPU (`Decoder::new()`): on a 2560x1440 Go Live stream, GPU
+//! read-back via `ConvertToContiguousBuffer` cost 42 ms a picture (worst 65 ms,
+//! `bench::bench_go_live_1440p60_picture_path`, RTX 3090) vs 7 ms a picture on CPU. Callers presenting directly via
+//! shared D3D11 NV12 textures can opt into `Decoder::new_live_gpu(adapter_luid)` to keep decoded pictures on the GPU
+//! (falling back per-frame to staging readback on odd crops or 8-slot pool exhaustion, and to CPU MF on pre-first-
+//! frame or repeated D3D11VA failures).
 //!
 //! VOD playback (`Decoder::new_vod()`) omits low-latency mode so Main/High B-frame DPB reordering works, and opts
 //! into the shared reference-counted D3D11VA device (`decode/d3d11.rs`) with automatic fallback to CPU Media
@@ -25,6 +28,8 @@ const TICKS_PER_PICTURE: i64 = 333_333;
 /// from the opening keyframe on CPU MF without holding unbounded memory.
 const MAX_FALLBACK_REPLAY_FRAMES: usize = 32;
 const MAX_FALLBACK_REPLAY_BYTES: usize = 16 * 1024 * 1024;
+/// Consecutive live D3D11VA errors before a live GPU decoder permanently downgrades to CPU MF.
+const MAX_LIVE_D3D11_ERRORS: u32 = 3;
 
 fn unavailable(what: &str, error: impl std::fmt::Display) -> Error {
     Error::unavailable(format!("Media Foundation H.264 decoder: {what}: {error}"))
@@ -73,6 +78,8 @@ pub(super) struct Decoder {
     output: Option<OutputFormat>,
     provides_samples: bool,
     produced_frame: bool,
+    live_gpu_output: bool,
+    consecutive_d3d11_errors: u32,
     replay: Option<FallbackReplay>,
     #[cfg(test)]
     inject_d3d11_error: bool,
@@ -93,7 +100,22 @@ struct OutputFormat {
 impl Decoder {
     /// Live call / screen-share decoder: low-latency mode, strictly on CPU.
     pub(super) fn new() -> Result<Self> {
-        Self::with_mode(true, false)
+        Self::with_mode(true, false, false, None)
+    }
+
+    /// Opt-in live call / screen-share decoder using shared D3D11VA zero-copy NV12 output on `adapter_luid` (or the
+    /// default adapter when `None`), falling back cleanly to CPU Media Foundation if D3D11VA cannot open.
+    pub(super) fn new_live_gpu(adapter_luid: Option<u64>) -> Result<Self> {
+        match Self::with_mode(true, true, true, adapter_luid) {
+            Ok(decoder) => Ok(decoder),
+            Err(error) => {
+                tracing::debug!(
+                    adapter_luid = ?adapter_luid,
+                    "Media Foundation H.264 live D3D11VA unavailable, falling back to CPU: {error}"
+                );
+                Self::with_mode(true, false, false, None)
+            }
+        }
     }
 
     /// VOD decoder: omits `CODECAPI_AVLowLatencyMode` so B-frame DPB reordering works, trying shared D3D11VA first
@@ -106,17 +128,17 @@ impl Decoder {
     /// failure.
     pub(super) fn new_vod_with_hardware(use_d3d11: bool) -> Result<Self> {
         if use_d3d11 {
-            match Self::with_mode(false, true) {
+            match Self::with_mode(false, true, false, None) {
                 Ok(decoder) => Ok(decoder),
                 Err(error) => {
                     tracing::debug!(
                         "Media Foundation H.264 VOD D3D11VA unavailable, falling back to CPU: {error}"
                     );
-                    Self::with_mode(false, false)
+                    Self::with_mode(false, false, false, None)
                 }
             }
         } else {
-            Self::with_mode(false, false)
+            Self::with_mode(false, false, false, None)
         }
     }
 
@@ -138,7 +160,12 @@ impl Decoder {
         self.d3d11.is_some() && !self.produced_frame
     }
 
-    fn with_mode(low_latency: bool, use_d3d11: bool) -> Result<Self> {
+    fn with_mode(
+        low_latency: bool,
+        use_d3d11: bool,
+        live_gpu_output: bool,
+        adapter_luid: Option<u64>,
+    ) -> Result<Self> {
         let runtime = Runtime::open()?;
         // Declared before `transform` so early `?` returns drop `transform` before the shared D3D11 handle.
         let mut d3d11 = None;
@@ -161,7 +188,7 @@ impl Decoder {
                 if !aware {
                     return Err(unavailable("D3D11", "transform is not D3D11-aware"));
                 }
-                let mut readback = D3d11Readback::open()?;
+                let mut readback = D3d11Readback::open_for_adapter(adapter_luid)?;
                 if let Err(error) =
                     transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, readback.manager_raw())
                 {
@@ -190,6 +217,8 @@ impl Decoder {
                 output: None,
                 provides_samples: false,
                 produced_frame: false,
+                live_gpu_output: use_d3d11 && live_gpu_output,
+                consecutive_d3d11_errors: 0,
                 replay: use_d3d11.then(FallbackReplay::default),
                 #[cfg(test)]
                 inject_d3d11_error: false,
@@ -244,6 +273,52 @@ impl Decoder {
 
     /// Queues one Annex B access unit and returns the newest picture the decoder released, if any.
     pub(super) fn decode(&mut self, access_unit: &[u8]) -> Result<Option<Picture>> {
+        let pts_100ns = self.pictures * TICKS_PER_PICTURE;
+        match self.decode_once(access_unit) {
+            Ok(Some(picture)) => {
+                self.produced_frame = true;
+                self.consecutive_d3d11_errors = 0;
+                self.replay = None;
+                Ok(Some(picture))
+            }
+            Ok(None) => {
+                if let Some(replay) = self.replay.as_mut() {
+                    replay.push(pts_100ns, access_unit);
+                }
+                Ok(None)
+            }
+            Err(error) if self.can_fallback_to_cpu() => {
+                tracing::debug!(
+                    "Media Foundation H.264 live D3D11VA failed before first frame, falling back to CPU: {error}"
+                );
+                self.fallback_to_cpu_live(access_unit)
+            }
+            Err(error) => {
+                if self.d3d11.is_some() {
+                    self.consecutive_d3d11_errors = self.consecutive_d3d11_errors.saturating_add(1);
+                    if self.consecutive_d3d11_errors >= MAX_LIVE_D3D11_ERRORS {
+                        tracing::warn!(
+                            errors = self.consecutive_d3d11_errors,
+                            "Media Foundation H.264 live D3D11VA hit repeated errors, downgrading to CPU: {error}"
+                        );
+                        if let Ok(cpu) = Self::with_mode(true, false, false, None) {
+                            *self = cpu;
+                        }
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn decode_once(&mut self, access_unit: &[u8]) -> Result<Option<Picture>> {
+        #[cfg(test)]
+        if self.inject_d3d11_error && self.d3d11.is_some() {
+            self.inject_d3d11_error = false;
+            return Err(Error::failed(
+                "Media Foundation H.264 decoder: injected live D3D11VA failure",
+            ));
+        }
         let sample = Self::make_sample(
             access_unit,
             self.pictures * TICKS_PER_PICTURE,
@@ -257,11 +332,19 @@ impl Decoder {
                 Ok(()) => {}
                 Err(error) if error.code() == MF_E_NOTACCEPTING => {
                     newest = self.drain()?;
-                    self.transform
-                        .ProcessInput(0, &sample, 0)
-                        .map_err(|e| failed("process input", e))?;
+                    if let Err(e) = self.transform.ProcessInput(0, &sample, 0) {
+                        if let Some(d3d11) = self.d3d11.as_mut() {
+                            d3d11.check_error(e.code());
+                        }
+                        return Err(failed("process input", e));
+                    }
                 }
-                Err(error) => return Err(failed("process input", error)),
+                Err(error) => {
+                    if let Some(d3d11) = self.d3d11.as_mut() {
+                        d3d11.check_error(error.code());
+                    }
+                    return Err(failed("process input", error));
+                }
             }
             let mut picture = self.drain()?.or(newest);
             // The transform decodes on threads of its own: now and then (about one call in 130 here) the picture of
@@ -279,6 +362,30 @@ impl Decoder {
             }
             Ok(picture)
         }
+    }
+
+    fn fallback_to_cpu_live(&mut self, current_au: &[u8]) -> Result<Option<Picture>> {
+        let replay = self.replay.take().unwrap_or_default();
+        let cpu = Self::with_mode(true, false, false, None)?;
+        *self = cpu;
+        if replay.overflowed {
+            return Err(Error::failed(
+                "Media Foundation H.264 decoder: live D3D11VA fallback replay budget exceeded",
+            ));
+        }
+        let mut newest = None;
+        for (_, au) in &replay.samples {
+            if let Some(pic) = self.decode_once(au)? {
+                newest = Some(pic);
+            }
+        }
+        if let Some(pic) = self.decode_once(current_au)? {
+            newest = Some(pic);
+        }
+        if newest.is_some() {
+            self.produced_frame = true;
+        }
+        Ok(newest)
     }
 
     /// Queues one VOD Annex B access unit stamped with its true presentation time (`100 ns` units) and returns all
@@ -356,7 +463,7 @@ impl Decoder {
         current_pts: i64,
     ) -> Result<Vec<(i64, Picture)>> {
         let replay = self.replay.take().unwrap_or_default();
-        let cpu = Self::with_mode(false, false)?;
+        let cpu = Self::with_mode(false, false, false, None)?;
         // Assigning replaces and immediately drops the old D3D11 transform + handle (trimming if last).
         *self = cpu;
         if replay.overflowed {
@@ -377,7 +484,7 @@ impl Decoder {
 
     fn fallback_to_cpu_drain_eos(&mut self) -> Result<Vec<(i64, Picture)>> {
         let replay = self.replay.take().unwrap_or_default();
-        let cpu = Self::with_mode(false, false)?;
+        let cpu = Self::with_mode(false, false, false, None)?;
         *self = cpu;
         if replay.overflowed {
             return Err(Error::failed(
@@ -632,27 +739,34 @@ impl Decoder {
     }
 
     fn read_sample(&mut self, sample: &IMFSample, format: OutputFormat) -> Result<Picture> {
-        if let Some(readback) = self.d3d11.as_mut()
-            && let Some(picture) = readback.read_sample_texture(
-                sample,
-                MAX_OUTPUT_BYTES,
-                |bytes, tex_width, tex_height, row_pitch| {
-                    let surface_fmt = OutputFormat {
-                        width: tex_width,
-                        height: tex_height,
-                        stride: row_pitch,
-                        crop: (
-                            format.crop.0,
-                            format.crop.1,
-                            format.crop.2.min(tex_width.saturating_sub(format.crop.0)),
-                            format.crop.3.min(tex_height.saturating_sub(format.crop.1)),
-                        ),
-                    };
-                    crop_nv12(bytes, surface_fmt)
-                },
-            )?
-        {
-            return Ok(picture);
+        if let Some(readback) = self.d3d11.as_mut() {
+            let read_cpu = |bytes: &[u8], tex_width, tex_height, row_pitch| {
+                let surface_fmt = OutputFormat {
+                    width: tex_width,
+                    height: tex_height,
+                    stride: row_pitch,
+                    crop: (
+                        format.crop.0,
+                        format.crop.1,
+                        format.crop.2.min(tex_width.saturating_sub(format.crop.0)),
+                        format.crop.3.min(tex_height.saturating_sub(format.crop.1)),
+                    ),
+                };
+                crop_nv12(bytes, surface_fmt)
+            };
+            let maybe = if self.live_gpu_output {
+                readback.export_or_read_sample_nv12(
+                    sample,
+                    format.crop,
+                    MAX_OUTPUT_BYTES,
+                    read_cpu,
+                )?
+            } else {
+                readback.read_sample_texture(sample, MAX_OUTPUT_BYTES, read_cpu)?
+            };
+            if let Some(picture) = maybe {
+                return Ok(picture);
+            }
         }
         read_picture(sample, format)
     }
@@ -770,13 +884,7 @@ fn crop_nv12(bytes: &[u8], format: OutputFormat) -> Result<Picture> {
         )
     })
     .ok_or_else(invalid)?;
-    let picture = Picture {
-        width: format.crop.2,
-        height: format.crop.3,
-        layout: Layout::Nv12,
-        data,
-    };
-    picture.is_valid().then_some(picture).ok_or_else(invalid)
+    Picture::nv12(format.crop.2, format.crop.3, data).ok_or_else(invalid)
 }
 
 #[cfg(test)]
@@ -813,7 +921,7 @@ mod tests {
         bytes.extend([128u8, 128, 7, 7]);
         let frame = crop_nv12(&bytes, format).unwrap();
         assert_eq!((frame.width, frame.height), (2, 2));
-        assert_eq!(frame.data, [235, 235, 235, 235, 128, 128]);
+        assert_eq!(frame.cpu_bytes().unwrap(), &[235, 235, 235, 235, 128, 128]);
         let rgba = frame.to_rgba().unwrap();
         assert!(rgba.chunks_exact(4).all(|px| px == [255, 255, 255, 255]));
         assert!(crop_nv12(&bytes[..6], format).is_err());
@@ -821,7 +929,10 @@ mod tests {
             crop: (2, 0, 2, 2),
             ..format
         };
-        assert_eq!(&crop_nv12(&bytes, shifted).unwrap().data[4..], &[7, 7]);
+        assert_eq!(
+            &crop_nv12(&bytes, shifted).unwrap().cpu_bytes().unwrap()[4..],
+            &[7, 7]
+        );
         // An odd origin keeps chroma aligned through the RGBA path.
         let odd = OutputFormat {
             crop: (1, 0, 2, 2),
@@ -842,8 +953,9 @@ mod tests {
         .unwrap()
         .to_rgba()
         .unwrap();
-        assert_eq!(&picture.data[..8], &aligned[4..12]);
-        assert_eq!(&picture.data[8..], &aligned[16..24]);
+        let picture_bytes = picture.cpu_bytes().unwrap();
+        assert_eq!(&picture_bytes[..8], &aligned[4..12]);
+        assert_eq!(&picture_bytes[8..], &aligned[16..24]);
     }
 
     #[test]
@@ -944,6 +1056,101 @@ mod tests {
             assert_eq!(out.len(), buffered_only);
             assert_eq!(out[0].0, encoded[0].0);
         }
+    }
+
+    #[test]
+    fn live_gpu_decoder_decodes_synthetic_stream_with_cpu_parity() {
+        let mut generator = crate::synthetic::Generator::new(640, 480, 30, 900_000).unwrap();
+        let keyframe = generator.next(true).unwrap().unwrap();
+        assert!(keyframe.keyframe);
+        let delta = generator.next(false).unwrap().unwrap();
+
+        let mut cpu = Decoder::new().unwrap();
+        let cpu_key = cpu.decode(&keyframe.data).unwrap().expect("cpu keyframe");
+        let cpu_delta = cpu.decode(&delta.data).unwrap().expect("cpu delta");
+
+        let mut gpu = Decoder::new_live_gpu(None).unwrap();
+        let uses_d3d11 = gpu.uses_d3d11();
+        let gpu_key = gpu
+            .decode(&keyframe.data)
+            .unwrap()
+            .expect("live gpu keyframe");
+        let gpu_delta = gpu.decode(&delta.data).unwrap().expect("live gpu delta");
+        assert_eq!(
+            (gpu_key.width, gpu_key.height, gpu_key.layout),
+            (640, 480, Layout::Nv12)
+        );
+        assert_eq!(
+            (gpu_delta.width, gpu_delta.height, gpu_delta.layout),
+            (640, 480, Layout::Nv12)
+        );
+        assert!(gpu_key.is_valid() && gpu_delta.is_valid());
+        assert_eq!(
+            gpu_key.materialize().unwrap().as_ref(),
+            cpu_key.cpu_bytes().unwrap(),
+            "live GPU keyframe matches CPU MF NV12"
+        );
+        assert_eq!(
+            gpu_delta.materialize().unwrap().as_ref(),
+            cpu_delta.cpu_bytes().unwrap(),
+            "live GPU delta matches CPU MF NV12"
+        );
+        eprintln!(
+            "PASS [H.264 live_gpu]: uses_d3d11={uses_d3d11}, key_is_gpu={}, delta_is_gpu={}",
+            gpu_key.is_gpu(),
+            gpu_delta.is_gpu()
+        );
+    }
+
+    #[test]
+    fn live_gpu_decoder_falls_back_to_cpu_before_first_frame_and_replays() {
+        let mut generator = crate::synthetic::Generator::new(128, 96, 30, 900_000).unwrap();
+        let keyframe = generator.next(true).unwrap().unwrap();
+        let mut decoder = Decoder::new_live_gpu(None).unwrap();
+        if !decoder.uses_d3d11() {
+            return;
+        }
+        decoder.inject_d3d11_error_for_test();
+        let pic = decoder
+            .decode(&keyframe.data)
+            .unwrap()
+            .expect("replayed on CPU MF");
+        assert!(!decoder.uses_d3d11());
+        assert!(!pic.is_gpu());
+        assert_eq!((pic.width, pic.height), (128, 96));
+    }
+
+    #[test]
+    fn live_gpu_decoder_downgrades_after_repeated_post_first_frame_errors() {
+        let mut generator = crate::synthetic::Generator::new(128, 96, 30, 900_000).unwrap();
+        let keyframe = generator.next(true).unwrap().unwrap();
+        let mut decoder = Decoder::new_live_gpu(None).unwrap();
+        if !decoder.uses_d3d11() {
+            return;
+        }
+        assert!(decoder.decode(&keyframe.data).unwrap().is_some());
+        assert!(decoder.uses_d3d11());
+
+        for attempt in 1..MAX_LIVE_D3D11_ERRORS {
+            decoder.inject_d3d11_error_for_test();
+            assert!(decoder.decode(&keyframe.data).is_err());
+            assert!(
+                decoder.uses_d3d11(),
+                "should still stay on D3D11 after {attempt} error(s)"
+            );
+        }
+        decoder.inject_d3d11_error_for_test();
+        assert!(decoder.decode(&keyframe.data).is_err());
+        assert!(
+            !decoder.uses_d3d11(),
+            "should downgrade to CPU MF on error #{MAX_LIVE_D3D11_ERRORS}"
+        );
+        let recovered = decoder
+            .decode(&keyframe.data)
+            .unwrap()
+            .expect("decodes cleanly on CPU MF after downgrade");
+        assert!(!recovered.is_gpu());
+        assert_eq!((recovered.width, recovered.height), (128, 96));
     }
 
     #[test]
