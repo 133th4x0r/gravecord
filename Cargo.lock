@@ -2027,6 +2027,7 @@ dependencies = [
  "anyhow",
  "dc-http",
  "dc-proto",
+ "flate2",
  "futures-util",
  "rand 0.9.5",
  "serde_json",
