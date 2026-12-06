@@ -77,6 +77,7 @@ use windows::{
 const FRAME_POOL_LIMIT: usize = 2;
 const POOL_BUFFERS: i32 = 3;
 const MAX_NV12_SLOTS: usize = 6;
+const MAX_VPIV_CACHE: usize = 4;
 
 /// Whether zero-copy GPU WGC -> NV12 -> Media Foundation H.264 encoding is enabled (`GRAVECORD_GPU_ENCODE=0` forces
 /// the CPU readback path for debugging or fallback).
@@ -655,6 +656,9 @@ struct Nv12Params {
 
 /// Fixed-function D3D11 video processor converting BGRA -> letterboxed BT.601 studio-range NV12.
 struct VideoProcConverter {
+    /// Cached per-texture input views for the current `generation` (declared first so views drop before
+    /// `processor`/`enumerator`/`video_device`). Cleared before `pool.Recreate`, on processor rebuild, and on stop.
+    input_views: Vec<(usize, ID3D11VideoProcessorInputView)>,
     video_device: ID3D11VideoDevice,
     video_context: ID3D11VideoContext,
     video_context1: Option<ID3D11VideoContext1>,
@@ -671,6 +675,7 @@ impl VideoProcConverter {
         let video_context: ID3D11VideoContext = context.cast()?;
         let video_context1: Option<ID3D11VideoContext1> = context.cast().ok();
         Ok(Self {
+            input_views: Vec::with_capacity(MAX_VPIV_CACHE),
             video_device,
             video_context,
             video_context1,
@@ -680,6 +685,10 @@ impl VideoProcConverter {
             dst_size: (0, 0),
             generation: 0,
         })
+    }
+
+    fn clear_input_views(&mut self) {
+        self.input_views.clear();
     }
 
     fn ensure_processor(
@@ -758,6 +767,7 @@ impl VideoProcConverter {
             };
             self.video_context
                 .VideoProcessorSetOutputBackgroundColor(&processor, true, &bg);
+            self.input_views.clear();
             self.enumerator = Some(enumerator);
             self.processor = Some(processor);
             self.src_size = src_size;
@@ -808,23 +818,38 @@ impl VideoProcConverter {
             let Some((_, vpov)) = slot.vpov.as_ref() else {
                 return Err(e_fail());
             };
-            let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                FourCC: 0,
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPIV {
-                        MipSlice: 0,
-                        ArraySlice: 0,
+            let src_raw = src_tex.as_raw() as usize;
+            let vpiv = if let Some((_, cached)) =
+                self.input_views.iter().find(|(raw, _)| *raw == src_raw)
+            {
+                cached.clone()
+            } else {
+                let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                    FourCC: 0,
+                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                    Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                        Texture2D: D3D11_TEX2D_VPIV {
+                            MipSlice: 0,
+                            ArraySlice: 0,
+                        },
                     },
-                },
+                };
+                let mut created = None;
+                self.video_device.CreateVideoProcessorInputView(
+                    src_tex,
+                    enumerator,
+                    &in_desc,
+                    Some(&mut created),
+                )?;
+                let created = created.ok_or_else(e_fail)?;
+                if self.input_views.len() >= MAX_VPIV_CACHE {
+                    self.input_views.remove(0);
+                }
+                // Holding the view keeps the underlying D3D11 texture allocation alive while cached,
+                // so `src_raw` cannot be reused by a different texture before eviction/clear.
+                self.input_views.push((src_raw, created.clone()));
+                created
             };
-            let mut vpiv = None;
-            self.video_device.CreateVideoProcessorInputView(
-                src_tex,
-                enumerator,
-                &in_desc,
-                Some(&mut vpiv),
-            )?;
             let src_rect = RECT {
                 left: crop.x as i32,
                 top: crop.y as i32,
@@ -862,7 +887,7 @@ impl VideoProcConverter {
             );
             let stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
-                pInputSurface: ManuallyDrop::new(vpiv),
+                pInputSurface: ManuallyDrop::new(Some(vpiv)),
                 ..Default::default()
             };
             let res = self.video_context.VideoProcessorBlt(
@@ -1128,6 +1153,21 @@ impl GpuNv12Pipeline {
                 idle_refcount,
             }))
         }
+    }
+
+    fn clear_input_views(&mut self) {
+        if let Nv12Backend::VideoProc(vpe) = &mut self.backend {
+            vpe.clear_input_views();
+        }
+    }
+
+    fn has_idle_slot(&self) -> bool {
+        self.slots.len() < MAX_NV12_SLOTS
+            || self.slots.iter().any(|slot| {
+                Arc::strong_count(slot) == 1
+                    // SAFETY: queries public COM refcount to confirm the async MF encoder has released this texture.
+                    && unsafe { com_refcount(&slot.texture) } <= slot.idle_refcount
+            })
     }
 
     fn acquire_idle_index(&mut self, device: &ID3D11Device) -> windows::core::Result<Option<usize>> {
@@ -2100,6 +2140,9 @@ impl Capture {
                 }
                 let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
                 let Locked((reader, _)) = &mut *guard;
+                if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
+                    pipeline.clear_input_views();
+                }
                 if self
                     .pool
                     .Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, size)
@@ -2126,6 +2169,15 @@ impl Drop for Capture {
     fn drop(&mut self) {
         let _ = self.pool.RemoveFrameArrived(self.arrived);
         let _ = self.item.RemoveClosed(self.closed);
+        // Release cached input views on WGC frame-pool textures before closing the session/pool.
+        {
+            let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+            let Locked((reader, _)) = &mut *guard;
+            reader.stopped = true;
+            if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
+                pipeline.clear_input_views();
+            }
+        }
         let _ = self.session.Close();
         let _ = self.pool.Close();
         {
@@ -2260,6 +2312,13 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
                 unsafe {
                     let _ = mt.SetMultithreadProtected(true);
                 }
+            }
+            if let Ok(dxgi) = device.cast::<IDXGIDevice>() {
+                // Lowest DXGI GPU scheduling priority (`[-7, 7]`) so foreground games and `dwm.exe`
+                // cursor composition always win WDDM scheduling ahead of capture work.
+                // SAFETY: `dxgi` is a live `IDXGIDevice`; `-7` is the documented minimum priority.
+                let res = unsafe { dxgi.SetGPUThreadPriority(-7) };
+                tracing::debug!(?res, "set capture DXGI GPU thread priority to -7");
             }
             Ok((device, context))
         }
@@ -2461,6 +2520,25 @@ fn read_frame(
         if reader.gpu_pipeline.is_some()
             && (is_hdr_frame || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)
         {
+            if is_hdr_frame
+                && reader
+                    .gpu_pipeline
+                    .as_ref()
+                    .is_some_and(|pipeline| !pipeline.has_idle_slot())
+            {
+                drop(texture);
+                drop(access);
+                drop(surface);
+                frame.close_now();
+                if resized {
+                    reader.last_size = content;
+                    if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
+                        pipeline.clear_input_views();
+                    }
+                    pool.Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, content)?;
+                }
+                return Ok(None);
+            }
             let gpu_source = if is_hdr_frame {
                 let sdr_white_scrgb = reader.sdr_white_scrgb;
                 reader.tonemapper.as_mut().and_then(|tonemapper| {
@@ -2489,8 +2567,10 @@ fn read_frame(
                 match pipeline.convert(&reader.device, &reader.context, &src_tex, src_size, src_crop)
                 {
                     Ok(gpu_frame) => {
-                        // Submit GPU work referencing the WGC texture before releasing its frame pool slot.
-                        reader.context.Flush();
+                        if gpu_frame.is_some() {
+                            // Submit GPU work referencing the WGC texture before releasing its frame pool slot.
+                            reader.context.Flush();
+                        }
                         drop(src_tex);
                         drop(texture);
                         drop(access);
@@ -2498,6 +2578,7 @@ fn read_frame(
                         frame.close_now();
                         if resized {
                             reader.last_size = content;
+                            pipeline.clear_input_views();
                             pool.Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, content)?;
                         }
                         return Ok(gpu_frame.map(|gpu| Frame {
@@ -2594,6 +2675,9 @@ fn read_frame(
         if resized {
             // The source was resized: later frames come at the new size.
             reader.last_size = content;
+            if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
+                pipeline.clear_input_views();
+            }
             pool.Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, content)?;
         }
         map_staging(reader, crop.width, crop.height, at, is_hdr_frame)
@@ -3586,5 +3670,274 @@ mod tests {
             }
         }
         drop(mf_runtime);
+    }
+
+    #[test]
+    fn create_device_sets_lowest_gpu_thread_priority_and_vpiv_cache_reuses_and_clears() {
+        let Ok((device, context)) = create_device() else {
+            return;
+        };
+        let dxgi: IDXGIDevice = device.cast().expect("IDXGIDevice");
+        // SAFETY: read-only DXGI thread priority query on live device.
+        let priority = unsafe { dxgi.GetGPUThreadPriority() };
+        println!("GPU_THREAD_PRIORITY={priority:?}");
+        if let Ok(prio) = priority {
+            assert_eq!(prio, -7, "capture device should request lowest DXGI GPU priority");
+        }
+
+        let mut pipeline = GpuNv12Pipeline::new(&device, &context, 320, 180).expect("pipeline");
+        if !matches!(pipeline.backend, Nv12Backend::VideoProc(_)) {
+            return;
+        }
+        let pixels = vec![255u8; 320 * 180 * 4];
+        let textures: Vec<ID3D11Texture2D> = (0..5)
+            .map(|_| make_bgra_texture(&device, 320, 180, &pixels))
+            .collect();
+        let crop = Crop {
+            x: 0,
+            y: 0,
+            width: 320,
+            height: 180,
+        };
+        let cache_len = |p: &GpuNv12Pipeline| match &p.backend {
+            Nv12Backend::VideoProc(vpe) => vpe.input_views.len(),
+            Nv12Backend::Hlsl(_) => 0,
+        };
+        // Converting the same texture repeatedly caches exactly one input view.
+        for _ in 0..3 {
+            // SAFETY: local D3D11 textures on `device`.
+            let _frame = unsafe {
+                pipeline
+                    .convert(&device, &context, &textures[0], (320, 180), crop)
+                    .expect("convert")
+                    .expect("slot")
+            };
+        }
+        if matches!(pipeline.backend, Nv12Backend::VideoProc(_)) {
+            assert_eq!(cache_len(&pipeline), 1);
+            // Rotating through 5 distinct textures caps the cache at `MAX_VPIV_CACHE` (4).
+            for tex in &textures {
+                // SAFETY: local D3D11 textures on `device`.
+                let _frame = unsafe {
+                    pipeline
+                        .convert(&device, &context, tex, (320, 180), crop)
+                        .expect("convert")
+                        .expect("slot")
+                };
+            }
+            assert_eq!(cache_len(&pipeline), MAX_VPIV_CACHE);
+            // Explicit clear drops every cached input view (matching pre-`pool.Recreate` / teardown).
+            pipeline.clear_input_views();
+            assert_eq!(cache_len(&pipeline), 0);
+            // Source size change rebuilds the processor and clears views from the old generation.
+            // SAFETY: local D3D11 textures on `device`.
+            let _frame = unsafe {
+                pipeline
+                    .convert(&device, &context, &textures[0], (320, 180), crop)
+                    .expect("convert")
+                    .expect("slot")
+            };
+            assert_eq!(cache_len(&pipeline), 1);
+            let big_pixels = vec![255u8; 640 * 360 * 4];
+            let big_tex = make_bgra_texture(&device, 640, 360, &big_pixels);
+            // SAFETY: local D3D11 textures on `device`.
+            let _frame = unsafe {
+                pipeline
+                    .convert(
+                        &device,
+                        &context,
+                        &big_tex,
+                        (640, 360),
+                        Crop {
+                            x: 0,
+                            y: 0,
+                            width: 640,
+                            height: 360,
+                        },
+                    )
+                    .expect("convert resized")
+                    .expect("slot")
+            };
+            assert_eq!(cache_len(&pipeline), 1);
+        }
+        // Pool exhaustion: holding all `MAX_NV12_SLOTS` reports no idle slot and `convert` returns `Ok(None)`.
+        let mut held = Vec::new();
+        for _ in 0..MAX_NV12_SLOTS {
+            // SAFETY: local D3D11 textures on `device`.
+            let frame = unsafe {
+                pipeline
+                    .convert(&device, &context, &textures[0], (320, 180), crop)
+                    .expect("convert fill")
+                    .expect("slot available")
+            };
+            held.push(frame);
+        }
+        assert!(!pipeline.has_idle_slot());
+        // SAFETY: local D3D11 textures on `device`.
+        let skipped = unsafe {
+            pipeline
+                .convert(&device, &context, &textures[0], (320, 180), crop)
+                .expect("convert exhausted")
+        };
+        assert!(skipped.is_none());
+        drop(held);
+        assert!(pipeline.has_idle_slot());
+    }
+
+    #[test]
+    #[ignore = "captures the primary monitor briefly via WGC without opening a window"]
+    fn wgc_vpiv_cache_cycles_frame_pool_and_recreates_cleanly() {
+        use windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY;
+
+        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+            println!("WGC_SKIP: GraphicsCaptureSession unsupported");
+            return;
+        }
+        // SAFETY: read-only monitor handle query returning the primary display.
+        let hmon = unsafe { MonitorFromWindow(HWND::default(), MONITOR_DEFAULTTOPRIMARY) };
+        if hmon.0.is_null() {
+            println!("WGC_SKIP: no primary monitor");
+            return;
+        }
+        let item = match create_item(SourceId::Display(hmon.0 as usize as u64)) {
+            Ok(item) => item,
+            Err(err) => {
+                println!("WGC_SKIP: CreateForMonitor failed: {err}");
+                return;
+            }
+        };
+        let size = item.Size().expect("item size");
+        let (device, context) = create_device().expect("create_device");
+        let dxgi: IDXGIDevice = device.cast().expect("IDXGIDevice");
+        // SAFETY: `dxgi` is a live DXGI device on `device`.
+        let d3d: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
+            .and_then(|insp| insp.cast())
+            .expect("IDirect3DDevice");
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &d3d,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            POOL_BUFFERS,
+            size,
+        )
+        .expect("CreateFreeThreaded");
+        let session = pool.CreateCaptureSession(&item).expect("CreateCaptureSession");
+        if session.SetIsBorderRequired(false).is_err() {
+            println!("WGC_SKIP: SetIsBorderRequired(false) unsupported");
+            let _ = session.Close();
+            let _ = pool.Close();
+            return;
+        }
+        let mut pipeline = GpuNv12Pipeline::new(&device, &context, 1280, 720).expect("pipeline");
+        let is_vpe = matches!(pipeline.backend, Nv12Backend::VideoProc(_));
+        session.StartCapture().expect("StartCapture");
+
+        let mut converted = 0usize;
+        let mut unique_ptrs = std::collections::HashSet::new();
+        let mut cache_hits = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while converted < 12 && Instant::now() < deadline {
+            let Ok(raw_frame) = pool.TryGetNextFrame() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            let mut frame = ClosingFrame(Some(raw_frame));
+            let surface = frame.as_ref().unwrap().Surface().expect("surface");
+            let access: IDirect3DDxgiInterfaceAccess = surface.cast().expect("access");
+            // SAFETY: WGC texture belongs to `device` and `frame` closes after `Flush`.
+            unsafe {
+                let tex: ID3D11Texture2D = access.GetInterface().expect("tex");
+                let raw = tex.as_raw() as usize;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                tex.GetDesc(&mut desc);
+                let crop = Crop {
+                    x: 0,
+                    y: 0,
+                    width: (size.Width as u32).min(desc.Width),
+                    height: (size.Height as u32).min(desc.Height),
+                };
+                let seen_before = !unique_ptrs.insert(raw);
+                if seen_before {
+                    cache_hits += 1;
+                }
+                let gpu = pipeline
+                    .convert(&device, &context, &tex, (desc.Width, desc.Height), crop)
+                    .expect("vpe convert")
+                    .expect("nv12 slot");
+                context.Flush();
+                drop(gpu);
+                drop(tex);
+                drop(access);
+                drop(surface);
+                frame.close_now();
+            }
+            converted += 1;
+        }
+        let cache_len_before = match &pipeline.backend {
+            Nv12Backend::VideoProc(vpe) => vpe.input_views.len(),
+            Nv12Backend::Hlsl(_) => 0,
+        };
+        pipeline.clear_input_views();
+        let recreate_res = pool.Recreate(
+            &d3d,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            POOL_BUFFERS,
+            size,
+        );
+        let mut post_recreate = 0usize;
+        let post_deadline = Instant::now() + Duration::from_secs(2);
+        while post_recreate < 4 && Instant::now() < post_deadline {
+            let Ok(raw_frame) = pool.TryGetNextFrame() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            let mut frame = ClosingFrame(Some(raw_frame));
+            let surface = frame.as_ref().unwrap().Surface().expect("surface");
+            let access: IDirect3DDxgiInterfaceAccess = surface.cast().expect("access");
+            // SAFETY: same as above.
+            unsafe {
+                let tex: ID3D11Texture2D = access.GetInterface().expect("tex");
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                tex.GetDesc(&mut desc);
+                let crop = Crop {
+                    x: 0,
+                    y: 0,
+                    width: (size.Width as u32).min(desc.Width),
+                    height: (size.Height as u32).min(desc.Height),
+                };
+                let gpu = pipeline
+                    .convert(&device, &context, &tex, (desc.Width, desc.Height), crop)
+                    .expect("post-recreate convert")
+                    .expect("post-recreate slot");
+                context.Flush();
+                drop(gpu);
+                drop(tex);
+                drop(access);
+                drop(surface);
+                frame.close_now();
+            }
+            post_recreate += 1;
+        }
+        pipeline.clear_input_views();
+        let close_start = Instant::now();
+        let _ = session.Close();
+        let _ = pool.Close();
+        let close_ms = close_start.elapsed().as_millis();
+        drop(pipeline);
+        // SAFETY: teardown cleanup matching `Capture::drop`.
+        unsafe {
+            context.ClearState();
+            context.Flush();
+        }
+        println!(
+            "WGC_VPIV_PROBE is_vpe={is_vpe} size={}x{} converted={converted} unique_ptrs={} \
+             cache_hits={cache_hits} cache_len_before={cache_len_before} \
+             recreate={recreate_res:?} post_recreate={post_recreate} close_ms={close_ms}",
+            size.Width,
+            size.Height,
+            unique_ptrs.len()
+        );
+        assert!(recreate_res.is_ok(), "pool.Recreate failed: {recreate_res:?}");
+        assert!(converted >= 1, "expected at least 1 WGC frame");
+        assert!(post_recreate >= 1, "expected at least 1 WGC frame after Recreate");
     }
 }

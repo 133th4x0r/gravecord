@@ -228,7 +228,7 @@ impl Root {
     ) -> Option<AnyElement> {
         let focused = crate::ui::motion::effective_focus(
             window.is_window_active(),
-            window.visibility() != gpui::WindowVisibility::Hidden,
+            crate::ui::memory_release::window_effectively_visible(window),
             crate::ui::plugin_hooks::always_animate_enabled()
                 && !crate::ui::voice_video::is_fake_unfocused(),
         );

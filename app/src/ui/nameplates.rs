@@ -843,7 +843,7 @@ impl Root {
             members.push((ACCOUNT_PANEL_SLOT, plate.sku_id));
         }
         let window_active = window.is_window_active();
-        let window_visible = window.visibility() != gpui::WindowVisibility::Hidden
+        let window_visible = super::memory_release::window_effectively_visible(window)
             && !super::voice_video::is_fake_unfocused();
         let reduced = crate::ui::motion::reduced();
         // Not in the pinned client: AlwaysAnimate's `nameplates` (`animate:true,loop:true`, `plugin_hooks/always_animate.rs`).

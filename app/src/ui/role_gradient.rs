@@ -217,7 +217,7 @@ impl RenderOnce for GradientName {
         let style = window.text_style();
         let whole = style.to_run(self.text.len());
         let centers = char_centers(&self.text, &style, window);
-        let visible = window.visibility() != gpui::WindowVisibility::Hidden;
+        let visible = super::memory_release::window_effectively_visible(window);
         let always = (super::plugin_hooks::always_animate(
             super::plugin_hooks::AnimatePart::RoleGradients,
         ) || super::plugin_hooks::always_animate(

@@ -159,6 +159,60 @@ pub fn exclusive_fullscreen(window: u64) -> bool {
 /// at once for a game that was already running.
 pub const NEW_GAME_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a different visible game must persist while an active capture is still alive before tearing down and
+/// restarting capture (`the game changed`). Absorbs brief HWND or game-detection flaps without thrashing WGC/NVENC.
+pub const GAME_CHANGE_GRACE: Duration = Duration::from_secs(3);
+
+/// Debounces transient `Some(running) -> Some(other)` visible-game switches while the running capture is still alive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameChangeDebounce {
+    pending: Option<(Game, Instant)>,
+}
+
+impl GameChangeDebounce {
+    /// Clears any pending switch (for example when capture stops or a fresh capture starts).
+    pub fn clear(&mut self) {
+        self.pending = None;
+    }
+
+    /// Resolves the effective visible game passed into [`plan`].
+    ///
+    /// While `running_game` is active and alive (`!ended`), a switch to a different `Some(other)` returns
+    /// `Some(running_game)` until `other` has remained unchanged for [`GAME_CHANGE_GRACE`]. Returning to
+    /// `running_game` before that deadline cancels the pending switch with zero teardown. When `ended` is `true`,
+    /// no capture is running, or `visible` is `None`, clears any pending switch and returns `visible` immediately.
+    pub fn resolve<'a>(
+        &mut self,
+        running_game: Option<&'a Game>,
+        ended: bool,
+        visible: Option<&'a Game>,
+        now: Instant,
+    ) -> Option<&'a Game> {
+        let (Some(running), Some(candidate)) = (running_game, visible) else {
+            self.pending = None;
+            return visible;
+        };
+        if ended || candidate == running {
+            self.pending = None;
+            return visible;
+        }
+        match &self.pending {
+            Some((pending_game, since)) if pending_game == candidate => {
+                if now.saturating_duration_since(*since) >= GAME_CHANGE_GRACE {
+                    self.pending = None;
+                    Some(candidate)
+                } else {
+                    Some(running)
+                }
+            }
+            _ => {
+                self.pending = Some((candidate.clone(), now));
+                Some(running)
+            }
+        }
+    }
+}
+
 /// How long ago the visible game was first detected, for [`Situation::game_age`]: from its `first_seen` time in the
 /// running list, or from `now` when the list has no time for it.
 pub fn game_age(
@@ -675,5 +729,123 @@ mod tests {
             since_keyframe(origin, raw_later, origin + ms(3250)),
             Some(s(2))
         );
+    }
+
+    #[test]
+    fn game_change_debounce_absorbs_short_flaps_and_commits_sustained_switches() {
+        let cod_a = Game {
+            pid: 100,
+            window: 0x1001,
+            name: "Call of Duty".into(),
+            application_id: Some("cod".into()),
+        };
+        let cod_b = Game {
+            window: 0x2002,
+            ..cod_a.clone()
+        };
+        let other = game(200);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut debounce = GameChangeDebounce::default();
+
+        // Short HWND/game flap (< 3 s) keeps running game with zero stop.
+        let eff = debounce.resolve(Some(&cod_a), false, Some(&cod_b), t0);
+        assert_eq!(eff, Some(&cod_a));
+        let mut s = base(eff.unwrap());
+        s.running = Some((&cod_a, s.quality, None));
+        assert_eq!(plan(&s).stop, None);
+
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&cod_b), t0 + ms(200)),
+            Some(&cod_a)
+        );
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&cod_b), t0 + ms(2999)),
+            Some(&cod_a)
+        );
+
+        // Original game returning before 3 s cancels the pending switch.
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&cod_a), t0 + ms(2999)),
+            Some(&cod_a)
+        );
+        // A later flap starts a fresh 3 s grace window.
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&cod_b), t0 + ms(3000)),
+            Some(&cod_a)
+        );
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&cod_b), t0 + ms(5999)),
+            Some(&cod_a)
+        );
+        // Persisting for >= GAME_CHANGE_GRACE commits the switch and triggers "the game changed".
+        let switched = debounce.resolve(Some(&cod_a), false, Some(&cod_b), t0 + ms(6000));
+        assert_eq!(switched, Some(&cod_b));
+        let mut s = base(switched.unwrap());
+        s.running = Some((&cod_a, s.quality, None));
+        assert_eq!(plan(&s).stop.as_deref(), Some("the game changed"));
+
+        // Switching candidate mid-grace resets the 3 s timer to the new candidate.
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&cod_b), t0 + ms(10_000)),
+            Some(&cod_a)
+        );
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&other), t0 + ms(12_000)),
+            Some(&cod_a)
+        );
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&other), t0 + ms(14_999)),
+            Some(&cod_a)
+        );
+        assert_eq!(
+            debounce.resolve(Some(&cod_a), false, Some(&other), t0 + ms(15_000)),
+            Some(&other)
+        );
+    }
+
+    #[test]
+    fn game_change_debounce_never_delays_immediate_stop_reasons() {
+        let g = game(1);
+        let other = game(2);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut debounce = GameChangeDebounce::default();
+
+        // Start a pending switch at t0.
+        assert_eq!(debounce.resolve(Some(&g), false, Some(&other), t0), Some(&g));
+
+        // Capture ended (`ended.is_some()`): passes `other` through immediately and stops with ended reason.
+        let eff = debounce.resolve(Some(&g), true, Some(&other), t0 + ms(100));
+        assert_eq!(eff, Some(&other));
+        let mut s = base(eff.unwrap());
+        s.running = Some((&g, s.quality, Some("window closed".into())));
+        assert_eq!(plan(&s).stop.as_deref(), Some("window closed"));
+
+        // Visible game becomes `None`: stops immediately.
+        assert_eq!(debounce.resolve(Some(&g), false, Some(&other), t0), Some(&g));
+        let none_eff = debounce.resolve(Some(&g), false, None, t0 + ms(100));
+        assert_eq!(none_eff, None);
+        let mut s = base(&g);
+        s.game = none_eff;
+        s.running = Some((&g, s.quality, None));
+        assert!(plan(&s).stop.is_some());
+
+        // Mid-grace, `own_stream`, `enabled=false`, `location_set=false`, quality change, and
+        // `exclusive_fullscreen` still stop immediately.
+        let eff = debounce.resolve(Some(&g), false, Some(&other), t0 + ms(200));
+        assert_eq!(eff, Some(&g));
+        for case in 0..5 {
+            let mut s = base(eff.unwrap());
+            s.running = Some((&g, s.quality, None));
+            match case {
+                0 => s.own_stream = true,
+                1 => s.enabled = false,
+                2 => s.location_set = false,
+                3 => s.quality = (720, 30, 75),
+                _ => s.exclusive_fullscreen = true,
+            }
+            assert!(plan(&s).stop.is_some(), "immediate stop case {case}");
+        }
     }
 }

@@ -93,6 +93,9 @@ pub(in crate::ui) struct Engine {
     /// When each running game's process was first detected (`RUNNING_GAMES_CHANGE` `added`), by pid.
     #[cfg(windows)]
     pub detected: std::collections::HashMap<u32, std::time::Instant>,
+    /// Debounces brief visible-game flaps while an active capture is still alive.
+    #[cfg(windows)]
+    pub game_change_debounce: crate::clips_capture::GameChangeDebounce,
 }
 
 impl Engine {
@@ -312,14 +315,21 @@ impl Root {
         {
             current.window = fresh;
         }
+        let now = std::time::Instant::now();
         let game = engine.game.clone();
         let ended = engine.capture.as_ref().and_then(|capture| capture.ended());
+        let planned_game = engine.game_change_debounce.resolve(
+            engine.capture.as_ref().map(|capture| &capture.game),
+            ended.is_some(),
+            game.as_ref(),
+            now,
+        );
         let plan = crate::clips_capture::plan(&crate::clips_capture::Situation {
             enabled,
             own_stream,
             location_set,
-            game: game.as_ref(),
-            game_age: crate::clips_capture::game_age(engine.game_since, std::time::Instant::now()),
+            game: planned_game,
+            game_age: crate::clips_capture::game_age(engine.game_since, now),
             delay: engine.game_delay,
             quality: wanted_quality,
             running: engine
@@ -329,14 +339,14 @@ impl Root {
                 .map(|(capture, quality)| (&capture.game, quality, ended)),
             starting: engine.capture_starting,
             exclusive_fullscreen: !engine.test_game
-                && game
-                    .as_ref()
+                && planned_game
                     .is_some_and(|game| crate::clips_capture::exclusive_fullscreen(game.window)),
         });
         let mut capture_stopped = false;
         if let Some(why) = plan.stop
             && let Some(capture) = engine.capture.take()
         {
+            engine.game_change_debounce.clear();
             let (captured, encoded) = capture.counts();
             let line = format!(
                 "clip buffer stopped for {}: {why} ({captured} pictures captured, {encoded} encoded)",
@@ -396,6 +406,7 @@ impl Root {
                             tracing::info!("{line}");
                             engine.capture = Some(capture);
                             engine.capture_quality = Some((height, fps, percent));
+                            engine.game_change_debounce.clear();
                             engine.last_error = None;
                             engine.note(line);
                             started_ok = true;

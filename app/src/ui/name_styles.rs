@@ -1129,7 +1129,7 @@ impl Element for NameText {
             let snapped_y = (want_y * scale).round() / scale;
             spec.shift_x = want_x - snapped_x;
             let key = fingerprint(&spec, &self.text, &face.family);
-            let visible = window.visibility() != gpui::WindowVisibility::Hidden;
+            let visible = super::memory_release::window_effectively_visible(window);
             let always = (super::plugin_hooks::always_animate(
                 super::plugin_hooks::AnimatePart::ChatAndMemberGradients,
             ) || super::plugin_hooks::show_me_your_name::always_animate_effects())
