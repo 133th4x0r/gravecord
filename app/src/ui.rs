@@ -12257,17 +12257,7 @@ impl Root {
             _ => None,
         };
         let image = emoji_req
-            .and_then(|(key, url)| {
-                let found = self.images.get(&key).cloned().or_else(|| {
-                    // The still picture until the animated one is in, or when the setting is off.
-                    let still = key.replace("custom-animated:", "custom:");
-                    self.images.get(&still).cloned()
-                });
-                if found.is_none() {
-                    self.images.want(key, url);
-                }
-                found
-            })
+            .and_then(|(key, url)| resolve_inline_emoji(&self.images, key, url))
             .map(|image| (image, px(emoji_size)));
         Piece {
             text: self.span_label(span),
@@ -20655,6 +20645,23 @@ pub(super) fn unwrap_rest_response(envelope: &serde_json::Value) -> (bool, &serd
     (!failed, inner)
 }
 
+/// Returns the primary emoji image if cached, or the static `custom:{id}` fallback while an animated
+/// `custom-animated:{id}` asset is absent — always queueing a `want` request when the primary key is missing.
+fn resolve_inline_emoji(
+    images: &image_retry::Images,
+    key: String,
+    url: String,
+) -> Option<std::sync::Arc<gpui::Image>> {
+    if let Some(primary) = images.get(&key).cloned() {
+        return Some(primary);
+    }
+    let fallback = key
+        .strip_prefix("custom-animated:")
+        .and_then(|id| images.get(&format!("custom:{id}")).cloned());
+    images.want(key, url);
+    fallback
+}
+
 #[cfg(test)]
 mod tests {
     use super::{block_gaps, relative_time};
@@ -21054,5 +21061,45 @@ mod tests {
         assert_eq!(far.progress, 1.0);
         assert_eq!(far.visible_height, 0.0);
         assert_eq!(far.header_bg_alpha, 1.0);
+    }
+
+    #[test]
+    fn inline_animated_emoji_fallback_still_requests_primary() {
+        let mut images = super::image_retry::Images::default();
+        let still = std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Webp,
+            vec![1, 2, 3, 4],
+        ));
+        let animated = std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Webp,
+            vec![5, 6, 7, 8],
+        ));
+        images.insert("custom:42".to_owned(), still.clone());
+        let url = "https://cdn.discordapp.com/emojis/42.webp?size=96&animated=true".to_owned();
+
+        // When `custom-animated:42` was evicted while `custom:42` stays cached, display the still fallback
+        // AND still queue `want` for the animated primary so it recovers instead of stalling statically.
+        let shown = super::resolve_inline_emoji(&images, "custom-animated:42".to_owned(), url.clone())
+            .expect("still fallback should render");
+        assert!(std::sync::Arc::ptr_eq(&shown, &still));
+        assert_eq!(
+            images.take_wants(),
+            vec![("custom-animated:42".to_owned(), url.clone())]
+        );
+
+        // Once the animated primary arrives, return it directly without queueing another want.
+        images.insert("custom-animated:42".to_owned(), animated.clone());
+        let shown = super::resolve_inline_emoji(&images, "custom-animated:42".to_owned(), url)
+            .expect("animated primary should render");
+        assert!(std::sync::Arc::ptr_eq(&shown, &animated));
+        assert!(images.take_wants().is_empty());
+
+        // Missing non-animated emoji queues a want and returns None.
+        let missing_url = "https://cdn.discordapp.com/emojis/99.webp?size=96&quality=lossless".to_owned();
+        assert!(super::resolve_inline_emoji(&images, "custom:99".to_owned(), missing_url.clone()).is_none());
+        assert_eq!(
+            images.take_wants(),
+            vec![("custom:99".to_owned(), missing_url)]
+        );
     }
 }
