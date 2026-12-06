@@ -450,6 +450,9 @@ pub enum ChannelKind {
 
 /// `ChannelTypes.GUILD_APP` (module 478437 / 98492).
 pub const GUILD_APP_CHANNEL_TYPE: u64 = 21;
+/// `ChannelTypes.GUILD_SPACE` (module 791513): the channel behind a Server Hub. Discord creates it ahead of the
+/// experiment, so it belongs in the channel list only once the server itself has `GUILD_SPACE`.
+pub const GUILD_SPACE_CHANNEL_TYPE: u64 = 20;
 
 impl ChannelKind {
     fn from_u64(value: u64) -> Self {
@@ -1315,6 +1318,18 @@ impl Guild {
         out
     }
 
+    /// Whether this server is in the Server Hub experiment (`GUILD_SPACE`): the Server Hub page (module 930417)
+    /// owns the type-20 `server-hub` channel there.
+    pub fn has_server_hub(&self) -> bool {
+        self.has_feature("GUILD_SPACE")
+    }
+
+    /// Whether the channel list includes `channel` (module 791513): a Server Hub's own channel is left out until
+    /// the server is in the experiment, since the Server Hub has its own page.
+    pub fn lists_channel(&self, channel: &Channel) -> bool {
+        channel.kind != ChannelKind::Other(GUILD_SPACE_CHANNEL_TYPE) || self.has_server_hub()
+    }
+
     /// Sidebar order: uncategorized channels, then each category with its children; text before voice inside a group.
     pub fn sidebar_rows(&self) -> Vec<&Channel> {
         let sort_key = |channel: &&Channel| {
@@ -1329,7 +1344,9 @@ impl Guild {
                 .channels
                 .iter()
                 .filter(|channel| {
-                    channel.parent_id == parent && channel.kind != ChannelKind::Category
+                    channel.parent_id == parent
+                        && channel.kind != ChannelKind::Category
+                        && self.lists_channel(channel)
                 })
                 .collect();
             rows.sort_by_key(sort_key);
@@ -6770,6 +6787,29 @@ mod tests {
         assert!(all.contains(&99) && all.contains(&98), "{all:?}");
         assert!(all.contains(&1) && all.contains(&2), "{all:?}");
         assert_eq!(all.len(), 4, "{all:?}");
+    }
+
+    #[test]
+    fn the_sidebar_lists_a_server_hub_channel_only_in_the_experiment() {
+        let ready = |features: &[&str]| {
+            serde_json::json!({"guilds":[{"id":"100","name":"fixture","features":features,"channels":[
+                {"id":"1","type":0,"name":"general"},
+                {"id":"2","type":20,"name":"server-hub"}
+            ]}]})
+        };
+        let names = |stores: &Stores| {
+            stores.guilds[0]
+                .sidebar_rows()
+                .iter()
+                .map(|channel| channel.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut stores = Stores::default();
+        stores.dispatch("READY", &ready(&[]));
+        assert_eq!(names(&stores), ["general"]);
+        let mut stores = Stores::default();
+        stores.dispatch("READY", &ready(&["GUILD_SPACE"]));
+        assert_eq!(names(&stores), ["general", "server-hub"]);
     }
 
     #[test]

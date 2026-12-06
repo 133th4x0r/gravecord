@@ -181,6 +181,9 @@ pub(super) fn sidebar_channel_visible(
     me: Option<permissions::Me>,
     connected_voice_channel: Option<Id>,
 ) -> bool {
+    if !guild.lists_channel(channel) {
+        return false;
+    }
     if channel.kind == ChannelKind::Category {
         let mut any = false;
         let visible = guild
@@ -221,7 +224,8 @@ pub(super) fn guild_channel_selectable(
     me: Option<permissions::Me>,
 ) -> bool {
     if let Some(channel) = guild.channels.iter().find(|ch| ch.id == channel_id) {
-        return channel.kind != ChannelKind::Category
+        return guild.lists_channel(channel)
+            && channel.kind != ChannelKind::Category
             && !channel.is_obfuscated()
             && me.is_none_or(|me| {
                 permissions::can_in_channel(guild, channel, me, permissions::VIEW_CHANNEL)
