@@ -171,6 +171,7 @@ fn thinnable(key: &str, url: &str) -> bool {
 
 #[derive(Clone, Copy, Default)]
 struct OpenSurfaces {
+    shop: bool,
     stickers: bool,
     discover: bool,
     settings: bool,
@@ -229,6 +230,57 @@ fn closed_surface_atlas_evictable(key: &str, url: &str, open_or_recent: OpenSurf
         return false;
     }
     closed_surface_evictable(key, url, open_or_recent, None)
+}
+
+fn closed_surface_encoded_evictable(
+    key: &str,
+    url: &str,
+    open: OpenSurfaces,
+    open_embed_messages: &std::collections::HashSet<dc_state::Id>,
+    immediate_hidden: bool,
+    disk_cache_enabled: bool,
+) -> bool {
+    // On immediate `Reason::Hidden` eviction (after `release_not_drawn` drops off-screen atlas handles),
+    // keep tiny `app_icon:*` previews warm while reclaiming off-route disk-cacheable `shop:img:*` and
+    // transient page art immediately.
+    if immediate_hidden && key.starts_with("app_icon:") {
+        return false;
+    }
+    let matched = closed_surface_evictable(key, url, open, Some(open_embed_messages))
+        || (immediate_hidden && !open.shop && key.starts_with("shop:img:"));
+    matched && disk_cache_enabled && crate::net::disk_cacheable_raw_image_kind(key, url)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evict_closed_surface_encoded_in(
+    images: &mut super::image_retry::Images,
+    requested: &mut std::collections::HashSet<String>,
+    now_ms: u64,
+    min_idle_ms: u64,
+    open_surfaces: OpenSurfaces,
+    open_embed_messages: &std::collections::HashSet<dc_state::Id>,
+    protected: &std::collections::HashSet<u64>,
+    tracked: &std::collections::HashSet<u64>,
+    disk_cache_enabled: bool,
+) -> Vec<String> {
+    let mut skip_surface = protected.clone();
+    skip_surface.extend(tracked.iter().copied());
+    let immediate_hidden = min_idle_ms == 0;
+    let surface_dropped =
+        images.evict_matching_idle(now_ms, min_idle_ms, &skip_surface, |key, url| {
+            closed_surface_encoded_evictable(
+                key,
+                url,
+                open_surfaces,
+                open_embed_messages,
+                immediate_hidden,
+                disk_cache_enabled,
+            )
+        });
+    for key in &surface_dropped {
+        requested.remove(key);
+    }
+    surface_dropped
 }
 
 fn elapsed_off_route(
@@ -423,26 +475,14 @@ impl Root {
             // The next surface to draw a cell asks for the sheet again, which reads the cells' pack.
             self.requested.remove("emoji-sheet");
         }
-        let stickers_shown = self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.tab == super::picker::Tab::Stickers)
-            || self.autocomplete.open.is_some()
-            || self.sticker_popout.is_some();
-        let shop_open = self.shop_active();
-        let discover_open = self.discover_active();
-        let settings_open = self.settings.is_some();
-        let quests_open = self.quests_active();
-        let nitro_open = self.nitro_open && self.guild.is_none() && self.channel.is_none();
-        let profile_open = self.profile.is_some() || self.full_profile.is_some();
-        let open_surfaces = OpenSurfaces {
-            stickers: stickers_shown,
-            discover: discover_open,
-            settings: settings_open,
-            quests: quests_open,
-            nitro: nitro_open,
-            profile: profile_open,
-        };
+        let open_surfaces = self.open_surfaces();
+        let stickers_shown = open_surfaces.stickers;
+        let shop_open = open_surfaces.shop;
+        let discover_open = open_surfaces.discover;
+        let settings_open = open_surfaces.settings;
+        let quests_open = open_surfaces.quests;
+        let nitro_open = open_surfaces.nitro;
+        let profile_open = open_surfaces.profile;
         let stickers_atlas_due = elapsed_off_route(
             &STICKERS_ATLAS_LEFT_AT,
             stickers_shown,
@@ -480,6 +520,7 @@ impl Root {
             || nitro_atlas_due
         {
             let open_or_recent = OpenSurfaces {
+                shop: true,
                 stickers: !stickers_atlas_due,
                 discover: !discover_atlas_due,
                 settings: !settings_atlas_due,
@@ -498,26 +539,7 @@ impl Root {
                 tracked.retain(|id| !surface_atlas_ids.contains(id));
             }
         }
-        let mut skip_surface = protected.clone();
-        skip_surface.extend(tracked.iter().copied());
-        let open_embed_messages: std::collections::HashSet<dc_state::Id> = self
-            .pinned_channel_set()
-            .into_iter()
-            .filter_map(|channel| self.stores.messages.get(&channel))
-            .flat_map(|messages| messages.iter().map(|message| message.id))
-            .collect();
-        let surface_dropped = self.images.evict_matching_idle(
-            now_ms,
-            CLOSED_SURFACE_IDLE_MS,
-            &skip_surface,
-            |key, url| {
-                closed_surface_evictable(key, url, open_surfaces, Some(&open_embed_messages))
-                    && crate::net::disk_cacheable_raw_image(key, url)
-            },
-        );
-        for key in surface_dropped {
-            self.requested.remove(&key);
-        }
+        self.evict_closed_surface_encoded(now_ms, CLOSED_SURFACE_IDLE_MS, &protected, &tracked);
         let mut gone = self.images.take_gone_ids();
         gone.extend(self.images.take_stale_unpainted_ids(
             now_ms,
@@ -611,6 +633,55 @@ impl Root {
         self.images.shrink_sparse();
         super::image_retry::shrink_map_if_sparse(&mut self.fetched);
         super::image_retry::shrink_set_if_sparse(&mut self.requested);
+    }
+
+    fn open_surfaces(&self) -> OpenSurfaces {
+        let stickers = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.tab == super::picker::Tab::Stickers)
+            || self.autocomplete.open.is_some()
+            || self.sticker_popout.is_some();
+        OpenSurfaces {
+            shop: self.shop_active(),
+            stickers,
+            discover: self.discover_active(),
+            settings: self.settings.is_some(),
+            quests: self.quests_active(),
+            nitro: self.nitro_open && self.guild.is_none() && self.channel.is_none(),
+            profile: self.profile.is_some() || self.full_profile.is_some(),
+        }
+    }
+
+    /// Evicts untracked, unprotected, disk-cacheable encoded images belonging to closed transient
+    /// surfaces that have been idle for at least `min_idle_ms`. Passing `min_idle_ms = 0` (used on
+    /// `Reason::Hidden`) reclaims recently-visited closed-surface bytes (including off-route
+    /// `shop:img:*`) immediately while keeping tiny `app_icon:*` previews warm.
+    pub(super) fn evict_closed_surface_encoded(
+        &mut self,
+        now_ms: u64,
+        min_idle_ms: u64,
+        protected: &std::collections::HashSet<u64>,
+        tracked: &std::collections::HashSet<u64>,
+    ) {
+        let open_surfaces = self.open_surfaces();
+        let open_embed_messages: std::collections::HashSet<dc_state::Id> = self
+            .pinned_channel_set()
+            .into_iter()
+            .filter_map(|channel| self.stores.messages.get(&channel))
+            .flat_map(|messages| messages.iter().map(|message| message.id))
+            .collect();
+        evict_closed_surface_encoded_in(
+            &mut self.images,
+            &mut self.requested,
+            now_ms,
+            min_idle_ms,
+            open_surfaces,
+            &open_embed_messages,
+            protected,
+            tracked,
+            crate::ui::start_cache::enabled(),
+        );
     }
 
     /// Channels directly displayed in the main pane, thread split, or `SidebarChat` (docked or popped out).
@@ -1397,6 +1468,7 @@ mod tests {
     #[test]
     fn closed_surface_evictable_respects_open_surfaces_and_byte_read_exclusions() {
         let all_open = OpenSurfaces {
+            shop: true,
             stickers: true,
             discover: true,
             settings: true,
@@ -1794,5 +1866,174 @@ mod tests {
                 "nameplate:303".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn hidden_immediate_closed_surface_eviction_keeps_active_pins_and_app_icons() {
+        let mut images = super::super::image_retry::Images::default();
+        let mut requested = std::collections::HashSet::new();
+        let now_ms = super::super::image_retry::now_ms();
+        let payload = vec![0xCD; 64];
+        let mut insert = |key: &str, url: &str, byte: u8| -> u64 {
+            let mut bytes = payload.clone();
+            bytes[0] = byte;
+            let image =
+                std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Webp, bytes));
+            let id = image.id;
+            images.remember_url(key, url);
+            images.insert(key.to_owned(), image);
+            requested.insert(key.to_owned());
+            id
+        };
+
+        let nitro_evict = "nitro-art:hero-banner";
+        let shop_evict = "shop:img:https://cdn.discordapp.com/collectibles-shop/1/static.png";
+        let shop_pinned_by_anim =
+            "shop:img:https://cdn.discordapp.com/avatar-decoration-presets/2/anim.png";
+        let nitro_tracked = "nitro-art:still-tracked";
+        let app_icon = "app_icon:3";
+        let open_embed = "embed:100:0:image";
+        let closed_embed = "embed:999:0:image";
+        let conn_icon = "connection-icon:github:dark";
+        let data_nitro = "nitro-art:inline";
+        let nameplate = "nameplate:777";
+        let avatar_live = "avatar-live:888";
+
+        insert(
+            nitro_evict,
+            "https://cdn.discordapp.com/assets/nitro_hero.webp",
+            1,
+        );
+        insert(
+            shop_evict,
+            "https://cdn.discordapp.com/collectibles-shop/1/static.png",
+            2,
+        );
+        let shop_anim_id = insert(
+            shop_pinned_by_anim,
+            "https://cdn.discordapp.com/avatar-decoration-presets/2/anim.png",
+            3,
+        );
+        let nitro_tracked_id = insert(
+            nitro_tracked,
+            "https://cdn.discordapp.com/assets/nitro_tracked.webp",
+            4,
+        );
+        insert(app_icon, "https://discord.com/assets/app_icon_3.webp", 5);
+        insert(
+            open_embed,
+            "https://media.discordapp.net/external/open/https/example.com/a.png",
+            6,
+        );
+        insert(
+            closed_embed,
+            "https://media.discordapp.net/external/closed/https/example.com/b.png",
+            7,
+        );
+        insert(conn_icon, "https://discord.com/assets/github.svg", 8);
+        insert(data_nitro, "data:image/png;base64,AAAA", 9);
+        let nameplate_id = insert(
+            nameplate,
+            "https://cdn.discordapp.com/collectibles-shop/777/nameplate.webp",
+            10,
+        );
+        let avatar_live_id = insert(
+            avatar_live,
+            "https://cdn.discordapp.com/avatars/888/a_live.gif",
+            11,
+        );
+
+        let open_embeds = std::collections::HashSet::from([100u64]);
+        // `protected` covers on-screen + AlwaysAnimate active pins (including composed nameplates and
+        // a `shop:img:*` reused by an active member-avatar decoration).
+        let protected =
+            std::collections::HashSet::from([shop_anim_id, nameplate_id, avatar_live_id]);
+        let tracked = std::collections::HashSet::from([nitro_tracked_id]);
+
+        // Periodic tick (`CLOSED_SURFACE_IDLE_MS`) keeps recently touched entries untouched.
+        let closed_except_profile = OpenSurfaces {
+            profile: true,
+            ..OpenSurfaces::default()
+        };
+        let periodic = evict_closed_surface_encoded_in(
+            &mut images,
+            &mut requested,
+            now_ms.saturating_add(5_000),
+            CLOSED_SURFACE_IDLE_MS,
+            closed_except_profile,
+            &open_embeds,
+            &protected,
+            &tracked,
+            true,
+        );
+        assert!(periodic.is_empty());
+
+        // When disk cache is disabled, nothing is dropped on immediate hide.
+        let no_disk = evict_closed_surface_encoded_in(
+            &mut images,
+            &mut requested,
+            now_ms,
+            0,
+            closed_except_profile,
+            &open_embeds,
+            &protected,
+            &tracked,
+            false,
+        );
+        assert!(no_disk.is_empty());
+
+        // Active Nitro/Shop routes keep their own route art even on immediate `Reason::Hidden` (`min_idle_ms = 0`).
+        let routes_open = OpenSurfaces {
+            nitro: true,
+            shop: true,
+            profile: true,
+            ..OpenSurfaces::default()
+        };
+        let mut active_route_dropped = evict_closed_surface_encoded_in(
+            &mut images,
+            &mut requested,
+            now_ms,
+            0,
+            routes_open,
+            &open_embeds,
+            &protected,
+            &tracked,
+            true,
+        );
+        active_route_dropped.sort();
+        assert_eq!(active_route_dropped, vec![closed_embed.to_owned()]);
+        assert!(!requested.contains(closed_embed));
+        assert!(images.contains_key(nitro_evict));
+        assert!(images.contains_key(shop_evict));
+
+        // Once off-route on `Reason::Hidden` (`min_idle_ms = 0`), disk-cacheable `nitro-art:*` and
+        // `shop:img:*` are evicted immediately without waiting 30 s, while active pins, tracked tiles,
+        // open-channel embeds, open-profile `connection-icon:*`, `data:` URLs, and `app_icon:*` stay.
+        let mut hidden_dropped = evict_closed_surface_encoded_in(
+            &mut images,
+            &mut requested,
+            now_ms,
+            0,
+            closed_except_profile,
+            &open_embeds,
+            &protected,
+            &tracked,
+            true,
+        );
+        hidden_dropped.sort();
+        assert_eq!(
+            hidden_dropped,
+            vec![nitro_evict.to_owned(), shop_evict.to_owned()]
+        );
+        assert!(!requested.contains(nitro_evict));
+        assert!(!requested.contains(shop_evict));
+        assert!(images.contains_key(shop_pinned_by_anim));
+        assert!(images.contains_key(nitro_tracked));
+        assert!(images.contains_key(app_icon));
+        assert!(images.contains_key(open_embed));
+        assert!(images.contains_key(conn_icon));
+        assert!(images.contains_key(data_nitro));
+        assert!(images.contains_key(nameplate));
+        assert!(images.contains_key(avatar_live));
     }
 }
