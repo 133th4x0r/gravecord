@@ -4915,6 +4915,8 @@ impl Root {
         if !same_channel {
             self.thread_side = None;
             self.forum_post_full_view = None;
+            self.vv.full_chat.clear();
+            self.app_channels.full_chat_channels.clear();
             motion::arrival::clear();
             motion::reactions::clear();
         }
@@ -7042,7 +7044,10 @@ impl Root {
                 || self.current_channel().is_some_and(|channel| {
                     matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
                 }));
-        if complete && (self.current_dm().is_some() || self.voice_view_open() || text_start) {
+        let is_voice_channel = self
+            .current_channel()
+            .is_some_and(|channel| channel.kind == ChannelKind::Voice);
+        if complete && (self.current_dm().is_some() || is_voice_channel || text_start) {
             self.rows.push(Row::Welcome);
         }
         if complete && in_post {
@@ -9216,6 +9221,7 @@ impl Root {
                     } else {
                         let guild = this.guild;
                         if let Some(guild) = guild {
+                            this.vv.full_chat.remove(&target);
                             this.select(guild, Some(target));
                             this.request_images();
                             if this.composer_reachable() {
@@ -9398,6 +9404,7 @@ impl Root {
                                                         move |this, _, window, cx| {
                                                             cx.stop_propagation();
                                                             if let Some(guild) = this.guild {
+                                                                this.vv.full_chat.remove(&target);
                                                                 this.vv.chat_open.insert(target);
                                                                 this.select(guild, Some(target));
                                                                 if this.composer_reachable() {
@@ -11772,6 +11779,39 @@ impl Root {
                                     .justify_center()
                                     .child(icon("more_horizontal", 20., "--text-muted")),
                             )
+                        }))
+                        // Full-view Voice / Stage chat (`IxVmZi`): return back to split view (`bX7EaG`).
+                        .children(self.voice_or_stage_full_chat_channel().map(|channel| {
+                            self.header_stop(
+                                self.with_tip(
+                                    "voice-chat-split-view",
+                                    Tip::text(dc_intl::t("bX7EaG"), Side::Bottom),
+                                    div()
+                                        .group("header-voice-chat-split")
+                                        .size(px(32.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            icon("grid_square", 20., "--text-muted").group_hover(
+                                                "header-voice-chat-split",
+                                                |style| {
+                                                    style.text_color(color(
+                                                        "--interactive-text-default",
+                                                    ))
+                                                },
+                                            ),
+                                        ),
+                                    cx,
+                                ),
+                                "voice-chat-split-view",
+                                cx,
+                            )
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tip = None;
+                                this.open_channel_split_view(channel, cx);
+                            }))
                         })),
                 )
             })
@@ -14166,7 +14206,10 @@ impl Root {
             Row::PostIntro => self.forum_post_intro(),
             Row::PostActions => self.forum_post_actions(cx),
             Row::Blocked { first, count, kind } => self.blocked_row(*first, *count, *kind, cx),
-            Row::Welcome => if self.voice_view_open() {
+            Row::Welcome => if self
+                .current_channel()
+                .is_some_and(|channel| channel.kind == ChannelKind::Voice)
+            {
                 self.voice_welcome(cx)
             } else if let Some(thread) = self.current_thread() {
                 Some(self.thread_welcome(&thread))
@@ -15833,8 +15876,10 @@ impl Root {
         let placeholder = if self.current_thread().is_some() {
             dc_intl::t!("8lzR/R", channel = format!("\"{}\"", self.channel_title()))
         } else {
-            // A voice channel's chat names it without the hash.
-            let prefix = if self.voice_view_open() {
+            // A voice or stage channel's chat names it without the hash (docked or full view).
+            let prefix = if self.current_channel().is_some_and(|channel| {
+                channel.kind == ChannelKind::Voice || Self::is_stage_channel(channel)
+            }) {
                 ""
             } else if self.guild.is_some() {
                 "#"
