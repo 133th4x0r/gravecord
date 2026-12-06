@@ -380,6 +380,8 @@ pub(super) struct Open {
     linked: bool,
     /// The Accessibility preview's own scroller.
     preview_scroll: ScrollHandle,
+    /// Shared scroll handle for the currently open settings select dropdown (`listBox_b5PEJH`).
+    pub(super) select_scroll: ScrollHandle,
     /// When the preview's messages were made, and with which `renderReactions`: `createMessage` stamps them when the
     /// decoration mounts and again when that setting changes (`useMemo` on it).
     preview_made: Cell<Option<(i64, bool)>>,
@@ -409,6 +411,7 @@ impl Open {
             spy: Rc::default(),
             linked: true,
             preview_scroll: ScrollHandle::new(),
+            select_scroll: ScrollHandle::new(),
             preview_made: Cell::new(None),
         }
     }
@@ -428,6 +431,7 @@ impl Open {
             spy: Rc::default(),
             linked: false,
             preview_scroll: ScrollHandle::new(),
+            select_scroll: ScrollHandle::new(),
             preview_made: Cell::new(None),
         }
     }

@@ -1148,6 +1148,7 @@ pub struct Root {
     shop_collections_overlay: Option<shop::collections::ShopCollectionsOverlay>,
     /// What's New changelog modal (module 837601, `changelog`).
     changelog_modal: Option<changelog::ChangelogModal>,
+    changelog_scroll: gpui::ScrollHandle,
     /// Quest dismiss survey 2-slide modal (modules 321538 + 798899, `quest_survey`).
     quest_survey_modal: Option<quest_survey::QuestSurveyModal>,
     /// Application Test Mode modal (module 868511, `app_test_mode`).
@@ -1469,9 +1470,11 @@ pub struct Root {
     thread_browser: Option<threads::ThreadBrowser>,
     /// "All Active Threads" (`threads.rs`, from the server menu).
     thread_modal: bool,
+    thread_modal_scroll: gpui::ScrollHandle,
     new_thread: Option<threads::NewThread>,
     pending_thread_message: Option<String>,
     inbox: Option<inbox::InboxTab>,
+    inbox_scroll: gpui::ScrollHandle,
     /// App Title Bar Friends List Popout (module 824042).
     friends_popout: friends_popout::FriendsPopoutState,
     inbox_read: HashSet<Id>,
@@ -1506,6 +1509,8 @@ pub struct Root {
     notify_submenu: Option<Bounds<Pixels>>,
     /// The open Pinned Messages popout, by the anchor key of the button that opened it.
     pins_open: Option<&'static str>,
+    pins_scroll: gpui::ScrollHandle,
+    active_now_scroll: gpui::ScrollHandle,
     pins_loading_more: bool,
     confirm_unpin: Option<Message>,
     forward: Option<forward::Forward>,
@@ -2006,6 +2011,7 @@ impl Root {
             nitro_mgmt_overlay: None,
             shop_collections_overlay: None,
             changelog_modal: None,
+            changelog_scroll: gpui::ScrollHandle::new(),
             quest_survey_modal: None,
             app_test_mode_modal: None,
             app_test_mode_active: Default::default(),
@@ -2207,9 +2213,11 @@ impl Root {
             mod_view: None,
             thread_browser: None,
             thread_modal: false,
+            thread_modal_scroll: gpui::ScrollHandle::new(),
             new_thread: None,
             pending_thread_message: None,
             inbox: None,
+            inbox_scroll: gpui::ScrollHandle::new(),
             friends_popout: friends_popout::FriendsPopoutState::default(),
             inbox_read: HashSet::new(),
             inbox_collapsed: HashSet::new(),
@@ -2237,6 +2245,8 @@ impl Root {
             notify_anchor: None,
             notify_submenu: None,
             pins_open: None,
+            pins_scroll: gpui::ScrollHandle::new(),
+            active_now_scroll: gpui::ScrollHandle::new(),
             pins_loading_more: false,
             confirm_unpin: None,
             forward: None,

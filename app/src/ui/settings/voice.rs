@@ -840,6 +840,7 @@ pub(in crate::ui) struct VoiceState {
     slider_focus: std::cell::RefCell<std::collections::HashMap<&'static str, gpui::FocusHandle>>,
     hovered_slider: Option<&'static str>,
     device_open: Option<Side>,
+    device_scroll: gpui::ScrollHandle,
     devices: Devices,
     /// The Camera section: its select and Test Video.
     pub(super) camera: super::voice_camera::CameraPage,
@@ -850,6 +851,7 @@ pub(in crate::ui) struct VoiceState {
     pub(super) soundboard_server_search:
         Option<(gpui::Entity<crate::editor::Editor>, gpui::Subscription)>,
     pub(super) soundboard_server_query: String,
+    pub(super) soundboard_server_scroll: gpui::ScrollHandle,
 }
 
 impl VoiceState {
@@ -872,12 +874,14 @@ impl VoiceState {
             slider_focus: Default::default(),
             hovered_slider: None,
             device_open: None,
+            device_scroll: gpui::ScrollHandle::new(),
             devices: Devices::default(),
             camera: Default::default(),
             page_shown: false,
             extra: extra::Extra::restore(),
             soundboard_server_search: None,
             soundboard_server_query: String::new(),
+            soundboard_server_scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -2551,6 +2555,9 @@ impl Root {
                 } else {
                     this.voice.devices = Devices::read();
                     this.voice.device_open = Some(side);
+                    this.voice
+                        .device_scroll
+                        .set_offset(gpui::point(px(0.), px(0.)));
                 }
                 this.voice_sync_select_flag();
                 cx.notify();
@@ -2704,9 +2711,30 @@ impl Root {
                                 .border_color(color("--border-subtle"))
                                 .bg(color("--background-surface-higher"))
                                 .shadow(vec![super::super::shadow_high()])
-                                .max_h(px(320.))
-                                .overflow_y_scroll()
-                                .child(div().flex().flex_col().children(rows)),
+                                .overflow_hidden()
+                                // `listBox_b5PEJH` (`475825.Ei`, `auto_tqapBM`).
+                                .child({
+                                    let scroll = self.voice.device_scroll.clone();
+                                    let scrollable = scroll.max_offset().y > px(0.5);
+                                    div()
+                                        .relative()
+                                        .w_full()
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "voice-device-rows-{side:?}"
+                                                )))
+                                                .w_full()
+                                                .when(scrollable, |list| {
+                                                    list.pr(px(crate::ui::scrollbar::AUTO.gutter))
+                                                })
+                                                .max_h(px(320.))
+                                                .overflow_y_scroll()
+                                                .track_scroll(&scroll)
+                                                .child(div().flex().flex_col().children(rows)),
+                                        )
+                                        .child(super::auto_scrollbar(scroll))
+                                }),
                             )
                             .with_priority(2),
                         )

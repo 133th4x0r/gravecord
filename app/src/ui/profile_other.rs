@@ -980,10 +980,20 @@ impl Root {
                     .child(header)
                     .child(
                         div()
-                            .id("profile-body-scroll")
+                            .relative()
                             .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .child(content),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("profile-body-scroll")
+                                    .min_h(px(0.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&popout.scroll)
+                                    .child(content),
+                            )
+                            // `body_NOlkhE` (`95362.Ip` with `fade: true`, `thin_tqapBM fade_tqapBM`).
+                            .child(super::scrollbar::thin_vertical_fade(popout.scroll.clone())),
                     )
                     .children(message.map(|message| div().flex_none().child(message)))
                     .when(bot, |c| {

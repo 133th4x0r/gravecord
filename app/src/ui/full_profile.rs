@@ -207,6 +207,8 @@ pub(super) struct FullProfile {
     pub(super) bot_tab: super::profile_bot::BotTab,
     /// Restricted blocked/ignored profile gate dismissed for this open (`ip` of module 148540).
     pub(super) restricted_revealed: bool,
+    pub(super) body_scroll: gpui::ScrollHandle,
+    pub(super) panel_scroll: gpui::ScrollHandle,
     _events: Subscription,
 }
 
@@ -1272,6 +1274,8 @@ impl Root {
             board_expanded: std::collections::HashSet::new(),
             bot_tab: super::profile_bot::BotTab::Info,
             restricted_revealed: false,
+            body_scroll: gpui::ScrollHandle::new(),
+            panel_scroll: gpui::ScrollHandle::new(),
             _events: events,
         });
         // The bot modal (`e8` of module 148540) has no activity tab, so an app's outbox is not read.
@@ -3099,6 +3103,8 @@ impl Root {
         let wishlist_panel = (tab == Tab::Wishlist)
             .then(|| self.full_profile_wishlist(open_user, me, &palette, window, cx));
         let open = self.full_profile.as_ref()?;
+        let body_scroll = open.body_scroll.clone();
+        let panel_scroll = open.panel_scroll.clone();
         let user = resolved_user;
         let id = user.id;
         let body = self.fetched.get(&format!("profile:{id}"));
@@ -3627,20 +3633,25 @@ impl Root {
                     .child(header)
                     .child(
                         div()
-                            .id("full-profile-body")
+                            .relative()
                             .flex_1()
                             .min_h(px(0.))
-                            .overflow_y_scroll()
                             .mt(px(-4.))
-                            .pt(px(4.))
-                            .pl(px(32.))
-                            // `profileBody` pads 24 and keeps a stable 8px gutter for its thin scrollbar.
-                            .pr(px(32.))
-                            .pb(px(32.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(24.))
-                            .child(names)
+                            .child(
+                                div()
+                                    .id("full-profile-body")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&body_scroll)
+                                    .pt(px(4.))
+                                    .pl(px(32.))
+                                    // `profileBody` pads 24 and keeps a stable 8px gutter for its thin scrollbar.
+                                    .pr(px(32.))
+                                    .pb(px(32.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(24.))
+                                    .child(names)
                             .when(private_profile, |this| {
                                 this.child(super::profile_board::private_notice(
                                     &private_name,
@@ -3702,6 +3713,9 @@ impl Root {
                                 strong.into(),
                                 cx,
                             )),
+                            )
+                            // `profileBody_s3DB6Y` (`95362.Ip` with `fade: true`, `thin_tqapBM fade_tqapBM`).
+                            .child(super::scrollbar::thin_vertical_fade(body_scroll)),
                     ),
             )
             .children(effect);
@@ -3734,6 +3748,7 @@ impl Root {
                     if let Some(open) = this.full_profile.as_mut() {
                         open.tab = which;
                         open.explicit = true;
+                        open.panel_scroll.set_offset(gpui::point(px(0.), px(0.)));
                     }
                     cx.notify();
                 }))
@@ -3985,13 +4000,21 @@ impl Root {
             .child(
                 // `tabBarPanel_y4ZEM5` starts 2px above the tab line's bottom.
                 div()
-                    .id("full-profile-panel")
+                    .relative()
                     .mt(px(-2.))
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .pb(px(16.))
-                    .child(panel),
+                    .child(
+                        div()
+                            .id("full-profile-panel")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&panel_scroll)
+                            .pb(px(16.))
+                            .child(panel),
+                    )
+                    // `tabPanelScroller_y4ZEM5` (`95362.Ip` with `fade: true`, `thin_tqapBM fade_tqapBM`).
+                    .child(super::scrollbar::thin_vertical_fade(panel_scroll)),
             );
         let modal_bg = palette
             .theme

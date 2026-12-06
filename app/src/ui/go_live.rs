@@ -647,6 +647,7 @@ pub(super) struct State {
     pub pick_cancel: Arc<AtomicBool>,
     /// The chosen source's latest picture.
     pub preview: Option<Arc<RenderImage>>,
+    pub scroll: gpui::ScrollHandle,
 }
 
 impl State {
@@ -666,6 +667,7 @@ impl State {
             step: Step::Choose,
             pick_cancel: Arc::new(AtomicBool::new(false)),
             preview: None,
+            scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -1203,6 +1205,7 @@ impl Root {
                 screen::forget_pick();
             }
             state.step = Step::Choose;
+            state.scroll.set_offset(gpui::point(px(0.), px(0.)));
             if let Some(preview) = state.preview.take() {
                 cx.drop_image(preview, None);
             }
@@ -1663,6 +1666,7 @@ impl Root {
                         state.tab = tab;
                         state.hover = None;
                         state.selected_device = None;
+                        state.scroll.set_offset(gpui::point(px(0.), px(0.)));
                         // `set_source_type` to the camera: Screenshare becomes Gaming, Source becomes 720p.
                         if tab == Tab::Devices {
                             if state.prefs.preset == Preset::Documents {
@@ -2107,15 +2111,28 @@ impl Root {
             })
             .child(
                 div()
-                    .id("golive-content")
+                    .relative()
                     .flex_1()
                     .min_h(px(0.))
+                    .child(
+                        div()
+                            .id("golive-content")
+                            .size_full()
+                            .when(!is_game, |this| {
+                                // `content_oszuaw`: 24px padding, plus the `auto` scroller's stable 16px gutter at the end.
+                                this.overflow_y_scroll()
+                                    .track_scroll(&state.scroll)
+                                    .pl(px(24.))
+                                    .pr(px(40.))
+                                    .py(px(8.))
+                            })
+                            .when(choose_channel, |this| this.px(px(16.)).pt(px(16.)))
+                            .child(body),
+                    )
+                    // `content_oszuaw` (`95362.Ar`, `auto_tqapBM`).
                     .when(!is_game, |this| {
-                        // `content_oszuaw`: 24px padding, plus the `auto` scroller's stable 16px gutter at the end.
-                        this.overflow_y_scroll().pl(px(24.)).pr(px(40.)).py(px(8.))
-                    })
-                    .when(choose_channel, |this| this.px(px(16.)).pt(px(16.)))
-                    .child(body),
+                        this.child(super::scrollbar::auto_vertical(state.scroll.clone()))
+                    }),
             )
             .child(footer)
             .children(menu);

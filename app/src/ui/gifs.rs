@@ -1270,15 +1270,22 @@ impl Root {
             }
         }
         div()
-            .id("gif-categories")
+            .relative()
             .size_full()
-            .track_scroll(&categories_scroll)
-            .overflow_y_scroll()
-            .p(px(12.))
-            .flex()
-            .flex_wrap()
-            .gap(px(GAP))
-            .children(tiles)
+            .child(
+                div()
+                    .id("gif-categories")
+                    .size_full()
+                    .track_scroll(&categories_scroll)
+                    .overflow_y_scroll()
+                    .p(px(12.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(GAP))
+                    .children(tiles),
+            )
+            // Masonry `297778.f` with `fade: true` (`thin_tqapBM fade_tqapBM`).
+            .child(super::scrollbar::thin_vertical_fade(categories_scroll))
             .into_any_element()
     }
 
