@@ -340,7 +340,7 @@ fn frame_count(bytes: &[u8]) -> Option<usize> {
 /// decoration of a member's avatar are composed into every frame this way.
 pub(super) type Post = Arc<dyn Fn(RgbaImage) -> RgbaImage + Send + Sync>;
 
-enum Decoded {
+pub(super) enum Decoded {
     Frame(Duration, RgbaImage),
     /// Emitted once after the first full pass of an infinite-looping animation so small tiles can stop decoding.
     RoundEnd,
@@ -351,6 +351,8 @@ enum Decoded {
 struct Stream {
     frames: Receiver<Decoded>,
     due: Option<Instant>,
+    /// Delay of the frame currently governing `due`, used to re-anchor if the clock rewinds.
+    last_delay: Duration,
     /// Frames shown since the stream started.
     shown: u64,
     /// Round-1 frames captured for promotion into [`CachedLoop`] when eligible.
@@ -795,6 +797,13 @@ impl Cache {
                 if cached.frames.len() <= 1 {
                     continue;
                 }
+                let current_delay = cached.frames[cached.index].0;
+                if cached
+                    .due
+                    .is_some_and(|due| due.saturating_duration_since(now) > current_delay)
+                {
+                    cached.due = Some(now + current_delay);
+                }
                 let mut stepped = 0usize;
                 while cached.due.is_none_or(|due| now >= due) && stepped < cached.frames.len() {
                     let starts = match cached.due {
@@ -844,6 +853,7 @@ impl Cache {
                 tile.stream = Some(Stream {
                     frames,
                     due: None,
+                    last_delay: Duration::ZERO,
                     shown: 0,
                     recording: can_cache_loop.then(Vec::new),
                     recorded_bytes: 0,
@@ -856,6 +866,12 @@ impl Cache {
             let Some(stream) = tile.stream.as_mut() else {
                 continue;
             };
+            if stream
+                .due
+                .is_some_and(|due| due.saturating_duration_since(now) > stream.last_delay)
+            {
+                stream.due = Some(now + stream.last_delay);
+            }
             let mut finished = false;
             let mut promoted: Option<CachedLoop> = None;
             loop {
@@ -869,6 +885,7 @@ impl Cache {
                             _ => now,
                         };
                         stream.due = Some(starts + delay);
+                        stream.last_delay = delay;
                         stream.shown += 1;
                         stream.shortest = stream.shortest.min(delay);
                         let img = render_image(frame);
@@ -1688,6 +1705,146 @@ impl super::Root {
 }
 
 #[cfg(test)]
+pub(super) struct TestStreamJob {
+    pub(super) sender: SyncSender<Decoded>,
+    pub(super) size: (u32, u32),
+}
+
+#[cfg(test)]
+pub(super) struct TestWork {
+    pub(super) posters: Vec<DecodeJob>,
+    pub(super) streams: Vec<TestStreamJob>,
+    pub(super) deadline: Option<Instant>,
+}
+
+#[cfg(test)]
+impl Cache {
+    pub(super) fn register_visible_for_test(
+        &mut self,
+        key: &str,
+        image: &Arc<gpui::Image>,
+        size: (u32, u32),
+        wanted: bool,
+        view: Option<EntityId>,
+    ) -> bool {
+        let reset = self.register(key, image, size, true, None, wanted);
+        if let Some(tile) = self.entries.get_mut(key) {
+            tile.view = view;
+        }
+        self.seen.insert(key.to_owned(), true);
+        reset
+    }
+
+    pub(super) fn register_offscreen_for_test(
+        &mut self,
+        key: &str,
+        image: &Arc<gpui::Image>,
+        size: (u32, u32),
+        wanted: bool,
+        view: Option<EntityId>,
+    ) -> bool {
+        let reset = self.register(key, image, size, true, None, wanted);
+        if let Some(tile) = self.entries.get_mut(key) {
+            tile.view = view;
+        }
+        reset
+    }
+
+    pub(super) fn step_for_test(
+        &mut self,
+        focused: bool,
+        now: Instant,
+        reused: &HashSet<EntityId>,
+    ) -> TestWork {
+        let mut streams = Vec::new();
+        let work = self.prepare_with_reused(focused, now, reused, &mut |job| {
+            streams.push(TestStreamJob {
+                sender: job.sender,
+                size: job.size,
+            });
+        });
+        TestWork {
+            posters: work.posters,
+            streams,
+            deadline: work.deadline,
+        }
+    }
+
+    pub(super) fn decode_posters_for_test(&mut self, work: &TestWork) {
+        for (key, image, size, cover_fit, post, generation) in &work.posters {
+            let decoded = poster(image.bytes(), *size, *cover_fit, post.as_ref());
+            self.poster_decoded(key, *generation, decoded);
+        }
+    }
+
+    pub(super) fn take_kept_loops_for_test(&mut self) -> (usize, Option<Vec<EntityId>>) {
+        let (images, views) = self.take_kept_loops();
+        (images.len(), views)
+    }
+
+    pub(super) fn take_off_screen_posters_for_test(&mut self) -> usize {
+        self.take_off_screen_posters().len()
+    }
+
+    pub(super) fn clear_all_for_test(&mut self) {
+        self.seen.clear();
+        self.visible.clear();
+        self.retired.clear();
+        let mut dropped = Vec::new();
+        for (_, mut tile) in self.entries.drain() {
+            Self::stop(&mut tile, &mut dropped);
+            tile.poster = None;
+        }
+        self.deadline = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(super) fn is_playing_for_test(&self, key: &str) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|tile| tile.playing_now && tile.is_playing())
+    }
+
+    pub(super) fn has_cached_loop_for_test(&self, key: &str) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|tile| tile.cached_loop.is_some())
+    }
+
+    pub(super) fn shown_count_for_test(&self, key: &str) -> u64 {
+        self.entries.get(key).map_or(0, Tile::shown_count)
+    }
+
+    pub(super) fn entry_count_for_test(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn any_playing_for_test(&self) -> bool {
+        self.entries
+            .values()
+            .any(|tile| tile.playing_now || tile.is_playing())
+    }
+}
+
+#[cfg(test)]
+pub(super) fn decoded_frame_for_test(
+    delay: Duration,
+    width: u32,
+    height: u32,
+    shade: u8,
+) -> Decoded {
+    Decoded::Frame(
+        delay,
+        RgbaImage::from_pixel(width, height, image::Rgba([shade, 100, 200, 255])),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn decoded_round_end_for_test() -> Decoded {
+    Decoded::RoundEnd
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2034,6 +2191,7 @@ mod tests {
             tile.stream = Some(Stream {
                 frames,
                 due: None,
+                last_delay: Duration::ZERO,
                 shown: 0,
                 recording: None,
                 recorded_bytes: 0,

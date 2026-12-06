@@ -20,7 +20,11 @@ pub(super) fn should_animate(
 }
 
 /// Server rail icon gate: requires window focus, even when `AlwaysAnimate::Icons` is enabled.
-fn should_animate_guild_icon(focused: bool, hovered: bool, always_animate: bool) -> bool {
+pub(super) fn should_animate_guild_icon(
+    focused: bool,
+    hovered: bool,
+    always_animate: bool,
+) -> bool {
     focused && (hovered || always_animate)
 }
 

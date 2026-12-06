@@ -122,7 +122,7 @@ impl Surface {
 
 /// What the component draws for one render (`I`, `p` and the null cases of `M`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     /// Nothing: an intermittent effect in an unfocused window.
     Hidden,
     /// The still image.
@@ -131,7 +131,12 @@ enum Mode {
     Live,
 }
 
-fn mode(effect: &ProfileEffect, surface: &Surface, focused: bool, reduced_motion: bool) -> Mode {
+pub(super) fn mode(
+    effect: &ProfileEffect,
+    surface: &Surface,
+    focused: bool,
+    reduced_motion: bool,
+) -> Mode {
     if !focused && !surface.shop_preview && effect.animation_type == AnimationType::Intermittent {
         return Mode::Hidden;
     }
@@ -166,20 +171,23 @@ fn ease_in_out(progress: f64) -> f64 {
     at((low + high) / 2., y1, y2)
 }
 
-struct Fade {
-    from: f32,
-    to: f32,
-    since: Instant,
+pub(super) struct Fade {
+    pub(super) from: f32,
+    pub(super) to: f32,
+    pub(super) since: Instant,
 }
 
 impl Fade {
-    fn progress(&self, now: Instant) -> f64 {
+    pub(super) fn progress(&self, now: Instant) -> f64 {
         (now.saturating_duration_since(self.since).as_secs_f64() * 1000. / FADE_MS).min(1.)
     }
-    fn value(&self, now: Instant) -> f32 {
+    pub(super) fn value(&self, now: Instant) -> f32 {
         self.from + (self.to - self.from) * ease_in_out(self.progress(now)) as f32
     }
-    fn target(&mut self, to: f32, now: Instant) {
+    pub(super) fn target(&mut self, to: f32, now: Instant) {
+        if now < self.since {
+            self.since = now;
+        }
         if (self.to - to).abs() > f32::EPSILON {
             *self = Fade {
                 from: self.value(now),
@@ -518,6 +526,12 @@ impl Cache {
 
     /// Lets go of the downloaded layers once no effect has been on screen for [`IDLE_RELEASE`] before `now`.
     pub(super) fn trim_idle(&mut self, now: Instant) {
+        if let Some(at) = self.last_shown
+            && now < at
+        {
+            self.last_shown = Some(now);
+            return;
+        }
         let idle = self
             .last_shown
             .is_some_and(|at| now.saturating_duration_since(at) >= IDLE_RELEASE);
@@ -682,6 +696,9 @@ impl Root {
 
             // The sources this render needs: one still, or the layers that are on or about to be (a layer that has
             // run to its end, or is more than `LOOKAHEAD_MS` from its start, is not held in memory).
+            if instance.live_since.is_some_and(|start| now < start) {
+                instance.live_since = Some(now);
+            }
             let intro = if surface.delay_intro { INTRO_MS } else { 0.1 };
             let clock_ms = instance.frozen_ms.unwrap_or_else(|| {
                 instance.live_since.map_or(-intro, |start| {
@@ -1094,7 +1111,8 @@ impl Root {
                 let _ = this.update(cx, |this, cx| {
                     let should_send = {
                         let cache = this.profile_effects.borrow();
-                        !cache.encoded.contains_key(&retry_url)
+                        cache.requested.contains(&retry_url)
+                            && !cache.encoded.contains_key(&retry_url)
                             && !cache.failed.contains(&retry_url)
                     };
                     if should_send {
@@ -1247,6 +1265,68 @@ impl Cache {
             self.decoded_bytes() + self.encoded_bytes(),
         );
         size
+    }
+}
+
+#[cfg(test)]
+pub(super) const TEST_IDLE_RELEASE: Duration = IDLE_RELEASE;
+
+#[cfg(test)]
+pub(super) const TEST_ENCODED_BUDGET: usize = ENCODED_BUDGET;
+
+#[cfg(test)]
+pub(super) fn layer_needed_for_test(layer: &EffectLayer, time_ms: f64) -> bool {
+    layer_needed(layer, time_ms)
+}
+
+#[cfg(test)]
+pub(super) fn layer_toggle_for_test(layer: &EffectLayer, time_ms: f64) -> Option<f64> {
+    layer_toggle(layer, time_ms)
+}
+
+#[cfg(test)]
+impl Cache {
+    pub(super) fn record_art_for_test(&mut self, url: &str, bytes: Vec<u8>, now: Instant) {
+        self.pass += 1;
+        let pass = self.pass;
+        self.last_shown = Some(now);
+        self.art_failures.remove(url);
+        self.failed.remove(url);
+        self.requested.insert(url.to_owned());
+        self.encoded.insert(url.to_owned(), (Arc::new(bytes), pass));
+        let keep = HashSet::from([url.to_owned()]);
+        self.evict_encoded(&keep);
+    }
+
+    pub(super) fn request_art_for_test(&mut self, url: &str) -> bool {
+        if self.encoded.contains_key(url) || self.failed.contains(url) {
+            return false;
+        }
+        self.requested.insert(url.to_owned())
+    }
+
+    pub(super) fn has_art_for_test(&self, url: &str) -> bool {
+        self.encoded.contains_key(url)
+    }
+
+    pub(super) fn is_requested_for_test(&self, url: &str) -> bool {
+        self.requested.contains(url)
+    }
+
+    pub(super) fn mark_failed_for_test(&mut self, url: &str) {
+        self.failed.insert(url.to_owned());
+    }
+
+    pub(super) fn is_failed_for_test(&self, url: &str) -> bool {
+        self.failed.contains(url)
+    }
+
+    pub(super) fn set_last_shown_for_test(&mut self, at: Instant) {
+        self.last_shown = Some(at);
+    }
+
+    pub(super) fn encoded_count_for_test(&self) -> usize {
+        self.encoded.len()
     }
 }
 
