@@ -54,7 +54,8 @@ use windows::{
             Dxgi::{
                 Common::{
                     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601, DXGI_FORMAT,
+                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
+                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_FORMAT,
                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_R8_UNORM,
                     DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL,
                     DXGI_SAMPLE_DESC,
@@ -1661,6 +1662,8 @@ cbuffer Nv12Params : register(b0) {
     float2 uv_size;
     float2 lb_origin;
     float2 lb_size;
+    float bt709;
+    float3 _pad;
 };
 Texture2D<float4> srcTex : register(t0);
 SamplerState linearSamp : register(s0);
@@ -1688,7 +1691,9 @@ float PSY(float4 pos : SV_Position) : SV_Target {
     srcTex.GetDimensions(sw, sh);
     float2 half_texel = 0.5 / max(float2(sw, sh), 1.0);
     float3 rgb = sample_rgb(floor(pos.xy), half_texel);
-    float y = ((66.0 * rgb.r + 129.0 * rgb.g + 25.0 * rgb.b) / 256.0 + 16.0) / 255.0;
+    float y = (bt709 >= 0.5)
+        ? ((0.182586 * rgb.r + 0.614231 * rgb.g + 0.062007 * rgb.b + 16.0) / 255.0)
+        : (((66.0 * rgb.r + 129.0 * rgb.g + 25.0 * rgb.b) / 256.0 + 16.0) / 255.0);
     return saturate(y);
 }
 
@@ -1703,8 +1708,12 @@ float2 PSUV(float4 pos : SV_Position) : SV_Target {
         + sample_rgb(base + float2(0.0, 1.0), half_texel)
         + sample_rgb(base + float2(1.0, 1.0), half_texel)
     );
-    float u = ((-38.0 * rgb.r - 74.0 * rgb.g + 112.0 * rgb.b) / 256.0 + 128.0) / 255.0;
-    float v = ((112.0 * rgb.r - 94.0 * rgb.g - 18.0 * rgb.b) / 256.0 + 128.0) / 255.0;
+    float u = (bt709 >= 0.5)
+        ? ((-0.100644 * rgb.r - 0.338572 * rgb.g + 0.439216 * rgb.b + 128.0) / 255.0)
+        : (((-38.0 * rgb.r - 74.0 * rgb.g + 112.0 * rgb.b) / 256.0 + 128.0) / 255.0);
+    float v = (bt709 >= 0.5)
+        ? ((0.439216 * rgb.r - 0.398942 * rgb.g - 0.040274 * rgb.b + 128.0) / 255.0)
+        : (((112.0 * rgb.r - 94.0 * rgb.g - 18.0 * rgb.b) / 256.0 + 128.0) / 255.0);
     return float2(saturate(u), saturate(v));
 }
 ";
@@ -1716,6 +1725,8 @@ struct Nv12Params {
     uv_size: [f32; 2],
     lb_origin: [f32; 2],
     lb_size: [f32; 2],
+    bt709: f32,
+    _pad: [f32; 3],
 }
 
 /// Fixed-function D3D11 video processor converting BGRA -> letterboxed BT.601 studio-range NV12.
@@ -1797,6 +1808,7 @@ impl VideoProcConverter {
             );
             self.video_context
                 .VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+            let bt709 = crate::picture::is_hd_bt709(dst_size.1);
             if let Some(ctx1) = &self.video_context1 {
                 ctx1.VideoProcessorSetStreamColorSpace1(
                     &processor,
@@ -1805,13 +1817,19 @@ impl VideoProcConverter {
                 );
                 ctx1.VideoProcessorSetOutputColorSpace1(
                     &processor,
-                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
+                    if bt709 {
+                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+                    } else {
+                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601
+                    },
                 );
             } else {
-                // D3D11_VIDEO_PROCESSOR_COLOR_SPACE: bits 4..5 are Nominal_Range (1 = 16..235, 2 = 0..255);
-                // RGB_Range = 0 (full 0..255), YCbCr_Matrix = 0 (BT.601).
+                // D3D11_VIDEO_PROCESSOR_COLOR_SPACE: bit 2 is YCbCr_Matrix (0 = BT.601, 1 = BT.709);
+                // bits 4..5 are Nominal_Range (1 = 16..235, 2 = 0..255); RGB_Range = 0 (full 0..255).
                 let in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 2 << 4 };
-                let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 4 };
+                let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                    _bitfield: (1 << 4) | if bt709 { 1 << 2 } else { 0 },
+                };
                 self.video_context
                     .VideoProcessorSetStreamColorSpace(&processor, 0, &in_cs);
                 self.video_context
@@ -2105,6 +2123,12 @@ impl HlslNv12Converter {
                 uv_size: [crop.width as f32 / sw, crop.height as f32 / sh],
                 lb_origin: [lb.0 as f32, lb.1 as f32],
                 lb_size: [lb.2.max(1) as f32, lb.3.max(1) as f32],
+                bt709: if crate::picture::is_hd_bt709(dst_size.1) {
+                    1.0
+                } else {
+                    0.0
+                },
+                _pad: [0.0; 3],
             };
             let vp_y = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -2620,18 +2644,25 @@ impl PreviewVpeState {
                     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 );
                 video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+                let src_bt709 = crate::picture::is_hd_bt709(src_size.1);
                 if let Ok(ctx1) = context.cast::<ID3D11VideoContext1>() {
                     ctx1.VideoProcessorSetStreamColorSpace1(
                         &processor,
                         0,
-                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
+                        if src_bt709 {
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+                        } else {
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601
+                        },
                     );
                     ctx1.VideoProcessorSetOutputColorSpace1(
                         &processor,
                         DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
                     );
                 } else {
-                    let in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 4 };
+                    let in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                        _bitfield: (1 << 4) | if src_bt709 { 1 << 2 } else { 0 },
+                    };
                     let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 2 << 4 };
                     video_context.VideoProcessorSetStreamColorSpace(&processor, 0, &in_cs);
                     video_context.VideoProcessorSetOutputColorSpace(&processor, &out_cs);
@@ -2864,6 +2895,7 @@ fn nv12_preview_cpu(nv12: &[u8], gpu: &GpuFrame, pw: u32, ph: u32) -> Option<Pic
         gpu.content_rect.2.max(1) as usize,
         gpu.content_rect.3.max(1) as usize,
     );
+    let bt709 = crate::picture::is_hd_bt709(gpu.out_height);
     let mut out = vec![0u8; pw as usize * ph as usize * 4];
     for dy in 0..ph as usize {
         let sy = (ly + dy * lh / ph as usize).min(h - 1);
@@ -2876,9 +2908,15 @@ fn nv12_preview_cpu(nv12: &[u8], gpu: &GpuFrame, pw: u32, ph: u32) -> Option<Pic
             let d = i32::from(uv_plane[uv_off]) - 128;
             let e = i32::from(uv_plane[uv_off + 1]) - 128;
             let off = (dy * pw as usize + dx) * 4;
-            out[off] = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-            out[off + 1] = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-            out[off + 2] = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+            if bt709 {
+                out[off] = ((298 * c + 459 * e + 128) >> 8).clamp(0, 255) as u8;
+                out[off + 1] = ((298 * c - 55 * d - 136 * e + 128) >> 8).clamp(0, 255) as u8;
+                out[off + 2] = ((298 * c + 541 * d + 128) >> 8).clamp(0, 255) as u8;
+            } else {
+                out[off] = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+                out[off + 1] = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+                out[off + 2] = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+            }
             out[off + 3] = 255;
         }
     }
@@ -3208,11 +3246,11 @@ impl Capture {
         if let Some(cursor) = cursor_capture(source, cursor) {
             let _ = session.SetIsCursorCaptureEnabled(cursor);
         }
-        // Pace WGC callbacks proportionally to the requested stream rate (with a 10% phase margin) instead of waking
-        // every 1 ms regardless of stream FPS. Builds without the property keep the default.
-        let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan {
-            Duration: min_update_interval_100ns(fps),
-        });
+        // Omit `SetMinUpdateInterval` at >= 60 fps so WGC delivers full VSync frames instead of quantizing 15.0 ms
+        // against the 15.6 ms system timer / high-refresh VSync (which halved 60 fps captures to 31-39 fps).
+        if let Some(interval) = min_update_interval_100ns(fps) {
+            let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: interval });
+        }
         // Hide the yellow border where the system allows it; older builds keep the default.
         let _ = session.SetIsBorderRequired(false);
         let close_sync = CaptureCloseSync::new(&device, &context);
@@ -4371,8 +4409,12 @@ fn failed(what: &str, error: &windows::core::Error) -> Error {
     ))
 }
 
-fn min_update_interval_100ns(fps: u32) -> i64 {
-    (10_000_000_i64 / i64::from(fps.clamp(1, 240))) * 9 / 10
+fn min_update_interval_100ns(fps: u32) -> Option<i64> {
+    if fps >= 60 {
+        None
+    } else {
+        Some((10_000_000_i64 / i64::from(fps.clamp(1, 240))) * 9 / 10)
+    }
 }
 
 #[cfg(test)]
@@ -4390,8 +4432,9 @@ mod tests {
 
     #[test]
     fn min_update_interval_scales_with_target_fps() {
-        assert_eq!(min_update_interval_100ns(30), 299_999);
-        assert_eq!(min_update_interval_100ns(60), 149_999);
+        assert_eq!(min_update_interval_100ns(30), Some(299_999));
+        assert_eq!(min_update_interval_100ns(60), None);
+        assert_eq!(min_update_interval_100ns(120), None);
         assert!(min_update_interval_100ns(0) > min_update_interval_100ns(30));
     }
 
@@ -4996,6 +5039,45 @@ mod tests {
             red.0.abs_diff(82) <= 1 && red.1.abs_diff(90) <= 1 && red.2.abs_diff(240) <= 1,
             "expected BT.601 studio red ~(82, 90, 240), got {red:?}"
         );
+
+        // HD (`height >= 720`) switches the HLSL fallback cleanly to BT.709 studio range: pure red ~(63, 102, 240).
+        let hlsl_hd = HlslNv12Converter::new(&device).expect("init HlslNv12Converter HD");
+        let mut hd_pipeline = GpuNv12Pipeline {
+            out_width: 1280,
+            out_height: 720,
+            backend: Nv12Backend::Hlsl(hlsl_hd),
+            slots: Vec::with_capacity(MAX_NV12_SLOTS),
+            share: None,
+            same_device_sync: SameDeviceSlotSync::new(&device, &context),
+        };
+        let gpu_hd = unsafe {
+            hd_pipeline
+                .convert(
+                    &device,
+                    &context,
+                    &src,
+                    (480, 360),
+                    Crop {
+                        x: 0,
+                        y: 0,
+                        width: 480,
+                        height: 360,
+                    },
+                )
+                .expect("hlsl hd convert")
+                .expect("hd nv12 slot")
+        };
+        let mut packed_hd = Vec::new();
+        unsafe {
+            read_nv12_texture(&device, &context, gpu_hd.texture(), 1280, 720, &mut packed_hd)
+                .expect("readback hd nv12");
+        }
+        let pic_hd = Picture::from_bytes(1280, 720, Layout::Nv12, packed_hd);
+        let red_hd = sample_decoded_yuv(&pic_hd, 640, 360);
+        assert!(
+            red_hd.0.abs_diff(63) <= 1 && red_hd.1.abs_diff(102) <= 1 && red_hd.2.abs_diff(240) <= 1,
+            "expected BT.709 studio red ~(63, 102, 240), got {red_hd:?}"
+        );
     }
 
     #[test]
@@ -5178,22 +5260,22 @@ mod tests {
         }
         let pic = decoded_first.expect("decoded keyframe from D3D11 encoder");
         assert_eq!((pic.width, pic.height), (w, h));
-        // Sample inside each quadrant of pattern A: red, green, blue, white.
+        // Sample inside each quadrant of pattern A (1280x720 -> BT.709 studio range): red, green, blue, white.
         let tl = sample_decoded_yuv(&pic, w / 4, h / 4);
         let tr = sample_decoded_yuv(&pic, 3 * w / 4, h / 4);
         let bl = sample_decoded_yuv(&pic, w / 4, 3 * h / 4);
         let br = sample_decoded_yuv(&pic, 3 * w / 4, 3 * h / 4);
         assert!(
-            tl.0.abs_diff(82) <= 12 && tl.1 < 110 && tl.2 > 215,
-            "red quadrant mismatch: {tl:?}"
+            tl.0.abs_diff(63) <= 12 && tl.1.abs_diff(102) <= 15 && tl.2 > 215,
+            "red quadrant mismatch (BT.709 ~63,102,240): {tl:?}"
         );
         assert!(
-            tr.0.abs_diff(145) <= 15 && tr.1 < 80 && tr.2 < 60,
-            "green quadrant mismatch: {tr:?}"
+            tr.0.abs_diff(173) <= 15 && tr.1 < 65 && tr.2 < 50,
+            "green quadrant mismatch (BT.709 ~173,42,26): {tr:?}"
         );
         assert!(
-            bl.0.abs_diff(41) <= 12 && bl.1 > 215 && bl.2 < 125,
-            "blue quadrant mismatch: {bl:?}"
+            bl.0.abs_diff(32) <= 12 && bl.1 > 215 && bl.2 < 135,
+            "blue quadrant mismatch (BT.709 ~32,240,118): {bl:?}"
         );
         assert!(
             br.0 >= 225 && br.1.abs_diff(128) <= 6 && br.2.abs_diff(128) <= 6,

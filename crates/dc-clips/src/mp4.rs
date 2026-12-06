@@ -257,7 +257,27 @@ fn avc1_entry(video: &VideoInput) -> Vec<u8> {
     entry.u32(0x0048_0000).u32(0x0048_0000).zeros(4).u16(1);
     entry.zeros(32).u16(0x0018).u16(0xFFFF);
     entry.extend(bx(b"avcC", &avcc));
+    if let Some(colr) = nclx_colr_box(&video.sps) {
+        entry.extend(colr);
+    }
     bx(b"avc1", &entry)
+}
+
+/// Builds an ISO/IEC 14496-12 `colr` (`nclx`) box from the H.264 SPS VUI colour description so MP4 readers
+/// (including `ffprobe`, Chromium, and system players) report exact `bt709` (1/1/1, tv range) for HD clips instead
+/// of guessing `bt470bg`.
+fn nclx_colr_box(sps: &[u8]) -> Option<Vec<u8>> {
+    let signal = dc_media::h264::video_signal(sps)?;
+    if signal.primaries.is_none() && signal.transfer.is_none() && signal.matrix.is_none() {
+        return None;
+    }
+    let mut body = Vec::with_capacity(11);
+    body.extend_from_slice(b"nclx");
+    body.u16(u16::from(signal.primaries.unwrap_or(2)));
+    body.u16(u16::from(signal.transfer.unwrap_or(2)));
+    body.u16(u16::from(signal.matrix.unwrap_or(2)));
+    body.push(if signal.full_range { 0x80 } else { 0x00 });
+    Some(bx(b"colr", &body))
 }
 
 fn opus_entry(audio: &AudioInput) -> Vec<u8> {
@@ -1380,5 +1400,48 @@ mod tests {
         let all_units = read_video_units(&mut Cursor::new(&raw)).unwrap();
         let first_kf = read_first_keyframe(&mut Cursor::new(&raw)).unwrap();
         assert_eq!(first_kf, all_units[1]);
+    }
+
+    #[test]
+    fn avc1_writes_nclx_colr_box_from_sps_vui() {
+        let mut generator = dc_media::synthetic::Generator::new(128, 96, 30, 500_000).unwrap();
+        let kf = generator.next(true).unwrap().expect("keyframe");
+        let sps = dc_media::h264::nals(&kf.data)
+            .find(|n| n[0] & 31 == 7)
+            .expect("sps")
+            .to_vec();
+        let pps = dc_media::h264::nals(&kf.data)
+            .find(|n| n[0] & 31 == 8)
+            .expect("pps")
+            .to_vec();
+        let info = crate::sps::parse(&sps).unwrap();
+        let video = VideoInput {
+            sps: sps.clone(),
+            pps,
+            info,
+            samples: vec![VideoSample {
+                data: to_length_prefixed(&kf.data),
+                duration: 3_000,
+                sync: true,
+            }],
+        };
+        let entry = avc1_entry(&video);
+        let signal = dc_media::h264::video_signal(&sps).expect("openh264 writes VUI colour");
+        let sub_boxes = children(&entry[86..]).expect("avc1 child boxes");
+        let colr = find(&sub_boxes, b"colr").expect("colr box inside avc1");
+        assert_eq!(&colr[0..4], b"nclx");
+        assert_eq!(
+            u16::from_be_bytes([colr[4], colr[5]]),
+            u16::from(signal.primaries.unwrap_or(2))
+        );
+        assert_eq!(
+            u16::from_be_bytes([colr[6], colr[7]]),
+            u16::from(signal.transfer.unwrap_or(2))
+        );
+        assert_eq!(
+            u16::from_be_bytes([colr[8], colr[9]]),
+            u16::from(signal.matrix.unwrap_or(2))
+        );
+        assert_eq!(colr[10], if signal.full_range { 0x80 } else { 0x00 });
     }
 }

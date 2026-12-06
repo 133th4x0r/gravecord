@@ -311,13 +311,17 @@ impl Capture {
     fn show_locally(&self, hub: VideoHub, owner: u64) -> bool {
         match self {
             Self::Screen(worker) => {
+                let bt709 = worker.local_bt709_flag();
                 worker.set_local_sink(Some(Arc::new(move |picture| {
                     if hub.has_sink() {
                         hub.deliver(RemoteFrame {
                             user: owner,
                             source: VideoSource::Stream(owner),
                             picture,
-                            colour: dc_media::Colour::default(),
+                            colour: dc_media::Colour {
+                                bt709: bt709.load(Ordering::Acquire),
+                                ..dc_media::Colour::default()
+                            },
                         });
                     }
                 })));

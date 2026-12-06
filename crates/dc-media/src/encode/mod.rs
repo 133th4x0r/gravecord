@@ -41,6 +41,7 @@ pub enum Backend {
 pub(crate) enum Profile {
     Baseline,
     Main,
+    High,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +171,8 @@ pub(crate) struct Encoder {
     oversized_keyframe: bool,
     /// Optional GOP length override (`Some(0)` = encoder default, `Some(n)` = n frames).
     gop_override: Option<u32>,
+    /// Standalone archival Clips encoder preset (never enabled for live Go Live WebRTC streams).
+    clips_preset: bool,
     #[cfg(windows)]
     preferred_luid: Option<u64>,
     #[cfg(windows)]
@@ -229,6 +232,7 @@ impl Encoder {
                             live_refused: false,
                             oversized_keyframe: false,
                             gop_override,
+                            clips_preset: false,
                         });
                     }
                     Err(error) => tracing::debug!("hardware H.264 encoder unavailable: {error}"),
@@ -251,6 +255,27 @@ impl Encoder {
         preferred_vendor: Option<u32>,
         d3d11_manager: Option<usize>,
     ) -> Result<Self> {
+        Self::new_with_d3d11_preset(
+            config,
+            gop_override,
+            preferred_luid,
+            preferred_vendor,
+            d3d11_manager,
+            false,
+        )
+    }
+
+    /// Like [`Self::new_with_d3d11`], with an explicit `clips_preset` flag for standalone archival Clips recording
+    /// (`false` keeps live Go Live WebRTC low-latency CBR untouched).
+    #[cfg(windows)]
+    pub(crate) fn new_with_d3d11_preset(
+        config: Config,
+        gop_override: Option<u32>,
+        preferred_luid: Option<u64>,
+        preferred_vendor: Option<u32>,
+        d3d11_manager: Option<usize>,
+        clips_preset: bool,
+    ) -> Result<Self> {
         config.validate()?;
         let options = mf::OpenOptions {
             gop_override,
@@ -259,6 +284,8 @@ impl Encoder {
                 vendor_id: preferred_vendor,
             },
             d3d11_manager,
+            clips_preset,
+            bt709: None,
         };
         match mf::Encoder::new_with_options(config, options) {
             Ok(hardware) => {
@@ -281,6 +308,7 @@ impl Encoder {
                     live_refused: false,
                     oversized_keyframe: false,
                     gop_override,
+                    clips_preset,
                     preferred_luid,
                     preferred_vendor,
                     d3d11_manager: active_manager,
@@ -289,6 +317,7 @@ impl Encoder {
             Err(error) => tracing::debug!("hardware H.264 encoder unavailable: {error}"),
         }
         let mut sw = Self::software_with_gop(config, gop_override)?;
+        sw.clips_preset = clips_preset;
         sw.preferred_luid = preferred_luid;
         sw.preferred_vendor = preferred_vendor;
         Ok(sw)
@@ -320,6 +349,7 @@ impl Encoder {
             live_refused: false,
             oversized_keyframe: false,
             gop_override,
+            clips_preset: false,
             #[cfg(windows)]
             preferred_luid: None,
             #[cfg(windows)]
@@ -342,6 +372,8 @@ impl Encoder {
                         vendor_id: self.preferred_vendor,
                     },
                     d3d11_manager: self.d3d11_manager,
+                    clips_preset: self.clips_preset,
+                    bt709: None,
                 },
             )
         }
@@ -439,9 +471,9 @@ impl Encoder {
     /// restarts it. A hardware encoder that refused a live change is kept at the target.
     fn update_rate(&mut self) -> Result<bool> {
         #[cfg(any(windows, target_os = "linux"))]
-        let paced = !(self.hardware.is_some() && self.live_refused);
+        let paced = !self.clips_preset && !(self.hardware.is_some() && self.live_refused);
         #[cfg(not(any(windows, target_os = "linux")))]
-        let paced = true;
+        let paced = !self.clips_preset;
         let bitrate = if paced {
             paced_rate(self.target, self.config.fps, self.input_fps())
         } else {
@@ -1026,6 +1058,7 @@ fn software_encoder(
         .profile(match config.profile {
             Profile::Baseline => SoftwareProfile::Baseline,
             Profile::Main => SoftwareProfile::Main,
+            Profile::High => SoftwareProfile::High,
         });
     let settings = match config.content {
         Content::Camera => settings

@@ -210,6 +210,18 @@ impl Recorder {
         self.lock().announced = Some(source);
     }
 
+    /// Updates the currently live source's display name and `application_id` in place without clearing the rolling
+    /// video/audio ring buffers (used when game-detection metadata refreshes for the same `(pid, window)`).
+    pub fn update_source(&self, source: SourceInfo) {
+        if self.live.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut inner = self.lock();
+        if self.live.load(Ordering::Acquire) != 0 {
+            inner.source = Some(source);
+        }
+    }
+
     /// A stream of ours went live: a tap its sender feeds. The buffer starts empty. The source is what the app
     /// announced, or "Unknown" (the string `qtSJxb`, module 160330) when it did not.
     pub fn attach(&'static self) -> Tap {
@@ -680,5 +692,37 @@ mod tests {
         assert_eq!(inner.voice.ring.capacity(), 0);
         assert!(inner.application.encoder.is_none());
         assert!(inner.voice.encoder.is_none());
+    }
+
+    #[test]
+    fn update_source_refreshes_metadata_without_clearing_buffered_video() {
+        let recorder = standalone();
+        recorder.configure(true, 120_000);
+        recorder.announce_source(SourceInfo {
+            name: "Game.exe".into(),
+            application_id: None,
+        });
+        let tap = recorder.attach();
+        tap.push_video_at(
+            &dc_media::EncodedFrame {
+                data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
+                keyframe: true,
+                timestamp: 0,
+            },
+            1_000,
+        );
+        recorder.update_source(SourceInfo {
+            name: "Resolved Game Title".into(),
+            application_id: Some("1234567890".into()),
+        });
+        let inner = recorder.lock();
+        assert_eq!(inner.video.len(), 1, "ring buffer must stay intact");
+        assert_eq!(
+            inner.source,
+            Some(SourceInfo {
+                name: "Resolved Game Title".into(),
+                application_id: Some("1234567890".into()),
+            })
+        );
     }
 }

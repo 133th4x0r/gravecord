@@ -99,6 +99,7 @@ pub(super) struct Encoder {
     have_output: usize,
     provides_samples: bool,
     uses_d3d11: bool,
+    clips_preset: bool,
     max_bytes: usize,
     max_buffer_bytes: usize,
     size: usize,
@@ -261,6 +262,134 @@ pub(super) struct OpenOptions {
     pub preferred: AdapterPreference,
     /// Raw `IMFDXGIDeviceManager` pointer for zero-copy D3D11 input (`None` for CPU memory input).
     pub d3d11_manager: Option<usize>,
+    /// Standalone archival Clips preset (`MF_LOW_LATENCY=0`, `PeakConstrainedVBR`, 2x peak bitrate, 2 s VBV buffer,
+    /// quality-vs-speed 75, 0 B-frames). Live Go Live WebRTC streams leave this `false`.
+    pub clips_preset: bool,
+    /// Explicit BT.709 colorimetry override (`None` = auto: BT.709 when `uses_d3d11 && height >= 720`, else BT.601).
+    pub bt709: Option<bool>,
+}
+
+/// Snapshot of `ICodecAPI` rate-control properties read back after negotiating media types.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CodecApiReadback {
+    low_latency: Option<bool>,
+    quality_vs_speed: Option<u32>,
+    rate_control_mode: Option<u32>,
+    mean_bitrate: Option<u32>,
+    max_bitrate: Option<u32>,
+    buffer_size_bytes: Option<u32>,
+    b_pictures: Option<u32>,
+}
+
+/// 2-second VBV buffer size in bytes for `CODECAPI_AVEncCommonBufferSize` (`target_bps / 8 * 2 = target_bps / 4`).
+#[inline]
+const fn clips_vbv_buffer_bytes(target_bps: u32) -> u32 {
+    target_bps / 4
+}
+
+/// Peak bitrate (`2x target`) for Clips `PeakConstrainedVBR`.
+#[inline]
+const fn clips_max_bitrate(target_bps: u32) -> u32 {
+    target_bps.saturating_mul(2)
+}
+
+unsafe fn apply_codec_api(
+    codec: &ICodecAPI,
+    config: Config,
+    gop_override: Option<u32>,
+    clips_preset: bool,
+) -> (bool, bool) {
+    // SAFETY: codec property setters on the owning Media Foundation thread.
+    unsafe {
+        let low_latency = !clips_preset;
+        let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(low_latency));
+        // 0 is fastest, 100 slowest/highest GPU load: live WebRTC keeps balanced 50, standalone Clips uses 75.
+        let qvs = if clips_preset { 75_u32 } else { 50_u32 };
+        let quality_ok = codec
+            .SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(qvs))
+            .is_ok();
+        let used_vbr = if clips_preset {
+            let vbr_ok = codec
+                .SetValue(
+                    &CODECAPI_AVEncCommonRateControlMode,
+                    &VARIANT::from(eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32),
+                )
+                .is_ok();
+            if !vbr_ok {
+                let _ = codec.SetValue(
+                    &CODECAPI_AVEncCommonRateControlMode,
+                    &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
+                );
+            }
+            vbr_ok
+        } else {
+            let _ = codec.SetValue(
+                &CODECAPI_AVEncCommonRateControlMode,
+                &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
+            );
+            false
+        };
+        let _ = codec.SetValue(
+            &CODECAPI_AVEncCommonMeanBitRate,
+            &VARIANT::from(config.bitrate),
+        );
+        let max_bps = if clips_preset {
+            clips_max_bitrate(config.bitrate)
+        } else {
+            max_bitrate_headroom(config.bitrate)
+        };
+        let _ = codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(max_bps));
+        if clips_preset {
+            let _ = codec.SetValue(
+                &CODECAPI_AVEncCommonBufferSize,
+                &VARIANT::from(clips_vbv_buffer_bytes(config.bitrate)),
+            );
+        }
+        let _ = codec.SetValue(
+            &CODECAPI_AVEncMPVDefaultBPictureCount,
+            &VARIANT::from(0_u32),
+        );
+        let gop = match gop_override {
+            Some(0) => None,
+            Some(frames) => Some(frames.max(1)),
+            None => Some(config.gop()),
+        };
+        if let Some(frames) = gop {
+            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(frames));
+        }
+        (quality_ok, used_vbr)
+    }
+}
+
+unsafe fn read_codec_u32(codec: &ICodecAPI, key: &GUID) -> Option<u32> {
+    // SAFETY: read-only `ICodecAPI::GetValue` on the owning thread.
+    let val = unsafe { codec.GetValue(key) }.ok()?;
+    u32::try_from(&val)
+        .ok()
+        .or_else(|| i32::try_from(&val).ok().and_then(|v| u32::try_from(v).ok()))
+}
+
+unsafe fn read_codec_bool(codec: &ICodecAPI, key: &GUID) -> Option<bool> {
+    // SAFETY: read-only `ICodecAPI::GetValue` on the owning thread.
+    let val = unsafe { codec.GetValue(key) }.ok()?;
+    bool::try_from(&val)
+        .ok()
+        .or_else(|| u32::try_from(&val).ok().map(|v| v != 0))
+}
+
+unsafe fn readback_codec_api(codec: &ICodecAPI) -> CodecApiReadback {
+    // SAFETY: read-only `ICodecAPI::GetValue` probes on a live encoder transform.
+    unsafe {
+        CodecApiReadback {
+            low_latency: read_codec_bool(codec, &CODECAPI_AVLowLatencyMode),
+            quality_vs_speed: read_codec_u32(codec, &CODECAPI_AVEncCommonQualityVsSpeed),
+            rate_control_mode: read_codec_u32(codec, &CODECAPI_AVEncCommonRateControlMode),
+            mean_bitrate: read_codec_u32(codec, &CODECAPI_AVEncCommonMeanBitRate),
+            max_bitrate: read_codec_u32(codec, &CODECAPI_AVEncCommonMaxBitRate),
+            buffer_size_bytes: read_codec_u32(codec, &CODECAPI_AVEncCommonBufferSize),
+            b_pictures: read_codec_u32(codec, &CODECAPI_AVEncMPVDefaultBPictureCount),
+        }
+    }
 }
 
 struct OpenGuard<'a> {
@@ -313,7 +442,14 @@ impl Encoder {
             let d3d_candidates = unsafe { d3d11_encoder_candidates(preferred) };
             for (index, activate) in d3d_candidates.into_iter().enumerate() {
                 let name = unsafe { friendly_name(&activate) };
-                match Self::open(config, activate, options.gop_override, Some(manager_raw)) {
+                match Self::open(
+                    config,
+                    activate,
+                    options.gop_override,
+                    Some(manager_raw),
+                    options.clips_preset,
+                    options.bt709,
+                ) {
                     Ok(encoder) => {
                         tracing::debug!(
                             index,
@@ -346,7 +482,14 @@ impl Encoder {
             let luid_only = unsafe { rank_activates(mft_enum_for_luid(luid), true, preferred.vendor_id) };
             for (index, activate) in luid_only.into_iter().enumerate() {
                 let name = unsafe { friendly_name(&activate) };
-                match Self::open(config, activate, options.gop_override, None) {
+                match Self::open(
+                    config,
+                    activate,
+                    options.gop_override,
+                    None,
+                    options.clips_preset,
+                    options.bt709,
+                ) {
                     Ok(encoder) => {
                         tracing::debug!(
                             index,
@@ -376,7 +519,14 @@ impl Encoder {
         let candidates = unsafe { hardware_encoders(preferred)? };
         for (index, activate) in candidates.into_iter().enumerate() {
             let name = unsafe { friendly_name(&activate) };
-            match Self::open(config, activate, options.gop_override, None) {
+            match Self::open(
+                config,
+                activate,
+                options.gop_override,
+                None,
+                options.clips_preset,
+                options.bt709,
+            ) {
                 Ok(encoder) => {
                     tracing::debug!(
                         index,
@@ -413,11 +563,19 @@ impl Encoder {
         (self.input_pool.len(), self.input_pool.capacity())
     }
 
+    #[cfg(test)]
+    fn codec_api_readback(&self) -> CodecApiReadback {
+        // SAFETY: called on the owning thread in unit/HW tests.
+        unsafe { readback_codec_api(&self.codec) }
+    }
+
     fn open(
         config: Config,
         activate: IMFActivate,
         gop_override: Option<u32>,
         d3d11_manager: Option<usize>,
+        clips_preset: bool,
+        bt709_override: Option<bool>,
     ) -> Result<Self> {
         let runtime = Runtime::open()?;
         // SAFETY: Media Foundation owns returned COM objects; `guard` detaches any bound D3D11 manager and shuts down
@@ -444,7 +602,7 @@ impl Encoder {
             attributes
                 .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
                 .map_err(|e| unavailable("unlock", e))?;
-            let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
+            let _ = attributes.SetUINT32(&MF_LOW_LATENCY, u32::from(!clips_preset));
             let mut uses_d3d11 = false;
             if let Some(manager_raw) = d3d11_manager {
                 if attributes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
@@ -458,70 +616,65 @@ impl Encoder {
                 guard.d3d11_bound = true;
                 uses_d3d11 = true;
             }
+            let bt709 = bt709_override
+                .unwrap_or_else(|| uses_d3d11 && crate::picture::is_hd_bt709(config.height));
             let codec: ICodecAPI = transform.cast().map_err(|e| unavailable("codec api", e))?;
-            let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
-            // 0 is fastest, 100 slowest/highest GPU load: a balanced real-time preset keeps text sharp without
-            // stalling 60 fps hardware encoding or competing with foreground apps/DWM during Alt-Tab.
-            let quality =
-                codec.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(50_u32));
+            let (quality_ok, used_vbr) =
+                apply_codec_api(&codec, config, gop_override, clips_preset);
             tracing::debug!(
-                accepted = quality.is_ok(),
-                "hardware H.264 encoder quality-vs-speed set to quality"
+                accepted = quality_ok,
+                clips_preset,
+                used_vbr,
+                bt709,
+                "hardware H.264 encoder codec API configured (pre-negotiation)"
             );
-            let _ = codec.SetValue(
-                &CODECAPI_AVEncCommonRateControlMode,
-                &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
-            );
-            let _ = codec.SetValue(
-                &CODECAPI_AVEncCommonMeanBitRate,
-                &VARIANT::from(config.bitrate),
-            );
-            let _ = codec.SetValue(
-                &CODECAPI_AVEncCommonMaxBitRate,
-                &VARIANT::from(max_bitrate_headroom(config.bitrate)),
-            );
-            let _ = codec.SetValue(
-                &CODECAPI_AVEncMPVDefaultBPictureCount,
-                &VARIANT::from(0_u32),
-            );
-            let gop = match gop_override {
-                Some(0) => None,
-                Some(frames) => Some(frames.max(1)),
-                None => Some(config.gop()),
-            };
-            if let Some(frames) = gop {
-                let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(frames));
-            }
 
-            // An encoder that refuses a type with the colour attributes gets it again without them.
-            let output_type = |colour: bool| -> Result<IMFMediaType> {
-                let output = video_type(config, MFVideoFormat_H264, colour)?;
+            // An encoder that refuses `High` falls back to `Main`; an encoder that refuses colour attributes gets the
+            // same profile without them.
+            let output_type = |profile: u32, colour: bool| -> Result<IMFMediaType> {
+                let output = video_type(config, MFVideoFormat_H264, colour, bt709)?;
                 output
                     .SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate)
                     .map_err(|e| unavailable("bitrate", e))?;
-                // Advisory: an encoder that rejects the attribute keeps its own default profile.
-                let _ = output.SetUINT32(
-                    &MF_MT_MPEG2_PROFILE,
-                    match config.profile {
-                        Profile::Baseline => eAVEncH264VProfile_Base.0 as u32,
-                        Profile::Main => eAVEncH264VProfile_Main.0 as u32,
-                    },
-                );
+                let _ = output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile);
                 Ok(output)
             };
-            if transform.SetOutputType(0, &output_type(true)?, 0).is_err() {
-                transform
-                    .SetOutputType(0, &output_type(false)?, 0)
-                    .map_err(|e| unavailable("output type", e))?;
+            let profiles: &[u32] = match config.profile {
+                Profile::Baseline => &[eAVEncH264VProfile_Base.0 as u32],
+                Profile::Main => &[eAVEncH264VProfile_Main.0 as u32],
+                Profile::High => &[
+                    eAVEncH264VProfile_High.0 as u32,
+                    eAVEncH264VProfile_Main.0 as u32,
+                ],
+            };
+            let mut out_res: Option<windows::core::Error> = None;
+            let mut negotiated_profile = profiles[0];
+            let mut out_ok = false;
+            'outer: for &profile in profiles {
+                for colour in [true, false] {
+                    match transform.SetOutputType(0, &output_type(profile, colour)?, 0) {
+                        Ok(()) => {
+                            negotiated_profile = profile;
+                            out_ok = true;
+                            break 'outer;
+                        }
+                        Err(err) => out_res = Some(err),
+                    }
+                }
             }
-            let sequence_header = transform
-                .GetOutputCurrentType(0)
-                .ok()
-                .map(|ty| read_sequence_header(&ty))
-                .unwrap_or_default();
+            if !out_ok {
+                return Err(unavailable(
+                    "output type",
+                    out_res.unwrap_or_else(|| {
+                        windows::core::Error::from_hresult(windows::core::HRESULT(
+                            0x8000_4005_u32 as i32,
+                        ))
+                    }),
+                ));
+            }
 
             let try_input = |colour: bool, with_stride: bool| -> Result<()> {
-                let input = video_type(config, MFVideoFormat_NV12, colour)?;
+                let input = video_type(config, MFVideoFormat_NV12, colour, bt709)?;
                 if with_stride {
                     input
                         .SetUINT32(&MF_MT_DEFAULT_STRIDE, config.width)
@@ -544,6 +697,33 @@ impl Encoder {
                 }
             }
             input_res?;
+
+            // Re-apply and read back `ICodecAPI` rate-control properties AFTER media-type negotiation because hardware
+            // MFTs (e.g. `nvEncMFTH264`) can reset or ignore pre-negotiation settings.
+            if clips_preset {
+                let (post_q, post_vbr) =
+                    apply_codec_api(&codec, config, gop_override, clips_preset);
+                let rb = readback_codec_api(&codec);
+                tracing::debug!(
+                    negotiated_profile,
+                    bt709,
+                    post_q,
+                    post_vbr,
+                    low_latency = ?rb.low_latency,
+                    quality_vs_speed = ?rb.quality_vs_speed,
+                    rate_control_mode = ?rb.rate_control_mode,
+                    mean_bitrate = ?rb.mean_bitrate,
+                    max_bitrate = ?rb.max_bitrate,
+                    buffer_size_bytes = ?rb.buffer_size_bytes,
+                    b_pictures = ?rb.b_pictures,
+                    "clips hardware H.264 encoder codec API readback (post-negotiation)"
+                );
+            }
+            let sequence_header = transform
+                .GetOutputCurrentType(0)
+                .ok()
+                .map(|ty| read_sequence_header(&ty))
+                .unwrap_or_default();
 
             let info = transform
                 .GetOutputStreamInfo(0)
@@ -590,6 +770,7 @@ impl Encoder {
                 have_output: 0,
                 provides_samples,
                 uses_d3d11,
+                clips_preset,
                 size: config.width as usize * config.height as usize * 3 / 2,
                 input_pool: if uses_d3d11 {
                     Vec::new()
@@ -608,10 +789,20 @@ impl Encoder {
     pub(super) fn set_bitrate(&mut self, bitrate: u32) -> Result<()> {
         // SAFETY: dynamic codec control stays on the encoder's owning thread.
         unsafe {
-            let _ = self.codec.SetValue(
-                &CODECAPI_AVEncCommonMaxBitRate,
-                &VARIANT::from(max_bitrate_headroom(bitrate)),
-            );
+            let max_bps = if self.clips_preset {
+                clips_max_bitrate(bitrate)
+            } else {
+                max_bitrate_headroom(bitrate)
+            };
+            let _ = self
+                .codec
+                .SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(max_bps));
+            if self.clips_preset {
+                let _ = self.codec.SetValue(
+                    &CODECAPI_AVEncCommonBufferSize,
+                    &VARIANT::from(clips_vbv_buffer_bytes(bitrate)),
+                );
+            }
             self.codec
                 .SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate))
                 .map_err(|e| failed("set bitrate", e))
@@ -1360,11 +1551,28 @@ unsafe fn read_sequence_header(media_type: &IMFMediaType) -> Vec<u8> {
     }
 }
 
+/// Media Foundation YUV color attributes for `bt709` (`true`: full BT.709 1/1/1 limited range for HD GPU NV12
+/// `height >= 720`; `false`: BT.601 limited range for `< 720p` and CPU `convert.rs` paths).
+fn video_colour_attributes(bt709: bool) -> [(&'static GUID, u32); 4] {
+    let matrix = if bt709 {
+        MFVideoTransferMatrix_BT709.0 as u32
+    } else {
+        MFVideoTransferMatrix_BT601.0 as u32
+    };
+    [
+        (&MF_MT_YUV_MATRIX, matrix),
+        (&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32),
+        (&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32),
+        (&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32),
+    ]
+}
+
 /// A media type of `subtype` at the configured size and rate; `colour` adds what the pictures' colour is.
 unsafe fn video_type(
     config: Config,
     subtype: windows::core::GUID,
     colour: bool,
+    bt709: bool,
 ) -> Result<IMFMediaType> {
     // SAFETY: plain attribute setters on a freshly created media type.
     unsafe {
@@ -1390,22 +1598,12 @@ unsafe fn video_type(
         media_type
             .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
             .map_err(|e| unavailable("interlace", e))?;
-        // What the pictures are (`convert.rs`): BT.601 limited range, BT.709 (sRGB) primaries. An encoder that writes a
-        // VUI colour description takes it from here, so a viewer that reads it converts back with the same matrix.
-        // The transfer is BT.709's: `MFVideoTransFunc_sRGB` came out as the reserved value 0 in the SPS. An encoder that
-        // refuses the type with them is given it without (`open`) and writes no colour, as before.
-        let colours = if colour {
-            &[
-                (&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0),
-                (&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0),
-                (&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0),
-                (&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0),
-            ][..]
-        } else {
-            &[]
-        };
-        for (key, value) in colours {
-            let _ = media_type.SetUINT32(*key, *value as u32);
+        // Tag matching studio-range BT.709 (for HD GPU NV12 `height >= 720`) or BT.601 (`< 720p` / CPU `convert.rs`).
+        // The transfer is BT.709's because `MFVideoTransFunc_sRGB` emits reserved value 0 in the H.264 SPS.
+        if colour {
+            for (key, value) in video_colour_attributes(bt709) {
+                let _ = media_type.SetUINT32(key, value);
+            }
         }
         Ok(media_type)
     }
@@ -1670,5 +1868,131 @@ mod tests {
         );
         // No preference keeps original order for equal LUID flags.
         assert_eq!(rank_indices(&no_luid, None), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn hd_bt709_colour_matrix_and_clips_vbv_helpers() {
+        assert!(!crate::picture::is_hd_bt709(480));
+        assert!(!crate::picture::is_hd_bt709(718));
+        assert!(crate::picture::is_hd_bt709(720));
+        assert!(crate::picture::is_hd_bt709(1080));
+        assert!(crate::picture::is_hd_bt709(1440));
+
+        let hd = video_colour_attributes(true);
+        assert_eq!(hd[0].1, MFVideoTransferMatrix_BT709.0 as u32);
+        assert_eq!(hd[1].1, MFNominalRange_16_235.0 as u32);
+        assert_eq!(hd[2].1, MFVideoPrimaries_BT709.0 as u32);
+        assert_eq!(hd[3].1, MFVideoTransFunc_709.0 as u32);
+
+        let sd = video_colour_attributes(false);
+        assert_eq!(sd[0].1, MFVideoTransferMatrix_BT601.0 as u32);
+        assert_eq!(sd[1].1, MFNominalRange_16_235.0 as u32);
+
+        // 2-second VBV buffer in bytes (`target_bps / 8 * 2 = target_bps / 4`), 2x peak bitrate.
+        assert_eq!(clips_vbv_buffer_bytes(11_250_000), 2_812_500);
+        assert_eq!(clips_vbv_buffer_bytes(15_000_000), 3_750_000);
+        assert_eq!(clips_max_bitrate(11_250_000), 22_500_000);
+        assert_eq!(clips_max_bitrate(15_000_000), 30_000_000);
+    }
+
+    #[test]
+    #[ignore = "opens the machine's hardware H.264 encoder with Clips preset (High, PeakConstrainedVBR, BT.709)"]
+    fn clips_preset_high_profile_vbr_bt709_probe() {
+        let cfg = Config {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate: 11_250_000,
+            max_bytes: h264::MAX_ACCESS_UNIT,
+            profile: Profile::High,
+            content: super::super::Content::Screen,
+        };
+        let mut enc = Encoder::new_with_options(
+            cfg,
+            OpenOptions {
+                gop_override: Some(120),
+                preferred: AdapterPreference::default(),
+                d3d11_manager: None,
+                clips_preset: true,
+                bt709: Some(true),
+            },
+        )
+        .expect("clips preset hardware encoder");
+        let rb = enc.codec_api_readback();
+        let mut nv12 = vec![16u8; 1920 * 1080 * 3 / 2];
+        nv12[1920 * 1080..].fill(128);
+        let mut units = Vec::new();
+        for i in 0..12u64 {
+            // Paint a moving studio-range BT.709 red bar so the encoder exercises non-trivial motion.
+            let row = (i as usize * 32) % 1000;
+            nv12[row * 1920..(row + 32) * 1920].fill(63);
+            if let Some(out) = enc
+                .encode(&nv12, i == 0, Duration::from_micros(i * 16_667))
+                .expect("encode clips frame")
+            {
+                units.push(out);
+            }
+        }
+        for _ in 0..10 {
+            if let Some(out) = enc.take_pending_output().expect("drain clips") {
+                units.push(out);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let kf = units
+            .iter()
+            .find(|u| u.keyframe)
+            .expect("clips preset keyframe");
+        let sps = h264::nals(&kf.data)
+            .find(|nal| nal[0] & 31 == 7)
+            .expect("SPS in keyframe");
+        let profile_idc = sps[1];
+        let signal = h264::video_signal(sps);
+        println!(
+            "CLIPS_PRESET_PROBE profile_idc={profile_idc} signal={signal:?} readback={rb:?} units={} kf_bytes={}",
+            units.len(),
+            kf.data.len()
+        );
+        // Optional `ffprobe` verification when installed on PATH (temp Annex-B stream removed immediately).
+        let probe_path = std::env::temp_dir().join(format!(
+            "dc-media-clips-probe-{}.h264",
+            std::process::id()
+        ));
+        let mut raw = Vec::new();
+        for u in &units {
+            raw.extend_from_slice(&u.data);
+        }
+        if std::fs::write(&probe_path, &raw).is_ok() {
+            if let Ok(output) = std::process::Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_name,profile,width,height,color_range,color_space,color_transfer,color_primaries",
+                    "-of",
+                    "default=noprint_wrappers=1",
+                ])
+                .arg(&probe_path)
+                .output()
+                && output.status.success()
+            {
+                let text = String::from_utf8_lossy(&output.stdout).replace(['\r', '\n'], " ");
+                println!("CLIPS_PRESET_FFPROBE {}", text.trim());
+            }
+            let _ = std::fs::remove_file(&probe_path);
+        }
+        assert!(
+            profile_idc == 100 || profile_idc == 77,
+            "expected High (100) or Main (77) fallback, got {profile_idc}"
+        );
+        if let Some(sig) = signal {
+            assert_eq!(sig.matrix, Some(1), "expected BT.709 matrix (1), got {sig:?}");
+            assert_eq!(sig.primaries, Some(1), "expected BT.709 primaries (1), got {sig:?}");
+            assert_eq!(sig.transfer, Some(1), "expected BT.709 transfer (1), got {sig:?}");
+            assert!(!sig.full_range, "expected limited/studio range, got {sig:?}");
+        }
     }
 }

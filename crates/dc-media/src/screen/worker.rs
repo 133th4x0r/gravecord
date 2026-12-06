@@ -51,6 +51,8 @@ struct State {
     local: Mutex<Option<LocalSink>>,
     /// Whether the owner's local stream preview tile is currently visible and requesting readbacks.
     local_preview_enabled: AtomicBool,
+    /// Whether pictures handed to `local` are encoded in BT.709 (GPU NV12 at `height >= 720`).
+    local_bt709: Arc<AtomicBool>,
     /// Microseconds since `origin` of the last `take_preview`.
     preview_taken: AtomicU64,
     /// When the pacing gate takes the next frame.
@@ -108,6 +110,7 @@ impl Worker {
             preview: Mutex::new(None),
             local: Mutex::new(None),
             local_preview_enabled: AtomicBool::new(true),
+            local_bt709: Arc::new(AtomicBool::new(false)),
             preview_taken: AtomicU64::new(0),
             cadence: Cadence::new(settings.fps),
             held: AtomicBool::new(false),
@@ -225,6 +228,11 @@ impl Worker {
         self.state
             .local_preview_enabled
             .store(enabled, Ordering::Release);
+    }
+
+    /// Shared flag reporting whether pictures delivered to `local` use HD BT.709 (`height >= 720` GPU NV12).
+    pub fn local_bt709_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.state.local_bt709)
     }
 
     /// The newest preview (at most 640 wide, RGBA), once; `None` when there is nothing new. Calling this is what keeps
@@ -443,20 +451,22 @@ fn open_encoder(
     config: Config,
     bitrate: u32,
     gop_override: Option<u32>,
+    clips_preset: bool,
 ) -> Result<Encoder> {
     #[cfg(windows)]
     {
-        Encoder::new_with_d3d11(
+        Encoder::new_with_d3d11_preset(
             Config { bitrate, ..config },
             gop_override,
             capture.adapter_luid(),
             capture.adapter_vendor(),
             None,
+            clips_preset,
         )
     }
     #[cfg(not(windows))]
     {
-        let _ = capture;
+        let _ = (capture, clips_preset);
         Encoder::new_with_gop(Config { bitrate, ..config }, gop_override)
     }
 }
@@ -536,13 +546,18 @@ fn run(
         .store(capture.hdr_capable(), Ordering::Release);
     let _ = started.try_send(Ok(()));
 
+    let clips_preset = settings.overrides.clips_preset;
     let config = Config {
         width: settings.width,
         height: settings.height,
         fps: settings.fps,
         bitrate: settings.bitrate,
         max_bytes: h264::MAX_ACCESS_UNIT,
-        profile: Profile::Main,
+        profile: if clips_preset {
+            Profile::High
+        } else {
+            Profile::Main
+        },
         content: Content::Screen,
     };
     let gop_override = gop_override_for(&settings);
@@ -558,12 +573,13 @@ fn run(
             && let Some(manager_raw) = capture.d3d11_manager_raw()
         {
             let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
-            match Encoder::new_with_d3d11(
+            match Encoder::new_with_d3d11_preset(
                 Config { bitrate, ..config },
                 gop_override,
                 capture.adapter_luid(),
                 capture.adapter_vendor(),
                 Some(manager_raw),
+                clips_preset,
             ) {
                 Ok(mut enc) => {
                     if enc.uses_d3d11()
@@ -571,9 +587,15 @@ fn run(
                     {
                         gpu_mode = true;
                         gpu_active.store(true, Ordering::Release);
+                        state.local_bt709.store(
+                            crate::picture::is_hd_bt709(settings.height),
+                            Ordering::Release,
+                        );
                         tracing::info!(
                             width = settings.width,
                             height = settings.height,
+                            clips_preset,
+                            bt709 = crate::picture::is_hd_bt709(settings.height),
                             separate_encode_device = capture.uses_separate_encode_device(),
                             "enabled zero-copy GPU WGC -> NV12 -> Media Foundation H.264 encode"
                         );
@@ -714,7 +736,13 @@ fn run(
         if encoder.is_none() {
             // Opened at the rate asked for now, not the top: the first keyframe is sized for it.
             let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
-            encoder = Some(open_encoder(&capture, config, bitrate, gop_override)?);
+            encoder = Some(open_encoder(
+                &capture,
+                config,
+                bitrate,
+                gop_override,
+                clips_preset,
+            )?);
         }
         let Some(encoder) = encoder.as_mut() else {
             continue;
@@ -958,12 +986,17 @@ fn run(
 
         #[cfg(windows)]
         if encoded_on_gpu {
+            state.local_bt709.store(
+                crate::picture::is_hd_bt709(settings.height),
+                Ordering::Release,
+            );
             if local_nv12_ready
                 && let Some(sink) = local
             {
                 publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
             }
         } else if let Some(sink) = local {
+            state.local_bt709.store(false, Ordering::Release);
             publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
         }
         #[cfg(not(windows))]
