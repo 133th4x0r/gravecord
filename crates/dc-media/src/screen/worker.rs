@@ -939,15 +939,15 @@ pub(super) fn thumbnail(
 }
 
 fn publish_local(sink: &LocalSink, width: u32, height: u32, chroma: Chroma, planes: &[u8]) {
-    sink(Picture {
+    sink(Picture::from_bytes(
         width,
         height,
-        layout: match chroma {
+        match chroma {
             Chroma::Interleaved => Layout::Nv12,
             Chroma::Planar => Layout::I420,
         },
-        data: planes.to_vec(),
-    });
+        planes.to_vec(),
+    ));
 }
 
 /// Pictures from the capture thread to the encoder. The channel holds one; a picture that arrives while it is full
@@ -1114,9 +1114,10 @@ mod tests {
                     (picture.width, picture.height, picture.layout),
                     (width, height, layout)
                 );
-                assert_eq!(picture.data.len(), layout.len(width, height).unwrap());
-                assert!(picture.data[1..].iter().all(|&value| value == 128));
-                seen.lock().unwrap().push(picture.data[0]);
+                let data = picture.materialize().unwrap();
+                assert_eq!(data.len(), layout.len(width, height).unwrap());
+                assert!(data[1..].iter().all(|&value| value == 128));
+                seen.lock().unwrap().push(data[0]);
             });
             let cadence = Cadence::new(60);
             for frame in 0..60 {

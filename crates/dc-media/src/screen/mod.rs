@@ -230,8 +230,9 @@ mod tests {
         }
         let small = thumbnail_from(&bgra, 4, 2, 2, 2).unwrap();
         assert_eq!((small.width, small.height), (2, 1));
-        assert_eq!(&small.data[..4], &[0, 0, 255, 255]);
-        assert_eq!(&small.data[4..8], &[255, 0, 0, 255]);
+        let small_bytes = small.cpu_bytes().unwrap();
+        assert_eq!(&small_bytes[..4], &[0, 0, 255, 255]);
+        assert_eq!(&small_bytes[4..8], &[255, 0, 0, 255]);
         let same = thumbnail_from(&bgra, 4, 2, 100, 100).unwrap();
         assert_eq!((same.width, same.height), (4, 2));
     }

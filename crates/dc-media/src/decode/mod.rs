@@ -23,6 +23,8 @@ mod av1;
 #[cfg(windows)]
 mod d3d11;
 #[cfg(windows)]
+pub use d3d11::SharedNv12Handle;
+#[cfg(windows)]
 mod mf;
 #[cfg(windows)]
 mod mf_codec;
@@ -178,6 +180,10 @@ impl VodReorder {
     }
 }
 
+/// Consecutive live D3D11VA decode failures (across keyframe rebuilds) before downgrading to CPU MF.
+#[cfg(windows)]
+const MAX_LIVE_D3D11_FAILURES: u32 = 3;
+
 pub struct Decoder {
     inner: Option<Inner>,
     backend: Backend,
@@ -185,6 +191,14 @@ pub struct Decoder {
     /// Whether VOD MF H.264 rebuilds should retry D3D11VA; cleared once pre-first-frame fallback picks CPU MF.
     #[cfg(windows)]
     vod_prefer_d3d11: bool,
+    /// Whether live MF H.264 rebuilds should opt into zero-copy D3D11VA; cleared after pre-first-frame or repeated
+    /// D3D11VA failures downgrade the stream to CPU MF.
+    #[cfg(windows)]
+    live_prefer_d3d11: bool,
+    #[cfg(windows)]
+    live_adapter_luid: Option<u64>,
+    #[cfg(windows)]
+    live_d3d11_failures: u32,
     reorder: VodReorder,
     needs_keyframe: bool,
     /// The backend raised an error and is rebuilt at the next keyframe.
@@ -195,11 +209,53 @@ pub struct Decoder {
 
 impl Decoder {
     /// Hardware when the machine has the Media Foundation decoder, openh264 otherwise.
+    ///
+    /// Stays strictly on the CPU Media Foundation path on Windows; callers presenting zero-copy NV12 textures can opt
+    /// into [`Decoder::new_live_gpu`].
     pub fn new() -> Result<Self> {
         Self::hardware().or_else(|error| {
             tracing::debug!("hardware H.264 decoder unavailable: {error}");
             Self::software()
         })
+    }
+
+    /// Opt-in live H.264 decoder using shared D3D11VA zero-copy NV12 output on `adapter_luid` (or the default adapter
+    /// when `None`), falling back to CPU Media Foundation and then openh264 when unavailable.
+    pub fn new_live_gpu(adapter_luid: Option<u64>) -> Result<Self> {
+        #[cfg(windows)]
+        {
+            match mf::Decoder::new_live_gpu(adapter_luid) {
+                Ok(decoder) => {
+                    let mut wrapped =
+                        Self::with(Inner::Hardware(decoder), Backend::Hardware, false);
+                    wrapped.live_prefer_d3d11 = wrapped.uses_d3d11();
+                    wrapped.live_adapter_luid = adapter_luid;
+                    Ok(wrapped)
+                }
+                Err(error) => {
+                    tracing::debug!("hardware live H.264 decoder unavailable: {error}");
+                    Self::software()
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = adapter_luid;
+            Self::new()
+        }
+    }
+
+    /// Whether this decoder is currently backed by a Windows D3D11VA device.
+    pub fn uses_d3d11(&self) -> bool {
+        #[cfg(windows)]
+        {
+            matches!(
+                self.inner.as_ref(),
+                Some(Inner::Hardware(decoder)) if decoder.uses_d3d11()
+            )
+        }
+        #[cfg(not(windows))]
+        false
     }
 
     /// VOD decoder configured without low-latency flushing so Main/High MP4 B-frames reorder cleanly.
@@ -276,6 +332,12 @@ impl Decoder {
             vod,
             #[cfg(windows)]
             vod_prefer_d3d11,
+            #[cfg(windows)]
+            live_prefer_d3d11: false,
+            #[cfg(windows)]
+            live_adapter_luid: None,
+            #[cfg(windows)]
+            live_d3d11_failures: 0,
             reorder: VodReorder::new(if vod { VOD_MAX_REORDER } else { 0 }),
             needs_keyframe: true,
             dirty: false,
@@ -337,9 +399,33 @@ impl Decoder {
             .ok_or(DecodeError::Failed)?
             .decode(access_unit)
         {
-            Ok(picture) => picture,
+            Ok(picture) => {
+                #[cfg(windows)]
+                if self.live_prefer_d3d11 {
+                    self.live_prefer_d3d11 = self.uses_d3d11();
+                    if picture.is_some() {
+                        self.live_d3d11_failures = 0;
+                    }
+                }
+                picture
+            }
             Err(error) => {
                 tracing::debug!("H.264 decode failed: {error}");
+                #[cfg(windows)]
+                if self.live_prefer_d3d11 {
+                    if !self.uses_d3d11() {
+                        self.live_prefer_d3d11 = false;
+                    } else {
+                        self.live_d3d11_failures = self.live_d3d11_failures.saturating_add(1);
+                        if self.live_d3d11_failures >= MAX_LIVE_D3D11_FAILURES {
+                            tracing::warn!(
+                                failures = self.live_d3d11_failures,
+                                "live H.264 D3D11VA failed repeatedly; downgrading to CPU MF"
+                            );
+                            self.live_prefer_d3d11 = false;
+                        }
+                    }
+                }
                 self.needs_keyframe = true;
                 self.dirty = true;
                 return Err(DecodeError::Failed);
@@ -521,7 +607,33 @@ impl Decoder {
                 Inner::Hardware(decoder)
             }
             #[cfg(windows)]
-            Backend::Hardware => Inner::Hardware(mf::Decoder::new()?),
+            Backend::Hardware if self.live_prefer_d3d11 => {
+                match mf::Decoder::new_live_gpu(self.live_adapter_luid) {
+                    Ok(decoder) => {
+                        self.live_prefer_d3d11 = decoder.uses_d3d11();
+                        Inner::Hardware(decoder)
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            "live hardware H.264 rebuild failed, falling back to openh264: {error}"
+                        );
+                        self.live_prefer_d3d11 = false;
+                        self.backend = Backend::Software;
+                        Inner::software()?
+                    }
+                }
+            }
+            #[cfg(windows)]
+            Backend::Hardware => match mf::Decoder::new() {
+                Ok(decoder) => Inner::Hardware(decoder),
+                Err(error) => {
+                    tracing::debug!(
+                        "CPU MF H.264 rebuild failed, falling back to openh264: {error}"
+                    );
+                    self.backend = Backend::Software;
+                    Inner::software()?
+                }
+            },
             #[cfg(not(windows))]
             Backend::Hardware => return Err(Error::Unsupported("the hardware H.264 decoder")),
         });
@@ -592,12 +704,7 @@ fn yuv_to_picture(decoded: openh264::decoder::DecodedYUV<'_>) -> Result<Picture>
             )
         })
         .ok_or_else(|| Error::failed("decoded planes are shorter than their strides say"))?;
-    Ok(Picture {
-        width: width32,
-        height: height32,
-        layout: Layout::I420,
-        data,
-    })
+    Ok(Picture::from_bytes(width32, height32, Layout::I420, data))
 }
 
 enum VodInner {
@@ -1160,12 +1267,7 @@ mod tests {
     #[test]
     fn vod_reorder_buffer_emits_monotonic_pts_across_b_frame_patterns() {
         let mut reorder = VodReorder::new(VOD_MAX_REORDER);
-        let blank = Picture {
-            width: 2,
-            height: 2,
-            layout: Layout::Rgba,
-            data: vec![0; 16],
-        };
+        let blank = Picture::from_bytes(2, 2, Layout::Rgba, vec![0; 16]);
         let dts_to_pts = [
             0, 1_000_000, 333_333, 666_666, 2_000_000, 1_333_333, 1_666_666,
         ];
@@ -1295,7 +1397,7 @@ mod tests {
             for (index, unit) in units.iter().enumerate() {
                 let picture = whole.decode(unit).unwrap();
                 if index >= 26 {
-                    expected.push(picture.map(|p| p.data));
+                    expected.push(picture.and_then(|p| p.materialize().map(|b| b.to_vec())));
                 }
                 // The gap: pictures 6 to 23 never reach the second decoder.
                 if (6..24).contains(&index) {
@@ -1303,7 +1405,7 @@ mod tests {
                 }
                 let picture = resumed.decode(unit).unwrap();
                 if index >= 26 {
-                    got.push(picture.map(|p| p.data));
+                    got.push(picture.and_then(|p| p.materialize().map(|b| b.to_vec())));
                 }
             }
             assert!(

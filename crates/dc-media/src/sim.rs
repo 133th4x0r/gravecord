@@ -263,12 +263,12 @@ fn text_page(width: usize, height: usize) -> Vec<u8> {
 pub(crate) fn camera_rgba(pattern: &Pattern, index: u32, fps: u32) -> Vec<u8> {
     let mut yuv = Vec::new();
     pattern.frame(index, fps, &mut yuv);
-    Picture {
-        width: pattern.width as u32,
-        height: pattern.height as u32,
-        layout: Layout::I420,
-        data: yuv,
-    }
+    Picture::from_bytes(
+        pattern.width as u32,
+        pattern.height as u32,
+        Layout::I420,
+        yuv,
+    )
     .to_rgba()
     .unwrap_or_default()
 }
@@ -384,12 +384,7 @@ impl Source {
                                 break;
                             }
                         }
-                        let picture = Picture {
-                            width,
-                            height,
-                            layout: Layout::I420,
-                            data: yuv.clone(),
-                        };
+                        let picture = Picture::from_bytes(width, height, Layout::I420, yuv.clone());
                         let local = worker
                             .local
                             .lock()

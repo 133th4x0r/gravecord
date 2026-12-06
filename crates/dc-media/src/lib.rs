@@ -22,9 +22,9 @@ pub mod sim;
 pub mod synthetic;
 pub mod throttle;
 
+mod band_pool;
 #[cfg(all(test, windows))]
 mod bench;
-mod band_pool;
 mod convert;
 mod encode;
 #[cfg(windows)]
@@ -34,8 +34,10 @@ mod picture;
 mod quality;
 
 pub use convert::fit_size;
+#[cfg(windows)]
+pub use decode::SharedNv12Handle;
 pub use encode::Backend;
-pub use picture::{Colour, Layout, Picture, shrink_packed, shrink_packed_into};
+pub use picture::{Colour, Layout, Picture, PictureData, shrink_packed, shrink_packed_into};
 
 /// One encoded H.264 access unit in Annex B form, as the encoders hand it over.
 #[derive(Clone, Debug, PartialEq, Eq)]

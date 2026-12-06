@@ -990,12 +990,12 @@ fn list_thumbnail(id: &SourceId) -> Option<dc_media::Picture> {
 /// place of a real one, and the next refresh asks again.
 pub(super) fn is_blank(picture: &dc_media::Picture) -> bool {
     matches!(picture.layout, dc_media::Layout::Rgba)
-        && picture
-            .data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|pixel| pixel[0] < 3 && pixel[1] < 3 && pixel[2] < 3)
+        && picture.materialize().is_some_and(|data| {
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[0] < 3 && pixel[1] < 3 && pixel[2] < 3)
+        })
 }
 
 /// The listed sources of the last listing, for the picker's refresh order.

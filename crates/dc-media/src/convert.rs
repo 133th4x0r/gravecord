@@ -1272,13 +1272,13 @@ mod tests {
         let frame = raw(&data, 4, 2, 16, PixelOrder::Bgra);
         let half = downscale_rgba(frame, 2, 1).unwrap();
         assert_eq!((half.width, half.height), (2, 1));
-        assert_eq!(half.data, [0, 0, 0, 255, 255, 255, 255, 255]);
+        assert_eq!(half.cpu_bytes().unwrap(), &[0, 0, 0, 255, 255, 255, 255, 255]);
         let one = downscale_rgba(frame, 1, 1).unwrap();
-        assert_eq!(one.data, [128, 128, 128, 255]);
+        assert_eq!(one.cpu_bytes().unwrap(), &[128, 128, 128, 255]);
         // Channels land in RGBA order whatever the source order was.
         let blue_bgra = vec![255, 0, 0, 255];
         let pixel = downscale_rgba(raw(&blue_bgra, 1, 1, 4, PixelOrder::Bgra), 8, 8).unwrap();
-        assert_eq!(pixel.data, [0, 0, 255, 255]);
+        assert_eq!(pixel.cpu_bytes().unwrap(), &[0, 0, 255, 255]);
     }
 
     #[test]

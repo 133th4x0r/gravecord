@@ -287,10 +287,5 @@ fn nv12(buffer: &gst::BufferRef, info: &video::VideoInfo) -> Option<Picture> {
         width.div_ceil(2) as usize * 2,
         height.div_ceil(2) as usize,
     )?;
-    Some(Picture {
-        width,
-        height,
-        layout: Layout::Nv12,
-        data,
-    })
+    Picture::nv12(width, height, data)
 }

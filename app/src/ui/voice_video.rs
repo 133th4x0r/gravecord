@@ -300,6 +300,8 @@ pub(super) struct Video {
     main_hwnd: usize,
     /// The main window, which a new NV12 picture is presented in without a redraw (`Window::present_nv12`).
     main_window: Option<gpui::AnyWindowHandle>,
+    /// Packed DXGI adapter LUID of the main window's GPU renderer, published to live Windows D3D11VA decoders.
+    gpu_adapter_luid: Option<u64>,
     /// Video conversion was skipped on the last check because the window was minimized/occluded or preview paused.
     was_paused: bool,
     /// Previous `window.is_window_active()` value so returning focus immediately paints the latest decoded picture.
@@ -336,13 +338,76 @@ pub(super) struct Video {
     probed: HashMap<Key, std::time::Instant>,
 }
 
-/// An NV12 picture's bytes, shared with the decoded picture rather than copied.
+/// A CPU-backed NV12 picture's bytes, shared with the decoded picture rather than copied.
 struct PictureBytes(Arc<dc_media::Picture>);
 
 impl AsRef<[u8]> for PictureBytes {
     fn as_ref(&self) -> &[u8] {
-        &self.0.data
+        self.0.cpu_bytes().unwrap_or(&[])
     }
+}
+
+/// Safe adapter exposing a zero-copy `dc_media::SharedNv12Handle` to GPUI's DirectX renderer.
+#[cfg(windows)]
+struct SharedPicture(dc_media::SharedNv12Handle);
+
+#[cfg(windows)]
+impl gpui::SharedD3d11Nv12 for SharedPicture {
+    fn device_id(&self) -> u64 {
+        self.0.device_id()
+    }
+
+    fn adapter_luid(&self) -> u64 {
+        self.0.adapter_luid()
+    }
+
+    fn pool_id(&self) -> u64 {
+        self.0.pool_id()
+    }
+
+    fn slot_index(&self) -> u32 {
+        self.0.slot_index()
+    }
+
+    fn texture_nt_handle(&self) -> usize {
+        self.0.texture_nt_handle()
+    }
+
+    fn ready_fence_nt_handle(&self) -> usize {
+        self.0.ready_fence_nt_handle()
+    }
+
+    fn release_fence_nt_handle(&self) -> usize {
+        self.0.release_fence_nt_handle()
+    }
+
+    fn ready_value(&self) -> u64 {
+        self.0.ready_value()
+    }
+
+    fn next_release_value(&self) -> u64 {
+        self.0.next_release_value()
+    }
+
+    fn mark_released(&self, release_value: u64) {
+        self.0.mark_released(release_value);
+    }
+
+    fn report_device_error(&self) {
+        self.0.report_device_error();
+    }
+
+    fn to_cpu_nv12(&self) -> Option<Arc<[u8]>> {
+        self.0.to_cpu_nv12()
+    }
+}
+
+fn nv12_source(picture: Arc<dc_media::Picture>) -> gpui::Nv12Source {
+    #[cfg(windows)]
+    if let Some(shared) = picture.shared_nv12() {
+        return gpui::Nv12Source::SharedD3d11(Arc::new(SharedPicture(shared.clone())));
+    }
+    gpui::Nv12Source::Cpu(Arc::new(PictureBytes(picture)))
 }
 
 /// Whether the call view draws decoded NV12 pictures on the GPU, which converts and scales them as it draws, rather
@@ -701,6 +766,13 @@ impl Root {
         if self.video.main_window.is_none() {
             self.video.main_window = Some(window.window_handle());
         }
+        let luid = window.gpu_adapter_luid();
+        if self.video.gpu_adapter_luid != luid {
+            self.video.gpu_adapter_luid = luid;
+            if let Some(call) = &self.call {
+                call.controls.set_video_gpu_adapter_luid(luid);
+            }
+        }
         let active = window.is_window_active();
         let regained = active && !self.video.last_window_active;
         self.video.last_window_active = active;
@@ -722,6 +794,8 @@ impl Root {
         let Some(call) = &self.call else {
             return;
         };
+        call.controls
+            .set_video_gpu_adapter_luid(self.video.gpu_adapter_luid);
         call.controls
             .set_video_sink(Some(Arc::new(move |frame| frames.store(frame))));
         self.apply_stream_attenuation();
@@ -937,7 +1011,7 @@ impl Root {
                     generation: seq,
                     width: picture.width,
                     height: picture.height,
-                    data: Arc::new(PictureBytes(picture)),
+                    source: nv12_source(picture),
                     colour: gpui::Nv12Colour {
                         bt709: colour.bt709,
                         full_range: colour.full_range,
@@ -1290,8 +1364,11 @@ impl Root {
             bounds,
             self.video.scale.get(),
         );
+        let Some(raw) = picture.materialize() else {
+            return "not written: picture bytes unavailable".to_owned();
+        };
         let mut bytes = header.clone().into_bytes();
-        bytes.extend_from_slice(&picture.data);
+        bytes.extend_from_slice(&raw);
         match std::fs::write(path, bytes) {
             Ok(()) => header.trim_end().to_owned(),
             Err(error) => format!("not written: {error}"),
@@ -1915,12 +1992,7 @@ impl Root {
             self.video.frames.store(dc_voice::RemoteFrame {
                 user: owner,
                 source: dc_voice::VideoSource::Stream(owner),
-                picture: dc_media::Picture {
-                    width,
-                    height,
-                    layout: dc_media::Layout::Rgba,
-                    data,
-                },
+                picture: dc_media::Picture::from_bytes(width, height, dc_media::Layout::Rgba, data),
                 colour: dc_media::Colour::default(),
             });
         }
@@ -2744,12 +2816,7 @@ mod tests {
         RemoteFrame {
             user,
             source,
-            picture: dc_media::Picture {
-                width: 2,
-                height: 2,
-                layout: dc_media::Layout::Rgba,
-                data: vec![0; 16],
-            },
+            picture: dc_media::Picture::from_bytes(2, 2, dc_media::Layout::Rgba, vec![0; 16]),
             colour: dc_media::Colour::default(),
         }
     }
@@ -2831,7 +2898,7 @@ mod probe_tests {
             generation,
             width: 4,
             height: 2,
-            data: Arc::new(vec![0u8; gpui::Nv12Frame::len(4, 2)]),
+            source: gpui::Nv12Source::Cpu(Arc::new(vec![0u8; gpui::Nv12Frame::len(4, 2)])),
             colour: gpui::Nv12Colour::default(),
         })
     }
@@ -2844,24 +2911,24 @@ mod probe_tests {
         let switched_odd: Key = (2, VideoSource::Stream(2));
         let cpu_only: Key = (3, VideoSource::Camera);
 
-        let even = dc_media::Picture {
-            width: 4,
-            height: 2,
-            layout: dc_media::Layout::Nv12,
-            data: vec![0u8; dc_media::Layout::Nv12.len(4, 2).unwrap()],
-        };
-        let odd = dc_media::Picture {
-            width: 3,
-            height: 2,
-            layout: dc_media::Layout::Nv12,
-            data: vec![0u8; dc_media::Layout::Nv12.len(3, 2).unwrap()],
-        };
-        let i420 = dc_media::Picture {
-            width: 4,
-            height: 2,
-            layout: dc_media::Layout::I420,
-            data: vec![0u8; dc_media::Layout::I420.len(4, 2).unwrap()],
-        };
+        let even = dc_media::Picture::from_bytes(
+            4,
+            2,
+            dc_media::Layout::Nv12,
+            vec![0u8; dc_media::Layout::Nv12.len(4, 2).unwrap()],
+        );
+        let odd = dc_media::Picture::from_bytes(
+            3,
+            2,
+            dc_media::Layout::Nv12,
+            vec![0u8; dc_media::Layout::Nv12.len(3, 2).unwrap()],
+        );
+        let i420 = dc_media::Picture::from_bytes(
+            4,
+            2,
+            dc_media::Layout::I420,
+            vec![0u8; dc_media::Layout::I420.len(4, 2).unwrap()],
+        );
         assert!(gpu_picture(&even));
         assert!(!gpu_picture(&odd));
         assert!(!gpu_picture(&i420));
@@ -2921,12 +2988,12 @@ mod probe_tests {
         let frame_for = |user| RemoteFrame {
             user,
             source: VideoSource::Stream(user),
-            picture: dc_media::Picture {
-                width: 4,
-                height: 2,
-                layout: dc_media::Layout::Nv12,
-                data: vec![0u8; dc_media::Layout::Nv12.len(4, 2).unwrap()],
-            },
+            picture: dc_media::Picture::from_bytes(
+                4,
+                2,
+                dc_media::Layout::Nv12,
+                vec![0u8; dc_media::Layout::Nv12.len(4, 2).unwrap()],
+            ),
             colour: dc_media::Colour::default(),
         };
         video.frames.store(frame_for(10));
@@ -3016,7 +3083,7 @@ mod gpu_colour_tests {
             generation: 1,
             width,
             height,
-            data: Arc::new(vec![0u8; len]),
+            source: gpui::Nv12Source::Cpu(Arc::new(vec![0u8; len])),
             colour: gpui::Nv12Colour::default(),
         };
         assert_eq!(gpui::Nv12Frame::len(4, 2), 12);
@@ -3054,12 +3121,12 @@ mod gpu_colour_tests {
                 data[at + 1] = BARS[x / 2].2;
             }
         }
-        let picture = dc_media::Picture {
-            width: width as u32,
-            height: height as u32,
-            layout: dc_media::Layout::Nv12,
+        let picture = dc_media::Picture::from_bytes(
+            width as u32,
+            height as u32,
+            dc_media::Layout::Nv12,
             data,
-        };
+        );
         assert!(super::gpu_picture(&picture));
         for (bt709, full_range) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut cpu = vec![0u8; width * height * 4];
