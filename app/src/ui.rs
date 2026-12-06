@@ -12049,6 +12049,7 @@ impl Root {
         };
         let mut run_font: Font = font(if style.code { MONO } else { SANS });
         run_font.features = kerning();
+        run_font.fallbacks = Some(crate::intl::font_fallbacks());
         run_font.weight = match (
             style.bold,
             mention,
@@ -16781,6 +16782,7 @@ impl Root {
 fn editor_style() -> EditorStyle {
     let mut text_font: Font = font(SANS);
     text_font.features = kerning();
+    text_font.fallbacks = Some(crate::intl::font_fallbacks());
     EditorStyle {
         font: text_font,
         size: crate::editor::FONT_SIZE,

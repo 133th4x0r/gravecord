@@ -306,10 +306,25 @@ impl Root {
             self.trim_memory_under_pressure(cx);
         }
         let redraw = redraws(reason);
+        let detach_hidden = matches!(reason, Hidden | HiddenAgain);
         // After the pictures released above have left the atlas (their drops are deferred too).
         cx.defer(move |cx| {
             if redraw {
                 cx.refresh_windows();
+            }
+            super::memory_trim::trim_gpui_buffers(cx);
+            if detach_hidden {
+                // Spawn onto the next foreground turn so no window is mid-`update_window_erased`.
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        for handle in cx.windows() {
+                            let _ = handle
+                                .update(cx, |_, window, _| window.release_hidden_swap_chain());
+                        }
+                        crate::heap_trim::wake();
+                    });
+                })
+                .detach();
             }
             crate::heap_trim::wake();
         });
