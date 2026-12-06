@@ -172,9 +172,10 @@ fn search_matches(channel: &Channel, query: &str) -> bool {
             .contains(query)
 }
 
-/// Whether the channel list includes `channel` (module 808728 + 791513): non-category channels require `VIEW_CHANNEL`
-/// and must not be server-obfuscated unless holding the active voice call (`selectedVoiceChannelId`); categories
-/// show when a child shows, or when empty with `VIEW_CHANNEL | MANAGE_CHANNELS`.
+/// Whether the channel list includes `channel` (module 808728 + 791513): a Server Hub's type-20 channel never
+/// appears, and non-category channels require `VIEW_CHANNEL` and must not be server-obfuscated unless holding the
+/// active voice call (`selectedVoiceChannelId`); categories show when a child shows, or when empty with
+/// `VIEW_CHANNEL | MANAGE_CHANNELS`.
 pub(super) fn sidebar_channel_visible(
     guild: &Guild,
     channel: &Channel,
@@ -217,7 +218,8 @@ pub(super) fn sidebar_channel_visible(
     me.is_none_or(|me| permissions::can_in_channel(guild, channel, me, permissions::VIEW_CHANNEL))
 }
 
-/// Whether `channel_id` is an accessible non-category guild channel or thread that may be selected or opened.
+/// Whether `channel_id` is an accessible non-category guild channel or thread that may be selected or opened
+/// (module 95701 leaves `GUILD_SPACE` out of the selectable channels unconditionally).
 pub(super) fn guild_channel_selectable(
     guild: &Guild,
     channel_id: Id,
@@ -389,7 +391,7 @@ impl Root {
             })
     }
 
-    /// Whether the sidebar lists the channel at all (modules 808728 and 791513).
+    /// Whether the sidebar lists the channel at all (modules 808728, 791513 and 95701).
     pub(super) fn sidebar_can_view(&self, guild: &Guild, channel: &Channel) -> bool {
         sidebar_channel_visible(
             guild,
