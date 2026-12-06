@@ -17,9 +17,12 @@ use super::d3d11::{D3d11Readback, MAX_OUTPUT_BYTES};
 use crate::mfrt::Runtime;
 use crate::picture::pack_plane;
 use crate::{Error, Layout, Picture, Result};
-use windows::Win32::{
-    Media::MediaFoundation::*,
-    System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+use windows::{
+    Win32::{
+        Media::MediaFoundation::*,
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+    },
+    core::Interface,
 };
 
 /// 100 ns units per picture at a nominal 30 fps; only monotonicity matters to the decoder.
@@ -774,12 +777,25 @@ impl Decoder {
 
 impl Drop for Decoder {
     fn drop(&mut self) {
-        // SAFETY: stop immediately; pending pictures are disposable.
+        self.replay = None;
+        // SAFETY: stop immediately; pending pictures are disposable, detaching the D3D11 manager releases
+        // internal DXVA surface pools, and `IMFShutdown::Shutdown` releases MFT worker state before COM drop.
         unsafe {
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             let _ = self
                 .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = self
+                .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            if self.d3d11.is_some() {
+                let _ = self
+                    .transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+            }
+            if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
+                let _ = shutdown.Shutdown();
+            }
         }
     }
 }
@@ -1156,5 +1172,32 @@ mod tests {
     #[test]
     fn max_output_bytes_is_64_mib() {
         assert_eq!(MAX_OUTPUT_BYTES, 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn d3d11_decoders_detach_manager_and_shutdown_cleanly_on_drop() {
+        let mut generator = crate::synthetic::Generator::new(320, 180, 30, 500_000).unwrap();
+        let keyframe = generator.next(true).unwrap().unwrap();
+        let delta = generator.next(false).unwrap().unwrap();
+
+        let mut vod = Decoder::new_vod().unwrap();
+        let _ = vod.decode_vod(&keyframe.data, 0).unwrap();
+        let _ = vod.decode_vod(&delta.data, TICKS_PER_PICTURE).unwrap();
+        drop(vod);
+
+        let mut live = Decoder::new_live_gpu(None).unwrap();
+        let first = live.decode(&keyframe.data).unwrap().expect("live keyframe");
+        let second = live.decode(&delta.data).unwrap().expect("live delta");
+        drop(live);
+        // Any UI-held picture frame remains safe to inspect and drop after decoder teardown.
+        assert_eq!((first.width, first.height), (320, 180));
+        assert_eq!((second.width, second.height), (320, 180));
+        drop(first);
+        drop(second);
+
+        // Reopening right after clean drop succeeds without dangling D3D11/MF state.
+        let mut reopened = Decoder::new_live_gpu(None).unwrap();
+        assert!(reopened.decode(&keyframe.data).unwrap().is_some());
+        drop(reopened);
     }
 }

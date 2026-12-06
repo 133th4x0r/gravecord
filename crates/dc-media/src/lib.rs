@@ -93,6 +93,13 @@ pub fn rtp_ticks(elapsed: std::time::Duration) -> u32 {
     (elapsed.as_micros() * 90 / 1000) as u32
 }
 
+/// Releases pooled row-band conversion staging, worker output, scratch, and axis-cache buffers without spawning
+/// worker threads if the pool has not been used yet.
+pub fn trim_scratch() {
+    band_pool::trim();
+    convert::clear_axis_cache();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

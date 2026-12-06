@@ -45,7 +45,7 @@ use windows::{
                     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
                     DXGI_SAMPLE_DESC,
                 },
-                IDXGIDevice,
+                IDXGIDevice, IDXGIDevice3,
             },
             Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow},
         },
@@ -95,19 +95,29 @@ fn drain_latest<T>(mut next: impl FnMut() -> Option<T>) -> Option<T> {
     Some(latest)
 }
 
-struct BufferPool(Mutex<Vec<Vec<u8>>>);
+struct BufferPool {
+    buffers: Mutex<Vec<Vec<u8>>>,
+    closed: AtomicBool,
+}
 
 impl BufferPool {
     fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Vec::with_capacity(FRAME_POOL_LIMIT))))
+        Arc::new(Self {
+            buffers: Mutex::new(Vec::with_capacity(FRAME_POOL_LIMIT)),
+            closed: AtomicBool::new(false),
+        })
     }
 
     fn take(&self, needed: usize) -> Vec<u8> {
-        let mut pool = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let mut buf = if let Some(index) = pool.iter().position(|b| b.capacity() >= needed) {
-            pool.swap_remove(index)
+        let mut buf = if self.closed.load(Ordering::Acquire) {
+            Vec::new()
         } else {
-            pool.pop().unwrap_or_default()
+            let mut pool = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(index) = pool.iter().position(|b| b.capacity() >= needed) {
+                pool.swap_remove(index)
+            } else {
+                pool.pop().unwrap_or_default()
+            }
         };
         buf.clear();
         if buf.capacity() < needed {
@@ -117,14 +127,28 @@ impl BufferPool {
     }
 
     fn put(&self, mut buf: Vec<u8>) {
-        if buf.capacity() == 0 {
+        if buf.capacity() == 0 || self.closed.load(Ordering::Acquire) {
             return;
         }
         buf.clear();
-        let mut pool = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if pool.len() < FRAME_POOL_LIMIT {
+        let mut pool = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.closed.load(Ordering::Acquire) && pool.len() < FRAME_POOL_LIMIT {
             pool.push(buf);
         }
+    }
+
+    fn clear(&self) {
+        let dropped = {
+            let mut pool = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
+            self.closed.store(true, Ordering::Release);
+            std::mem::take(&mut *pool)
+        };
+        drop(dropped);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.buffers.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -213,6 +237,7 @@ struct Reader {
     sdr_white_scrgb: f32,
     tonemapper: Option<HdrTonemapper>,
     buffers: Arc<BufferPool>,
+    stopped: bool,
 }
 
 const TONEMAP_HLSL: &[u8] = b"
@@ -764,6 +789,7 @@ impl Capture {
                 sdr_white_scrgb,
                 tonemapper,
                 buffers: BufferPool::new(),
+                stopped: false,
             },
             Box::new(deliver) as Box<dyn FnMut(Frame) + Send>,
         ))));
@@ -792,6 +818,9 @@ impl Capture {
                     return Ok(());
                 };
                 let Locked((reader, deliver)) = &mut *guard;
+                if reader.stopped {
+                    return Ok(());
+                }
                 if let Ok(Some(captured)) = read_frame(reader, pool, frame, at) {
                     deliver(captured);
                 }
@@ -934,6 +963,26 @@ impl Drop for Capture {
         let _ = self.item.RemoveClosed(self.closed);
         let _ = self.session.Close();
         let _ = self.pool.Close();
+        {
+            let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+            let Locked((reader, _)) = &mut *guard;
+            reader.stopped = true;
+            // SAFETY: `self.reader` serializes all immediate-context access and the session/pool are already closed.
+            unsafe {
+                reader.context.ClearState();
+            }
+            reader.staging = None;
+            reader.tonemapper = None;
+            reader.buffers.clear();
+            // SAFETY: flushes deferred resource destruction and asks DXGI to release driver staging/command pools.
+            unsafe {
+                reader.context.Flush();
+                if let Ok(dxgi) = reader.device.cast::<IDXGIDevice3>() {
+                    dxgi.Trim();
+                }
+            }
+            let _ = reader.d3d.Close();
+        }
         if let Some(queue) = self.dispatcher_queue.take() {
             let _ = queue.ShutdownQueueAsync();
             let mut msg = MSG::default();
@@ -1320,7 +1369,34 @@ mod tests {
         for _ in 0..(FRAME_POOL_LIMIT + 3) {
             pool.put(vec![0u8; 4096]);
         }
-        assert_eq!(pool.0.lock().unwrap().len(), FRAME_POOL_LIMIT);
+        assert_eq!(pool.len(), FRAME_POOL_LIMIT);
+    }
+
+    #[test]
+    fn buffer_pool_clear_drops_buffers_and_rejects_late_frame_returns() {
+        let pool = BufferPool::new();
+        let in_flight = pool.take(8192);
+        pool.put(vec![0u8; 8192]);
+        assert_eq!(pool.len(), 1);
+
+        let frame = Frame {
+            width: 64,
+            height: 32,
+            data: in_flight,
+            at: Instant::now(),
+            hdr: false,
+            pool: Some(Arc::clone(&pool)),
+        };
+
+        pool.clear();
+        assert_eq!(pool.len(), 0);
+        assert_eq!(pool.buffers.lock().unwrap().capacity(), 0);
+
+        // An in-flight Frame dropped after Capture::drop must not repopulate the closed pool.
+        drop(frame);
+        pool.put(vec![0u8; 8192]);
+        assert_eq!(pool.len(), 0);
+        assert_eq!(pool.buffers.lock().unwrap().capacity(), 0);
     }
 
     #[test]

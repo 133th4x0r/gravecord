@@ -292,6 +292,9 @@ impl Drop for Worker {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        *self.state.preview.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.state.local.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        crate::trim_scratch();
     }
 }
 
@@ -915,20 +918,25 @@ pub(super) fn thumbnail(
 ) -> Result<Picture> {
     let (send, receive) = mpsc::sync_channel::<Frame>(1);
     let cancel = AtomicBool::new(false);
-    let _capture = Capture::start(
+    let captured = Arc::new(AtomicBool::new(false));
+    let want_flag = Arc::clone(&captured);
+    let capture = Capture::start(
         source,
         false,
         30,
         &cancel,
-        || true,
+        move || !want_flag.load(Ordering::Acquire),
         move |frame| {
-            let _ = send.try_send(frame);
+            if !captured.swap(true, Ordering::AcqRel) {
+                let _ = send.try_send(frame);
+            }
         },
         || {},
     )?;
     let frame = receive
         .recv_timeout(Duration::from_secs(3))
         .map_err(|_| Error::unavailable("the source produced no picture"))?;
+    drop(capture);
     thumbnail_from(
         &frame.data,
         frame.width,
