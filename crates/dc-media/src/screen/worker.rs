@@ -417,6 +417,39 @@ fn rising(captured: Duration, previous: Option<Duration>) -> Duration {
     }
 }
 
+fn gop_override_for(settings: &Settings) -> Option<u32> {
+    settings.overrides.keyframe_interval_ms.map(|ms| {
+        if ms == 0 {
+            0
+        } else {
+            ((u64::from(settings.fps) * ms + 500) / 1000).clamp(1, u64::from(u32::MAX)) as u32
+        }
+    })
+}
+
+fn open_encoder(
+    capture: &Capture,
+    config: Config,
+    bitrate: u32,
+    gop_override: Option<u32>,
+) -> Result<Encoder> {
+    #[cfg(windows)]
+    {
+        Encoder::new_with_d3d11(
+            Config { bitrate, ..config },
+            gop_override,
+            capture.adapter_luid(),
+            capture.adapter_vendor(),
+            None,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = capture;
+        Encoder::new_with_gop(Config { bitrate, ..config }, gop_override)
+    }
+}
+
 fn run(
     state: &Arc<State>,
     settings: Settings,
@@ -426,9 +459,16 @@ fn run(
     let _unthrottled = crate::throttle::Guard::acquire();
     let (frames_send, frames) = mpsc::sync_channel::<Frame>(1);
     let handoff = Arc::new(Handoff::default());
+    // Hold frame admission briefly on Windows until the GPU-direct encoder check completes so the first frame skips
+    // full-resolution staging allocation when zero-copy NV12 mode activates.
+    let ready = Arc::new(AtomicBool::new(!cfg!(windows)));
     let gate = state.clone();
+    let ready_gate = ready.clone();
     let want = move || {
-        if gate.stop.load(Ordering::Acquire) || gate.held.load(Ordering::Acquire) {
+        if !ready_gate.load(Ordering::Acquire)
+            || gate.stop.load(Ordering::Acquire)
+            || gate.held.load(Ordering::Acquire)
+        {
             return false;
         }
         gate.cadence.admit(micros(gate.origin).max(1))
@@ -448,8 +488,10 @@ fn run(
             Some("The shared window or display was closed".into());
         closed.stop.store(true, Ordering::Release);
     };
-    // Dropped when this function returns, which removes the handlers before the channel goes away.
-    let capture = Capture::start(
+    // Declared BEFORE `last_frame` and `encoder` so reverse declaration drop order ALWAYS releases `encoder` (which
+    // borrows `capture`'s `IMFDXGIDeviceManager`) and any pooled GPU `last_frame` strictly before `capture` drops.
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut capture = Capture::start(
         settings.source,
         settings.cursor,
         settings.fps,
@@ -472,9 +514,50 @@ fn run(
         profile: Profile::Main,
         content: Content::Screen,
     };
-    let mut encoder: Option<Encoder> = None;
-    let mut yuv = vec![0u8; settings.width as usize * settings.height as usize * 3 / 2];
+    let gop_override = gop_override_for(&settings);
+    let yuv_len = settings.width as usize * settings.height as usize * 3 / 2;
+    let mut yuv: Vec<u8> = Vec::new();
     let mut last_frame: Option<Frame> = None;
+    let mut encoder: Option<Encoder> = None;
+    #[cfg(windows)]
+    let mut gpu_mode = false;
+    #[cfg(windows)]
+    {
+        if super::capture::gpu_encode_enabled()
+            && let Some(manager_raw) = capture.d3d11_manager_raw()
+        {
+            let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
+            match Encoder::new_with_d3d11(
+                Config { bitrate, ..config },
+                gop_override,
+                capture.adapter_luid(),
+                capture.adapter_vendor(),
+                Some(manager_raw),
+            ) {
+                Ok(mut enc) => {
+                    if enc.uses_d3d11()
+                        && capture.set_gpu_output(Some((settings.width, settings.height)))
+                    {
+                        gpu_mode = true;
+                        tracing::info!(
+                            width = settings.width,
+                            height = settings.height,
+                            "enabled zero-copy GPU WGC -> NV12 -> Media Foundation H.264 encode"
+                        );
+                    } else if enc.uses_d3d11() {
+                        let _ = enc.disable_d3d11();
+                    }
+                    encoder = Some(enc);
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        "D3D11 hardware encoder startup unavailable ({error}); using CPU path"
+                    );
+                }
+            }
+        }
+        ready.store(true, Ordering::Release);
+    }
     let mut last_encoded = Instant::now();
     let mut last_preview = Instant::now() - PREVIEW_INTERVAL;
     let mut initial_preview_sent = false;
@@ -535,6 +618,11 @@ fn run(
                         &mut stats,
                         &mut last_out,
                     )?;
+                    #[cfg(windows)]
+                    if gpu_mode && !enc.uses_d3d11() {
+                        gpu_mode = false;
+                        capture.set_gpu_output(None);
+                    }
                 }
                 // Held frames are skipped on purpose; only a source that stopped delivering is stale.
                 if state.held.load(Ordering::Acquire) {
@@ -591,38 +679,19 @@ fn run(
         if encoder.is_none() {
             // Opened at the rate asked for now, not the top: the first keyframe is sized for it.
             let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
-            let gop_override = settings.overrides.keyframe_interval_ms.map(|ms| {
-                if ms == 0 {
-                    0
-                } else {
-                    ((u64::from(settings.fps) * ms + 500) / 1000).clamp(1, u64::from(u32::MAX))
-                        as u32
-                }
-            });
-            encoder = Some(Encoder::new_with_gop(
-                Config { bitrate, ..config },
-                gop_override,
-            )?);
+            encoder = Some(open_encoder(&capture, config, bitrate, gop_override)?);
         }
         let Some(encoder) = encoder.as_mut() else {
             continue;
         };
         encoder.set_bitrate(settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire)))?;
-        let chroma = encoder.chroma();
-        let converting = Instant::now();
-        to_yuv420_vec(
-            &mut frame.data,
-            SourceMeta {
-                width: frame_w as usize,
-                height: frame_h as usize,
-                stride: frame_w as usize * 4,
-                order: PixelOrder::Bgra,
-            },
-            settings.width as usize,
-            settings.height as usize,
-            chroma,
-            &mut yuv,
-        )?;
+        #[cfg(windows)]
+        if gpu_mode && (!encoder.uses_d3d11() || frame.gpu.is_none()) {
+            gpu_mode = false;
+            capture.set_gpu_output(None);
+            encoder.disable_d3d11()?;
+        }
+
         let force = state.keyframe.swap(false, Ordering::AcqRel);
         if force {
             stats.keyframes.asked(Instant::now());
@@ -642,12 +711,79 @@ fn run(
                 }
                 Err(error) => tracing::warn!("screen share encoder restart failed: {error}"),
             }
+            #[cfg(windows)]
+            if gpu_mode && !encoder.uses_d3d11() {
+                gpu_mode = false;
+                capture.set_gpu_output(None);
+            }
         }
-        let chroma = if chroma == encoder.chroma() {
-            chroma
+
+        let at = rising(captured_at.saturating_duration_since(state.origin), last_at);
+        last_at = Some(at);
+
+        #[cfg(windows)]
+        let mut encoded_on_gpu = false;
+        #[cfg(windows)]
+        let (convert_elapsed, encode_elapsed, output, local_chroma) = if gpu_mode
+            && let Some(gpu) = frame.gpu.as_ref()
+        {
+            let encoding = Instant::now();
+            match encoder.encode_d3d11_at(gpu.texture(), force, at) {
+                Ok(output) => {
+                    encoded_on_gpu = true;
+                    (
+                        Duration::ZERO,
+                        encoding.elapsed(),
+                        output,
+                        Chroma::Interleaved,
+                    )
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "disabling zero-copy GPU encode after failure ({error}); switching to CPU path"
+                    );
+                    gpu_mode = false;
+                    capture.set_gpu_output(None);
+                    encoder.disable_d3d11()?;
+                    let converting = Instant::now();
+                    if capture.read_nv12_frame(gpu, &mut yuv).is_err() {
+                        last_frame = None;
+                        state.keyframe.store(true, Ordering::Release);
+                        continue;
+                    }
+                    let convert_elapsed = converting.elapsed();
+                    let re_encoding = Instant::now();
+                    let output = encoder.encode_at(&yuv, Chroma::Interleaved, true, at)?;
+                    (
+                        convert_elapsed,
+                        re_encoding.elapsed(),
+                        output,
+                        Chroma::Interleaved,
+                    )
+                }
+            }
+        } else if let Some(gpu) = frame.gpu.as_ref() {
+            // In-flight GPU frame or idle repeat right after disabling GPU mode: read back NV12 directly.
+            let converting = Instant::now();
+            if capture.read_nv12_frame(gpu, &mut yuv).is_err() {
+                last_frame = None;
+                continue;
+            }
+            let convert_elapsed = converting.elapsed();
+            let encoding = Instant::now();
+            let output = encoder.encode_at(&yuv, Chroma::Interleaved, force, at)?;
+            (
+                convert_elapsed,
+                encoding.elapsed(),
+                output,
+                Chroma::Interleaved,
+            )
         } else {
-            // The restart moved to the other backend: convert again in its layout.
+            if yuv.len() != yuv_len {
+                yuv.resize(yuv_len, 0);
+            }
             let chroma = encoder.chroma();
+            let converting = Instant::now();
             to_yuv420_vec(
                 &mut frame.data,
                 SourceMeta {
@@ -661,15 +797,41 @@ fn run(
                 chroma,
                 &mut yuv,
             )?;
-            chroma
+            let convert_elapsed = converting.elapsed();
+            let encoding = Instant::now();
+            let output = encoder.encode_at(&yuv, chroma, force, at)?;
+            (convert_elapsed, encoding.elapsed(), output, chroma)
         };
-        let encoding = Instant::now();
-        let at = rising(captured_at.saturating_duration_since(state.origin), last_at);
-        last_at = Some(at);
-        let output = encoder.encode_at(&yuv, chroma, force, at)?;
+
+        #[cfg(not(windows))]
+        let (convert_elapsed, encode_elapsed, output, local_chroma) = {
+            if yuv.len() != yuv_len {
+                yuv.resize(yuv_len, 0);
+            }
+            let chroma = encoder.chroma();
+            let converting = Instant::now();
+            to_yuv420_vec(
+                &mut frame.data,
+                SourceMeta {
+                    width: frame_w as usize,
+                    height: frame_h as usize,
+                    stride: frame_w as usize * 4,
+                    order: PixelOrder::Bgra,
+                },
+                settings.width as usize,
+                settings.height as usize,
+                chroma,
+                &mut yuv,
+            )?;
+            let convert_elapsed = converting.elapsed();
+            let encoding = Instant::now();
+            let output = encoder.encode_at(&yuv, chroma, force, at)?;
+            (convert_elapsed, encoding.elapsed(), output, chroma)
+        };
+
         stats.frame(
-            encoding - converting,
-            encoding.elapsed(),
+            convert_elapsed,
+            encode_elapsed,
             output.as_ref().map_or(0, |output| output.data.len()),
         );
         state.backend.store(
@@ -713,6 +875,11 @@ fn run(
             &mut stats,
             &mut last_out,
         )?;
+        #[cfg(windows)]
+        if gpu_mode && !encoder.uses_d3d11() {
+            gpu_mode = false;
+            capture.set_gpu_output(None);
+        }
         stats.report(
             (frame_w, frame_h),
             (settings.width, settings.height),
@@ -725,22 +892,66 @@ fn run(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        #[cfg(windows)]
+        if encoded_on_gpu {
+            if let Some(sink) = local
+                && let Some(gpu) = frame.gpu.as_ref()
+                && capture.read_nv12_frame(gpu, &mut yuv).is_ok()
+            {
+                publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
+            } else if !yuv.is_empty() {
+                yuv = Vec::new();
+            }
+        } else if let Some(sink) = local {
+            publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
+        }
+        #[cfg(not(windows))]
         if let Some(sink) = local {
-            publish_local(&sink, settings.width, settings.height, chroma, &yuv);
+            publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
         }
         if preview_due {
-            let raw = Raw {
-                width: frame_w as usize,
-                height: frame_h as usize,
-                stride: frame_w as usize * 4,
-                order: PixelOrder::Bgra,
-                data: &frame.data,
-            };
-            if let Ok(downscaled) = downscale_rgba(raw, PREVIEW_WIDTH, PREVIEW_HEIGHT) {
-                *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
+            #[cfg(windows)]
+            if let Some(gpu) = frame.gpu.as_ref() {
+                if let Some(downscaled) = capture.read_gpu_preview(
+                    gpu,
+                    frame_w,
+                    frame_h,
+                    PREVIEW_WIDTH,
+                    PREVIEW_HEIGHT,
+                ) {
+                    *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
+                }
+            } else {
+                let raw = Raw {
+                    width: frame_w as usize,
+                    height: frame_h as usize,
+                    stride: frame_w as usize * 4,
+                    order: PixelOrder::Bgra,
+                    data: &frame.data,
+                };
+                if let Ok(downscaled) = downscale_rgba(raw, PREVIEW_WIDTH, PREVIEW_HEIGHT) {
+                    *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let raw = Raw {
+                    width: frame_w as usize,
+                    height: frame_h as usize,
+                    stride: frame_w as usize * 4,
+                    order: PixelOrder::Bgra,
+                    data: &frame.data,
+                };
+                if let Ok(downscaled) = downscale_rgba(raw, PREVIEW_WIDTH, PREVIEW_HEIGHT) {
+                    *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
+                }
             }
         }
     }
+    // Always release the encoder and any pooled GPU frame before tearing down capture's D3D11 device & manager.
+    drop(encoder);
+    drop(last_frame);
+    drop(capture);
     if let Some(error) = state
         .error
         .lock()
