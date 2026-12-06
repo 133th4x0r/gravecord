@@ -169,29 +169,23 @@ impl Root {
 
     /// Releases what the surfaces hold that no view is using.
     fn trim_memory(&mut self, cx: &mut gpui::App) {
-        self.trim_memory_with(false, cx);
+        let empty = std::collections::HashSet::new();
+        self.trim_memory_with(false, &empty, cx);
         trim_gpui_buffers_if_idle(Instant::now(), cx);
         self.update_power_mode(cx);
     }
 
-    /// The timer's pass with the encoded pictures held to their pressure budgets, then the stores that are fetched
-    /// again on their own: the messages of channels shown nowhere, and the fetched profiles of people not shown.
-    pub(super) fn trim_memory_under_pressure(&mut self, cx: &mut gpui::App) {
-        self.trim_memory_with(true, cx);
-        self.clear_unshown_channels();
-        let keep_users = self.shown_users();
-        prune_profiles(&mut self.fetched, &mut self.requested, &keep_users);
-    }
-
-    fn trim_memory_with(&mut self, pressure: bool, cx: &mut gpui::App) {
-        let now = Instant::now();
-        super::image_cache::sync_painted();
-        self.sticker_ui.player.borrow_mut().trim_idle(now);
-        self.profile_effects.borrow_mut().trim_idle(now);
-        super::lottie_icon::trim_idle(now, cx);
+    /// Collects the image ids currently pinned by painted images, animated tiles, member avatar composites,
+    /// visible static nameplates, the open GIF picker, and active stickers.
+    pub(super) fn protected_image_ids(&self) -> std::collections::HashSet<u64> {
         let mut protected = super::image_cache::protected_ids();
         protected.extend(self.gif_tiles.borrow().active_image_ids());
         protected.extend(self.member_avatars.borrow().active_image_ids());
+        for sku in self.nameplates.borrow().active_skus() {
+            if let Some(image_id) = self.images.peek_id(&format!("nameplate:{sku}")) {
+                protected.insert(image_id);
+            }
+        }
         let gifs_open = self
             .picker
             .as_ref()
@@ -205,6 +199,36 @@ impl Root {
                 protected.insert(image_id);
             }
         }
+        protected
+    }
+
+    /// The timer's pass with the encoded pictures held to their pressure budgets, then the stores that are fetched
+    /// again on their own: the messages of channels shown nowhere, and the fetched profiles of people not shown.
+    /// `extra_protected` carries image ids snapshotted before a release stage cleared decoded/composite tables.
+    pub(super) fn trim_memory_under_pressure(
+        &mut self,
+        extra_protected: &std::collections::HashSet<u64>,
+        cx: &mut gpui::App,
+    ) {
+        self.trim_memory_with(true, extra_protected, cx);
+        self.clear_unshown_channels();
+        let keep_users = self.shown_users();
+        prune_profiles(&mut self.fetched, &mut self.requested, &keep_users);
+    }
+
+    fn trim_memory_with(
+        &mut self,
+        pressure: bool,
+        extra_protected: &std::collections::HashSet<u64>,
+        cx: &mut gpui::App,
+    ) {
+        let now = Instant::now();
+        super::image_cache::sync_painted();
+        self.sticker_ui.player.borrow_mut().trim_idle(now);
+        self.profile_effects.borrow_mut().trim_idle(now);
+        super::lottie_icon::trim_idle(now, cx);
+        let mut protected = self.protected_image_ids();
+        protected.extend(extra_protected.iter().copied());
         let shop_idle = (!self.shop_active()).then_some(SHOP_CLOSED_IDLE_MS);
         // The Shop pictures' ids, to drop their decoded copies too once they leave memory.
         let shop_ids: std::collections::HashMap<String, u64> = if shop_idle.is_some() {
@@ -927,5 +951,74 @@ mod tests {
         assert!(idle_trim_due(1, Some(base), None, at_limit));
         assert!(!idle_trim_due(1, Some(base), Some(1), at_limit));
         assert!(idle_trim_due(2, Some(base), Some(1), at_limit));
+    }
+
+    #[test]
+    fn critical_pre_release_snapshot_protects_on_screen_encoded_assets() {
+        let mut images = super::super::image_retry::Images::default();
+        let payload = vec![0xAB; 64];
+        let mut insert = |key: &str, byte: u8| -> u64 {
+            let mut bytes = payload.clone();
+            bytes[0] = byte;
+            let image = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Webp, bytes));
+            let id = image.id;
+            images.remember_url(key, &format!("https://cdn.discordapp.com/test/{byte}.webp"));
+            images.insert(key.to_owned(), image);
+            id
+        };
+        let emoji_id = insert("custom-animated:101", 1);
+        let avatar_id = insert("avatar:202", 2);
+        let nameplate_id = insert("nameplate:303", 3);
+        let deco_id = insert("avatar-decoration:404", 4);
+        let offscreen_id = insert("attachment:505", 5);
+
+        // Moderate keeps on-screen decoded entries while dropping off-screen ones.
+        let mut tracker: super::super::image_cache::Tracker<u8> =
+            super::super::image_cache::Tracker::new(1024, Duration::from_secs(60));
+        let now = Instant::now();
+        tracker.painted(1, [(offscreen_id, 5, 16)], now);
+        tracker.painted(1, [(emoji_id, 1, 16), (avatar_id, 2, 16)], now);
+        assert_eq!(tracker.evict_idle(now, Duration::ZERO), vec![5]);
+        assert_eq!(tracker.len(), 2);
+
+        // Snapshot taken before Critical drops decoded images and sprite composites.
+        let mut pre_release = tracker.protected_ids();
+        pre_release.extend([nameplate_id, deco_id]);
+
+        // Critical releases all decoded entries before `trim_memory_under_pressure` runs.
+        assert_eq!(tracker.take_all().len(), 2);
+        assert_eq!(tracker.len(), 0);
+        // Simulate sprite-composite caches already cleared: merge post-release ids with the pre-release snapshot.
+        let mut protected = tracker.protected_ids();
+        protected.extend(pre_release);
+
+        let at_ms = super::super::image_retry::now_ms() + 1_000_000;
+        let dropped = images.evict_with_shop_idle(
+            at_ms,
+            &protected,
+            0,
+            0,
+            0,
+            0,
+            None,
+        );
+        assert_eq!(dropped, vec!["attachment:505".to_owned()]);
+        assert!(images.contains_key("custom-animated:101"));
+        assert!(images.contains_key("avatar:202"));
+        assert!(images.contains_key("nameplate:303"));
+        assert!(images.contains_key("avatar-decoration:404"));
+
+        // Without the pre-release composite ids, sprite-composite sources would be evicted under Critical pressure.
+        let post_only = tracker.protected_ids();
+        let mut dropped_without_snapshot =
+            images.evict_with_shop_idle(at_ms, &post_only, 0, 0, 0, 0, None);
+        dropped_without_snapshot.sort();
+        assert_eq!(
+            dropped_without_snapshot,
+            vec![
+                "avatar-decoration:404".to_owned(),
+                "nameplate:303".to_owned(),
+            ]
+        );
     }
 }

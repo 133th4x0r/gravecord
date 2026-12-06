@@ -182,6 +182,11 @@ fn enabled() -> bool {
     true
 }
 
+/// Whether restoring from `Hidden` needs an explicit redraw (including unfocused `SW_SHOWNOACTIVATE`).
+fn should_notify_on_visibility(was_shown: bool, visibility: WindowVisibility) -> bool {
+    !was_shown && visibility != WindowVisibility::Hidden
+}
+
 /// Releases on the main window's events: when no window of the client is focused any more, when the main window is
 /// hidden and again when it stays hidden.
 pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
@@ -193,8 +198,13 @@ pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
             };
             let hide = HIDES.get() + 1;
             HIDES.set(hide);
-            SHOWN.set(visibility != WindowVisibility::Hidden);
-            root.update(cx, |root, cx| root.update_power_mode(cx));
+            let was_shown = SHOWN.replace(visibility != WindowVisibility::Hidden);
+            root.update(cx, |root, cx| {
+                root.update_power_mode(cx);
+                if should_notify_on_visibility(was_shown, visibility) {
+                    cx.notify();
+                }
+            });
             if visibility != WindowVisibility::Hidden {
                 return;
             }
@@ -255,6 +265,14 @@ impl Root {
             return;
         }
         tracing::debug!(?reason, "memory release");
+        // Snapshot on-screen source image ids before `release_all` / sprite-composite drops clear active tables, so
+        // `trim_memory_under_pressure` keeps currently visible encoded assets pinned while still freeing decoded pixels.
+        let pre_release_protected = if trims_stores(reason) {
+            super::image_cache::sync_painted();
+            self.protected_image_ids()
+        } else {
+            std::collections::HashSet::new()
+        };
         for (stage, mode) in stages(reason) {
             match (stage, mode) {
                 // Losing focus arms the background sweep, which lets go of pictures not drawn once they were off
@@ -303,7 +321,7 @@ impl Root {
             }
         }
         if trims_stores(reason) {
-            self.trim_memory_under_pressure(cx);
+            self.trim_memory_under_pressure(&pre_release_protected, cx);
         }
         let redraw = redraws(reason);
         let detach_hidden = matches!(reason, Hidden | HiddenAgain);
@@ -393,5 +411,13 @@ mod tests {
         assert!(trims_stores(HiddenAgain));
         assert!(!trims_stores(Hidden));
         assert!(!trims_stores(Unfocused));
+    }
+
+    #[test]
+    fn restoring_from_hidden_requests_immediate_notify() {
+        assert!(should_notify_on_visibility(false, WindowVisibility::Visible));
+        assert!(!should_notify_on_visibility(false, WindowVisibility::Hidden));
+        assert!(!should_notify_on_visibility(true, WindowVisibility::Visible));
+        assert!(!should_notify_on_visibility(true, WindowVisibility::Hidden));
     }
 }
