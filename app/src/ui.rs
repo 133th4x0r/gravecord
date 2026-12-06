@@ -37,6 +37,8 @@ mod activity_sync;
 mod add_server;
 mod age_verification_modal;
 mod alt_text;
+#[cfg(test)]
+mod anim_soak;
 mod announcements;
 mod app_channel;
 mod app_dm;

@@ -153,7 +153,7 @@ pub(crate) fn redraws(reason: Reason) -> bool {
 
 /// Whether the stores that are fetched again on their own are trimmed too: once the window stayed hidden, and under
 /// memory pressure.
-fn trims_stores(reason: Reason) -> bool {
+pub(super) fn trims_stores(reason: Reason) -> bool {
     matches!(reason, HiddenAgain | Moderate | Critical)
 }
 
@@ -171,7 +171,7 @@ pub(crate) fn hidden_purge_after(game_mode_active: bool) -> Duration {
     }
 }
 
-fn remaining_hidden_purge(
+pub(super) fn remaining_hidden_purge(
     hidden_at: Option<Instant>,
     now: Instant,
     game_mode_active: bool,
@@ -236,7 +236,7 @@ fn enabled() -> bool {
 }
 
 /// Whether restoring from `Hidden` needs an explicit redraw (including unfocused `SW_SHOWNOACTIVATE`).
-fn should_notify_on_visibility(was_shown: bool, visibility: WindowVisibility) -> bool {
+pub(super) fn should_notify_on_visibility(was_shown: bool, visibility: WindowVisibility) -> bool {
     !was_shown && visibility != WindowVisibility::Hidden
 }
 

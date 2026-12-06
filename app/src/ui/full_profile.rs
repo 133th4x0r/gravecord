@@ -1672,19 +1672,12 @@ impl Root {
             } else {
                 format!("custom-animated:{eid}")
             };
-            return Some(
-                if let Some(pic) = self
-                    .images
-                    .get(&key)
-                    .or_else(|| self.images.get(&fallback))
-                    .cloned()
-                {
-                    img(pic).size(px(size)).flex_none().into_any_element()
-                } else {
-                    self.images.want(key, url);
-                    div().size(px(size)).flex_none().into_any_element()
-                },
-            );
+            let pic = resolve_status_emoji(&self.images, key, url, &fallback);
+            return Some(if let Some(pic) = pic {
+                img(pic).size(px(size)).flex_none().into_any_element()
+            } else {
+                div().size(px(size)).flex_none().into_any_element()
+            });
         }
         let name = name?;
         let ename = dc_tokens::emoji_by_name(name).map_or(name, |emoji| emoji.surrogates);
@@ -4251,6 +4244,22 @@ fn full_profile_modal_geometry(vw: f32, vh: f32) -> ModalGeometry {
         close_top,
         radius,
     }
+}
+
+/// Returns the primary custom status emoji if cached; otherwise queues a `want` request for it and falls back to
+/// the alternate static/animated key while it loads (so a cached static `custom:{id}` never suppresses eviction
+/// recovery for `custom-animated:{id}`).
+pub(super) fn resolve_status_emoji(
+    images: &super::image_retry::Images,
+    key: String,
+    url: String,
+    fallback: &str,
+) -> Option<std::sync::Arc<gpui::Image>> {
+    if let Some(primary) = images.get(&key).cloned() {
+        return Some(primary);
+    }
+    images.want(key, url);
+    images.get(fallback).cloned()
 }
 
 #[cfg(test)]

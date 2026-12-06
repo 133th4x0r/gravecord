@@ -72,6 +72,10 @@ pub(super) struct MfCodecDecoder {
 
 impl MfCodecDecoder {
     pub(super) fn open(config: &VodConfig) -> Result<Self> {
+        Self::open_with_hardware(config, true)
+    }
+
+    pub(super) fn open_with_hardware(config: &VodConfig, prefer_d3d11: bool) -> Result<Self> {
         let subtype = codec_subtype(config.codec)
             .ok_or(Error::Unsupported("unsupported Media Foundation codec"))?;
         let runtime = Runtime::open()?;
@@ -84,30 +88,69 @@ impl MfCodecDecoder {
             )));
         }
         let mut last_err = Error::unavailable("no Media Foundation decoder accepted the stream");
-        for activate in candidates {
-            let friendly = unsafe { friendly_name(&activate) };
-            // Try D3D11 hardware decode first; if DXVA rejects this codec/profile (e.g. VP8 on GPUs without
-            // hardware VP8 decode), retry the same MFT in CPU mode.
-            let attempt = Self::open_candidate(config, subtype, activate.clone(), true)
-                .or_else(|_| Self::open_candidate(config, subtype, activate, false));
-            match attempt {
-                Ok(decoder) => {
-                    tracing::debug!(
-                        codec = config.codec.label(),
-                        mft = friendly.as_deref().unwrap_or("unknown"),
-                        backend = decoder.backend_name,
-                        "Media Foundation VOD decoder opened"
-                    );
-                    drop(runtime);
-                    return Ok(decoder);
+        if prefer_d3d11 {
+            for activate in candidates {
+                let friendly = unsafe { friendly_name(&activate) };
+                // Try D3D11 hardware decode first; if DXVA rejects this codec/profile (e.g. VP8 on GPUs without
+                // hardware VP8 decode), retry the same MFT in CPU mode.
+                let attempt = Self::open_candidate(config, subtype, activate.clone(), true)
+                    .or_else(|_| Self::open_candidate(config, subtype, activate, false));
+                match attempt {
+                    Ok(decoder) => {
+                        tracing::debug!(
+                            codec = config.codec.label(),
+                            mft = friendly.as_deref().unwrap_or("unknown"),
+                            backend = decoder.backend_name,
+                            "Media Foundation VOD decoder opened"
+                        );
+                        drop(runtime);
+                        return Ok(decoder);
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            codec = config.codec.label(),
+                            mft = friendly.as_deref().unwrap_or("unknown"),
+                            "Media Foundation VOD decoder candidate failed: {error}"
+                        );
+                        last_err = error;
+                    }
                 }
-                Err(error) => {
-                    tracing::debug!(
-                        codec = config.codec.label(),
-                        mft = friendly.as_deref().unwrap_or("unknown"),
-                        "Media Foundation VOD decoder candidate failed: {error}"
-                    );
-                    last_err = error;
+            }
+            return Err(last_err);
+        }
+
+        // CPU-preferred path (single-frame thumbnails): try every candidate without touching the shared D3D11 device
+        // first, then fall back to D3D11 only if no candidate accepts CPU mode (hardware-only MFT).
+        let mut first_pass = Some(candidates);
+        for use_d3d11 in [false, true] {
+            let pass_candidates = match first_pass.take() {
+                Some(initial) => initial,
+                // Re-enumerate fresh `IMFActivate` objects after `ShutdownObject()` ran on pass 1 drops.
+                // SAFETY: enumeration on this thread; every returned `IMFActivate` is owned by the Vec.
+                None => unsafe { enum_decoders(subtype)? },
+            };
+            for activate in pass_candidates {
+                let friendly = unsafe { friendly_name(&activate) };
+                match Self::open_candidate(config, subtype, activate, use_d3d11) {
+                    Ok(decoder) => {
+                        tracing::debug!(
+                            codec = config.codec.label(),
+                            mft = friendly.as_deref().unwrap_or("unknown"),
+                            backend = decoder.backend_name,
+                            "Media Foundation VOD decoder opened"
+                        );
+                        drop(runtime);
+                        return Ok(decoder);
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            codec = config.codec.label(),
+                            mft = friendly.as_deref().unwrap_or("unknown"),
+                            use_d3d11,
+                            "Media Foundation VOD decoder candidate failed: {error}"
+                        );
+                        last_err = error;
+                    }
                 }
             }
         }
@@ -217,6 +260,10 @@ impl MfCodecDecoder {
 
     pub(super) fn backend_name(&self) -> &'static str {
         self.backend_name
+    }
+
+    pub(super) fn uses_d3d11(&self) -> bool {
+        self.d3d11.is_some()
     }
 
     pub(super) fn decode_vod(
