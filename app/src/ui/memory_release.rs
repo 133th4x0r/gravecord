@@ -311,6 +311,7 @@ impl Root {
             if redraw {
                 cx.refresh_windows();
             }
+            super::memory_trim::trim_gpui_buffers(cx);
             crate::heap_trim::wake();
         });
     }

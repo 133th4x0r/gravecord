@@ -71,6 +71,7 @@ impl Root {
     /// Releases what the surfaces hold that no view is using.
     fn trim_memory(&mut self, cx: &mut gpui::App) {
         self.trim_memory_with(false, cx);
+        trim_gpui_buffers_if_idle(Instant::now(), cx);
         self.update_power_mode(cx);
     }
 
@@ -239,6 +240,37 @@ impl Root {
                     .truncate_top(messages, KEEP_MESSAGES);
             }
         }
+    }
+}
+
+/// How long without a window draw before the periodic timer trims idle GPUI scratch buffers.
+const GPUI_IDLE_TRIM_AFTER: Duration = Duration::from_secs(15);
+
+/// Releases high-water GPUI arenas, spare frame/layout buffers, and glyph raster bounds.
+pub(super) fn trim_gpui_buffers(cx: &mut gpui::App) {
+    cx.trim_frame_buffers();
+}
+
+fn idle_trim_due(
+    draws: u64,
+    last_draw: Option<Instant>,
+    last_trimmed_draw: Option<u64>,
+    now: Instant,
+) -> bool {
+    last_trimmed_draw != Some(draws)
+        && last_draw
+            .is_some_and(|at| now.saturating_duration_since(at) >= GPUI_IDLE_TRIM_AFTER)
+}
+
+fn trim_gpui_buffers_if_idle(now: Instant, cx: &mut gpui::App) {
+    thread_local! {
+        static LAST_TRIMMED_DRAW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+    let draws = gpui::draw_phase_totals().3;
+    if idle_trim_due(draws, cx.last_draw_at(), LAST_TRIMMED_DRAW.get(), now) {
+        LAST_TRIMMED_DRAW.set(Some(draws));
+        trim_gpui_buffers(cx);
+        crate::heap_trim::wake();
     }
 }
 
@@ -426,5 +458,18 @@ mod tests {
         assert!(!requested.contains("game-profile:1"));
         assert!(fetched.contains_key("pins:42"));
         assert!(!fetched.contains_key("pins:101"));
+    }
+
+    #[test]
+    fn gpui_idle_trim_waits_for_settled_window_and_dedupes() {
+        let base = Instant::now();
+        let before = base + Duration::from_secs(14);
+        let at_limit = base + GPUI_IDLE_TRIM_AFTER;
+
+        assert!(!idle_trim_due(1, None, None, at_limit));
+        assert!(!idle_trim_due(1, Some(base), None, before));
+        assert!(idle_trim_due(1, Some(base), None, at_limit));
+        assert!(!idle_trim_due(1, Some(base), Some(1), at_limit));
+        assert!(idle_trim_due(2, Some(base), Some(1), at_limit));
     }
 }
