@@ -82,7 +82,6 @@ fn thinnable(key: &str, url: &str) -> bool {
     let page_art = key.starts_with("nitro-art:")
         || key.starts_with("nitro-home:")
         || key.starts_with("sticker:")
-        || key.starts_with("app_icon:")
         || key == "video-background:upsell-art"
         || (key.starts_with("discover:img:")
             && (url.contains("/discovery-splashes/") || url.contains("/icons/")))
