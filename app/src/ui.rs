@@ -4210,7 +4210,7 @@ impl Root {
                     return;
                 }
                 if key == dangerous_link::BAD_DOMAINS_KEY {
-                    self.blocked_domains_fetched(&body);
+                    self.blocked_domains_fetched(&body, cx);
                     return;
                 }
                 if key.starts_with(server_automod::AUTOMOD_PREFIX) {
@@ -4540,6 +4540,10 @@ impl Root {
             Update::Image { key, bytes } if key.starts_with(notifications::ICON_PREFIX) => {
                 self.notification_icon(&key, Some(bytes), cx);
             }
+            Update::ImageFailed { key, .. } if key == "emoji-sheet" => {
+                self.requested.remove("emoji-sheet");
+                return;
+            }
             Update::ImageFailed { key, failure } => {
                 if key.starts_with(profile_effects::ART_PREFIX) {
                     self.profile_effect_art_failed(&key, failure, cx);
@@ -4549,12 +4553,14 @@ impl Root {
                     self.inline_video_failed(&key);
                     cx.notify();
                 } else if self.image_crop_full_failed(&key, cx) {
+                    self.images.retries.forget(&key);
                 } else {
                     // Every other picture is asked for again.
                     self.image_retry_after_failure(key, failure, cx);
                 }
             }
             Update::Image { key, bytes } if key.starts_with(image_crop::FULL_PREFIX) => {
+                self.image_arrived(&key);
                 self.image_crop_full_fetched(&key, bytes, cx);
             }
             Update::Image { key, bytes } if key.starts_with(profile_effects::ART_PREFIX) => {
@@ -4576,6 +4582,7 @@ impl Root {
             Update::Image { key, bytes }
                 if key == quests::HERO_VIDEO_KEY || key == quests::HOME_HERO_POSTER_KEY =>
             {
+                self.image_arrived(&key);
                 self.quests_hero_video_fetched(bytes, cx);
             }
             Update::Image { key, bytes } if key.starts_with("text:") => {
@@ -4599,9 +4606,18 @@ impl Root {
                     self.start_picture_arrived(&key, &existing);
                     return;
                 }
+                let previous_thin_id = self.images.peek_thin_id(&key);
                 let format = image_format(&key, &bytes);
                 self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
+                // A picture kept without its bytes gets them back: a refill that waited for them is decoded.
+                image_cache::adopt_bytes(&image, cx);
+                if let Some(old_id) = previous_thin_id {
+                    if old_id != image.id {
+                        image_cache::forget_awaiting_bytes(old_id, cx);
+                    }
+                    image_cache::clear_untracked_asset(&image, cx);
+                }
                 self.start_picture_arrived(&key, &image);
                 // The GIF picker is drawn by the main view alone: a tile arriving redraws it without the regions
                 // (a picker opening brings dozens, each of which rebuilt the message list).
@@ -5512,7 +5528,10 @@ impl Root {
 
     /// Drains any on-demand image wants or resting/evicted misses recorded while building views.
     pub(super) fn flush_image_demands(&mut self, cx: &mut Context<Self>) {
-        if self.images.has_pending_demands() || !self.avatar_wants.borrow().is_empty() {
+        if self.images.has_pending_demands()
+            || !self.avatar_wants.borrow().is_empty()
+            || image_cache::has_bytes_wanted()
+        {
             self.prepare_live_avatars();
             self.image_demands(cx);
         }
@@ -5521,13 +5540,43 @@ impl Root {
     /// Once a frame: the resting or evicted pictures the last frame drew without having them are asked for again,
     /// and a wake is set for the earliest resting one that is not due yet, so a still view still recovers.
     fn image_demands(&mut self, cx: &mut Context<Self>) {
+        let now = image_retry::now_ms();
+        // Pictures kept without their encoded bytes: a view drew one at a size the atlas has no tile for, so its bytes
+        // are fetched again; one the decoded cache let go is fetched whole as an evicted picture below.
+        for id in image_cache::take_bytes_wanted() {
+            let keys = self.images.keys_of(id);
+            if keys.is_empty() {
+                image_cache::clear_awaiting_bytes(id);
+                continue;
+            }
+            let mut any_active = false;
+            for (key, url) in keys {
+                if self.images.retries.is_tracked(&key) {
+                    match self.images.retries.demand(&key, Some(&url), now) {
+                        image_retry::Demand::Send(url) => {
+                            let _ = self.requests.send(Request::Image { key, url });
+                            any_active = true;
+                        }
+                        image_retry::Demand::Later(due) => self.images.wake_at(due),
+                        image_retry::Demand::Busy => any_active = true,
+                    }
+                } else {
+                    self.images.retries.sent(&key, &url);
+                    let _ = self.requests.send(Request::Image { key, url });
+                    any_active = true;
+                }
+            }
+            if !any_active {
+                image_cache::clear_awaiting_bytes(id);
+            }
+        }
+        self.images.forget_lost();
         for (key, url) in self.images.take_wants() {
             if self.images.take_evicted_url(&key).is_some() {
                 self.requested.remove(&key);
             }
             self.request_image(key, url);
         }
-        let now = image_retry::now_ms();
         for key in self.images.take_misses() {
             if self.images.contains_key(&key) {
                 continue;
@@ -5569,8 +5618,11 @@ impl Root {
         failure: image_retry::Failure,
         cx: &mut Context<Self>,
     ) {
-        if self.images.contains_key(&key) {
+        if self.images.has_bytes(&key) {
             return;
+        }
+        if let Some(thin_id) = self.images.peek_thin_id(&key) {
+            image_cache::clear_awaiting_bytes(thin_id);
         }
         let Some(retry) =
             self.images
@@ -5587,7 +5639,7 @@ impl Root {
                 .timer(std::time::Duration::from_millis(retry.after_ms))
                 .await;
             let _ = this.update(cx, |this, _| {
-                if this.images.contains_key(&key) {
+                if this.images.has_bytes(&key) {
                     this.images.retries.arrived(&key);
                 } else if let Some(url) = this.images.retries.resend(&key) {
                     let _ = this.requests.send(Request::Image { key, url });

@@ -126,6 +126,7 @@ impl Render for OverlayView {
         let mut failed = false;
         let id = window.window_handle().window_id();
         let body = self.root.upgrade().and_then(|root| {
+            super::image_cache::start(cx);
             root.update(cx, |root, cx| {
                 if root.overlay.failed {
                     // Module 911024 `eM`: the crash notice stays ten seconds, then the window goes.

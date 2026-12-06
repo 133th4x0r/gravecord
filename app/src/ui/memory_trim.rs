@@ -36,10 +36,110 @@ const PRESSURE_ENCODED_RECENT_MS: u64 = 30_000;
 /// Shop pictures idle off-screen while the Shop is closed expire after 10s, their decoded copies with them (they come
 /// back from the shop-art disk cache): leaving the Shop gives its memory back within one or two passes.
 const SHOP_CLOSED_IDLE_MS: u64 = 10_000;
+/// The emoji sheet's cells go once no surface drew one for this long (ours: three passes of the timer). Opening a
+/// picker again reads them back from their disk pack in a few milliseconds.
+const CELLS_IDLE_MS: u64 = 30_000;
+/// Untracked disk-backed still images belonging to closed transient surfaces (sticker picker, Discover, Settings app
+/// icons, Quests, Nitro) expire after this long without access and reload from `img-cache` when revisited.
+const CLOSED_SURFACE_IDLE_MS: u64 = 30_000;
+/// Untracked images still held with encoded bytes whose decoded asset (if laid out outside a clip and never painted)
+/// can be cleared from GPUI's asset cache after this long without access.
+const UNPAINTED_IDLE_MS: u64 = 15_000;
+/// Duplicate raw `shop:*` and `discover:*` catalog JSON responses (already parsed into typed stores) are cleared once
+/// the user has been off those routes for this long.
+const CATALOG_JSON_IDLE: Duration = Duration::from_secs(60);
 const FETCHED_TOTAL_THRESHOLD: usize = 256;
 const FETCHED_PROFILE_CAP: usize = 128;
 const FETCHED_ACTIVITY_CAP: usize = 150;
 const FETCHED_PINS_CAP: usize = 32;
+/// Upper bound on visible users whose `profile:*` JSON is protected for active chat/row profile plugins
+/// (`BannersEverywhere`, `UserMessagesPronouns`, `ShowBadgesInChat`).
+const MAX_PLUGIN_PROFILES: usize = 256;
+
+thread_local! {
+    static SHOP_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static DISCOVER_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether drawn pictures give up their encoded bytes once the atlas holds them (a perf run can measure without it:
+/// `GRAVECORD_PERF_LEGACY=thin`).
+fn thins_drawn() -> bool {
+    #[cfg(feature = "capture")]
+    if crate::perf::legacy("thin") {
+        return false;
+    }
+    true
+}
+
+/// The pictures that may be kept without their encoded bytes while the atlas holds them: pure `img()` stills whose
+/// bytes are never read directly (excluding gradients, clips, animated tiles, and Discover `/app-icons/` which feed
+/// banner palette extraction), read back from the disk cache by their address.
+fn thinnable(key: &str, url: &str) -> bool {
+    // The gradient's picture and the Wumpus clip are read from their bytes.
+    if key == super::nitro::home::BACKGROUND_KEY || key == "nitro-home:wumpus" {
+        return false;
+    }
+    let page_art = key.starts_with("nitro-art:")
+        || key.starts_with("nitro-home:")
+        || key.starts_with("sticker:")
+        || key.starts_with("app_icon:")
+        || key == "video-background:upsell-art"
+        || (key.starts_with("discover:img:")
+            && (url.contains("/discovery-splashes/") || url.contains("/icons/")))
+        || (key.starts_with("https://")
+            && key == url
+            && (url.contains("/assets/content/")
+                || url.contains("/promotions/premium-marketing/")));
+    page_art && crate::net::disk_cacheable_raw_image(key, url)
+}
+
+fn closed_surface_evictable(
+    key: &str,
+    url: &str,
+    stickers_shown: bool,
+    discover_open: bool,
+    settings_open: bool,
+    quests_open: bool,
+    nitro_open: bool,
+) -> bool {
+    if key == super::nitro::home::BACKGROUND_KEY
+        || key == "nitro-home:wumpus"
+        || key == super::quests::HERO_VIDEO_KEY
+    {
+        return false;
+    }
+    (!stickers_shown && key.starts_with("sticker:"))
+        || (!discover_open && key.starts_with("discover:img:"))
+        || (!settings_open && (key.starts_with("app_icon:") || key == "video-background:upsell-art"))
+        || (!quests_open && (key.starts_with("quest-reward:") || key.starts_with("quests:")))
+        || (!nitro_open && (key.starts_with("nitro-art:") || key.starts_with("nitro-home:")))
+        || (!nitro_open
+            && !quests_open
+            && !settings_open
+            && key.starts_with("https://")
+            && key == url
+            && (url.contains("/assets/content/")
+                || url.contains("/promotions/premium-marketing/")))
+}
+
+fn elapsed_off_route(
+    slot: &'static std::thread::LocalKey<std::cell::Cell<Option<Instant>>>,
+    active: bool,
+    now: Instant,
+    idle: Duration,
+) -> bool {
+    if active {
+        slot.set(None);
+        return false;
+    }
+    match slot.get() {
+        Some(left) => now.saturating_duration_since(left) >= idle,
+        None => {
+            slot.set(Some(now));
+            false
+        }
+    }
+}
 
 /// Keeps the newest [`KEEP_MESSAGES`] of a list that is over [`MESSAGE_LIMIT`], oldest first as the store keeps them.
 /// Whether it shortened the list.
@@ -85,9 +185,10 @@ impl Root {
 
     fn trim_memory_with(&mut self, pressure: bool, cx: &mut gpui::App) {
         let now = Instant::now();
+        super::image_cache::sync_painted();
         self.sticker_ui.player.borrow_mut().trim_idle(now);
         self.profile_effects.borrow_mut().trim_idle(now);
-        super::lottie_icon::trim_idle(now);
+        super::lottie_icon::trim_idle(now, cx);
         let mut protected = super::image_cache::protected_ids();
         protected.extend(self.gif_tiles.borrow().active_image_ids());
         protected.extend(self.member_avatars.borrow().active_image_ids());
@@ -152,20 +253,150 @@ impl Root {
             }
             self.requested.remove(&key);
         }
+        if thins_drawn() {
+            // What is on screen keeps its bytes: a new size of it decodes at once instead of waiting for the disk.
+            let mut hollow = super::image_cache::hollow_ids();
+            hollow.retain(|id| !protected.contains(id));
+            if !hollow.is_empty() {
+                for thin in self.images.thin_drawn(&hollow, thinnable) {
+                    super::image_cache::thin(&thin);
+                }
+            }
+        }
+        let tracked = super::image_cache::tracked_ids();
+        let cells_shown = self.picker.is_some()
+            || self.autocomplete.open.is_some()
+            || self.inventory_popout_is_open();
+        let now_ms = super::image_retry::now_ms();
+        if !cells_shown
+            && self.images.has_idle_cells(now_ms, CELLS_IDLE_MS)
+            && crate::net::emoji_cell_packs_kept()
+            && self
+                .images
+                .drop_idle_cells(now_ms, CELLS_IDLE_MS, &tracked)
+        {
+            // The next surface to draw a cell asks for the sheet again, which reads the cells' pack.
+            self.requested.remove("emoji-sheet");
+        }
+        let mut skip_surface = protected.clone();
+        skip_surface.extend(tracked.iter().copied());
+        let stickers_shown = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.tab == super::picker::Tab::Stickers)
+            || self.autocomplete.open.is_some()
+            || self.sticker_popout.is_some();
+        let shop_open = self.shop_active();
+        let discover_open = self.discover_active();
+        let settings_open = self.settings.is_some();
+        let quests_open = self.quests_active();
+        let nitro_open = self.nitro_open && self.guild.is_none() && self.channel.is_none();
+        let surface_dropped =
+            self.images
+                .evict_matching_idle(now_ms, CLOSED_SURFACE_IDLE_MS, &skip_surface, |key, url| {
+                    closed_surface_evictable(
+                        key,
+                        url,
+                        stickers_shown,
+                        discover_open,
+                        settings_open,
+                        quests_open,
+                        nitro_open,
+                    ) && crate::net::disk_cacheable_raw_image(key, url)
+                });
+        for key in surface_dropped {
+            self.requested.remove(&key);
+        }
+        let mut gone = self.images.take_gone_ids();
+        gone.extend(self.images.take_stale_unpainted_ids(
+            now_ms,
+            UNPAINTED_IDLE_MS,
+            &tracked,
+            &protected,
+        ));
+        if !gone.is_empty() {
+            super::image_cache::forget_unpainted(&gone, cx);
+        }
+        let drop_shop_json =
+            (!shop_open && pressure) || elapsed_off_route(&SHOP_LEFT_AT, shop_open, now, CATALOG_JSON_IDLE);
+        let drop_discover_json = (!discover_open && pressure)
+            || elapsed_off_route(&DISCOVER_LEFT_AT, discover_open, now, CATALOG_JSON_IDLE);
+        if drop_shop_json || drop_discover_json {
+            prune_idle_catalog_json(
+                &mut self.fetched,
+                &mut self.requested,
+                drop_shop_json,
+                drop_discover_json,
+            );
+        }
         self.truncate_closed_channels();
         self.prune_ephemeral_fetched();
+        self.images.shrink_sparse();
+        super::image_retry::shrink_map_if_sparse(&mut self.fetched);
+        super::image_retry::shrink_set_if_sparse(&mut self.requested);
     }
 
-    /// The people whose fetched profile is on screen: this account, the open profiles, the open DM's recipient.
-    fn shown_users(&self) -> [Option<dc_state::Id>; 4] {
-        [
-            self.stores.current_user.as_ref().map(|user| user.id),
-            self.profile.as_ref().map(|profile| profile.user),
-            self.full_profile.as_ref().map(|profile| profile.user),
+    /// Channels directly displayed in the main pane, thread split, or `SidebarChat` (docked or popped out).
+    fn open_channel_set(&self) -> std::collections::HashSet<dc_state::Id> {
+        let mut shown = std::collections::HashSet::new();
+        shown.extend(self.channel);
+        shown.extend(self.thread_side.as_ref().map(|side| side.thread));
+        shown.extend(super::plugin_hooks::sidebar_chat::shown_channels());
+        shown
+    }
+
+    /// The people whose fetched profile is on screen: this account, the open profiles, the open DM's recipient, and
+    /// (bounded by [`MAX_PLUGIN_PROFILES`]) visible message authors / DM recipients / member-list rows when a plugin
+    /// reading cached `profile:*` entries is active.
+    fn shown_users(&self) -> std::collections::HashSet<dc_state::Id> {
+        let mut keep = std::collections::HashSet::new();
+        keep.extend(self.stores.current_user.as_ref().map(|user| user.id));
+        keep.extend(self.profile.as_ref().map(|profile| profile.user));
+        keep.extend(self.full_profile.as_ref().map(|profile| profile.user));
+        keep.extend(
             self.current_dm()
                 .and_then(|channel| self.stores.dm_recipient(channel))
                 .map(|user| user.id),
-        ]
+        );
+        let chat_profile_plugin = super::plugin_hooks::message_pronouns::on()
+            || super::plugin_hooks::show_badges_in_chat::on();
+        let banners_plugin = super::plugin_hooks::banners_everywhere::config().is_some();
+        if chat_profile_plugin {
+            let channels = self.open_channel_set();
+            for channel in channels {
+                if let Some(messages) = self.stores.messages.get(&channel) {
+                    for message in messages.iter().rev() {
+                        if keep.len() >= MAX_PLUGIN_PROFILES {
+                            return keep;
+                        }
+                        keep.insert(message.author.id);
+                    }
+                }
+            }
+        }
+        if banners_plugin {
+            for dm in &self.stores.private_channels {
+                for &recipient in &dm.recipients {
+                    if keep.len() >= MAX_PLUGIN_PROFILES {
+                        return keep;
+                    }
+                    keep.insert(recipient);
+                }
+            }
+            if let Some(guild) = self.guild
+                && let Some(list) = self.stores.member_lists.get(&guild)
+            {
+                for row in &list.rows {
+                    if keep.len() >= MAX_PLUGIN_PROFILES {
+                        return keep;
+                    }
+                    if let dc_state::member_list::Row::Member { user, .. } = row {
+                        keep.insert(user.id);
+                    }
+                }
+            }
+        }
+        keep
     }
 
     /// Forgets the messages of every channel that no surface shows, as the store does for a channel whose kept links
@@ -173,10 +404,7 @@ impl Root {
     /// server cannot give back is kept: a message being sent or that failed, an ephemeral message, a message the
     /// message logger kept.
     fn clear_unshown_channels(&mut self) {
-        let mut shown: std::collections::HashSet<dc_state::Id> = std::collections::HashSet::new();
-        shown.extend(self.channel);
-        shown.extend(self.thread_side.as_ref().map(|side| side.thread));
-        shown.extend(super::plugin_hooks::sidebar_chat::shown_channels());
+        let mut shown = self.open_channel_set();
         // A shown channel's "started a thread" cards and the thread browser's cards show their threads' latest
         // message, which is not fetched again while they stay open.
         let referenced: Vec<dc_state::Id> = shown
@@ -200,12 +428,7 @@ impl Root {
             .messages
             .iter()
             .filter(|(channel, messages)| {
-                !shown.contains(*channel)
-                    && messages.iter().all(|message| {
-                        message.state == dc_state::MessageState::Sent
-                            && message.flags & FLAG_EPHEMERAL == 0
-                            && !logged.contains(&message.id)
-                    })
+                !shown.contains(*channel) && all_server_recoverable(messages, &logged)
             })
             .map(|(channel, _)| *channel)
             .collect();
@@ -225,13 +448,15 @@ impl Root {
         );
     }
 
-    /// A channel that is not open and holds more than [`MESSAGE_LIMIT`] messages keeps its newest
-    /// [`KEEP_MESSAGES`]. Its older messages are fetched again when it is opened and scrolled back.
+    /// A channel that is not shown in the main pane, thread split, or `SidebarChat`, holds no server-absent messages
+    /// (unsent/failed, ephemeral, or message-logger entries), and holds more than [`MESSAGE_LIMIT`] messages keeps its
+    /// newest [`KEEP_MESSAGES`]. Its older messages are fetched again when it is opened and scrolled back.
     fn truncate_closed_channels(&mut self) {
-        let open = self.channel;
+        let shown = self.open_channel_set();
+        let logged = super::plugin_hooks::message_logger_logged();
         // `truncateTop(60)`: the older messages go to the window's cache and `hasMoreBefore` is true again.
         for (channel, messages) in &mut self.stores.messages {
-            if Some(*channel) != open && messages.len() > MESSAGE_LIMIT {
+            if can_truncate_channel(*channel, messages, &shown, &logged) {
                 self.stores
                     .windows
                     .entry(*channel)
@@ -259,11 +484,92 @@ fn shown_picker_ids(
 /// `EPHEMERAL` of the message flags.
 const FLAG_EPHEMERAL: u64 = 1 << 6;
 
+fn all_server_recoverable(
+    messages: &[dc_state::Message],
+    logged: &std::collections::HashSet<dc_state::Id>,
+) -> bool {
+    messages.iter().all(|message| {
+        message.state == dc_state::MessageState::Sent
+            && message.flags & FLAG_EPHEMERAL == 0
+            && !logged.contains(&message.id)
+    })
+}
+
+fn can_truncate_channel(
+    channel: dc_state::Id,
+    messages: &[dc_state::Message],
+    shown: &std::collections::HashSet<dc_state::Id>,
+    logged: &std::collections::HashSet<dc_state::Id>,
+) -> bool {
+    !shown.contains(&channel)
+        && messages.len() > MESSAGE_LIMIT
+        && all_server_recoverable(messages, logged)
+}
+
+/// Releases duplicate raw `shop:*` and `discover:*` JSON trees from `fetched` after leaving those routes.
+/// Already-parsed entries stay marked in `requested` so reopening uses the typed store immediately; search/feed
+/// queries also leave `requested` so changing filters fetches cleanly. `shop:profile` and `profile:*` stay untouched.
+fn prune_idle_catalog_json(
+    fetched: &mut std::collections::HashMap<String, serde_json::Value>,
+    requested: &mut std::collections::HashSet<String>,
+    drop_shop: bool,
+    drop_discover: bool,
+) {
+    let mut remove_fetched = Vec::new();
+    let mut remove_requested = Vec::new();
+    for (key, value) in fetched.iter_mut() {
+        if drop_shop {
+            if key == "shop:home" || key == "shop:orbs" {
+                if !value.is_null() {
+                    // Keep the key present (`contains_key` sentinel) while freeing the parsed JSON payload.
+                    *value = serde_json::Value::Null;
+                }
+                continue;
+            }
+            if key.starts_with("shop:search:") || key.starts_with("shop:feed:") {
+                remove_fetched.push(key.clone());
+                remove_requested.push(key.clone());
+                continue;
+            }
+            if key.starts_with("shop:skus:")
+                || key.starts_with("shop:collections:")
+                || matches!(
+                    key.as_str(),
+                    "shop:apps" | "shop:purchases" | "shop:storefronts"
+                )
+            {
+                remove_fetched.push(key.clone());
+                continue;
+            }
+        }
+        if drop_discover
+            && (key.starts_with("discover:servers:")
+                || key.starts_with("discover:apps:")
+                || key.starts_with("discover:app:")
+                || key.starts_with("discover:lurk:")
+                || key.starts_with("discover:profile:"))
+        {
+            remove_fetched.push(key.clone());
+            if key.starts_with("discover:servers:search:")
+                || key.starts_with("discover:apps:search:")
+            {
+                remove_requested.push(key.clone());
+            }
+        }
+    }
+    for key in remove_fetched {
+        fetched.remove(&key);
+    }
+    for key in remove_requested {
+        requested.remove(&key);
+    }
+}
+
 /// Drops every fetched profile but those of `keep_users`; a profile opened later is fetched again.
 fn prune_profiles(
     fetched: &mut std::collections::HashMap<String, serde_json::Value>,
     requested: &mut std::collections::HashSet<String>,
-    keep_users: &[Option<dc_state::Id>],
+    keep_users: &std::collections::HashSet<dc_state::Id>,
 ) {
     let gone: Vec<String> = fetched
         .keys()
@@ -273,7 +579,7 @@ fn prune_profiles(
                     .split(':')
                     .next()
                     .and_then(|s| s.parse::<dc_state::Id>().ok());
-                !id.is_some_and(|id| keep_users.iter().flatten().any(|kept| *kept == id))
+                !id.is_some_and(|id| keep_users.contains(&id))
             })
         })
         .cloned()
@@ -287,7 +593,7 @@ fn prune_profiles(
 fn prune_ephemeral_keys(
     fetched: &mut std::collections::HashMap<String, serde_json::Value>,
     requested: &mut std::collections::HashSet<String>,
-    keep_users: &[Option<dc_state::Id>],
+    keep_users: &std::collections::HashSet<dc_state::Id>,
     open_channel: Option<dc_state::Id>,
     keep_game_profiles: bool,
 ) {
@@ -321,7 +627,7 @@ fn prune_ephemeral_keys(
                 .split(':')
                 .next()
                 .and_then(|s| s.parse::<dc_state::Id>().ok());
-            if !id.is_some_and(|id| keep_users.iter().flatten().any(|kept| *kept == id)) {
+            if !id.is_some_and(|id| keep_users.contains(&id)) {
                 gone.push(key.clone());
             }
         } else if (drop_games && key.starts_with("game-profile:"))
@@ -394,7 +700,11 @@ mod tests {
             fetched.insert(key.to_owned(), serde_json::json!({}));
             requested.insert(key.to_owned());
         }
-        prune_profiles(&mut fetched, &mut requested, &[Some(7), None]);
+        prune_profiles(
+            &mut fetched,
+            &mut requested,
+            &std::collections::HashSet::from([7]),
+        );
         let mut left: Vec<_> = fetched.keys().cloned().collect();
         left.sort();
         assert_eq!(left, vec!["pins:3", "profile:7"]);
@@ -419,12 +729,159 @@ mod tests {
         for i in 1..=40u64 {
             fetched.insert(format!("pins:{}", 100 + i), serde_json::json!([]));
         }
-        prune_ephemeral_keys(&mut fetched, &mut requested, &[Some(7)], Some(42), false);
+        prune_ephemeral_keys(
+            &mut fetched,
+            &mut requested,
+            &std::collections::HashSet::from([7]),
+            Some(42),
+            false,
+        );
         assert!(fetched.contains_key("profile:7"));
         assert!(!fetched.contains_key("profile:8"));
         assert!(!fetched.contains_key("game-profile:1"));
         assert!(!requested.contains("game-profile:1"));
         assert!(fetched.contains_key("pins:42"));
         assert!(!fetched.contains_key("pins:101"));
+    }
+
+    #[test]
+    fn truncate_protects_thread_side_sidebar_chat_and_logged_messages() {
+        let base_msg = dc_state::Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "30",
+            "content": "",
+            "timestamp": "2026-01-01T00:00:00+00:00",
+            "author": {"id": "1", "username": "u"},
+        }))
+        .expect("message");
+        let mut messages: Vec<dc_state::Message> = (1..=(MESSAGE_LIMIT as u64 + 5))
+            .map(|id| {
+                let mut msg = base_msg.clone();
+                msg.id = id;
+                msg
+            })
+            .collect();
+        let shown = std::collections::HashSet::from([10u64, 20u64]);
+        let empty = std::collections::HashSet::new();
+        assert!(!can_truncate_channel(10, &messages, &shown, &empty));
+        assert!(!can_truncate_channel(20, &messages, &shown, &empty));
+        assert!(can_truncate_channel(30, &messages, &shown, &empty));
+
+        let logged = std::collections::HashSet::from([3u64]);
+        assert!(
+            !can_truncate_channel(30, &messages, &shown, &logged),
+            "channel with message-logger entries must not be truncated"
+        );
+
+        messages[0].flags = FLAG_EPHEMERAL;
+        assert!(!can_truncate_channel(30, &messages, &shown, &empty));
+        messages[0].flags = 0;
+        messages[0].state = dc_state::MessageState::Sending;
+        assert!(!can_truncate_channel(30, &messages, &shown, &empty));
+    }
+
+    #[test]
+    fn idle_catalog_json_prunes_shop_and_discover_while_keeping_profiles_and_home_sentinel() {
+        let mut fetched = std::collections::HashMap::from([
+            ("shop:home".to_owned(), serde_json::json!({"blocks": [1, 2]})),
+            ("shop:orbs".to_owned(), serde_json::json!({"blocks": [3]})),
+            ("shop:skus:1:24".to_owned(), serde_json::json!([1, 2, 3])),
+            ("shop:apps".to_owned(), serde_json::json!([])),
+            ("shop:search:99".to_owned(), serde_json::json!({})),
+            ("shop:profile".to_owned(), serde_json::json!({"badges": []})),
+            (
+                "discover:servers:featured".to_owned(),
+                serde_json::json!({"guilds": []}),
+            ),
+            (
+                "discover:servers:search:1".to_owned(),
+                serde_json::json!({"guilds": []}),
+            ),
+            ("profile:42".to_owned(), serde_json::json!({"user": {}})),
+        ]);
+        let mut requested: std::collections::HashSet<String> = fetched.keys().cloned().collect();
+
+        prune_idle_catalog_json(&mut fetched, &mut requested, true, true);
+        assert_eq!(fetched.get("shop:home"), Some(&serde_json::Value::Null));
+        assert_eq!(fetched.get("shop:orbs"), Some(&serde_json::Value::Null));
+        assert!(requested.contains("shop:home"));
+        assert!(!fetched.contains_key("shop:skus:1:24"));
+        assert!(requested.contains("shop:skus:1:24"));
+        assert!(!fetched.contains_key("shop:apps"));
+        assert!(!fetched.contains_key("shop:search:99"));
+        assert!(!requested.contains("shop:search:99"));
+        assert!(fetched.contains_key("shop:profile"));
+        assert!(!fetched.contains_key("discover:servers:featured"));
+        assert!(requested.contains("discover:servers:featured"));
+        assert!(!fetched.contains_key("discover:servers:search:1"));
+        assert!(!requested.contains("discover:servers:search:1"));
+        assert!(fetched.contains_key("profile:42"));
+    }
+
+    #[test]
+    fn closed_surface_evictable_respects_open_surfaces_and_byte_read_exclusions() {
+        assert!(closed_surface_evictable(
+            "sticker:7",
+            "https://discord.com/stickers/7.json",
+            false,
+            true,
+            true,
+            true,
+            true,
+        ));
+        assert!(!closed_surface_evictable(
+            "sticker:7",
+            "https://discord.com/stickers/7.json",
+            true,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!closed_surface_evictable(
+            super::super::nitro::home::BACKGROUND_KEY,
+            "https://cdn.discordapp.com/assets/bg.png",
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!closed_surface_evictable(
+            "nitro-home:wumpus",
+            "https://cdn.discordapp.com/assets/wumpus.webp",
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!closed_surface_evictable(
+            super::super::quests::HERO_VIDEO_KEY,
+            "https://cdn.discordapp.com/assets/hero.mp4",
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(closed_surface_evictable(
+            "discover:img:https://cdn.discordapp.com/discovery-splashes/1/a.jpg",
+            "https://cdn.discordapp.com/discovery-splashes/1/a.jpg",
+            true,
+            false,
+            true,
+            true,
+            true,
+        ));
+        assert!(closed_surface_evictable(
+            "app_icon:3",
+            "https://discord.com/assets/abc.webp",
+            true,
+            true,
+            false,
+            true,
+            true,
+        ));
     }
 }

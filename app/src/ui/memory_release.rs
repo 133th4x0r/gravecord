@@ -285,7 +285,7 @@ impl Root {
                 }
                 (Stage::KeptAnimationLoops, _) => self.release_kept_loops(cx),
                 (Stage::AnimationFiles, _) => {
-                    super::lottie_icon::release_unused();
+                    super::lottie_icon::release_unused(cx);
                     // Nothing plays while no window is focused or shown, and a critical release takes them anyway.
                     crate::lottie::release_prepared();
                     let now = std::time::Instant::now();
@@ -317,10 +317,13 @@ impl Root {
 
     /// EcoQoS while the client is in the background with nothing playing in real time (`crate::power`).
     pub(crate) fn update_power_mode(&self, cx: &App) {
+        let media_playing = self.video_hub.borrow().media_playing(SHOWN.get())
+            || dc_voice::voice_player::engine().status().playing
+            || super::plugin_hooks::picture_in_picture::is_playing();
         let mode = crate::power::mode(
             !client_unfocused(cx),
             self.call.is_some(),
-            self.video_hub.borrow().media_playing(SHOWN.get()),
+            media_playing,
         );
         crate::power::apply(mode);
     }
