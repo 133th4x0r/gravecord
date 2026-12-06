@@ -1048,6 +1048,7 @@ pub struct Root {
     /// The downloaded pictures, with the retry state of the ones asked for through `request_image`.
     images: image_retry::Images,
     requested: HashSet<String>,
+    emoji_cells: picker::CellLoadState,
     /// The select image and image crop modals (`image_crop`).
     image_crop: image_crop::State,
     /// Emoji Studio modal (module 894399, `emoji_studio`).
@@ -1951,6 +1952,7 @@ impl Root {
             keys: Default::default(),
             images: image_retry::Images::default(),
             requested: HashSet::new(),
+            emoji_cells: picker::CellLoadState::default(),
             image_crop: Default::default(),
             emoji_studio: None,
             emoji_studio_generation: 0,
@@ -2638,7 +2640,11 @@ impl Root {
         };
         let is_image = matches!(
             &update,
-            Update::Image { .. } | Update::ImageFailed { .. } | Update::Images(_)
+            Update::Image { .. }
+                | Update::ImageFailed { .. }
+                | Update::Images(_)
+                | Update::EmojiSheetReady
+                | Update::EmojiSheetStale
         );
         let applying = std::time::Instant::now();
         self.apply_update(update, cx);
@@ -4541,6 +4547,7 @@ impl Root {
                 self.notification_icon(&key, Some(bytes), cx);
             }
             Update::ImageFailed { key, .. } if key == "emoji-sheet" => {
+                self.emoji_cells.reset();
                 self.requested.remove("emoji-sheet");
                 return;
             }
@@ -4638,8 +4645,34 @@ impl Root {
             Update::Spinner(clip) => self.splash_clip(clip),
             Update::Images(images) => {
                 for (key, bytes) in images {
+                    self.emoji_cells.mark_loaded(&key);
+                    let format = if bytes.starts_with(b"BM") {
+                        ImageFormat::Bmp
+                    } else {
+                        ImageFormat::Png
+                    };
                     self.images
-                        .insert(key, Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                        .insert(key, Arc::new(Image::from_bytes(format, bytes)));
+                }
+            }
+            Update::EmojiSheetReady => {
+                self.emoji_cells.mark_ready();
+                self.request_visible_picker_cells();
+                self.request_open_autocomplete_emoji_cells();
+            }
+            Update::EmojiSheetStale => {
+                if !self.emoji_cells.ready && self.requested.contains("emoji-sheet") {
+                    return;
+                }
+                self.emoji_cells.reset();
+                self.requested.remove("emoji-sheet");
+                if self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.tab == picker::Tab::Emoji)
+                    || self.autocomplete.open.is_some()
+                {
+                    self.ensure_emoji_sheet();
                 }
             }
             Update::SaveFailed {

@@ -91,8 +91,12 @@ pub enum Update {
         key: String,
         bytes: Vec<u8>,
     },
-    /// PNG images in bulk, such as the cells of the emoji sprite sheet.
+    /// Encoded images in bulk (PNG button sprites, or BMP emoji cells read lazily from `GVCELLS2`).
     Images(Vec<(String, Vec<u8>)>),
+    /// Both `GVCELLS2` emoji cell packs are indexed and ready for [`Request::EmojiCells`].
+    EmojiSheetReady,
+    /// A `GVCELLS2` emoji cell pack vanished or failed validation while reading; rebuild with [`Request::EmojiSheet`].
+    EmojiSheetStale,
     /// An event of the voice connection.
     /// An event of the voice connection with this number (`Request::VoiceConnect`): a connection that was replaced
     /// still reports its end, and that must not reach the call that replaced it.
@@ -662,8 +666,10 @@ pub enum Request {
         key: String,
         tint: u32,
     },
-    /// The picker's emoji sheet, cut into one PNG per `spriteIndex` (keys `sprite:<index>`).
+    /// Prepares and indexes the picker's `GVCELLS2` emoji cell packs (answers with [`Update::EmojiSheetReady`]).
     EmojiSheet,
+    /// Reads only the requested `sprite:<index>` / `dsprite:<index>` cells from the indexed `GVCELLS2` packs.
+    EmojiCells(Vec<String>),
     /// The colored sprite the composer's emoji button shows while hovered, cut into 77 cells (keys
     /// `button-sprite:<index>`).
     EmojiButtonSprites,
@@ -1097,7 +1103,10 @@ pub(crate) fn is_immutable_cdn_url(url: &str) -> bool {
     .any(|prefix| path.starts_with(prefix))
 }
 
-async fn fetch_cached_sheet(client: &Arc<Client>, url: &str) -> Result<Vec<u8>, dc_http::Error> {
+async fn fetch_cached_sheet(
+    client: &Arc<Client>,
+    url: &str,
+) -> Result<Arc<Vec<u8>>, dc_http::Error> {
     if crate::ui::start_cache::enabled() {
         let lookup = url.to_owned();
         if let Some(Some(cached)) =
@@ -1114,13 +1123,13 @@ async fn fetch_cached_sheet(client: &Arc<Client>, url: &str) -> Result<Vec<u8>, 
                     }
                 });
             }
-            return Ok(cached.bytes);
+            return Ok(Arc::new(cached.bytes));
         }
     }
-    let bytes = client.fetch_public(url).await?;
+    let bytes = Arc::new(client.fetch_public(url).await?);
     if crate::ui::start_cache::enabled() {
         let save_url = url.to_owned();
-        let save_bytes = bytes.clone();
+        let save_bytes = Arc::clone(&bytes);
         save_to_disk_cache(move || {
             crate::ui::shop::art_cache::write_raw(&save_url, &save_bytes);
         });
@@ -1492,6 +1501,7 @@ impl Request {
             Request::Image { .. } => "Image",
             Request::Sprite { .. } => "Sprite",
             Request::EmojiSheet => "EmojiSheet",
+            Request::EmojiCells(_) => "EmojiCells",
             Request::EmojiButtonSprites => "EmojiButtonSprites",
         }
     }
@@ -1532,6 +1542,7 @@ impl Request {
             | Request::Image { .. }
             | Request::Sprite { .. }
             | Request::EmojiSheet
+            | Request::EmojiCells(_)
             | Request::EmojiButtonSprites => Inert::Allow,
             Request::Rest { method, route, .. }
             | Request::RestWithCaptcha { method, route, .. }
@@ -1806,13 +1817,40 @@ const SHEET_COLUMNS: u32 = 42;
 const DIVERSITY_COLUMNS: u32 = 10;
 const SHEET_CELL: u32 = 40;
 
-/// Every cell of a sheet as a PNG under `<prefix>:<index>`, at the sheet's own resolution: the emoji sheet is stored at
-/// twice the drawn size, 80px cells, which is what a 2x screen draws them from, and the renderer scales them down
-/// sharply where the screen is 1x.
-///
-/// The emoji sheet is stored at 3360 by 3120: decoded whole it took 42 MB, twice over while it was converted. It is
-/// read one row of cells at a time instead, and each cell's PNG is kept at its length (an encoder's buffer grows to
-/// about twice what it holds, and 2,000 cells are kept for the rest of the run).
+fn sheet_cell_size(width: u32, columns: u32) -> u32 {
+    let scale = f64::from(width) / f64::from(columns * SHEET_CELL);
+    (f64::from(SHEET_CELL) * scale).round() as u32
+}
+
+fn sheet_cell_count(width: u32, height: u32, count: u32, columns: u32, size: u32) -> u32 {
+    if size == 0 || columns == 0 {
+        return 0;
+    }
+    let mut actual = 0u32;
+    for index in 0..count {
+        let (column, row) = (index % columns, index / columns);
+        let (x, y) = (column * size, row * size);
+        if x + size > width || y + size > height {
+            break;
+        }
+        actual += 1;
+    }
+    actual
+}
+
+fn copy_cell_rgba(src: &[u8], src_width: u32, x: u32, y: u32, size: u32, dst: &mut Vec<u8>) {
+    dst.clear();
+    let stride = src_width as usize * 4;
+    let row_bytes = size as usize * 4;
+    let col_offset = x as usize * 4;
+    for dy in 0..size as usize {
+        let start = (y as usize + dy) * stride + col_offset;
+        dst.extend_from_slice(&src[start..start + row_bytes]);
+    }
+}
+
+/// Every cell of a sheet as a PNG under `<prefix>:<index>`, at the sheet's own resolution.
+/// Used for the 77-cell colored emoji button sprite and when disk cell packs are disabled.
 fn sheet_cells(
     sheet: &[u8],
     count: u32,
@@ -1820,53 +1858,51 @@ fn sheet_cells(
     prefix: &str,
 ) -> image::ImageResult<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::with_capacity(count as usize);
-    let mut keep = |index: u32, cell: image::RgbaImage| -> image::ImageResult<()> {
+    let mut cell_rgba = Vec::new();
+    let mut keep = |index: u32, size: u32, rgba: &[u8]| -> image::ImageResult<()> {
         let mut bytes = std::io::Cursor::new(Vec::new());
-        cell.write_to(&mut bytes, image::ImageFormat::Png)?;
+        image::write_buffer_with_format(
+            &mut bytes,
+            rgba,
+            size,
+            size,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )?;
         let mut bytes = bytes.into_inner();
         bytes.shrink_to_fit();
         out.push((format!("{prefix}:{index}"), bytes));
         Ok(())
     };
-    let cell_size = |width: u32| {
-        let scale = f64::from(width) / f64::from(columns * SHEET_CELL);
-        (f64::from(SHEET_CELL) * scale).round() as u32
-    };
     if let Some(mut rows) = SheetRows::new(sheet) {
         let (width, height) = (rows.width, rows.height);
-        let size = cell_size(width);
-        let mut band: Option<(u32, image::RgbaImage)> = None;
-        for index in 0..count {
+        let size = sheet_cell_size(width, columns);
+        let actual = sheet_cell_count(width, height, count, columns, size);
+        let mut band = Vec::with_capacity(width as usize * size as usize * 4);
+        cell_rgba.reserve(size as usize * size as usize * 4);
+        let mut loaded_row: Option<u32> = None;
+        for index in 0..actual {
             let (column, row) = (index % columns, index / columns);
-            let (x, y) = (column * size, row * size);
-            if x + size > width || y + size > height {
-                break;
+            let x = column * size;
+            if loaded_row != Some(row) {
+                rows.fill_next_band(size, &mut band)?;
+                loaded_row = Some(row);
             }
-            if band.as_ref().is_none_or(|(at, _)| *at != row) {
-                band = Some((row, rows.next_band(size)?));
-            }
-            let Some((_, pixels)) = &band else {
-                break;
-            };
-            keep(
-                index,
-                image::imageops::crop_imm(pixels, x, 0, size, size).to_image(),
-            )?;
+            copy_cell_rgba(&band, width, x, 0, size, &mut cell_rgba);
+            keep(index, size, &cell_rgba)?;
         }
         return Ok(out);
     }
     let sheet = image::load_from_memory_with_format(sheet, image::ImageFormat::Png)?.to_rgba8();
-    let size = cell_size(sheet.width());
-    for index in 0..count {
+    let (width, height) = (sheet.width(), sheet.height());
+    let size = sheet_cell_size(width, columns);
+    let actual = sheet_cell_count(width, height, count, columns, size);
+    cell_rgba.reserve(size as usize * size as usize * 4);
+    for index in 0..actual {
         let (column, row) = (index % columns, index / columns);
         let (x, y) = (column * size, row * size);
-        if x + size > sheet.width() || y + size > sheet.height() {
-            break;
-        }
-        keep(
-            index,
-            image::imageops::crop_imm(&sheet, x, y, size, size).to_image(),
-        )?;
+        copy_cell_rgba(sheet.as_raw(), width, x, y, size, &mut cell_rgba);
+        keep(index, size, &cell_rgba)?;
     }
     Ok(out)
 }
@@ -1903,8 +1939,8 @@ impl<'a> SheetRows<'a> {
         })
     }
 
-    /// The next `rows` rows of the picture.
-    fn next_band(&mut self, rows: u32) -> image::ImageResult<image::RgbaImage> {
+    /// Reads the next `rows` rows of the picture as RGBA8 into `band`, reusing its allocation.
+    fn fill_next_band(&mut self, rows: u32, band: &mut Vec<u8>) -> image::ImageResult<()> {
         fn decoding(
             error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
         ) -> image::ImageError {
@@ -1913,71 +1949,503 @@ impl<'a> SheetRows<'a> {
                 error,
             ))
         }
-        let mut band = Vec::with_capacity(self.width as usize * rows as usize * 4);
+        let expected_row = self.width as usize * if self.alpha { 4 } else { 3 };
+        let expected_band = self.width as usize * rows as usize * 4;
+        band.clear();
+        if band.capacity() < expected_band {
+            band.reserve(expected_band - band.len());
+        }
         for _ in 0..rows {
             let row = self
                 .reader
                 .next_row()
                 .map_err(decoding)?
                 .ok_or_else(|| decoding("the picture ended before its rows"))?;
+            let data = row.data();
+            if data.len() != expected_row {
+                return Err(decoding("a row is shorter than the picture"));
+            }
             if self.alpha {
-                band.extend_from_slice(row.data());
+                band.extend_from_slice(data);
             } else {
-                for pixel in row.data().as_chunks::<3>().0 {
+                for pixel in data.as_chunks::<3>().0 {
                     band.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
                 }
             }
         }
-        image::RgbaImage::from_raw(self.width, rows, band)
-            .ok_or_else(|| decoding("a row is shorter than the picture"))
+        if band.len() != expected_band {
+            return Err(decoding("a band is shorter than the picture"));
+        }
+        Ok(())
     }
 }
 
-/// The cells of a sheet, once cut, kept on disk as one file beside the pictures (`img-cache`): the picker lets go of
-/// its cells a while after it closes, and opening it again reads them back in a few milliseconds instead of decoding
-/// the 3360 by 3120 sheet and encoding 2,000 PNGs again.
-const CELL_PACK_MAGIC: &[u8; 8] = b"GVCELLS1";
+/// Indexed streaming emoji cell pack kept beside the raw sheet in `img-cache`:
+/// `[magic: 8 ("GVCELLS2")][cell_w: u32 LE][cell_h: u32 LE][count: u32 LE]`
+/// followed by `count` entries `[offset: u64 LE][compressed_len: u32 LE]`
+/// followed by contiguous zstd frames, each compressing one raw top-down `RGBA8` cell.
+const CELL_PACK_MAGIC: &[u8; 8] = b"GVCELLS2";
+const CELL_PACK_HEADER_LEN: usize = 20;
+const CELL_PACK_ENTRY_LEN: usize = 12;
+const CELL_PACK_MAX_COUNT: u32 = 1 << 16;
+const CELL_PACK_MAX_DIM: u32 = 1024;
+const CELL_PACK_MAX_RAW_BYTES: usize = 4 * 1024 * 1024;
+const CELL_PACK_ZSTD_LEVEL: i32 = 3;
+const CELL_PACK_BUF_BYTES: usize = 64 * 1024;
 
-/// The name the pack of `url`'s cells is kept under: the sheet's address with what was cut from it.
+const BMP_FILE_HEADER_LEN: usize = 14;
+const BMP_V4_HEADER_LEN: usize = 108;
+const BMP_HEADER_LEN: usize = BMP_FILE_HEADER_LEN + BMP_V4_HEADER_LEN;
+
+/// Compact offset table for one `GVCELLS2` file (exact 12 bytes per cell, no struct padding).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CellPackTable {
+    cell_w: u32,
+    cell_h: u32,
+    file_len: u64,
+    offsets: Vec<u64>,
+    lens: Vec<u32>,
+}
+
+impl CellPackTable {
+    fn entry(&self, index: u32) -> Option<(u64, u32)> {
+        let ix = index as usize;
+        Some((*self.offsets.get(ix)?, *self.lens.get(ix)?))
+    }
+
+    fn raw_cell_len(&self) -> usize {
+        self.cell_w as usize * self.cell_h as usize * 4
+    }
+}
+
+struct CellPackIndex {
+    path: std::path::PathBuf,
+    generation: u64,
+    table: CellPackTable,
+}
+
+struct EmojiCellPacks {
+    next_generation: u64,
+    sprite: Option<Arc<CellPackIndex>>,
+    dsprite: Option<Arc<CellPackIndex>>,
+}
+
+impl EmojiCellPacks {
+    const fn new() -> Self {
+        Self {
+            next_generation: 1,
+            sprite: None,
+            dsprite: None,
+        }
+    }
+
+    fn slot(&self, diversity: bool) -> &Option<Arc<CellPackIndex>> {
+        if diversity {
+            &self.dsprite
+        } else {
+            &self.sprite
+        }
+    }
+
+    fn slot_mut(&mut self, diversity: bool) -> &mut Option<Arc<CellPackIndex>> {
+        if diversity {
+            &mut self.dsprite
+        } else {
+            &mut self.sprite
+        }
+    }
+}
+
+/// Serializes `Request::EmojiSheet` builds so only one sheet streams at a time.
+static EMOJI_SHEET_BUILD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Compact offset tables (~23 KiB total for both sheets) held while packs are indexed.
+static EMOJI_CELL_PACKS: std::sync::Mutex<EmojiCellPacks> =
+    std::sync::Mutex::new(EmojiCellPacks::new());
+
+fn get_emoji_pack(diversity: bool) -> Option<Arc<CellPackIndex>> {
+    EMOJI_CELL_PACKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .slot(diversity)
+        .clone()
+}
+
+fn store_emoji_pack(diversity: bool, path: std::path::PathBuf, table: CellPackTable) {
+    let mut packs = EMOJI_CELL_PACKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let generation = packs.next_generation;
+    packs.next_generation = packs.next_generation.wrapping_add(1).max(1);
+    *packs.slot_mut(diversity) = Some(Arc::new(CellPackIndex {
+        path,
+        generation,
+        table,
+    }));
+}
+
+/// Clears the cached pack index if it still matches `generation`.
+/// Returns `true` if that generation was cleared (or was already absent).
+fn invalidate_emoji_pack(diversity: bool, generation: u64) -> bool {
+    let mut packs = EMOJI_CELL_PACKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let slot = packs.slot_mut(diversity);
+    match slot {
+        Some(existing) if existing.generation == generation => {
+            *slot = None;
+            true
+        }
+        None => true,
+        Some(_) => false,
+    }
+}
+
+/// The name the `GVCELLS2` pack of `url`'s cells is kept under in `img-cache`.
 fn cell_pack_url(url: &str, count: u32, columns: u32, prefix: &str) -> String {
+    format!("{url}?cells2={prefix}-{count}-{columns}")
+}
+
+/// Legacy `GVCELLS1` pack URL removed when opening or building a `GVCELLS2` pack.
+fn legacy_cell_pack_url(url: &str, count: u32, columns: u32, prefix: &str) -> String {
     format!("{url}?cells={prefix}-{count}-{columns}")
 }
 
-/// `cells` as one file: the magic, the count, then each key and PNG with their lengths.
-fn encode_cell_pack(cells: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let total: usize = cells.iter().map(|(key, png)| 8 + key.len() + png.len()).sum();
-    let mut out = Vec::with_capacity(12 + total);
-    out.extend_from_slice(CELL_PACK_MAGIC);
-    out.extend_from_slice(&(cells.len() as u32).to_le_bytes());
-    for (key, png) in cells {
-        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
-        out.extend_from_slice(key.as_bytes());
-        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
-        out.extend_from_slice(png);
+fn parse_cell_key(key: &str) -> Option<(bool, u32)> {
+    if let Some(rest) = key.strip_prefix("sprite:") {
+        Some((false, rest.parse().ok()?))
+    } else if let Some(rest) = key.strip_prefix("dsprite:") {
+        Some((true, rest.parse().ok()?))
+    } else {
+        None
+    }
+}
+
+fn write_pack_header_and_table<W: std::io::Write>(
+    out: &mut W,
+    cell_w: u32,
+    cell_h: u32,
+    offsets: &[u64],
+    lens: &[u32],
+) -> std::io::Result<()> {
+    out.write_all(CELL_PACK_MAGIC)?;
+    out.write_all(&cell_w.to_le_bytes())?;
+    out.write_all(&cell_h.to_le_bytes())?;
+    out.write_all(&(offsets.len() as u32).to_le_bytes())?;
+    for (&offset, &clen) in offsets.iter().zip(lens.iter()) {
+        out.write_all(&offset.to_le_bytes())?;
+        out.write_all(&clen.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+/// Streams a PNG sprite sheet one row band at a time directly into a `GVCELLS2` pack, reusing a
+/// single band buffer, a single RGBA cell scratch buffer, a single zstd compressor, and a single
+/// compressed output buffer (zero PNG re-encodes, zero per-cell reallocations).
+fn write_sheet_cell_pack<W: std::io::Write + std::io::Seek>(
+    sheet: &[u8],
+    count: u32,
+    columns: u32,
+    writer: &mut W,
+) -> image::ImageResult<(u64, CellPackTable)> {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    fn write_cells<W: std::io::Write + std::io::Seek>(
+        size: u32,
+        actual: u32,
+        writer: &mut W,
+        mut fill_cell: impl FnMut(u32, &mut Vec<u8>) -> image::ImageResult<()>,
+    ) -> image::ImageResult<(u64, CellPackTable)> {
+        let mut out = std::io::BufWriter::with_capacity(CELL_PACK_BUF_BYTES, writer);
+        let data_start =
+            CELL_PACK_HEADER_LEN as u64 + u64::from(actual) * CELL_PACK_ENTRY_LEN as u64;
+        // Write zeroed header + offset table placeholder so cells stream sequentially.
+        out.write_all(&[0u8; CELL_PACK_HEADER_LEN])?;
+        let zero_entry = [0u8; CELL_PACK_ENTRY_LEN];
+        for _ in 0..actual {
+            out.write_all(&zero_entry)?;
+        }
+
+        let mut offsets = Vec::with_capacity(actual as usize);
+        let mut lens = Vec::with_capacity(actual as usize);
+        let mut cursor = data_start;
+
+        if actual > 0 {
+            let raw_len = size as usize * size as usize * 4;
+            let mut cell_rgba = Vec::with_capacity(raw_len);
+            let mut compressed = vec![0u8; zstd::zstd_safe::compress_bound(raw_len)];
+            let mut compressor = zstd::bulk::Compressor::new(CELL_PACK_ZSTD_LEVEL)?;
+            for index in 0..actual {
+                fill_cell(index, &mut cell_rgba)?;
+                let written = compressor.compress_to_buffer(&cell_rgba, &mut compressed)?;
+                let clen = u32::try_from(written).map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "compressed cell too large",
+                    )
+                })?;
+                out.write_all(&compressed[..written])?;
+                offsets.push(cursor);
+                lens.push(clen);
+                cursor += u64::from(clen);
+            }
+        }
+
+        out.seek(SeekFrom::Start(0))?;
+        write_pack_header_and_table(&mut out, size, size, &offsets, &lens)?;
+        out.flush()?;
+        Ok((
+            cursor,
+            CellPackTable {
+                cell_w: size,
+                cell_h: size,
+                file_len: cursor,
+                offsets,
+                lens,
+            },
+        ))
+    }
+
+    if let Some(mut rows) = SheetRows::new(sheet) {
+        let (width, height) = (rows.width, rows.height);
+        let size = sheet_cell_size(width, columns);
+        let actual = sheet_cell_count(width, height, count, columns, size);
+        let mut band = if actual > 0 {
+            Vec::with_capacity(width as usize * size as usize * 4)
+        } else {
+            Vec::new()
+        };
+        let mut loaded_row: Option<u32> = None;
+        return write_cells(size, actual, writer, |index, cell_rgba| {
+            let (column, row) = (index % columns, index / columns);
+            let x = column * size;
+            if loaded_row != Some(row) {
+                rows.fill_next_band(size, &mut band)?;
+                loaded_row = Some(row);
+            }
+            copy_cell_rgba(&band, width, x, 0, size, cell_rgba);
+            Ok(())
+        });
+    }
+
+    let decoded = image::load_from_memory_with_format(sheet, image::ImageFormat::Png)?.to_rgba8();
+    let (width, height) = (decoded.width(), decoded.height());
+    let size = sheet_cell_size(width, columns);
+    let actual = sheet_cell_count(width, height, count, columns, size);
+    write_cells(size, actual, writer, |index, cell_rgba| {
+        let (column, row) = (index % columns, index / columns);
+        copy_cell_rgba(
+            decoded.as_raw(),
+            width,
+            column * size,
+            row * size,
+            size,
+            cell_rgba,
+        );
+        Ok(())
+    })
+}
+
+/// Validates and reads the header and offset table of a `GVCELLS2` pack without reading cell data.
+fn read_cell_pack_table<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    file_len: u64,
+) -> Option<CellPackTable> {
+    if file_len < CELL_PACK_HEADER_LEN as u64 {
+        return None;
+    }
+    reader.seek(std::io::SeekFrom::Start(0)).ok()?;
+    let mut header = [0u8; CELL_PACK_HEADER_LEN];
+    reader.read_exact(&mut header).ok()?;
+    if &header[..8] != CELL_PACK_MAGIC {
+        return None;
+    }
+    let cell_w = u32::from_le_bytes(header[8..12].try_into().ok()?);
+    let cell_h = u32::from_le_bytes(header[12..16].try_into().ok()?);
+    let count = u32::from_le_bytes(header[16..20].try_into().ok()?);
+    if count > CELL_PACK_MAX_COUNT {
+        return None;
+    }
+    if count > 0 {
+        if cell_w == 0 || cell_h == 0 || cell_w > CELL_PACK_MAX_DIM || cell_h > CELL_PACK_MAX_DIM {
+            return None;
+        }
+        let raw_len = (cell_w as usize)
+            .checked_mul(cell_h as usize)?
+            .checked_mul(4)?;
+        if raw_len > CELL_PACK_MAX_RAW_BYTES {
+            return None;
+        }
+    }
+    let table_bytes = u64::from(count).checked_mul(CELL_PACK_ENTRY_LEN as u64)?;
+    let data_start = (CELL_PACK_HEADER_LEN as u64).checked_add(table_bytes)?;
+    if file_len < data_start {
+        return None;
+    }
+    let mut raw_table = vec![0u8; table_bytes as usize];
+    reader.read_exact(&mut raw_table).ok()?;
+    let mut offsets = Vec::with_capacity(count as usize);
+    let mut lens = Vec::with_capacity(count as usize);
+    let mut cursor = data_start;
+    for chunk in raw_table.as_chunks::<CELL_PACK_ENTRY_LEN>().0 {
+        let offset = u64::from_le_bytes(chunk[0..8].try_into().ok()?);
+        let clen = u32::from_le_bytes(chunk[8..12].try_into().ok()?);
+        if offset != cursor || clen == 0 {
+            return None;
+        }
+        cursor = offset.checked_add(u64::from(clen))?;
+        if cursor > file_len {
+            return None;
+        }
+        offsets.push(offset);
+        lens.push(clen);
+    }
+    if cursor != file_len {
+        return None;
+    }
+    Some(CellPackTable {
+        cell_w,
+        cell_h,
+        file_len,
+        offsets,
+        lens,
+    })
+}
+
+fn open_cell_pack_table(path: &std::path::Path) -> Option<CellPackTable> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    read_cell_pack_table(&mut file, meta.len())
+}
+
+/// Wraps row-major top-down `RGBA8` pixels in an uncompressed 32-bit `BITMAPV4HEADER` BGRA BMP
+/// with an exact-size allocation (zero encoder state, zero reallocation, full alpha preserved).
+fn encode_rgba_bmp(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let pixel_bytes = rgba.len();
+    debug_assert_eq!(pixel_bytes, width as usize * height as usize * 4);
+    let file_size = (BMP_HEADER_LEN + pixel_bytes) as u32;
+    let mut out = Vec::with_capacity(BMP_HEADER_LEN + pixel_bytes);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(BMP_HEADER_LEN as u32).to_le_bytes());
+    out.extend_from_slice(&(BMP_V4_HEADER_LEN as u32).to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(-(height as i32)).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0x00FF_0000u32.to_le_bytes()); // red
+    out.extend_from_slice(&0x0000_FF00u32.to_le_bytes()); // green
+    out.extend_from_slice(&0x0000_00FFu32.to_le_bytes()); // blue
+    out.extend_from_slice(&0xFF00_0000u32.to_le_bytes()); // alpha
+    out.extend_from_slice(&0x7352_4742u32.to_le_bytes()); // LCS_sRGB
+    out.extend_from_slice(&[0u8; 48]);
+    debug_assert_eq!(out.len(), BMP_HEADER_LEN);
+    for px in rgba.as_chunks::<4>().0 {
+        out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
     }
     out
 }
 
-/// The cells of a pack written by [`encode_cell_pack`], or `None` when it is not one (a file cut short or of an
-/// older layout is cut again from the sheet).
-fn decode_cell_pack(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
-    let rest = bytes.strip_prefix(CELL_PACK_MAGIC.as_slice())?;
-    let (count, mut rest) = rest.split_first_chunk::<4>()?;
-    let count = u32::from_le_bytes(*count) as usize;
-    let take = |rest: &mut &[u8]| -> Option<Vec<u8>> {
-        let (length, tail) = rest.split_first_chunk::<4>()?;
-        let length = u32::from_le_bytes(*length) as usize;
-        let (body, tail) = (tail.get(..length)?, tail.get(length..)?);
-        *rest = tail;
-        Some(body.to_vec())
-    };
-    let mut cells = Vec::with_capacity(count.min(1 << 16));
-    for _ in 0..count {
-        let key = String::from_utf8(take(&mut rest)?).ok()?;
-        let png = take(&mut rest)?;
-        cells.push((key, png));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PackReadOutcome {
+    Ok,
+    Stale,
+    Corrupt,
+}
+
+/// Reads and decompresses only `indices` from an open `GVCELLS2` stream using a single reused
+/// zstd decompressor and scratch buffers, emitting exact-size 32-bit BGRA BMP payloads.
+fn read_pack_cells_from<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    table: &CellPackTable,
+    indices: &mut Vec<u32>,
+    prefix: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> PackReadOutcome {
+    indices.sort_unstable();
+    indices.dedup();
+    if indices.is_empty() {
+        return PackReadOutcome::Ok;
     }
-    rest.is_empty().then_some(cells)
+    let raw_len = table.raw_cell_len();
+    let Ok(mut decompressor) = zstd::bulk::Decompressor::new() else {
+        return PackReadOutcome::Stale;
+    };
+    let mut compressed = Vec::new();
+    let mut rgba = vec![0u8; raw_len];
+    let mut current_pos: Option<u64> = None;
+    for &idx in indices.iter() {
+        let Some((offset, clen)) = table.entry(idx) else {
+            continue;
+        };
+        if current_pos != Some(offset) && reader.seek(std::io::SeekFrom::Start(offset)).is_err() {
+            return PackReadOutcome::Stale;
+        }
+        compressed.resize(clen as usize, 0);
+        if reader.read_exact(&mut compressed).is_err() {
+            return PackReadOutcome::Corrupt;
+        }
+        current_pos = Some(offset + u64::from(clen));
+        match decompressor.decompress_to_buffer(&compressed, &mut rgba) {
+            Ok(n) if n == raw_len => {
+                out.push((
+                    format!("{prefix}:{idx}"),
+                    encode_rgba_bmp(&rgba, table.cell_w, table.cell_h),
+                ));
+            }
+            _ => return PackReadOutcome::Corrupt,
+        }
+    }
+    PackReadOutcome::Ok
+}
+
+fn read_pack_cells_batch(
+    diversity: bool,
+    prefix: &str,
+    indices: &mut Vec<u32>,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> bool {
+    if indices.is_empty() {
+        return false;
+    }
+    for _ in 0..2 {
+        let Some(index) = get_emoji_pack(diversity) else {
+            return keeps_cell_packs();
+        };
+        let outcome = match std::fs::File::open(&index.path) {
+            Ok(mut file) => match file.metadata() {
+                Ok(meta) if meta.is_file() && meta.len() == index.table.file_len => {
+                    read_pack_cells_from(&mut file, &index.table, indices, prefix, out)
+                }
+                _ => PackReadOutcome::Stale,
+            },
+            Err(_) => PackReadOutcome::Stale,
+        };
+        match outcome {
+            PackReadOutcome::Ok => return false,
+            PackReadOutcome::Corrupt => {
+                let _ = std::fs::remove_file(&index.path);
+                if invalidate_emoji_pack(diversity, index.generation) {
+                    return true;
+                }
+            }
+            PackReadOutcome::Stale => {
+                if invalidate_emoji_pack(diversity, index.generation) {
+                    return true;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Whether the sheets' cells are kept as a pack on disk, beside the disk cache the sheets themselves are read from (a
@@ -2012,8 +2480,9 @@ fn emoji_cell_packs_present_with(has_file: impl Fn(&str) -> bool) -> bool {
         .all(|(url, count, columns, prefix)| has_file(&cell_pack_url(url, *count, *columns, prefix)))
 }
 
-/// Whether both emoji sheets' cells are currently on disk as packs, so the picker's cells can go and come back without
-/// the network. Checked live against disk (two `stat` calls when idle cells exist) so pruned packs are noticed.
+/// Whether both emoji sheets' `GVCELLS2` packs are currently on disk, so loaded visible cells can be dropped after
+/// `CELLS_IDLE_MS` and read back on demand without the network. Checked live against disk (two `stat` calls when idle
+/// cells exist) so pruned packs are noticed immediately.
 pub(crate) fn emoji_cell_packs_kept() -> bool {
     keeps_cell_packs() && emoji_cell_packs_present_with(crate::ui::shop::art_cache::has_raw)
 }
@@ -4363,64 +4832,145 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 });
             }
             Request::EmojiSheet => {
-                for (url, count, columns, prefix) in emoji_sheets() {
-                    let client = client.clone();
-                    let updates = updates.clone();
-                    tokio::spawn(async move {
-                        let pack = cell_pack_url(url, count, columns, prefix);
+                tokio::spawn(async move {
+                    let _build = EMOJI_SHEET_BUILD.lock().await;
+                    let fail = |updates: &mpsc::UnboundedSender<Update>| {
+                        let _ = updates.send(Update::ImageFailed {
+                            key: "emoji-sheet".to_owned(),
+                            failure: crate::ui::image_retry::Failure::Transient,
+                        });
+                    };
+                    // Process EMOJI_SHEET and DIVERSITY_SHEET sequentially so only one sheet PNG
+                    // and one streaming row band live on the heap at a time.
+                    for (url, count, columns, prefix) in emoji_sheets() {
+                        let diversity = prefix == "dsprite";
                         if keeps_cell_packs() {
-                            let at = pack.clone();
-                            let kept = tokio::task::spawn_blocking(move || {
-                                crate::ui::shop::art_cache::read_raw(&at)
-                                    .and_then(|cached| decode_cell_pack(&cached.bytes))
+                            let pack = cell_pack_url(url, count, columns, prefix);
+                            let legacy = legacy_cell_pack_url(url, count, columns, prefix);
+                            let pack_for_open = pack.clone();
+                            let indexed = disk_cache_io(move || {
+                                crate::ui::shop::art_cache::remove_raw(&legacy);
+                                if let Some(existing) = get_emoji_pack(diversity) {
+                                    let valid = std::fs::metadata(&existing.path).is_ok_and(|m| {
+                                        m.is_file() && m.len() == existing.table.file_len
+                                    });
+                                    if valid {
+                                        return true;
+                                    }
+                                    invalidate_emoji_pack(diversity, existing.generation);
+                                }
+                                let Some(path) =
+                                    crate::ui::shop::art_cache::raw_path(&pack_for_open)
+                                else {
+                                    return false;
+                                };
+                                let Some(table) = open_cell_pack_table(&path) else {
+                                    return false;
+                                };
+                                store_emoji_pack(diversity, path, table);
+                                true
                             })
                             .await
-                            .ok()
-                            .flatten();
-                            if let Some(cells) = kept {
-                                let _ = updates.send(Update::Images(cells));
-                                return;
+                            .unwrap_or(false);
+                            if indexed {
+                                continue;
                             }
-                        }
-                        match fetch_cached_sheet(&client, url).await {
-                            Ok(bytes) => {
-                                let cut = tokio::task::spawn_blocking(move || {
-                                    let cells = sheet_cells(&bytes, count, columns, prefix)?;
-                                    if keeps_cell_packs() {
-                                        crate::ui::shop::art_cache::write_raw(
-                                            &pack,
-                                            &encode_cell_pack(&cells),
-                                        );
-                                    }
-                                    Ok::<_, image::ImageError>(cells)
+                            let bytes = match fetch_cached_sheet(&client, url).await {
+                                Ok(bytes) => bytes,
+                                Err(error) => {
+                                    warn!("emoji sheet failed: {error}");
+                                    fail(&updates);
+                                    return;
+                                }
+                            };
+                            let built = disk_cache_io(move || {
+                                crate::ui::shop::art_cache::write_raw_stream(&pack, |file| {
+                                    write_sheet_cell_pack(&bytes, count, columns, file)
                                 })
-                                .await;
-                                match cut {
-                                    Ok(Ok(cells)) => {
-                                        let _ = updates.send(Update::Images(cells));
-                                    }
-                                    Ok(Err(error)) => {
-                                        warn!("emoji sheet failed: {error}");
-                                        let _ = updates.send(Update::ImageFailed {
-                                            key: "emoji-sheet".to_owned(),
-                                            failure: crate::ui::image_retry::Failure::Transient,
-                                        });
-                                    }
-                                    Err(error) => {
-                                        warn!("emoji sheet failed: {error}");
-                                        let _ = updates.send(Update::ImageFailed {
-                                            key: "emoji-sheet".to_owned(),
-                                            failure: crate::ui::image_retry::Failure::Transient,
-                                        });
-                                    }
+                            })
+                            .await;
+                            match built {
+                                Some(Ok(Ok((path, table)))) => {
+                                    store_emoji_pack(diversity, path, table);
+                                }
+                                Some(Ok(Err(error))) => {
+                                    warn!("emoji sheet pack failed: {error}");
+                                    fail(&updates);
+                                    return;
+                                }
+                                Some(Err(error)) => {
+                                    warn!("emoji sheet pack write failed: {error}");
+                                    fail(&updates);
+                                    return;
+                                }
+                                None => {
+                                    warn!("emoji sheet pack task cancelled");
+                                    fail(&updates);
+                                    return;
                                 }
                             }
-                            Err(error) => {
-                                warn!("emoji sheet failed: {error}");
-                                let _ = updates.send(Update::ImageFailed {
-                                    key: "emoji-sheet".to_owned(),
-                                    failure: crate::ui::image_retry::Failure::Transient,
-                                });
+                        } else {
+                            let bytes = match fetch_cached_sheet(&client, url).await {
+                                Ok(bytes) => bytes,
+                                Err(error) => {
+                                    warn!("emoji sheet failed: {error}");
+                                    fail(&updates);
+                                    return;
+                                }
+                            };
+                            let cut = tokio::task::spawn_blocking(move || {
+                                sheet_cells(&bytes, count, columns, prefix)
+                            })
+                            .await;
+                            match cut {
+                                Ok(Ok(cells)) => {
+                                    let _ = updates.send(Update::Images(cells));
+                                }
+                                Ok(Err(error)) => {
+                                    warn!("emoji sheet failed: {error}");
+                                    fail(&updates);
+                                    return;
+                                }
+                                Err(error) => {
+                                    warn!("emoji sheet failed: {error}");
+                                    fail(&updates);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    let _ = updates.send(Update::EmojiSheetReady);
+                });
+            }
+            Request::EmojiCells(keys) => {
+                let mut sprite = Vec::new();
+                let mut dsprite = Vec::new();
+                for key in &keys {
+                    if let Some((diversity, index)) = parse_cell_key(key) {
+                        if diversity {
+                            dsprite.push(index);
+                        } else {
+                            sprite.push(index);
+                        }
+                    }
+                }
+                if !sprite.is_empty() || !dsprite.is_empty() {
+                    tokio::spawn(async move {
+                        let result = disk_cache_io(move || {
+                            let mut loaded = Vec::with_capacity(sprite.len() + dsprite.len());
+                            let stale_sprite =
+                                read_pack_cells_batch(false, "sprite", &mut sprite, &mut loaded);
+                            let stale_dsprite =
+                                read_pack_cells_batch(true, "dsprite", &mut dsprite, &mut loaded);
+                            (loaded, stale_sprite || stale_dsprite)
+                        })
+                        .await;
+                        if let Some((loaded, stale)) = result {
+                            if !loaded.is_empty() {
+                                let _ = updates.send(Update::Images(loaded));
+                            }
+                            if stale {
+                                let _ = updates.send(Update::EmojiSheetStale);
                             }
                         }
                     });
@@ -6932,21 +7482,173 @@ async fn resolve_redirect(url: &str) -> String {
 
 #[cfg(test)]
 mod sheet_tests {
-    use super::{SHEET_CELL, decode_cell_pack, encode_cell_pack, sheet_cells};
+    use super::{
+        PackReadOutcome, SHEET_CELL, encode_rgba_bmp, legacy_cell_pack_url, parse_cell_key,
+        read_cell_pack_table, read_pack_cells_from, sheet_cells, write_sheet_cell_pack,
+    };
+    use std::io::Cursor;
+
+    fn decoded_bmp(bmp: &[u8]) -> image::RgbaImage {
+        image::load_from_memory_with_format(bmp, image::ImageFormat::Bmp)
+            .expect("valid 32-bit BGRA BMP")
+            .to_rgba8()
+    }
 
     #[test]
-    fn a_cell_pack_reads_back_its_cells_and_refuses_a_file_cut_short() {
-        let cells = vec![
-            ("sprite:0".to_owned(), vec![1, 2, 3]),
-            ("sprite:1".to_owned(), Vec::new()),
-            ("dsprite:7".to_owned(), vec![9; 300]),
+    fn gvcells2_round_trips_random_access_cells_with_exact_rgba_and_alpha_parity() {
+        for (color, trns) in [
+            (png::ColorType::Indexed, true),
+            (png::ColorType::Indexed, false),
+            (png::ColorType::Rgb, false),
+            (png::ColorType::Rgba, false),
+        ] {
+            for cell in [80, 40] {
+                let bytes = sheet(3, 2, cell, color, trns);
+                let expected = cut_whole(&bytes, 8, 3);
+                assert_eq!(expected.len(), 6, "{color:?} {cell}");
+
+                let mut pack_bytes = Cursor::new(Vec::new());
+                let (written, written_table) =
+                    write_sheet_cell_pack(&bytes, 8, 3, &mut pack_bytes).unwrap();
+                let raw = pack_bytes.into_inner();
+                assert_eq!(written, raw.len() as u64);
+                assert_eq!(&raw[..8], b"GVCELLS2");
+                assert_eq!(written_table.cell_w, cell);
+                assert_eq!(written_table.cell_h, cell);
+                assert_eq!(written_table.offsets.len(), 6);
+                assert_eq!(written_table.lens.len(), 6);
+
+                let mut reader = Cursor::new(raw.as_slice());
+                let table = read_cell_pack_table(&mut reader, raw.len() as u64)
+                    .expect("valid GVCELLS2 table");
+                assert_eq!(table, written_table);
+
+                // Random-access unsorted + duplicated + out-of-range request.
+                let mut req = vec![5, 0, 3, 5, 99];
+                let mut loaded = Vec::new();
+                assert_eq!(
+                    read_pack_cells_from(&mut reader, &table, &mut req, "sprite", &mut loaded),
+                    PackReadOutcome::Ok
+                );
+                assert_eq!(
+                    loaded.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+                    vec!["sprite:0", "sprite:3", "sprite:5"]
+                );
+                for (ix, (_, bmp)) in [0usize, 3, 5].into_iter().zip(loaded.iter()) {
+                    assert_eq!(bmp.capacity(), bmp.len(), "exact-sized BMP allocation");
+                    assert_eq!(decoded_bmp(bmp), expected[ix], "{color:?} {cell} cell {ix}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gvcells2_rejects_wrong_magic_truncation_trailing_bytes_and_corrupt_payloads() {
+        let bytes = sheet(2, 1, 40, png::ColorType::Rgba, false);
+        let mut pack_bytes = Cursor::new(Vec::new());
+        write_sheet_cell_pack(&bytes, 2, 2, &mut pack_bytes).unwrap();
+        let raw = pack_bytes.into_inner();
+
+        // Wrong magic (including legacy GVCELLS1).
+        let mut bad_magic = raw.clone();
+        bad_magic[7] = b'1';
+        assert_eq!(
+            read_cell_pack_table(&mut Cursor::new(&bad_magic), bad_magic.len() as u64),
+            None
+        );
+
+        // Short header, truncated body, and trailing byte.
+        assert_eq!(read_cell_pack_table(&mut Cursor::new(&raw[..19]), 19), None);
+        assert_eq!(
+            read_cell_pack_table(&mut Cursor::new(&raw[..raw.len() - 1]), (raw.len() - 1) as u64),
+            None
+        );
+        let with_trailing = [raw.as_slice(), &[0]].concat();
+        assert_eq!(
+            read_cell_pack_table(&mut Cursor::new(&with_trailing), with_trailing.len() as u64),
+            None
+        );
+
+        // Tampered offset entry.
+        let mut bad_offset = raw.clone();
+        bad_offset[20] ^= 1;
+        assert_eq!(
+            read_cell_pack_table(&mut Cursor::new(&bad_offset), bad_offset.len() as u64),
+            None
+        );
+
+        // Zero compressed length entry.
+        let mut zero_len = raw.clone();
+        zero_len[28..32].fill(0);
+        assert_eq!(
+            read_cell_pack_table(&mut Cursor::new(&zero_len), zero_len.len() as u64),
+            None
+        );
+
+        // Corrupt zstd frame fails on random-access read with PackReadOutcome::Corrupt.
+        let mut bad_zstd = raw.clone();
+        let table = read_cell_pack_table(&mut Cursor::new(&bad_zstd), bad_zstd.len() as u64)
+            .expect("header still valid");
+        let (offset, _) = table.entry(1).unwrap();
+        bad_zstd[offset as usize] ^= 0xFF;
+        let mut req = vec![1];
+        let mut loaded = Vec::new();
+        assert_eq!(
+            read_pack_cells_from(
+                &mut Cursor::new(&bad_zstd),
+                &table,
+                &mut req,
+                "dsprite",
+                &mut loaded
+            ),
+            PackReadOutcome::Corrupt
+        );
+
+        // Empty pack round-trips cleanly.
+        let mut empty = Cursor::new(Vec::new());
+        let (len, empty_table) = write_sheet_cell_pack(&bytes, 0, 2, &mut empty).unwrap();
+        let empty_raw = empty.into_inner();
+        assert_eq!(len, 20);
+        assert_eq!(
+            read_cell_pack_table(&mut Cursor::new(&empty_raw), empty_raw.len() as u64),
+            Some(empty_table)
+        );
+    }
+
+    #[test]
+    fn bmp_cell_matches_gpui_png_render_image_byte_for_byte() {
+        let rgba: Vec<u8> = vec![
+            0, 0, 0, 0, // fully transparent
+            255, 10, 20, 1, // near-transparent, R != B
+            12, 128, 240, 127, // half-transparent
+            200, 100, 50, 255, // opaque
         ];
-        let pack = encode_cell_pack(&cells);
-        assert_eq!(decode_cell_pack(&pack), Some(cells));
-        assert_eq!(decode_cell_pack(&pack[..pack.len() - 1]), None);
-        assert_eq!(decode_cell_pack(&[pack.as_slice(), &[0]].concat()), None);
-        assert_eq!(decode_cell_pack(b"GVCELLS0\0\0\0\0"), None);
-        assert_eq!(decode_cell_pack(&encode_cell_pack(&[])), Some(Vec::new()));
+        let bmp = encode_rgba_bmp(&rgba, 2, 2);
+        let mut png = Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut png,
+            &rgba,
+            2,
+            2,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let bmp_decoded = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
+            .unwrap()
+            .to_rgba8();
+        let png_decoded = image::load_from_memory_with_format(&png.into_inner(), image::ImageFormat::Png)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(bmp_decoded.as_raw(), &rgba);
+        assert_eq!(bmp_decoded.as_raw(), png_decoded.as_raw());
+
+        // Key parser covers sprite/dsprite and rejects non-cell keys.
+        assert_eq!(parse_cell_key("sprite:42"), Some((false, 42)));
+        assert_eq!(parse_cell_key("dsprite:7"), Some((true, 7)));
+        assert_eq!(parse_cell_key("button-sprite:1"), None);
+        assert_eq!(parse_cell_key("emoji:😀"), None);
+        assert_eq!(parse_cell_key("sprite:bad"), None);
     }
 
     /// The cells as they were cut before the sheets were read in bands: the whole sheet decoded, then cropped.
@@ -7052,10 +7754,16 @@ mod sheet_tests {
 
     #[test]
     fn emoji_cell_packs_check_requires_both_packs_and_reflects_removals() {
+        let mut legacy = std::collections::HashSet::new();
         let mut present = std::collections::HashSet::new();
         for (url, count, columns, prefix) in super::emoji_sheets() {
-            present.insert(super::cell_pack_url(url, count, columns, prefix));
+            let v2 = super::cell_pack_url(url, count, columns, prefix);
+            let v1 = legacy_cell_pack_url(url, count, columns, prefix);
+            assert_ne!(v2, v1);
+            legacy.insert(v1);
+            present.insert(v2);
         }
+        assert!(!super::emoji_cell_packs_present_with(|u| legacy.contains(u)));
         assert_eq!(present.len(), 2);
         assert!(super::emoji_cell_packs_present_with(|u| present.contains(u)));
         let removed = present.iter().next().cloned().unwrap();

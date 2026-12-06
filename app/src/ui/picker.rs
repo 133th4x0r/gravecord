@@ -186,7 +186,175 @@ pub(super) fn tone_surrogate(tone: u8) -> &'static str {
         .unwrap_or("")
 }
 
+const CELL_LOOKAHEAD_BEFORE: usize = 1;
+const CELL_LOOKAHEAD_AFTER: usize = 2;
+const DEFAULT_LIST_VIEWPORT_HEIGHT: f32 = 460.;
+
+fn is_emoji_cell_key(key: &str) -> bool {
+    key.starts_with("sprite:") || key.starts_with("dsprite:")
+}
+
+/// Tracks readiness of the `GVCELLS2` emoji cell packs and which visible cell keys are in flight.
+#[derive(Default)]
+pub(super) struct CellLoadState {
+    pub(super) ready: bool,
+    pending: HashSet<String>,
+}
+
+impl CellLoadState {
+    pub(super) fn reset(&mut self) {
+        self.ready = false;
+        self.pending.clear();
+    }
+
+    pub(super) fn mark_ready(&mut self) {
+        self.ready = true;
+    }
+
+    pub(super) fn mark_loaded(&mut self, key: &str) {
+        self.pending.remove(key);
+    }
+
+    /// Returns unique missing `sprite:` / `dsprite:` keys from `candidates` and records them as
+    /// pending. Returns empty while the pack index is not ready.
+    pub(super) fn take_missing(
+        &mut self,
+        candidates: impl IntoIterator<Item = String>,
+        has_image: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        if !self.ready {
+            return Vec::new();
+        }
+        let mut missing = Vec::new();
+        for key in candidates {
+            if !is_emoji_cell_key(&key) || has_image(&key) || !self.pending.insert(key.clone()) {
+                continue;
+            }
+            missing.push(key);
+        }
+        missing
+    }
+}
+
+fn picker_row_height(row: &Row) -> f32 {
+    match row {
+        Row::Heading(_) => HEADING,
+        Row::Cells { last, .. } => CELL + if *last { SECTION_GAP } else { 0. },
+    }
+}
+
+fn visible_row_range(
+    rows: &[Row],
+    top_ix: usize,
+    offset_in_item: f32,
+    viewport_height: f32,
+) -> std::ops::Range<usize> {
+    if rows.is_empty() {
+        return 0..0;
+    }
+    let top = top_ix.min(rows.len() - 1);
+    let start = top.saturating_sub(CELL_LOOKAHEAD_BEFORE);
+    let mut covered = -offset_in_item.max(0.);
+    let mut end = top;
+    while end < rows.len() && covered < viewport_height {
+        covered += picker_row_height(&rows[end]);
+        end += 1;
+    }
+    start..end.saturating_add(CELL_LOOKAHEAD_AFTER).min(rows.len())
+}
+
 impl Root {
+    /// Requests the `GVCELLS2` pack index once per load/eviction cycle.
+    pub(super) fn ensure_emoji_sheet(&mut self) {
+        if self.requested.insert("emoji-sheet".to_owned()) {
+            self.emoji_cells.reset();
+            let _ = self.requests.send(Request::EmojiSheet);
+        }
+    }
+
+    /// Batches missing visible `sprite:` / `dsprite:` cells into a single `Request::EmojiCells`.
+    pub(super) fn request_emoji_cells(&mut self, candidates: impl IntoIterator<Item = String>) {
+        let images = &self.images;
+        let missing = self
+            .emoji_cells
+            .take_missing(candidates, |key| images.contains_key(key));
+        if !missing.is_empty() {
+            let _ = self.requests.send(Request::EmojiCells(missing));
+        }
+    }
+
+    /// Requests missing cells for rows in `range` plus the hovered item and skin-tone button.
+    pub(super) fn request_picker_cells_in_range(&mut self, range: std::ops::Range<usize>) {
+        if !self.emoji_cells.ready {
+            return;
+        }
+        let packs_active = self.nitro_packs_active();
+        let tone = self.skin_tone();
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        if picker.tab != Tab::Emoji || (picker.show_emoji_packs && packs_active) {
+            return;
+        }
+        let start = range.start.min(picker.rows.len());
+        let end = range.end.min(picker.rows.len());
+        let mut candidates = Vec::new();
+        for row in &picker.rows[start..end] {
+            if let Row::Cells {
+                section,
+                start: item_start,
+                ..
+            } = *row
+            {
+                let items = &picker.sections[section].items;
+                let item_end = (item_start + picker.columns).min(items.len());
+                for item in &items[item_start..item_end] {
+                    let key = item.image_key(tone);
+                    if is_emoji_cell_key(&key) {
+                        candidates.push(key);
+                    }
+                }
+            }
+        }
+        if let Some(hovered) = picker.hovered.as_ref() {
+            let key = hovered.image_key(tone);
+            if is_emoji_cell_key(&key) {
+                candidates.push(key);
+            }
+        }
+        if let Some(clap) = dc_tokens::emoji_by_name("clap")
+            && let Some(sprite) = clap.sprite
+        {
+            candidates.push(format!("dsprite:{sprite}"));
+        }
+        self.request_emoji_cells(candidates);
+    }
+
+    /// Requests missing cells for the emoji picker's currently visible rows plus lookahead.
+    pub(super) fn request_visible_picker_cells(&mut self) {
+        if !self.emoji_cells.ready {
+            return;
+        }
+        let Some(range) = self.picker.as_ref().map(|picker| {
+            let top = picker.list.logical_scroll_top();
+            let measured_h = f32::from(picker.list.viewport_bounds().size.height);
+            let viewport_h = if measured_h > 0. {
+                measured_h
+            } else {
+                DEFAULT_LIST_VIEWPORT_HEIGHT
+            };
+            visible_row_range(
+                &picker.rows,
+                top.item_ix,
+                f32::from(top.offset_in_item),
+                viewport_h,
+            )
+        }) else {
+            return;
+        };
+        self.request_picker_cells_in_range(range);
+    }
+
     /// The default skin tone: the account's synced `textAndImages.diversitySurrogate`, else the one kept locally.
     pub(super) fn skin_tone(&self) -> u8 {
         resolve_tone(self.stores.diversity_surrogate(), self.skin_tone_fallback)
@@ -831,9 +999,7 @@ impl Root {
             cx.notify();
             return;
         }
-        if self.requested.insert("emoji-sheet".to_owned()) {
-            let _ = self.requests.send(Request::EmojiSheet);
-        }
+        self.ensure_emoji_sheet();
         // Module 347209 asks when the pointer enters the emoji button; the picker opening is the moment this client
         // knows of for every target.
         if !matches!(target, Target::Reaction { .. })
@@ -902,6 +1068,20 @@ impl Root {
         let collapsed = HashSet::new();
         let rows = rows_of(&sections, &collapsed, true, COLUMNS);
         let list = ListState::new(rows.len(), ListAlignment::Top, px(400.));
+        {
+            let weak = cx.weak_entity();
+            list.set_scroll_handler(move |event, _, cx| {
+                let range = event
+                    .visible_range
+                    .start
+                    .saturating_sub(CELL_LOOKAHEAD_BEFORE)
+                    ..event.visible_range.end.saturating_add(CELL_LOOKAHEAD_AFTER);
+                weak.update(cx, |this, _| {
+                    this.request_picker_cells_in_range(range);
+                })
+                .ok();
+            });
+        }
         let hovered = sections
             .first()
             .and_then(|section| section.items.first())
@@ -967,6 +1147,8 @@ impl Root {
             Tab::MoreStickers => self.more_stickers_ensure_images(),
             Tab::Files => self.favorite_anything_ensure_images(),
             Tab::Emoji => {
+                self.ensure_emoji_sheet();
+                self.request_visible_picker_cells();
                 if let Some(picker) = self.picker.as_ref() {
                     window.focus(&picker.search.read(cx).focus_handle(cx), cx);
                 }
@@ -1939,6 +2121,7 @@ impl Root {
             picker.list.reset(picker.rows.len());
         }
         self.resize_sticker_columns(width);
+        self.request_visible_picker_cells();
         let picker = self.picker.as_ref()?;
         if self.nitro_packs_active() && self.nitro_packs_needs_sync() {
             cx.spawn(async move |this, cx| {
@@ -3086,5 +3269,96 @@ mod toggle_tests {
             },
             false,
         ));
+    }
+
+    #[test]
+    fn cell_load_state_deduplicates_batches_and_resets_on_failure() {
+        let mut state = super::CellLoadState::default();
+        let mut loaded = std::collections::HashSet::from(["sprite:1".to_owned()]);
+
+        // Suppressed until the pack index reports ready, without recording pending keys.
+        assert!(
+            state
+                .take_missing(["sprite:0".to_owned(), "dsprite:2".to_owned()], |k| {
+                    loaded.contains(k)
+                })
+                .is_empty()
+        );
+
+        state.mark_ready();
+        let batch = state.take_missing(
+            [
+                "sprite:0".to_owned(),
+                "sprite:1".to_owned(), // already loaded
+                "sprite:0".to_owned(), // duplicate in same batch
+                "dsprite:2".to_owned(),
+                "emoji:😀".to_owned(), // non-cell key ignored
+                "custom:42".to_owned(), // non-cell key ignored
+            ],
+            |k| loaded.contains(k),
+        );
+        assert_eq!(batch, vec!["sprite:0", "dsprite:2"]);
+
+        // Repeated call while still in flight yields nothing.
+        assert!(
+            state
+                .take_missing(["sprite:0".to_owned(), "dsprite:2".to_owned()], |k| {
+                    loaded.contains(k)
+                })
+                .is_empty()
+        );
+
+        // Once loaded and later evicted from `images`, the key can be requested again.
+        state.mark_loaded("sprite:0");
+        loaded.insert("sprite:0".to_owned());
+        assert!(
+            state
+                .take_missing(["sprite:0".to_owned()], |k| loaded.contains(k))
+                .is_empty()
+        );
+        loaded.remove("sprite:0");
+        assert_eq!(
+            state.take_missing(["sprite:0".to_owned()], |k| loaded.contains(k)),
+            vec!["sprite:0"]
+        );
+
+        // Failure/stale reset clears both ready and pending keys.
+        state.reset();
+        assert!(!state.ready);
+        assert!(
+            state
+                .take_missing(["dsprite:2".to_owned()], |k| loaded.contains(k))
+                .is_empty()
+        );
+        state.mark_ready();
+        assert_eq!(
+            state.take_missing(["dsprite:2".to_owned()], |k| loaded.contains(k)),
+            vec!["dsprite:2"]
+        );
+    }
+
+    #[test]
+    fn visible_row_range_includes_lookahead_and_clamps() {
+        assert_eq!(super::visible_row_range(&[], 0, 0., 340.), 0..0);
+        let rows = vec![
+            super::Row::Heading(0), // 32
+            super::Row::Cells { section: 0, start: 0, last: false }, // 48
+            super::Row::Cells { section: 0, start: 9, last: true },  // 60
+            super::Row::Heading(1), // 32
+            super::Row::Cells { section: 1, start: 0, last: false }, // 48
+            super::Row::Cells { section: 1, start: 9, last: false }, // 48
+            super::Row::Cells { section: 1, start: 18, last: false }, // 48
+            super::Row::Cells { section: 1, start: 27, last: false }, // 48
+            super::Row::Cells { section: 1, start: 36, last: false }, // 48
+            super::Row::Cells { section: 1, start: 45, last: false }, // 48
+            super::Row::Cells { section: 1, start: 54, last: false }, // 48
+            super::Row::Cells { section: 1, start: 63, last: true },  // 60
+        ];
+        // Viewport 150px at top covers rows 0..4 (32+48+60+32 = 172 >= 150), plus 2 lookahead -> 0..6.
+        assert_eq!(super::visible_row_range(&rows, 0, 0., 150.), 0..6);
+        // Scrolled to row 4: 1 lookahead before (3), covers 4..8 (192 >= 150), +2 after -> 3..10.
+        assert_eq!(super::visible_row_range(&rows, 4, 0., 150.), 3..10);
+        // Near the end: clamped to rows.len().
+        assert_eq!(super::visible_row_range(&rows, 10, 0., 150.), 9..12);
     }
 }
