@@ -17469,6 +17469,7 @@ impl Render for Root {
         self.message_peek_prepare();
         // Not in the pinned client: CustomRPC's activity (`plugin_hooks/custom_rpc.rs`).
         self.custom_rpc_prepare();
+        self.schedule_presence_retry(cx);
         // Not in the pinned client: Experiments' bucket overrides (`plugin_hooks/experiments.rs`).
         self.experiments_prepare();
         // Not in the pinned client: ClipUpload's participant pictures (`plugin_hooks/clip_upload.rs`).
