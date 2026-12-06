@@ -450,6 +450,21 @@ fn open_encoder(
     }
 }
 
+fn should_admit_frame(
+    ready: bool,
+    stop: bool,
+    held: bool,
+    gpu_mode: bool,
+    pending: bool,
+    cadence: &Cadence,
+    now: u64,
+) -> bool {
+    if !ready || stop || held || (gpu_mode && pending) {
+        return false;
+    }
+    cadence.admit(now)
+}
+
 fn run(
     state: &Arc<State>,
     settings: Settings,
@@ -462,16 +477,21 @@ fn run(
     // Hold frame admission briefly on Windows until the GPU-direct encoder check completes so the first frame skips
     // full-resolution staging allocation when zero-copy NV12 mode activates.
     let ready = Arc::new(AtomicBool::new(!cfg!(windows)));
+    let gpu_active = Arc::new(AtomicBool::new(false));
     let gate = state.clone();
     let ready_gate = ready.clone();
+    let gpu_gate = gpu_active.clone();
+    let pending_gate = handoff.clone();
     let want = move || {
-        if !ready_gate.load(Ordering::Acquire)
-            || gate.stop.load(Ordering::Acquire)
-            || gate.held.load(Ordering::Acquire)
-        {
-            return false;
-        }
-        gate.cadence.admit(micros(gate.origin).max(1))
+        should_admit_frame(
+            ready_gate.load(Ordering::Acquire),
+            gate.stop.load(Ordering::Acquire),
+            gate.held.load(Ordering::Acquire),
+            gpu_gate.load(Ordering::Acquire),
+            pending_gate.has_pending(),
+            &gate.cadence,
+            micros(gate.origin).max(1),
+        )
     };
     let delivered = state.clone();
     let newer = handoff.clone();
@@ -539,6 +559,7 @@ fn run(
                         && capture.set_gpu_output(Some((settings.width, settings.height)))
                     {
                         gpu_mode = true;
+                        gpu_active.store(true, Ordering::Release);
                         tracing::info!(
                             width = settings.width,
                             height = settings.height,
@@ -583,10 +604,8 @@ fn run(
         } else {
             Duration::from_millis(50)
         };
-        let fresh = match frames.recv_timeout(timeout) {
-            Ok(frame) => Some(handoff.newer().unwrap_or(frame)),
-            Err(mpsc::RecvTimeoutError::Timeout) => handoff.newer(),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        let Ok(fresh) = handoff.take(&frames, timeout) else {
+            break;
         };
         capture.pump_events();
         if state.stop.load(Ordering::Acquire) || !capture.is_source_alive() {
@@ -621,6 +640,7 @@ fn run(
                     #[cfg(windows)]
                     if gpu_mode && !enc.uses_d3d11() {
                         gpu_mode = false;
+                        gpu_active.store(false, Ordering::Release);
                         capture.set_gpu_output(None);
                     }
                 }
@@ -688,6 +708,7 @@ fn run(
         #[cfg(windows)]
         if gpu_mode && (!encoder.uses_d3d11() || frame.gpu.is_none()) {
             gpu_mode = false;
+            gpu_active.store(false, Ordering::Release);
             capture.set_gpu_output(None);
             encoder.disable_d3d11()?;
         }
@@ -714,6 +735,7 @@ fn run(
             #[cfg(windows)]
             if gpu_mode && !encoder.uses_d3d11() {
                 gpu_mode = false;
+                gpu_active.store(false, Ordering::Release);
                 capture.set_gpu_output(None);
             }
         }
@@ -743,6 +765,7 @@ fn run(
                         "disabling zero-copy GPU encode after failure ({error}); switching to CPU path"
                     );
                     gpu_mode = false;
+                    gpu_active.store(false, Ordering::Release);
                     capture.set_gpu_output(None);
                     encoder.disable_d3d11()?;
                     let converting = Instant::now();
@@ -878,6 +901,7 @@ fn run(
         #[cfg(windows)]
         if gpu_mode && !encoder.uses_d3d11() {
             gpu_mode = false;
+            gpu_active.store(false, Ordering::Release);
             capture.set_gpu_output(None);
         }
         stats.report(
@@ -1175,20 +1199,60 @@ fn publish_local(sink: &LocalSink, width: u32, height: u32, chroma: Chroma, plan
 /// as the screen stays still.
 struct Handoff<T> {
     newest: Mutex<Option<T>>,
+    /// Set before queuing a frame into `channel`/`newest` and cleared once `worker::run` consumes it,
+    /// so GPU-direct `want()` skips extra `VideoProcessorBlt` + `Flush()` work while a fresh frame waits.
+    pending: AtomicBool,
 }
 
 impl<T> Default for Handoff<T> {
     fn default() -> Self {
         Self {
             newest: Mutex::new(None),
+            pending: AtomicBool::new(false),
         }
     }
 }
 
 impl<T> Handoff<T> {
+    fn has_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
     fn deliver(&self, frame: T, channel: &mpsc::SyncSender<T>) {
-        if let Err(mpsc::TrySendError::Full(frame)) = channel.try_send(frame) {
-            *self.newest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
+        // Publish `pending = true` before `try_send` so a concurrent consumer cannot clear it
+        // first and leave `pending` stuck `true` on an empty queue.
+        self.pending.store(true, Ordering::Release);
+        match channel.try_send(frame) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(frame)) => {
+                *self.newest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.pending.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    fn take(
+        &self,
+        channel: &mpsc::Receiver<T>,
+        timeout: Duration,
+    ) -> std::result::Result<Option<T>, mpsc::RecvTimeoutError> {
+        match channel.recv_timeout(timeout) {
+            Ok(frame) => {
+                let latest = self.newer().unwrap_or(frame);
+                self.pending.store(false, Ordering::Release);
+                Ok(Some(latest))
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let latest = self.newer();
+                self.pending.store(false, Ordering::Release);
+                Ok(latest)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.pending.store(false, Ordering::Release);
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            }
         }
     }
 
@@ -1480,5 +1544,79 @@ mod tests {
         assert!(cadence.admit(5_000_000));
         assert!(!cadence.admit(5_006_944));
         assert!(cadence.admit(5_016_667));
+    }
+
+    #[test]
+    fn gpu_backpressure_blocks_extra_capture_while_unread_frame_waits_without_affecting_cpu_mode() {
+        let (send, receive) = mpsc::sync_channel::<u32>(1);
+        let handoff = Handoff::default();
+        let cadence = Cadence::new(60);
+
+        assert!(!handoff.has_pending());
+        // First GPU frame is admitted at t = 1 us and queued.
+        assert!(should_admit_frame(
+            true,
+            false,
+            false,
+            true,
+            handoff.has_pending(),
+            &cadence,
+            1
+        ));
+        handoff.deliver(10, &send);
+        assert!(handoff.has_pending());
+
+        // While unread frame 10 waits in `frames`, GPU mode rejects frame admission even past the next
+        // cadence tick and does NOT advance `cadence.due`.
+        let due_before = cadence.due.load(Ordering::Acquire);
+        assert!(!should_admit_frame(
+            true,
+            false,
+            false,
+            true,
+            handoff.has_pending(),
+            &cadence,
+            20_000
+        ));
+        assert_eq!(cadence.due.load(Ordering::Acquire), due_before);
+
+        // CPU mode (`gpu_mode = false`) keeps replacing waiting frames when due.
+        let cpu_cadence = Cadence::new(60);
+        assert!(should_admit_frame(
+            true,
+            false,
+            false,
+            false,
+            handoff.has_pending(),
+            &cpu_cadence,
+            1
+        ));
+        assert!(should_admit_frame(
+            true,
+            false,
+            false,
+            false,
+            handoff.has_pending(),
+            &cpu_cadence,
+            20_000
+        ));
+
+        // Consuming frame 10 clears `pending`, so the very next GPU arrival at t = 20_000 us is admitted.
+        assert_eq!(handoff.take(&receive, Duration::ZERO).unwrap(), Some(10));
+        assert!(!handoff.has_pending());
+        assert!(should_admit_frame(
+            true,
+            false,
+            false,
+            true,
+            handoff.has_pending(),
+            &cadence,
+            20_000
+        ));
+
+        // Disconnected receiver clears `pending` cleanly.
+        drop(receive);
+        handoff.deliver(11, &send);
+        assert!(!handoff.has_pending());
     }
 }
