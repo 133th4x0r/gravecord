@@ -333,6 +333,11 @@ pub(super) struct Images {
     thinned: HashSet<String>,
     /// Image ids of pictures the timer let go (evicted, idle cells, lost thin ones), for [`Self::take_gone_ids`].
     gone: Vec<u64>,
+    /// Untracked image ids still in `map` whose unpainted decoded asset was already cleared until next access.
+    forgotten_unpainted: RefCell<HashSet<u64>>,
+    /// High-water length of `map` since the last shrink: `hashbrown::HashMap::capacity` subtracts deleted
+    /// tombstones, so comparing `peak_map_len` against `map.len()` reliably detects oversized bucket tables.
+    peak_map_len: usize,
 }
 
 impl Images {
@@ -370,8 +375,11 @@ impl Images {
     fn insert_at(&mut self, key: String, image: Arc<Image>, at_ms: u64) -> Option<Arc<Image>> {
         self.evicted.remove(&key);
         self.thinned.remove(&key);
+        self.forgotten_unpainted.borrow_mut().remove(&image.id);
         self.touched.borrow_mut().insert(key.clone(), at_ms);
-        self.map.insert(key, image)
+        let prev = self.map.insert(key, image);
+        self.peak_map_len = self.peak_map_len.max(self.map.len());
+        prev
     }
 
     fn touch_at(&self, key: &str, at_ms: u64) {
@@ -426,6 +434,10 @@ impl Images {
                 return None;
             }
             self.touch_at(key.as_ref(), at_ms);
+            let mut forgotten = self.forgotten_unpainted.borrow_mut();
+            if !forgotten.is_empty() {
+                forgotten.remove(&image.id);
+            }
         } else if self.evicted.contains(key) {
             self.misses.borrow_mut().push(key.as_ref().to_owned());
             DRAW_MISSES.with(|count| count.set(count.get() + 1));
@@ -691,6 +703,116 @@ impl Images {
         self.map.len() != before
     }
 
+    /// Evicts non-pinned pictures with a remembered URL that match `predicate`, are untouched for at least `idle_ms`,
+    /// and whose image id is not in `skip_ids` (used for closed-surface untracked disk-backed stills).
+    pub(super) fn evict_matching_idle(
+        &mut self,
+        at_ms: u64,
+        idle_ms: u64,
+        skip_ids: &HashSet<u64>,
+        predicate: impl Fn(&str, &str) -> bool,
+    ) -> Vec<String> {
+        let touched = self.touched.borrow();
+        let candidates: Vec<String> = self
+            .map
+            .iter()
+            .filter_map(|(key, image)| {
+                if image.bytes().is_empty()
+                    || skip_ids.contains(&image.id)
+                    || is_pinned_chrome_key(key)
+                    || is_persistent_chrome_key(key)
+                {
+                    return None;
+                }
+                let url = self.urls.get(key)?;
+                if !predicate(key, url) {
+                    return None;
+                }
+                let last = touched.get(key).copied().unwrap_or(0);
+                (at_ms.saturating_sub(last) >= idle_ms).then(|| key.clone())
+            })
+            .collect();
+        drop(touched);
+        let mut dropped = Vec::with_capacity(candidates.len());
+        let mut touched = self.touched.borrow_mut();
+        for key in candidates {
+            if let Some(image) = self.map.remove(&key) {
+                self.thinned.remove(&key);
+                self.gone.push(image.id);
+                touched.remove(&key);
+                self.evicted.insert(key.clone());
+                dropped.push(key);
+            }
+        }
+        dropped
+    }
+
+    /// Image ids still held with full encoded bytes that are neither tracked in `image_cache` nor in `protected`, and
+    /// whose every referencing key has been untouched for at least `idle_ms`. Returned once per idle spell so any
+    /// unpainted decoded `RenderImage` sitting in GPUI's asset cache (e.g. off-screen list cards) can be released.
+    pub(super) fn take_stale_unpainted_ids(
+        &self,
+        at_ms: u64,
+        idle_ms: u64,
+        tracked: &HashSet<u64>,
+        protected: &HashSet<u64>,
+    ) -> Vec<u64> {
+        let touched = self.touched.borrow();
+        let mut newest_by_id: HashMap<u64, u64> = HashMap::new();
+        let mut blocked: HashSet<u64> = HashSet::new();
+        for (key, image) in &self.map {
+            let id = image.id;
+            if blocked.contains(&id) {
+                continue;
+            }
+            if image.bytes().is_empty() || tracked.contains(&id) || protected.contains(&id) {
+                blocked.insert(id);
+                newest_by_id.remove(&id);
+                continue;
+            }
+            let last = touched.get(key).copied().unwrap_or(0);
+            newest_by_id
+                .entry(id)
+                .and_modify(|cur| *cur = (*cur).max(last))
+                .or_insert(last);
+        }
+        drop(touched);
+        let mut forgotten = self.forgotten_unpainted.borrow_mut();
+        let mut stale = Vec::new();
+        for (id, newest) in newest_by_id {
+            if at_ms.saturating_sub(newest) >= idle_ms && forgotten.insert(id) {
+                stale.push(id);
+            }
+        }
+        stale.sort_unstable();
+        stale
+    }
+
+    /// Reclaims excess hash-table capacity after bulk evictions (e.g. dropping ~1,900 idle emoji sheet cells) without
+    /// thrashing small tables. Uses `peak_map_len` as well as `capacity()` because `hashbrown` counts deleted
+    /// tombstones against `capacity()`.
+    pub(super) fn shrink_sparse(&mut self) {
+        let held: HashSet<u64> = self.map.values().map(|image| image.id).collect();
+        let mut forgotten = self.forgotten_unpainted.borrow_mut();
+        forgotten.retain(|id| held.contains(id));
+        shrink_set_if_sparse(&mut forgotten);
+        drop(forgotten);
+        let peak_sparse =
+            self.peak_map_len > self.map.len().saturating_mul(4) && self.peak_map_len > 256;
+        if peak_sparse {
+            self.map.shrink_to_fit();
+            self.touched.borrow_mut().shrink_to_fit();
+            self.peak_map_len = self.map.len();
+        } else {
+            shrink_map_if_sparse(&mut self.map);
+            shrink_map_if_sparse(&mut self.touched.borrow_mut());
+        }
+        shrink_set_if_sparse(&mut self.evicted);
+        shrink_set_if_sparse(&mut self.thinned);
+        shrink_map_if_sparse(&mut self.retries.entries);
+        shrink_set_if_sparse(&mut self.retries.resting);
+    }
+
     /// The image ids of the pictures let go since the last call that no key holds any more.
     pub(super) fn take_gone_ids(&mut self) -> Vec<u64> {
         let mut gone = std::mem::take(&mut self.gone);
@@ -736,6 +858,20 @@ impl Images {
         if self.wake.scheduled == Some(due) {
             self.wake.scheduled = None;
         }
+    }
+}
+
+/// Shrinks `map` only when its capacity is both > 4x its length and > 256 slots, avoiding resize thrash.
+pub(super) fn shrink_map_if_sparse<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
+    if map.capacity() > map.len().saturating_mul(4) && map.capacity() > 256 {
+        map.shrink_to_fit();
+    }
+}
+
+/// Shrinks `set` only when its capacity is both > 4x its length and > 256 slots, avoiding resize thrash.
+pub(super) fn shrink_set_if_sparse<T: Eq + Hash>(set: &mut HashSet<T>) {
+    if set.capacity() > set.len().saturating_mul(4) && set.capacity() > 256 {
+        set.shrink_to_fit();
     }
 }
 
@@ -1180,6 +1316,69 @@ mod tests {
             images.retries.resend("nitro-art:solo-a").as_deref(),
             Some("https://cdn/solo.png")
         );
+    }
+
+    #[test]
+    fn stale_unpainted_ids_wait_for_idle_report_once_and_reset_on_touch() {
+        let mut images = Images::default();
+        let (stale, shared, tracked_img) = (dummy_image(1, 32), dummy_image(2, 32), dummy_image(3, 32));
+        images.insert_at("stale".into(), stale.clone(), 1_000);
+        images.insert_at("shared-old".into(), shared.clone(), 1_000);
+        images.insert_at("shared-new".into(), shared.clone(), 18_000);
+        images.insert_at("tracked".into(), tracked_img.clone(), 1_000);
+        let tracked = HashSet::from([tracked_img.id]);
+        let protected = HashSet::new();
+
+        // Only `stale` is untracked and has every referencing key idle >= 15s at t=20_000.
+        assert_eq!(
+            images.take_stale_unpainted_ids(20_000, 15_000, &tracked, &protected),
+            vec![stale.id]
+        );
+        // Reported once until re-accessed.
+        assert!(
+            images
+                .take_stale_unpainted_ids(25_000, 15_000, &tracked, &protected)
+                .is_empty()
+        );
+        // Accessing `stale` at 26_000 clears its forgotten mark and resets its idle timer, while `shared` (last
+        // touched at 18_000) crosses 15s idle by 35_000.
+        assert!(images.get_at("stale", 26_000).is_some());
+        assert_eq!(
+            images.take_stale_unpainted_ids(35_000, 15_000, &tracked, &protected),
+            vec![shared.id]
+        );
+        assert_eq!(
+            images.take_stale_unpainted_ids(42_000, 15_000, &tracked, &protected),
+            vec![stale.id]
+        );
+    }
+
+    #[test]
+    fn evict_matching_idle_and_shrink_sparse_reclaim_untracked_closed_surface_entries() {
+        let mut images = Images::default();
+        let make =
+            |n: u64| Arc::new(Image::from_bytes(gpui::ImageFormat::Png, n.to_le_bytes().to_vec()));
+        let tracked_img = make(0);
+        let tracked_id = tracked_img.id;
+        images.remember_url("sticker:0", "https://discord.com/stickers/0.json");
+        images.insert_at("sticker:0".into(), tracked_img, 1_000);
+        for i in 1..400u64 {
+            let key = format!("sticker:{i}");
+            images.remember_url(&key, &format!("https://discord.com/stickers/{i}.json"));
+            images.insert_at(key, make(i), 1_000);
+        }
+        assert_eq!(images.peak_map_len, 400);
+        let cap_at_peak = images.map.capacity();
+        assert!(cap_at_peak >= 400);
+        let skip = HashSet::from([tracked_id]);
+        let dropped = images.evict_matching_idle(35_000, 30_000, &skip, |k, _| {
+            k.starts_with("sticker:")
+        });
+        assert_eq!(dropped.len(), 399);
+        assert!(images.contains_key("sticker:0"), "tracked sticker stays");
+        images.shrink_sparse();
+        assert_eq!(images.peak_map_len, 1);
+        assert!(images.map.capacity() <= 16, "capacity={}", images.map.capacity());
     }
 
     #[test]

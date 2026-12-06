@@ -1040,6 +1040,9 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || url.contains("/external/")
         || url.contains("/avatars/")
         || url.contains("/home-headers/")
+        || url.contains("/promotions/premium-marketing/")
+        || url.contains("/discovery-splashes/")
+        || url.contains("/icons/")
 }
 
 /// Content-addressed CDN assets cached raw on disk under `img-cache` when the start cache is active.
@@ -6376,6 +6379,18 @@ Connection: close
         assert!(super::disk_cacheable_raw_image_kind(
             "guide-icon:7",
             "https://cdn.discordapp.com/home-headers/7/a.png"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "https://cdn.discordapp.com/promotions/premium-marketing/1/2.png",
+            "https://cdn.discordapp.com/promotions/premium-marketing/1/2.png"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "discover:img:splash",
+            "https://cdn.discordapp.com/discovery-splashes/1/abc.jpg?size=600"
+        ));
+        assert!(super::disk_cacheable_raw_image_kind(
+            "discover:img:icon",
+            "https://cdn.discordapp.com/icons/1/abc.webp?size=96"
         ));
         assert!(!super::disk_cacheable_raw_image_kind(
             "nitro-art:gift-box-lottie",

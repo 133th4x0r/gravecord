@@ -4201,7 +4201,7 @@ impl Root {
                     return;
                 }
                 if key == dangerous_link::BAD_DOMAINS_KEY {
-                    self.blocked_domains_fetched(&body);
+                    self.blocked_domains_fetched(&body, cx);
                     return;
                 }
                 if key.starts_with(server_automod::AUTOMOD_PREFIX) {

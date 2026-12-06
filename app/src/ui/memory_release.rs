@@ -285,7 +285,7 @@ impl Root {
                 }
                 (Stage::KeptAnimationLoops, _) => self.release_kept_loops(cx),
                 (Stage::AnimationFiles, _) => {
-                    super::lottie_icon::release_unused();
+                    super::lottie_icon::release_unused(cx);
                     // Nothing plays while no window is focused or shown, and a critical release takes them anyway.
                     crate::lottie::release_prepared();
                     let now = std::time::Instant::now();

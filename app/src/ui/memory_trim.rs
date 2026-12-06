@@ -39,6 +39,15 @@ const SHOP_CLOSED_IDLE_MS: u64 = 10_000;
 /// The emoji sheet's cells go once no surface drew one for this long (ours: three passes of the timer). Opening a
 /// picker again reads them back from their disk pack in a few milliseconds.
 const CELLS_IDLE_MS: u64 = 30_000;
+/// Untracked disk-backed still images belonging to closed transient surfaces (sticker picker, Discover, Settings app
+/// icons, Quests, Nitro) expire after this long without access and reload from `img-cache` when revisited.
+const CLOSED_SURFACE_IDLE_MS: u64 = 30_000;
+/// Untracked images still held with encoded bytes whose decoded asset (if laid out outside a clip and never painted)
+/// can be cleared from GPUI's asset cache after this long without access.
+const UNPAINTED_IDLE_MS: u64 = 15_000;
+/// Duplicate raw `shop:*` and `discover:*` catalog JSON responses (already parsed into typed stores) are cleared once
+/// the user has been off those routes for this long.
+const CATALOG_JSON_IDLE: Duration = Duration::from_secs(60);
 const FETCHED_TOTAL_THRESHOLD: usize = 256;
 const FETCHED_PROFILE_CAP: usize = 128;
 const FETCHED_ACTIVITY_CAP: usize = 150;
@@ -46,6 +55,11 @@ const FETCHED_PINS_CAP: usize = 32;
 /// Upper bound on visible users whose `profile:*` JSON is protected for active chat/row profile plugins
 /// (`BannersEverywhere`, `UserMessagesPronouns`, `ShowBadgesInChat`).
 const MAX_PLUGIN_PROFILES: usize = 256;
+
+thread_local! {
+    static SHOP_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static DISCOVER_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
 
 /// Whether drawn pictures give up their encoded bytes once the atlas holds them (a perf run can measure without it:
 /// `GRAVECORD_PERF_LEGACY=thin`).
@@ -57,9 +71,9 @@ fn thins_drawn() -> bool {
     true
 }
 
-/// The pictures that may be kept without their encoded bytes while the atlas holds them: the Nitro page's art, drawn
-/// by `img()` alone (nothing reads their bytes, as the GIF tiles, the clipboard, a palette or an animation check do for
-/// other pictures), and read back from the disk cache by their address.
+/// The pictures that may be kept without their encoded bytes while the atlas holds them: pure `img()` stills whose
+/// bytes are never read directly (excluding gradients, clips, animated tiles, and Discover `/app-icons/` which feed
+/// banner palette extraction), read back from the disk cache by their address.
 fn thinnable(key: &str, url: &str) -> bool {
     // The gradient's picture and the Wumpus clip are read from their bytes.
     if key == super::nitro::home::BACKGROUND_KEY || key == "nitro-home:wumpus" {
@@ -67,8 +81,64 @@ fn thinnable(key: &str, url: &str) -> bool {
     }
     let page_art = key.starts_with("nitro-art:")
         || key.starts_with("nitro-home:")
-        || (key.starts_with("https://") && key == url && url.contains("/assets/content/"));
+        || key.starts_with("sticker:")
+        || key.starts_with("app_icon:")
+        || key == "video-background:upsell-art"
+        || (key.starts_with("discover:img:")
+            && (url.contains("/discovery-splashes/") || url.contains("/icons/")))
+        || (key.starts_with("https://")
+            && key == url
+            && (url.contains("/assets/content/")
+                || url.contains("/promotions/premium-marketing/")));
     page_art && crate::net::disk_cacheable_raw_image(key, url)
+}
+
+fn closed_surface_evictable(
+    key: &str,
+    url: &str,
+    stickers_shown: bool,
+    discover_open: bool,
+    settings_open: bool,
+    quests_open: bool,
+    nitro_open: bool,
+) -> bool {
+    if key == super::nitro::home::BACKGROUND_KEY
+        || key == "nitro-home:wumpus"
+        || key == super::quests::HERO_VIDEO_KEY
+    {
+        return false;
+    }
+    (!stickers_shown && key.starts_with("sticker:"))
+        || (!discover_open && key.starts_with("discover:img:"))
+        || (!settings_open && (key.starts_with("app_icon:") || key == "video-background:upsell-art"))
+        || (!quests_open && (key.starts_with("quest-reward:") || key.starts_with("quests:")))
+        || (!nitro_open && (key.starts_with("nitro-art:") || key.starts_with("nitro-home:")))
+        || (!nitro_open
+            && !quests_open
+            && !settings_open
+            && key.starts_with("https://")
+            && key == url
+            && (url.contains("/assets/content/")
+                || url.contains("/promotions/premium-marketing/")))
+}
+
+fn elapsed_off_route(
+    slot: &'static std::thread::LocalKey<std::cell::Cell<Option<Instant>>>,
+    active: bool,
+    now: Instant,
+    idle: Duration,
+) -> bool {
+    if active {
+        slot.set(None);
+        return false;
+    }
+    match slot.get() {
+        Some(left) => now.saturating_duration_since(left) >= idle,
+        None => {
+            slot.set(Some(now));
+            false
+        }
+    }
 }
 
 /// Keeps the newest [`KEEP_MESSAGES`] of a list that is over [`MESSAGE_LIMIT`], oldest first as the store keeps them.
@@ -118,7 +188,7 @@ impl Root {
         super::image_cache::sync_painted();
         self.sticker_ui.player.borrow_mut().trim_idle(now);
         self.profile_effects.borrow_mut().trim_idle(now);
-        super::lottie_icon::trim_idle(now);
+        super::lottie_icon::trim_idle(now, cx);
         let mut protected = super::image_cache::protected_ids();
         protected.extend(self.gif_tiles.borrow().active_image_ids());
         protected.extend(self.member_avatars.borrow().active_image_ids());
@@ -193,6 +263,7 @@ impl Root {
                 }
             }
         }
+        let tracked = super::image_cache::tracked_ids();
         let cells_shown = self.picker.is_some()
             || self.autocomplete.open.is_some()
             || self.inventory_popout_is_open();
@@ -200,21 +271,69 @@ impl Root {
         if !cells_shown
             && self.images.has_idle_cells(now_ms, CELLS_IDLE_MS)
             && crate::net::emoji_cell_packs_kept()
-            && self.images.drop_idle_cells(
-                now_ms,
-                CELLS_IDLE_MS,
-                &super::image_cache::tracked_ids(),
-            )
+            && self
+                .images
+                .drop_idle_cells(now_ms, CELLS_IDLE_MS, &tracked)
         {
             // The next surface to draw a cell asks for the sheet again, which reads the cells' pack.
             self.requested.remove("emoji-sheet");
         }
-        let gone = self.images.take_gone_ids();
+        let mut skip_surface = protected.clone();
+        skip_surface.extend(tracked.iter().copied());
+        let stickers_shown = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.tab == super::picker::Tab::Stickers)
+            || self.autocomplete.open.is_some()
+            || self.sticker_popout.is_some();
+        let shop_open = self.shop_active();
+        let discover_open = self.discover_active();
+        let settings_open = self.settings.is_some();
+        let quests_open = self.quests_active();
+        let nitro_open = self.nitro_open && self.guild.is_none() && self.channel.is_none();
+        let surface_dropped =
+            self.images
+                .evict_matching_idle(now_ms, CLOSED_SURFACE_IDLE_MS, &skip_surface, |key, url| {
+                    closed_surface_evictable(
+                        key,
+                        url,
+                        stickers_shown,
+                        discover_open,
+                        settings_open,
+                        quests_open,
+                        nitro_open,
+                    ) && crate::net::disk_cacheable_raw_image(key, url)
+                });
+        for key in surface_dropped {
+            self.requested.remove(&key);
+        }
+        let mut gone = self.images.take_gone_ids();
+        gone.extend(self.images.take_stale_unpainted_ids(
+            now_ms,
+            UNPAINTED_IDLE_MS,
+            &tracked,
+            &protected,
+        ));
         if !gone.is_empty() {
             super::image_cache::forget_unpainted(&gone, cx);
         }
+        let drop_shop_json =
+            (!shop_open && pressure) || elapsed_off_route(&SHOP_LEFT_AT, shop_open, now, CATALOG_JSON_IDLE);
+        let drop_discover_json = (!discover_open && pressure)
+            || elapsed_off_route(&DISCOVER_LEFT_AT, discover_open, now, CATALOG_JSON_IDLE);
+        if drop_shop_json || drop_discover_json {
+            prune_idle_catalog_json(
+                &mut self.fetched,
+                &mut self.requested,
+                drop_shop_json,
+                drop_discover_json,
+            );
+        }
         self.truncate_closed_channels();
         self.prune_ephemeral_fetched();
+        self.images.shrink_sparse();
+        super::image_retry::shrink_map_if_sparse(&mut self.fetched);
+        super::image_retry::shrink_set_if_sparse(&mut self.requested);
     }
 
     /// Channels directly displayed in the main pane, thread split, or `SidebarChat` (docked or popped out).
@@ -385,6 +504,65 @@ fn can_truncate_channel(
     !shown.contains(&channel)
         && messages.len() > MESSAGE_LIMIT
         && all_server_recoverable(messages, logged)
+}
+
+/// Releases duplicate raw `shop:*` and `discover:*` JSON trees from `fetched` after leaving those routes.
+/// Already-parsed entries stay marked in `requested` so reopening uses the typed store immediately; search/feed
+/// queries also leave `requested` so changing filters fetches cleanly. `shop:profile` and `profile:*` stay untouched.
+fn prune_idle_catalog_json(
+    fetched: &mut std::collections::HashMap<String, serde_json::Value>,
+    requested: &mut std::collections::HashSet<String>,
+    drop_shop: bool,
+    drop_discover: bool,
+) {
+    let mut remove_fetched = Vec::new();
+    let mut remove_requested = Vec::new();
+    for (key, value) in fetched.iter_mut() {
+        if drop_shop {
+            if key == "shop:home" || key == "shop:orbs" {
+                if !value.is_null() {
+                    // Keep the key present (`contains_key` sentinel) while freeing the parsed JSON payload.
+                    *value = serde_json::Value::Null;
+                }
+                continue;
+            }
+            if key.starts_with("shop:search:") || key.starts_with("shop:feed:") {
+                remove_fetched.push(key.clone());
+                remove_requested.push(key.clone());
+                continue;
+            }
+            if key.starts_with("shop:skus:")
+                || key.starts_with("shop:collections:")
+                || matches!(
+                    key.as_str(),
+                    "shop:apps" | "shop:purchases" | "shop:storefronts"
+                )
+            {
+                remove_fetched.push(key.clone());
+                continue;
+            }
+        }
+        if drop_discover
+            && (key.starts_with("discover:servers:")
+                || key.starts_with("discover:apps:")
+                || key.starts_with("discover:app:")
+                || key.starts_with("discover:lurk:")
+                || key.starts_with("discover:profile:"))
+        {
+            remove_fetched.push(key.clone());
+            if key.starts_with("discover:servers:search:")
+                || key.starts_with("discover:apps:search:")
+            {
+                remove_requested.push(key.clone());
+            }
+        }
+    }
+    for key in remove_fetched {
+        fetched.remove(&key);
+    }
+    for key in remove_requested {
+        requested.remove(&key);
+    }
 }
 
 /// Drops every fetched profile but those of `keep_users`; a profile opened later is fetched again.
@@ -600,5 +778,110 @@ mod tests {
         messages[0].flags = 0;
         messages[0].state = dc_state::MessageState::Sending;
         assert!(!can_truncate_channel(30, &messages, &shown, &empty));
+    }
+
+    #[test]
+    fn idle_catalog_json_prunes_shop_and_discover_while_keeping_profiles_and_home_sentinel() {
+        let mut fetched = std::collections::HashMap::from([
+            ("shop:home".to_owned(), serde_json::json!({"blocks": [1, 2]})),
+            ("shop:orbs".to_owned(), serde_json::json!({"blocks": [3]})),
+            ("shop:skus:1:24".to_owned(), serde_json::json!([1, 2, 3])),
+            ("shop:apps".to_owned(), serde_json::json!([])),
+            ("shop:search:99".to_owned(), serde_json::json!({})),
+            ("shop:profile".to_owned(), serde_json::json!({"badges": []})),
+            (
+                "discover:servers:featured".to_owned(),
+                serde_json::json!({"guilds": []}),
+            ),
+            (
+                "discover:servers:search:1".to_owned(),
+                serde_json::json!({"guilds": []}),
+            ),
+            ("profile:42".to_owned(), serde_json::json!({"user": {}})),
+        ]);
+        let mut requested: std::collections::HashSet<String> = fetched.keys().cloned().collect();
+
+        prune_idle_catalog_json(&mut fetched, &mut requested, true, true);
+        assert_eq!(fetched.get("shop:home"), Some(&serde_json::Value::Null));
+        assert_eq!(fetched.get("shop:orbs"), Some(&serde_json::Value::Null));
+        assert!(requested.contains("shop:home"));
+        assert!(!fetched.contains_key("shop:skus:1:24"));
+        assert!(requested.contains("shop:skus:1:24"));
+        assert!(!fetched.contains_key("shop:apps"));
+        assert!(!fetched.contains_key("shop:search:99"));
+        assert!(!requested.contains("shop:search:99"));
+        assert!(fetched.contains_key("shop:profile"));
+        assert!(!fetched.contains_key("discover:servers:featured"));
+        assert!(requested.contains("discover:servers:featured"));
+        assert!(!fetched.contains_key("discover:servers:search:1"));
+        assert!(!requested.contains("discover:servers:search:1"));
+        assert!(fetched.contains_key("profile:42"));
+    }
+
+    #[test]
+    fn closed_surface_evictable_respects_open_surfaces_and_byte_read_exclusions() {
+        assert!(closed_surface_evictable(
+            "sticker:7",
+            "https://discord.com/stickers/7.json",
+            false,
+            true,
+            true,
+            true,
+            true,
+        ));
+        assert!(!closed_surface_evictable(
+            "sticker:7",
+            "https://discord.com/stickers/7.json",
+            true,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!closed_surface_evictable(
+            super::super::nitro::home::BACKGROUND_KEY,
+            "https://cdn.discordapp.com/assets/bg.png",
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!closed_surface_evictable(
+            "nitro-home:wumpus",
+            "https://cdn.discordapp.com/assets/wumpus.webp",
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!closed_surface_evictable(
+            super::super::quests::HERO_VIDEO_KEY,
+            "https://cdn.discordapp.com/assets/hero.mp4",
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(closed_surface_evictable(
+            "discover:img:https://cdn.discordapp.com/discovery-splashes/1/a.jpg",
+            "https://cdn.discordapp.com/discovery-splashes/1/a.jpg",
+            true,
+            false,
+            true,
+            true,
+            true,
+        ));
+        assert!(closed_surface_evictable(
+            "app_icon:3",
+            "https://discord.com/assets/abc.webp",
+            true,
+            true,
+            false,
+            true,
+            true,
+        ));
     }
 }
