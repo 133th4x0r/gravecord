@@ -37,9 +37,12 @@ use windows::{
         Graphics::{
             Direct3D::{
                 D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-                D3D11_SRV_DIMENSION_TEXTURE2D, Fxc::D3DCompile, ID3DBlob,
+                D3D11_SRV_DIMENSION_TEXTURE2D,
+                Fxc::{D3DCOMPILE_IEEE_STRICTNESS, D3DCompile},
+                ID3DBlob,
             },
             Direct3D11::*,
+            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             Dxgi::{
                 Common::{
                     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -58,7 +61,8 @@ use windows::{
             RO_INIT_MULTITHREADED, RoInitialize,
         },
         UI::WindowsAndMessaging::{
-            DispatchMessageW, IsWindow, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_QUIT,
+            DispatchMessageW, IsIconic, IsWindow, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+            WM_QUIT,
         },
     },
     core::{IInspectable, Interface, PCSTR},
@@ -259,9 +263,19 @@ float linear_to_srgb(float v) {
     return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(max(v, 0.0031308), 1.0 / 2.4) - 0.055);
 }
 
+float sanitize_scrgb(float v) {
+    uint bits = asuint(v);
+    if ((bits & 0x7F800000u) == 0x7F800000u) {
+        if ((bits & 0x007FFFFFu) != 0u) return 0.0;
+        return (bits == 0x7F800000u) ? 125.0 : 0.0;
+    }
+    return clamp(v, 0.0, 125.0);
+}
+
 float4 PSMain(float4 pos : SV_Position) : SV_Target {
     float3 rgb = srcTex.Load(int3(int(pos.x) + int(crop_x), int(pos.y) + int(crop_y), 0)).rgb;
-    float3 c = max(rgb, 0.0) * inv_sdr_white;
+    rgb = float3(sanitize_scrgb(rgb.r), sanitize_scrgb(rgb.g), sanitize_scrgb(rgb.b));
+    float3 c = rgb * inv_sdr_white;
     float peak = max(c.r, max(c.g, c.b));
     const float KNEE = 0.85;
     if (peak > KNEE) {
@@ -294,6 +308,7 @@ struct HdrTonemapper {
 fn compile_hlsl(entry: &[u8], target: &[u8]) -> windows::core::Result<ID3DBlob> {
     let mut code = None;
     // SAFETY: `TONEMAP_HLSL` is valid ASCII source; `entry` and `target` are NUL-terminated.
+    // `D3DCOMPILE_IEEE_STRICTNESS` (/Gis) keeps `isnan`/`isinf` checks from being optimized away by FXC.
     unsafe {
         D3DCompile(
             TONEMAP_HLSL.as_ptr().cast(),
@@ -303,7 +318,7 @@ fn compile_hlsl(entry: &[u8], target: &[u8]) -> windows::core::Result<ID3DBlob> 
             None,
             PCSTR(entry.as_ptr()),
             PCSTR(target.as_ptr()),
-            0,
+            D3DCOMPILE_IEEE_STRICTNESS,
             0,
             &mut code,
             None,
@@ -480,10 +495,16 @@ pub(crate) fn tonemap_scrgb_pixel(r: f32, g: f32, b: f32, sdr_white_scrgb: f32) 
             1.0
         };
     let clean = |x: f32| {
-        if x.is_finite() {
-            x.max(0.0) * inv
-        } else {
+        if x.is_nan() {
             0.0
+        } else if x.is_infinite() {
+            if x.is_sign_positive() {
+                125.0 * inv
+            } else {
+                0.0
+            }
+        } else {
+            x.clamp(0.0, 125.0) * inv
         }
     };
     let mut c = [clean(r), clean(g), clean(b)];
@@ -1070,7 +1091,77 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     }
 }
 
+/// Returns `true` when `bgra` is an all-zero `(B=0, G=0, R=0, A=0)` DWM DirectFlip/transition frame.
+///
+/// Strictly requires `A == 0` on every pixel so legitimate opaque black frames `(0, 0, 0, 255)` are never dropped.
+/// Probes a sparse grid first so normal opaque frames return `false` on the first pixel.
+pub(crate) fn is_transparent_black_transition(bgra: &[u8], width: u32, height: u32) -> bool {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let Some(expected) = w.checked_mul(h).and_then(|pixels| pixels.checked_mul(4)) else {
+        return false;
+    };
+    if bgra.len() != expected {
+        return false;
+    }
+    const GRID: usize = 16;
+    let cols = w.min(GRID);
+    let rows = h.min(GRID);
+    for gy in 0..rows {
+        let y = if rows == 1 {
+            0
+        } else {
+            gy * (h - 1) / (rows - 1)
+        };
+        let row_off = y * w * 4;
+        for gx in 0..cols {
+            let x = if cols == 1 {
+                0
+            } else {
+                gx * (w - 1) / (cols - 1)
+            };
+            let off = row_off + x * 4;
+            if (bgra[off] | bgra[off + 1] | bgra[off + 2] | bgra[off + 3]) != 0 {
+                return false;
+            }
+        }
+    }
+    let chunks = bgra.chunks_exact(8);
+    let remainder = chunks.remainder();
+    for chunk in chunks {
+        let word = u64::from_ne_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        if word != 0 {
+            return false;
+        }
+    }
+    remainder.iter().all(|&b| b == 0)
+}
+
+/// Checks whether a captured window is currently minimized or DWM-cloaked (e.g. virtual desktop or Alt-Tab transition).
+fn is_window_minimized_or_cloaked(hwnd: HWND) -> bool {
+    // SAFETY: read-only queries on a window handle that may have closed; failures return false/0.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return true;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+    }
+}
+
 /// Maps the staging texture and reads its BGRA rows into a pooled host buffer.
+/// Returns `Ok(None)` for all-zero transparent transition frames (`B=G=R=A=0`).
 ///
 /// # Safety
 /// The caller must guarantee that `CopySubresourceRegion` into `reader.staging` already ran under the reader lock.
@@ -1080,7 +1171,7 @@ unsafe fn map_staging(
     height: u32,
     at: Instant,
     hdr: bool,
-) -> windows::core::Result<Frame> {
+) -> windows::core::Result<Option<Frame>> {
     let Some((staging, _, _, _)) = reader.staging.as_ref() else {
         return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
             0x8000_4005_u32 as i32,
@@ -1115,14 +1206,18 @@ unsafe fn map_staging(
                 0x8000_4005_u32 as i32,
             )));
         }
-        Ok(Frame {
+        if is_transparent_black_transition(&data, width, height) {
+            reader.buffers.put(data);
+            return Ok(None);
+        }
+        Ok(Some(Frame {
             width,
             height,
             data,
             at,
             hdr,
             pool: Some(Arc::clone(&reader.buffers)),
-        })
+        }))
     }
 }
 
@@ -1147,6 +1242,10 @@ fn read_frame(
     mut frame: ClosingFrame,
     at: Instant,
 ) -> windows::core::Result<Option<Frame>> {
+    if reader.window.is_some_and(is_window_minimized_or_cloaked) {
+        frame.close_now();
+        return Ok(None);
+    }
     let raw_frame = frame.as_ref().ok_or_else(|| {
         windows::core::Error::from_hresult(windows::core::HRESULT(0x8000_4005_u32 as i32))
     })?;
@@ -1244,7 +1343,8 @@ fn read_frame(
                 .context
                 .CopySubresourceRegion(staging, 0, 0, 0, 0, &texture, 0, Some(&region));
         }
-        // Release the WGC frame pool slot before pool.Recreate and the CPU Map so swapchains are never held.
+        // Submit GPU commands referencing the WGC surface before returning the frame slot to DWM.
+        reader.context.Flush();
         drop(texture);
         drop(access);
         drop(surface);
@@ -1254,7 +1354,7 @@ fn read_frame(
             reader.last_size = content;
             pool.Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, content)?;
         }
-        map_staging(reader, crop.width, crop.height, at, is_hdr_frame).map(Some)
+        map_staging(reader, crop.width, crop.height, at, is_hdr_frame)
     }
 }
 
@@ -1620,5 +1720,181 @@ mod tests {
         // Colored highlight preserves channel ordering
         let warm = tonemap_scrgb_pixel(8.0, 4.0, 1.0, 2.5);
         assert!(warm[0] > warm[1] && warm[1] > warm[2], "warm={warm:?}");
+
+        // Non-finite scRGB inputs sanitize cleanly without collapsing +Inf highlights to black
+        assert_eq!(
+            tonemap_scrgb_pixel(f32::INFINITY, f32::INFINITY, f32::INFINITY, 2.5),
+            [255, 255, 255]
+        );
+        assert_eq!(
+            tonemap_scrgb_pixel(f32::NEG_INFINITY, f32::NAN, f32::NEG_INFINITY, 2.5),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            tonemap_scrgb_pixel(f32::INFINITY, 0.0, f32::NAN, 2.5),
+            [255, 0, 0]
+        );
+    }
+
+    #[test]
+    fn tonemap_hlsl_compiles_without_warnings_and_sanitizes_inf_nan_on_gpu() {
+        const D3DCOMPILE_WARNINGS_ARE_ERRORS: u32 = 1 << 18;
+        for (entry, target) in [
+            (b"VSMain\0".as_slice(), b"vs_5_0\0".as_slice()),
+            (b"PSMain\0".as_slice(), b"ps_5_0\0".as_slice()),
+        ] {
+            let mut code = None;
+            let mut errors: Option<ID3DBlob> = None;
+            // SAFETY: `TONEMAP_HLSL` is valid ASCII; entry/target are NUL-terminated.
+            let res = unsafe {
+                D3DCompile(
+                    TONEMAP_HLSL.as_ptr().cast(),
+                    TONEMAP_HLSL.len(),
+                    PCSTR::null(),
+                    None,
+                    None,
+                    PCSTR(entry.as_ptr()),
+                    PCSTR(target.as_ptr()),
+                    D3DCOMPILE_IEEE_STRICTNESS | D3DCOMPILE_WARNINGS_ARE_ERRORS,
+                    0,
+                    &mut code,
+                    Some(&mut errors),
+                )
+            };
+            let msg = errors.map(|blob| {
+                // SAFETY: D3DCompile error blob contains ASCII diagnostic bytes.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(
+                        blob.GetBufferPointer().cast::<u8>(),
+                        blob.GetBufferSize(),
+                    )
+                };
+                String::from_utf8_lossy(bytes).into_owned()
+            });
+            assert!(
+                res.is_ok() && code.is_some(),
+                "D3DCompile failed for {}: res={res:?}, msg={msg:?}",
+                String::from_utf8_lossy(entry)
+            );
+        }
+
+        let Ok((device, context)) = create_device() else {
+            return;
+        };
+        let mut tm = HdrTonemapper::new(&device).expect("create tonemapper");
+        // IEEE 754 binary16 bit patterns: +Inf = 0x7C00, -Inf = 0xFC00, qNaN = 0x7E00, 1.0 = 0x3C00, 0.0 = 0x0000.
+        const POS_INF: u16 = 0x7C00;
+        const NEG_INF: u16 = 0xFC00;
+        const QNAN: u16 = 0x7E00;
+        const ONE: u16 = 0x3C00;
+        const ZERO: u16 = 0x0000;
+        let pixels: [[u16; 4]; 4] = [
+            [POS_INF, POS_INF, POS_INF, ONE],
+            [QNAN, QNAN, QNAN, ONE],
+            [NEG_INF, NEG_INF, NEG_INF, ONE],
+            [POS_INF, ZERO, QNAN, ONE],
+        ];
+        let src_desc = D3D11_TEXTURE2D_DESC {
+            Width: 4,
+            Height: 1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: size_of_val(&pixels) as u32,
+            SysMemSlicePitch: 0,
+        };
+        let staging_desc = D3D11_TEXTURE2D_DESC {
+            Width: 4,
+            Height: 1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        // SAFETY: local D3D11 textures initialized from stack pixel array; Map is balanced by Unmap.
+        unsafe {
+            let mut src_tex = None;
+            device
+                .CreateTexture2D(&src_desc, Some(&init), Some(&mut src_tex))
+                .expect("create f16 src");
+            let src_tex = src_tex.unwrap();
+            let mut staging = None;
+            device
+                .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                .expect("create staging");
+            let staging = staging.unwrap();
+            tm.tonemap_to_staging(
+                &device,
+                &context,
+                &src_tex,
+                Crop {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 1,
+                },
+                2.5,
+                &staging,
+            )
+            .expect("tonemap_to_staging");
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .expect("map");
+            let out = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), 16).to_vec();
+            context.Unmap(&staging, 0);
+            // Output format is B8G8R8A8_UNORM.
+            assert_eq!(&out[0..4], &[255, 255, 255, 255], "+Inf should map to white");
+            assert_eq!(&out[4..8], &[0, 0, 0, 255], "NaN should map to black");
+            assert_eq!(&out[8..12], &[0, 0, 0, 255], "-Inf should map to black");
+            assert_eq!(
+                &out[12..16],
+                &[0, 0, 255, 255],
+                "(+Inf, 0, NaN) should map to pure red (BGRA [0,0,255,255])"
+            );
+        }
+    }
+
+    #[test]
+    fn transparent_black_transition_requires_zero_alpha_and_all_zero_pixels() {
+        assert!(!is_transparent_black_transition(&[], 0, 0));
+        assert!(!is_transparent_black_transition(&[0, 0, 0, 0], 2, 1));
+        assert!(is_transparent_black_transition(&[0; 4], 1, 1));
+        assert!(is_transparent_black_transition(&[0; 64 * 64 * 4], 64, 64));
+
+        // Legitimate opaque black screen (0, 0, 0, 255) must NEVER be dropped.
+        let mut opaque_black = vec![0u8; 64 * 64 * 4];
+        for px in opaque_black.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        assert!(!is_transparent_black_transition(&opaque_black, 64, 64));
+
+        // Single non-zero alpha off the 16x16 sampled grid must return false.
+        let mut single_alpha = vec![0u8; 64 * 64 * 4];
+        single_alpha[(3 * 64 + 5) * 4 + 3] = 1;
+        assert!(!is_transparent_black_transition(&single_alpha, 64, 64));
+
+        // Single non-zero colour channel at the last pixel must return false.
+        let mut single_color = vec![0u8; 35 * 19 * 4];
+        single_color[35 * 19 * 4 - 2] = 1;
+        assert!(!is_transparent_black_transition(&single_color, 35, 19));
     }
 }

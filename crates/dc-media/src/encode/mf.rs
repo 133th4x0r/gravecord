@@ -10,10 +10,12 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
+        Foundation::LUID,
+        Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
         Media::MediaFoundation::*,
         System::{Com::CoTaskMemFree, Variant::VARIANT},
     },
-    core::{IUnknown, Interface},
+    core::{GUID, IUnknown, Interface},
 };
 
 /// How long one picture waits for the transform to ask for input, in frame intervals: one, so a busy GPU (a
@@ -113,13 +115,150 @@ impl Drop for Activated {
     }
 }
 
+/// Preferred DXGI adapter identity used to order hardware encoder MFTs before calling `ActivateObject`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AdapterPreference {
+    pub luid: Option<u64>,
+    pub vendor_id: Option<u32>,
+}
+
+impl AdapterPreference {
+    fn resolve(self) -> Self {
+        match (self.luid, self.vendor_id) {
+            (Some(luid), None) => Self {
+                luid: Some(luid),
+                vendor_id: vendor_id_for_luid(luid),
+            },
+            (None, None) => default_adapter_preference(),
+            other => Self {
+                luid: other.0,
+                vendor_id: other.1,
+            },
+        }
+    }
+}
+
+#[inline]
+fn pack_luid(luid: LUID) -> u64 {
+    ((luid.HighPart as u32 as u64) << 32) | (luid.LowPart as u64)
+}
+
+fn default_adapter_preference() -> AdapterPreference {
+    // SAFETY: read-only DXGI factory and primary adapter descriptor query.
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .ok()
+            .and_then(|factory| factory.EnumAdapters1(0).ok())
+            .and_then(|adapter| adapter.GetDesc1().ok())
+            .map(|desc| AdapterPreference {
+                luid: Some(pack_luid(desc.AdapterLuid)),
+                vendor_id: Some(desc.VendorId),
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn vendor_id_for_luid(luid: u64) -> Option<u32> {
+    // SAFETY: read-only DXGI adapter enumeration with stack-local descriptors.
+    unsafe {
+        let factory = CreateDXGIFactory1::<IDXGIFactory1>().ok()?;
+        for index in 0u32.. {
+            let Ok(adapter) = factory.EnumAdapters1(index) else {
+                break;
+            };
+            if let Ok(desc) = adapter.GetDesc1()
+                && pack_luid(desc.AdapterLuid) == luid
+            {
+                return Some(desc.VendorId);
+            }
+        }
+        None
+    }
+}
+
+const PCI_VENDOR_NVIDIA: u32 = 0x10DE;
+const PCI_VENDOR_AMD: u32 = 0x1002;
+const PCI_VENDOR_INTEL: u32 = 0x8086;
+
+/// Parses a PCI vendor ID from `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute` (e.g. `"VEN_10DE"`) or plain hex.
+fn parse_vendor_id(text: &str) -> Option<u32> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if let Some(pos) = upper.find("VEN_") {
+        let rest = &upper[pos + 4..];
+        let hex: String = rest
+            .chars()
+            .take(4)
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
+        if hex.len() == 4 {
+            return u32::from_str_radix(&hex, 16).ok();
+        }
+    }
+    let stripped = upper.strip_prefix("0X").unwrap_or(&upper);
+    if (1..=8).contains(&stripped.len()) && stripped.chars().all(|c| c.is_ascii_hexdigit()) {
+        return u32::from_str_radix(stripped, 16).ok();
+    }
+    None
+}
+
+fn friendly_name_matches_vendor(name: &str, vendor_id: u32) -> bool {
+    let lower = name.to_ascii_lowercase();
+    match vendor_id {
+        PCI_VENDOR_NVIDIA => lower.contains("nvidia") || lower.contains("nvenc"),
+        PCI_VENDOR_AMD => {
+            lower.contains("amd") || lower.contains("radeon") || lower.contains("amf")
+        }
+        PCI_VENDOR_INTEL => {
+            lower.contains("intel") || lower.contains("quick sync") || lower.contains("qsv")
+        }
+        _ => false,
+    }
+}
+
+fn encoder_rank(
+    luid_match: bool,
+    vendor_attr: Option<&str>,
+    name: Option<&str>,
+    preferred_vendor: Option<u32>,
+) -> u8 {
+    let vendor_match = preferred_vendor
+        .is_some_and(|want| vendor_attr.and_then(parse_vendor_id) == Some(want));
+    let name_match = preferred_vendor
+        .is_some_and(|want| name.is_some_and(|n| friendly_name_matches_vendor(n, want)));
+    match (luid_match, vendor_match, name_match) {
+        (true, true, _) | (true, false, true) => 0,
+        (true, false, false) => 1,
+        (false, true, _) => 2,
+        (false, false, true) => 3,
+        (false, false, false) => 4,
+    }
+}
+
+fn rank_indices(
+    candidates: &[(bool, Option<&str>, Option<&str>)],
+    preferred_vendor: Option<u32>,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    order.sort_by_key(|&i| {
+        let (luid_match, vendor_attr, name) = candidates[i];
+        encoder_rank(luid_match, vendor_attr, name, preferred_vendor)
+    });
+    order
+}
+
 impl Encoder {
-    /// Opens the first hardware encoder that accepts this configuration. A machine with several (an NVIDIA card next
-    /// to an integrated GPU) lists them all, and some refuse a configuration that another takes.
+    /// Opens the first hardware encoder that accepts this configuration, preferring the capture/primary adapter's
+    /// LUID and PCI vendor before activating fallback MFTs from other GPUs.
     pub(super) fn new_with_gop(config: Config, gop_override: Option<u32>) -> Result<Self> {
         let _runtime = Runtime::open()?;
-        // SAFETY: enumeration only; every returned activation object is owned by the Vec.
-        let candidates = unsafe { hardware_encoders()? };
+        let preferred = AdapterPreference::default().resolve();
+        // SAFETY: enumeration only; every returned activation object is owned by the Vec and inspected via metadata
+        // attributes without calling `ActivateObject` on lower-ranked candidates first.
+        let candidates = unsafe { hardware_encoders(preferred)? };
         let mut last = Error::unavailable("no hardware H.264 encoder");
         for (index, activate) in candidates.into_iter().enumerate() {
             let name = unsafe { friendly_name(&activate) };
@@ -653,25 +792,37 @@ fn max_bitrate_headroom(bitrate: u32) -> u32 {
     bitrate.saturating_add(bitrate / 4)
 }
 
-unsafe fn friendly_name(activate: &IMFActivate) -> Option<String> {
-    // SAFETY: `GetStringLength` and `GetString` read `MFT_FRIENDLY_NAME_Attribute` into a UTF-16 buffer.
+unsafe fn mft_string_attr(activate: &IMFActivate, key: &GUID) -> Option<String> {
+    // SAFETY: `GetStringLength` and `GetString` read a UTF-16 string attribute into a right-sized buffer.
     unsafe {
-        let len = activate
-            .GetStringLength(&MFT_FRIENDLY_NAME_Attribute)
-            .ok()? as usize;
+        let len = activate.GetStringLength(key).ok()? as usize;
         if len == 0 || len > 512 {
             return None;
         }
         let mut wide = vec![0u16; len + 1];
         let mut written = 0u32;
-        activate
-            .GetString(&MFT_FRIENDLY_NAME_Attribute, &mut wide, Some(&mut written))
-            .ok()?;
+        activate.GetString(key, &mut wide, Some(&mut written)).ok()?;
         let end = (written as usize).min(wide.len());
         let text = String::from_utf16_lossy(&wide[..end])
             .trim_end_matches('\0')
             .to_owned();
         (!text.is_empty()).then_some(text)
+    }
+}
+
+unsafe fn friendly_name(activate: &IMFActivate) -> Option<String> {
+    // SAFETY: delegates to `mft_string_attr` on a live activation object.
+    unsafe { mft_string_attr(activate, &MFT_FRIENDLY_NAME_Attribute) }
+}
+
+unsafe fn activate_key(activate: &IMFActivate) -> (Option<GUID>, Option<String>, Option<String>) {
+    // SAFETY: metadata attribute reads do not activate the underlying MFT DLL.
+    unsafe {
+        (
+            activate.GetGUID(&MFT_TRANSFORM_CLSID_Attribute).ok(),
+            mft_string_attr(activate, &MFT_ENUM_HARDWARE_URL_Attribute),
+            friendly_name(activate),
+        )
     }
 }
 
@@ -714,7 +865,63 @@ impl Drop for Encoder {
     }
 }
 
-unsafe fn hardware_encoders() -> Result<Vec<IMFActivate>> {
+unsafe fn collect_activates(
+    entries: *mut Option<IMFActivate>,
+    count: u32,
+) -> Vec<IMFActivate> {
+    if entries.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: `entries` is a `CoTaskMem`-allocated array of `count` optional `IMFActivate` pointers.
+    unsafe {
+        let entries_slice = std::slice::from_raw_parts_mut(entries, count as usize);
+        let found: Vec<IMFActivate> = entries_slice.iter_mut().filter_map(Option::take).collect();
+        CoTaskMemFree(Some(entries.cast()));
+        found
+    }
+}
+
+unsafe fn mft_enum_for_luid(luid: u64) -> Vec<IMFActivate> {
+    let input = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_NV12,
+    };
+    let output = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_H264,
+    };
+    // SAFETY: MFTEnum2 filters registered MFT metadata by `MFT_ENUM_ADAPTER_LUID` without activating objects.
+    unsafe {
+        let mut attrs: Option<IMFAttributes> = None;
+        if MFCreateAttributes(&mut attrs, 1).is_err() {
+            return Vec::new();
+        }
+        let Some(attrs) = attrs else {
+            return Vec::new();
+        };
+        if attrs.SetUINT64(&MFT_ENUM_ADAPTER_LUID, luid).is_err() {
+            return Vec::new();
+        }
+        let mut entries = std::ptr::null_mut();
+        let mut count = 0;
+        if MFTEnum2(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+            Some(&input),
+            Some(&output),
+            &attrs,
+            &mut entries,
+            &mut count,
+        )
+        .is_err()
+        {
+            return Vec::new();
+        }
+        collect_activates(entries, count)
+    }
+}
+
+unsafe fn mft_enum_all() -> Result<Vec<IMFActivate>> {
     // SAFETY: MFTEnumEx allocates the array of activation objects; we take them all, clear the array and free it.
     unsafe {
         let input = MFT_REGISTER_TYPE_INFO {
@@ -736,16 +943,72 @@ unsafe fn hardware_encoders() -> Result<Vec<IMFActivate>> {
             &mut count,
         )
         .map_err(|e| unavailable("enumerate", e))?;
-        if entries.is_null() {
+        Ok(collect_activates(entries, count))
+    }
+}
+
+/// Enumerates hardware H.264 encoder activation objects ordered by `preferred` adapter LUID and PCI vendor ID,
+/// keeping non-matching adapters as fallback without activating any MFT DLL up front.
+unsafe fn hardware_encoders(preferred: AdapterPreference) -> Result<Vec<IMFActivate>> {
+    struct Entry {
+        activate: IMFActivate,
+        luid_match: bool,
+        vendor_attr: Option<String>,
+        name: Option<String>,
+    }
+
+    // SAFETY: only reads `IMFActivate` metadata attributes; `ActivateObject` is never called here.
+    unsafe {
+        let mut combined: Vec<Entry> = Vec::new();
+        let mut seen = Vec::new();
+        if let Some(luid) = preferred.luid {
+            for activate in mft_enum_for_luid(luid) {
+                let key = activate_key(&activate);
+                let vendor_attr = mft_string_attr(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+                let name = key.2.clone();
+                seen.push(key);
+                combined.push(Entry {
+                    activate,
+                    luid_match: true,
+                    vendor_attr,
+                    name,
+                });
+            }
+        }
+        let all = match mft_enum_all() {
+            Ok(all) => all,
+            Err(_) if !combined.is_empty() => Vec::new(),
+            Err(err) => return Err(err),
+        };
+        for activate in all {
+            let key = activate_key(&activate);
+            if seen.contains(&key) {
+                continue;
+            }
+            let vendor_attr = mft_string_attr(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+            let name = key.2.clone();
+            seen.push(key);
+            combined.push(Entry {
+                activate,
+                luid_match: false,
+                vendor_attr,
+                name,
+            });
+        }
+        if combined.is_empty() {
             return Err(Error::unavailable("no hardware H.264 encoder"));
         }
-        let entries_slice = std::slice::from_raw_parts_mut(entries, count as usize);
-        let found: Vec<IMFActivate> = entries_slice.iter_mut().filter_map(Option::take).collect();
-        CoTaskMemFree(Some(entries.cast()));
-        if found.is_empty() {
-            return Err(Error::unavailable("no hardware H.264 encoder"));
-        }
-        Ok(found)
+        let meta: Vec<(bool, Option<&str>, Option<&str>)> = combined
+            .iter()
+            .map(|e| (e.luid_match, e.vendor_attr.as_deref(), e.name.as_deref()))
+            .collect();
+        let order = rank_indices(&meta, preferred.vendor_id);
+        let mut slots: Vec<Option<IMFActivate>> =
+            combined.into_iter().map(|e| Some(e.activate)).collect();
+        Ok(order
+            .into_iter()
+            .filter_map(|i| slots[i].take())
+            .collect())
     }
 }
 
@@ -1051,5 +1314,54 @@ mod tests {
             let _ = encoder.take_pending_output().expect("pending output");
         }
         drop(encoder);
+    }
+
+    #[test]
+    fn parse_vendor_id_handles_mf_and_hex_formats() {
+        assert_eq!(parse_vendor_id("VEN_10DE"), Some(PCI_VENDOR_NVIDIA));
+        assert_eq!(parse_vendor_id("ven_1002&DEV_164E"), Some(PCI_VENDOR_AMD));
+        assert_eq!(parse_vendor_id("PCI\\VEN_8086&DEV_46A6"), Some(PCI_VENDOR_INTEL));
+        assert_eq!(parse_vendor_id("0x10de"), Some(PCI_VENDOR_NVIDIA));
+        assert_eq!(parse_vendor_id("1002"), Some(PCI_VENDOR_AMD));
+        assert_eq!(parse_vendor_id(""), None);
+        assert_eq!(parse_vendor_id("unknown"), None);
+    }
+
+    #[test]
+    fn adapter_vendor_and_luid_ranking_orders_matching_encoder_first() {
+        let candidates = [
+            (false, Some("VEN_1002"), Some("AMDh264Encoder")),
+            (false, None, Some("Intel Quick Sync Video H.264 Encoder MFT")),
+            (false, Some("VEN_10DE"), Some("NVIDIA H.264 Encoder MFT")),
+            (true, None, Some("NVIDIA H.264 Encoder MFT")),
+            (true, None, Some("Generic Hardware H.264 MFT")),
+        ];
+        // Prefer NVIDIA: LUID+name match (3), then LUID-only (4), then vendor attr (2), then fallbacks in original order (0, 1).
+        assert_eq!(
+            rank_indices(&candidates, Some(PCI_VENDOR_NVIDIA)),
+            vec![3, 4, 2, 0, 1]
+        );
+        // Prefer AMD without LUID match: vendor attr (0) first, keeping fallbacks in original order.
+        let no_luid = [
+            (false, Some("VEN_10DE"), Some("NVIDIA H.264 Encoder MFT")),
+            (false, None, Some("Intel Quick Sync Video H.264 Encoder MFT")),
+            (false, Some("VEN_1002"), Some("AMDh264Encoder")),
+        ];
+        assert_eq!(
+            rank_indices(&no_luid, Some(PCI_VENDOR_AMD)),
+            vec![2, 0, 1]
+        );
+        // Friendly-name fallback when vendor attribute is missing.
+        let by_name = [
+            (false, None, Some("AMDh264Encoder")),
+            (false, None, Some("Intel Quick Sync Video H.264 Encoder MFT")),
+            (false, None, Some("NVIDIA H.264 Encoder MFT")),
+        ];
+        assert_eq!(
+            rank_indices(&by_name, Some(PCI_VENDOR_INTEL)),
+            vec![1, 0, 2]
+        );
+        // No preference keeps original order for equal LUID flags.
+        assert_eq!(rank_indices(&no_luid, None), vec![0, 1, 2]);
     }
 }
