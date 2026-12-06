@@ -1,5 +1,5 @@
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 75da2eb..c80efe0 100644
+index 75da2eb..fa978bd 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -983,6 +983,8 @@ pub struct App {
@@ -20,6 +20,17 @@ index 75da2eb..c80efe0 100644
                  quitting: false,
                  cursor_hide_mode: CursorHideMode::default(),
                  reduce_motion: false,
+@@ -1093,8 +1097,8 @@ impl App {
+ 
+                 #[cfg(any(test, feature = "test-support", debug_assertions))]
+                 name: None,
+-                element_arena: Rc::new(RefCell::new(Arena::new(1024 * 1024))),
+-                event_arena: Arena::new(1024 * 1024),
++                element_arena: Rc::new(RefCell::new(Arena::new(256 * 1024))),
++                event_arena: Arena::new(64 * 1024),
+ 
+                 #[cfg(any(test, gpui_leak_detection))]
+                 _ref_counts,
 @@ -1341,9 +1345,23 @@ impl App {
  
      /// Gracefully quit the application via the platform's standard routine.
@@ -230,10 +241,39 @@ index 75da2eb..c80efe0 100644
 +    true
 +}
 diff --git a/crates/gpui/src/arena.rs b/crates/gpui/src/arena.rs
-index ea5968f..6df544d 100644
+index ea5968f..a34d5f9 100644
 --- a/crates/gpui/src/arena.rs
 +++ b/crates/gpui/src/arena.rs
-@@ -147,12 +147,29 @@ impl Arena {
+@@ -28,7 +28,7 @@ struct Chunk {
+ impl Drop for Chunk {
+     fn drop(&mut self) {
+         unsafe {
+-            let chunk_size = self.end.offset_from_unsigned(self.start);
++            let chunk_size = self.size();
+             // SAFETY: This succeeded during allocation.
+             let layout = alloc::Layout::from_size_align_unchecked(chunk_size, 1);
+             alloc::dealloc(self.start, layout);
+@@ -37,6 +37,10 @@ impl Drop for Chunk {
+ }
+ 
+ impl Chunk {
++    fn size(&self) -> usize {
++        unsafe { self.end.offset_from_unsigned(self.start) }
++    }
++
+     fn new(chunk_size: NonZeroUsize) -> Self {
+         // this only fails if chunk_size is unreasonably huge
+         let layout = alloc::Layout::from_size_align(chunk_size.get(), 1).unwrap();
+@@ -107,7 +111,7 @@ impl Arena {
+     }
+ 
+     pub fn capacity(&self) -> usize {
+-        self.chunks.len() * self.chunk_size.get()
++        self.chunks.iter().map(Chunk::size).sum()
+     }
+ 
+     /// Marks the start of a scope (e.g. a window draw) whose allocations must stay
+@@ -147,12 +151,29 @@ impl Arena {
          }
      }
  
@@ -265,7 +305,7 @@ index ea5968f..6df544d 100644
          }
          self.current_chunk_index = 0;
      }
-@@ -172,8 +189,9 @@ impl Arena {
+@@ -172,8 +193,9 @@ impl Arena {
          }
  
          let layout = alloc::Layout::new::<T>();
@@ -277,34 +317,69 @@ index ea5968f..6df544d 100644
              ptr.as_ptr()
          } else {
              self.allocate_next_chunk(layout)
-@@ -193,14 +211,19 @@ impl Arena {
+@@ -193,25 +215,44 @@ impl Arena {
  
      #[inline(never)]
      fn allocate_next_chunk(&mut self, layout: alloc::Layout) -> *mut u8 {
 -        self.current_chunk_index += 1;
 -        if self.current_chunk_index >= self.chunks.len() {
-+        if self.chunks.is_empty() {
-+            self.current_chunk_index = 0;
-             self.chunks.push(Chunk::new(self.chunk_size));
+-            self.chunks.push(Chunk::new(self.chunk_size));
 -            assert_eq!(self.current_chunk_index, self.chunks.len() - 1);
 -            log::trace!(
 -                "increased element arena capacity to {}kb",
 -                self.capacity() / 1024,
 -            );
-+        } else {
-+            self.current_chunk_index += 1;
-+            if self.current_chunk_index >= self.chunks.len() {
-+                self.chunks.push(Chunk::new(self.chunk_size));
-+                assert_eq!(self.current_chunk_index, self.chunks.len() - 1);
++        if !self.chunks.is_empty() {
++            while self.current_chunk_index + 1 < self.chunks.len() {
++                self.current_chunk_index += 1;
++                if let Some(pointer) = self.chunks[self.current_chunk_index].allocate(layout) {
++                    return pointer.as_ptr();
++                }
++            }
+         }
+-        let current_chunk = &mut self.chunks[self.current_chunk_index];
+-        if let Some(pointer) = current_chunk.allocate(layout) {
+-            pointer.as_ptr()
+-        } else {
+-            panic!(
+-                "Arena chunk_size of {} is too small to allocate {} bytes",
+-                self.chunk_size,
+-                layout.size()
+-            );
++        if layout.size() <= self.chunk_size.get() {
++            let mut chunk = Chunk::new(self.chunk_size);
++            if let Some(pointer) = chunk.allocate(layout) {
++                self.chunks.push(chunk);
++                self.current_chunk_index = self.chunks.len() - 1;
 +                log::trace!(
 +                    "increased element arena capacity to {}kb",
 +                    self.capacity() / 1024,
 +                );
++                return pointer.as_ptr();
 +            }
          }
-         let current_chunk = &mut self.chunks[self.current_chunk_index];
-         if let Some(pointer) = current_chunk.allocate(layout) {
-@@ -398,4 +421,66 @@ mod tests {
++        // `Chunk::new` allocates with alignment 1, so worst-case alignment padding is `align - 1`.
++        let required = layout
++            .size()
++            .checked_add(layout.align().saturating_sub(1))
++            .expect("Arena allocation size overflow")
++            .max(self.chunk_size.get());
++        let required = NonZeroUsize::new(required).expect("chunk_size is non-zero");
++        let mut chunk = Chunk::new(required);
++        let pointer = chunk
++            .allocate(layout)
++            .expect("oversized Arena chunk must fit requested layout");
++        self.chunks.push(chunk);
++        self.current_chunk_index = self.chunks.len() - 1;
++        log::trace!(
++            "increased element arena capacity to {}kb",
++            self.capacity() / 1024,
++        );
++        pointer.as_ptr()
+     }
+ }
+ 
+@@ -398,4 +439,123 @@ mod tests {
          arena.end_scope();
          arena.end_scope();
      }
@@ -366,6 +441,63 @@ index ea5968f..6df544d 100644
 +        assert_eq!(arena.capacity(), 64);
 +        assert_eq!(*scoped, 123);
 +
++        arena.clear();
++        arena.trim();
++        assert_eq!(arena.capacity(), 0);
++    }
++
++    #[test]
++    fn test_arena_oversized_and_overaligned_allocations() {
++        #[repr(align(64))]
++        struct BigAligned {
++            bytes: [u8; 192],
++            dropped: Rc<Cell<usize>>,
++        }
++        impl Drop for BigAligned {
++            fn drop(&mut self) {
++                self.dropped.set(self.dropped.get() + 1);
++            }
++        }
++
++        let drops = Rc::new(Cell::new(0));
++        let mut arena = Arena::new(64);
++        // Fill two default chunks first, then clear so smaller chunks sit ahead of an oversized request.
++        arena.alloc(|| [1u8; 48]);
++        arena.alloc(|| [2u8; 48]);
++        assert_eq!(arena.capacity(), 128);
++        arena.clear();
++
++        let big = arena.alloc(|| BigAligned {
++            bytes: [0xAB; 192],
++            dropped: drops.clone(),
++        });
++        assert_eq!(big.ptr.align_offset(64), 0);
++        assert_eq!(big.bytes[0], 0xAB);
++        assert_eq!(big.bytes[191], 0xAB);
++        let cap_with_big = arena.capacity();
++        assert!(cap_with_big >= 128 + 192);
++
++        arena.clear();
++        assert_eq!(drops.get(), 1);
++
++        // Reusing the cleared oversized chunk must not allocate another chunk.
++        let big_again = arena.alloc(|| BigAligned {
++            bytes: [0xCD; 192],
++            dropped: drops.clone(),
++        });
++        assert_eq!(big_again.bytes[0], 0xCD);
++        assert_eq!(arena.capacity(), cap_with_big);
++
++        arena.clear();
++        assert_eq!(drops.get(), 2);
++        arena.trim();
++        assert_eq!(arena.capacity(), 0);
++
++        // Oversized allocation right after trim (empty chunk list) also succeeds.
++        let after_trim = arena.alloc(|| [0xEFu8; 256]);
++        assert_eq!(after_trim[0], 0xEF);
++        assert_eq!(after_trim[255], 0xEF);
++        assert!(arena.capacity() >= 256);
 +        arena.clear();
 +        arena.trim();
 +        assert_eq!(arena.capacity(), 0);
@@ -2397,7 +2529,7 @@ index 7c12b5c..52c5152 100644
 +    }
 +}
 diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
-index 1eea420..fc559f9 100644
+index 1eea420..3e4345c 100644
 --- a/crates/gpui/src/text_system.rs
 +++ b/crates/gpui/src/text_system.rs
 @@ -300,10 +300,25 @@ impl TextSystem {
@@ -2435,7 +2567,7 @@ index 1eea420..fc559f9 100644
 +    /// past a steady-state threshold. Entries are recomputed lazily on demand.
 +    pub fn trim_raster_bounds(&self) {
 +        let mut raster_bounds = self.raster_bounds.write();
-+        if raster_bounds.len() > 2048 || raster_bounds.capacity() > 4096 {
++        if raster_bounds.len() > 1024 || raster_bounds.capacity() > 2048 {
 +            raster_bounds.clear();
 +            raster_bounds.shrink_to_fit();
 +        }
@@ -2444,6 +2576,17 @@ index 1eea420..fc559f9 100644
      pub(crate) fn rasterize_glyph(
          &self,
          params: &RenderGlyphParams,
+@@ -845,6 +870,10 @@ impl WindowTextSystem {
+         self.line_layout_cache.finish_frame()
+     }
+ 
++    pub(crate) fn trim(&self) {
++        self.line_layout_cache.trim()
++    }
++
+     /// Layout the given line of text, at the given font_size.
+     /// Subsets of the line can be styled independently with the `runs` parameter.
+     /// Generally, you should prefer to use [`Self::shape_line`] instead, which
 diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
 index 5691782..1ba268f 100644
 --- a/crates/gpui/src/text_system/line.rs
@@ -2547,7 +2690,7 @@ index 5691782..1ba268f 100644
                  ],
                  len: 10,
 diff --git a/crates/gpui/src/text_system/line_layout.rs b/crates/gpui/src/text_system/line_layout.rs
-index bfccb8b..c9b17b3 100644
+index bfccb8b..c448e1d 100644
 --- a/crates/gpui/src/text_system/line_layout.rs
 +++ b/crates/gpui/src/text_system/line_layout.rs
 @@ -39,6 +39,8 @@ pub struct ShapedRun {
@@ -2867,7 +3010,64 @@ index bfccb8b..c9b17b3 100644
                  // When used line_clamp, we should limit the number of lines.
                  if let Some(max_lines) = max_lines
                      && boundaries.len() >= max_lines.saturating_sub(1)
-@@ -878,6 +1125,7 @@ mod tests {
+@@ -505,6 +752,30 @@ struct FrameCache {
+     used_wrapped_lines: Vec<Arc<CacheKey>>,
+ }
+ 
++impl FrameCache {
++    fn trim(&mut self) {
++        if self.lines.capacity() > 256 && self.lines.capacity() > self.lines.len().saturating_mul(4)
++        {
++            self.lines.shrink_to_fit();
++        }
++        if self.wrapped_lines.capacity() > 256
++            && self.wrapped_lines.capacity() > self.wrapped_lines.len().saturating_mul(4)
++        {
++            self.wrapped_lines.shrink_to_fit();
++        }
++        if self.used_lines.capacity() > 256
++            && self.used_lines.capacity() > self.used_lines.len().saturating_mul(4)
++        {
++            self.used_lines.shrink_to_fit();
++        }
++        if self.used_wrapped_lines.capacity() > 256
++            && self.used_wrapped_lines.capacity() > self.used_wrapped_lines.len().saturating_mul(4)
++        {
++            self.used_wrapped_lines.shrink_to_fit();
++        }
++    }
++}
++
+ #[derive(Clone, Default)]
+ pub(crate) struct LineLayoutIndex {
+     font_generation: usize,
+@@ -594,6 +865,25 @@ impl LineLayoutCache {
+         current_frame.used_wrapped_lines.clear();
+     }
+ 
++    /// Shrinks oversized capacity in both frame caches and wrap scratch without dropping any live
++    /// cached layout in `previous_frame` or `current_frame`.
++    pub fn trim(&self) {
++        if let Ok(mut state) = self.state.try_borrow_mut() {
++            state.previous_frame.trim();
++            state.current_frame.trim();
++        }
++        if let Ok(mut scratch) = self.wrap_scratch.try_borrow_mut() {
++            scratch.glyph_indices.clear();
++            if scratch.glyph_indices.capacity() > 256 {
++                scratch.glyph_indices.shrink_to_fit();
++            }
++            scratch.break_indices.clear();
++            if scratch.break_indices.capacity() > 256 {
++                scratch.break_indices.shrink_to_fit();
++            }
++        }
++    }
++
+     pub fn layout_wrapped_line<Text>(
+         &self,
+         text: Text,
+@@ -878,6 +1168,7 @@ mod tests {
              runs: vec![ShapedRun {
                  font_id: FontId(0),
                  glyphs,
@@ -2875,7 +3075,7 @@ index bfccb8b..c9b17b3 100644
              }],
              len: 0,
          }
-@@ -921,6 +1169,46 @@ mod tests {
+@@ -921,6 +1212,46 @@ mod tests {
          );
      }
  
@@ -2922,6 +3122,115 @@ index bfccb8b..c9b17b3 100644
      #[test]
      fn test_wrap_right_to_left_text() {
          for (text, indices, expected_boundaries) in [
+@@ -1054,4 +1385,108 @@ mod tests {
+         let positions = glyph_x_positions(&layout);
+         assert_eq!(positions, vec![0.5, 0.5]);
+     }
++
++    #[test]
++    fn test_line_layout_cache_trim_shrinks_slack_and_preserves_live_entries() {
++        let cache = LineLayoutCache::new(
++            Arc::new(crate::NoopTextSystem::new()),
++            Arc::new(AtomicUsize::new(0)),
++        );
++
++        // Inflate both `previous_frame` and `current_frame` past 256 capacity.
++        for i in 0..400usize {
++            let text = format!("line-{i:04}");
++            let r = [FontRun {
++                len: text.len(),
++                font_id: FontId(0),
++            }];
++            cache.layout_wrapped_line(text, px(14.), &r, Some(px(100.)), None);
++        }
++        cache.finish_frame();
++        // Inflate the swapped-in `current_frame` too, then finish again with kept entries in each map.
++        for i in 400..800usize {
++            let text = format!("line-{i:04}");
++            let r = [FontRun {
++                len: text.len(),
++                font_id: FontId(0),
++            }];
++            cache.layout_wrapped_line(text, px(14.), &r, Some(px(100.)), None);
++        }
++        cache.finish_frame();
++
++        let prev_run = [FontRun {
++            len: 9,
++            font_id: FontId(0),
++        }];
++        let kept_prev_wrapped =
++            cache.layout_wrapped_line("line-0400", px(14.), &prev_run, Some(px(100.)), None);
++        let kept_prev_line = cache.layout_line("line-0401", px(14.), &prev_run, None);
++        cache.finish_frame();
++        let curr_run = [FontRun {
++            len: 4,
++            font_id: FontId(0),
++        }];
++        let kept_curr = cache.layout_line("curr", px(14.), &curr_run, None);
++
++        // Inflate wrap scratch as well.
++        {
++            let mut scratch = cache.wrap_scratch.borrow_mut();
++            scratch.glyph_indices.extend(0..600usize);
++            scratch.break_indices.extend(0..600usize);
++        }
++
++        let (
++            prev_lines_cap_before,
++            prev_wrapped_cap_before,
++            prev_used_cap_before,
++            prev_used_wrapped_cap_before,
++            curr_lines_cap_before,
++            scratch_cap_before,
++        ) = {
++            let state = cache.state.borrow();
++            let scratch = cache.wrap_scratch.borrow();
++            (
++                state.previous_frame.lines.capacity(),
++                state.previous_frame.wrapped_lines.capacity(),
++                state.previous_frame.used_lines.capacity(),
++                state.previous_frame.used_wrapped_lines.capacity(),
++                state.current_frame.lines.capacity(),
++                scratch.break_indices.capacity(),
++            )
++        };
++        assert!(prev_lines_cap_before > 256);
++        assert!(prev_wrapped_cap_before > 256);
++        assert!(prev_used_cap_before > 256);
++        assert!(prev_used_wrapped_cap_before > 256);
++        assert!(curr_lines_cap_before > 256);
++        assert!(scratch_cap_before > 256);
++
++        cache.trim();
++
++        {
++            let state = cache.state.borrow();
++            let scratch = cache.wrap_scratch.borrow();
++            assert!(state.previous_frame.lines.capacity() < prev_lines_cap_before);
++            assert!(state.previous_frame.wrapped_lines.capacity() < prev_wrapped_cap_before);
++            assert!(state.previous_frame.used_lines.capacity() < prev_used_cap_before);
++            assert!(
++                state.previous_frame.used_wrapped_lines.capacity() < prev_used_wrapped_cap_before
++            );
++            assert_eq!(state.previous_frame.lines.len(), 1);
++            assert_eq!(state.previous_frame.wrapped_lines.len(), 1);
++            assert!(state.current_frame.lines.capacity() < curr_lines_cap_before);
++            assert_eq!(state.current_frame.lines.len(), 1);
++            assert_eq!(scratch.glyph_indices.capacity(), 0);
++            assert_eq!(scratch.break_indices.capacity(), 0);
++        }
++
++        // Every live entry in `previous_frame` and `current_frame` is reused by pointer identity.
++        let reused_prev_wrapped =
++            cache.layout_wrapped_line("line-0400", px(14.), &prev_run, Some(px(100.)), None);
++        let reused_prev_line = cache.layout_line("line-0401", px(14.), &prev_run, None);
++        let reused_curr = cache.layout_line("curr", px(14.), &curr_run, None);
++        assert!(Arc::ptr_eq(&kept_prev_wrapped, &reused_prev_wrapped));
++        assert!(Arc::ptr_eq(&kept_prev_line, &reused_prev_line));
++        assert!(Arc::ptr_eq(&kept_curr, &reused_curr));
++    }
+ }
 diff --git a/crates/gpui/src/text_system/line_wrapper.rs b/crates/gpui/src/text_system/line_wrapper.rs
 index fea2c79..8b8f15c 100644
 --- a/crates/gpui/src/text_system/line_wrapper.rs
@@ -3032,7 +3341,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..58cc8ed 100644
+index 4e2e1a7..c3a3eb8 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -3888,7 +4197,7 @@ index 4e2e1a7..58cc8ed 100644
  
          #[cfg(feature = "profiler")]
          {
-@@ -3815,6 +4350,37 @@ impl Window {
+@@ -3815,6 +4350,43 @@ impl Window {
          arena_scope.exit(&cx.element_arena)
      }
  
@@ -3910,6 +4219,12 @@ index 4e2e1a7..58cc8ed 100644
 +        if let Some(layout_engine) = self.layout_engine.as_mut() {
 +            layout_engine.trim();
 +        }
++        self.text_system.trim();
++        if self.image_fits.capacity() > 256
++            && self.image_fits.capacity() > self.image_fits.len().saturating_mul(4)
++        {
++            self.image_fits.shrink_to_fit();
++        }
 +        self.platform_window.trim_gpu_memory();
 +    }
 +
@@ -3926,7 +4241,7 @@ index 4e2e1a7..58cc8ed 100644
      fn record_entities_accessed(&mut self, cx: &mut App) {
          let entities = cx.entities.take_accessed();
          let handle = self.handle;
-@@ -3910,6 +4476,16 @@ impl Window {
+@@ -3910,6 +4482,16 @@ impl Window {
              self.a11y.begin_frame();
          }
  
@@ -3943,7 +4258,7 @@ index 4e2e1a7..58cc8ed 100644
          let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
          let root_size = {
              #[cfg(any(feature = "inspector", debug_assertions))]
-@@ -3928,14 +4504,8 @@ impl Window {
+@@ -3928,14 +4510,8 @@ impl Window {
              }
          };
  
@@ -3959,7 +4274,7 @@ index 4e2e1a7..58cc8ed 100644
          #[cfg(feature = "profiler")]
          let prepaint_start = Instant::now();
          self.layout_engine
-@@ -3974,6 +4544,7 @@ impl Window {
+@@ -3974,6 +4550,7 @@ impl Window {
  
          self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
  
@@ -3967,7 +4282,7 @@ index 4e2e1a7..58cc8ed 100644
          // Now actually paint the elements.
          #[cfg(feature = "profiler")]
          let paint_start = Instant::now();
-@@ -3996,6 +4567,13 @@ impl Window {
+@@ -3996,6 +4573,13 @@ impl Window {
          #[cfg(any(feature = "inspector", debug_assertions))]
          self.paint_inspector_hitbox(cx);
  
@@ -3981,7 +4296,7 @@ index 4e2e1a7..58cc8ed 100644
          #[cfg(feature = "profiler")]
          self.window_profiler
              .record_draw_phases(profiler::DrawPhases {
-@@ -4202,6 +4780,10 @@ impl Window {
+@@ -4202,6 +4786,10 @@ impl Window {
  
              let paint_start = self.paint_index();
              let content_mask = deferred_draw.content_mask;
@@ -3992,7 +4307,7 @@ index 4e2e1a7..58cc8ed 100644
              if let Some(element) = deferred_draw.element.as_mut() {
                  let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                      self.with_rendered_view(deferred_draw.current_view, |window| {
-@@ -4217,6 +4799,19 @@ impl Window {
+@@ -4217,6 +4805,19 @@ impl Window {
                  self.reuse_paint(deferred_draw.paint_range.clone());
              }
              let paint_end = self.paint_index();
@@ -4012,7 +4327,7 @@ index 4e2e1a7..58cc8ed 100644
              deferred_draw.paint_range = paint_start..paint_end;
          }
          self.next_frame.deferred_draws = deferred_draws;
-@@ -4289,6 +4884,7 @@ impl Window {
+@@ -4289,6 +4890,7 @@ impl Window {
                      prepaint_range: deferred_draw.prepaint_range.clone(),
                      paint_range: deferred_draw.paint_range.clone(),
                      accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -4020,7 +4335,7 @@ index 4e2e1a7..58cc8ed 100644
                  }),
          );
      }
-@@ -4301,6 +4897,7 @@ impl Window {
+@@ -4301,6 +4903,7 @@ impl Window {
              mouse_listeners_index: self.next_frame.mouse_listeners.len(),
              input_handlers_index: self.next_frame.input_handlers.len(),
              cursor_styles_index: self.next_frame.cursor_styles.len(),
@@ -4028,7 +4343,7 @@ index 4e2e1a7..58cc8ed 100644
              accessed_element_states_index: self.next_frame.accessed_element_states.len(),
              tab_handle_index: self.next_frame.tab_stops.paint_index(),
              line_layout_index: self.text_system.layout_index(),
-@@ -4328,6 +4925,14 @@ impl Window {
+@@ -4328,6 +4931,14 @@ impl Window {
                  .iter_mut()
                  .map(|handler| handler.take()),
          );
@@ -4043,7 +4358,7 @@ index 4e2e1a7..58cc8ed 100644
          self.next_frame.mouse_listeners.extend(
              self.rendered_frame.mouse_listeners
                  [range.start.mouse_listeners_index..range.end.mouse_listeners_index]
-@@ -4416,6 +5021,9 @@ impl Window {
+@@ -4416,6 +5027,9 @@ impl Window {
      ) -> R {
          self.invalidator.debug_assert_paint_or_prepaint();
          if let Some(mask) = mask {
@@ -4053,7 +4368,7 @@ index 4e2e1a7..58cc8ed 100644
              let mask = mask.intersect(&self.content_mask());
              self.content_mask_stack.push(mask);
              let result = f(self);
-@@ -4458,7 +5066,9 @@ impl Window {
+@@ -4458,7 +5072,9 @@ impl Window {
          result
      }
  
@@ -4064,7 +4379,7 @@ index 4e2e1a7..58cc8ed 100644
          &mut self,
          opacity: Option<f32>,
          f: impl FnOnce(&mut Self) -> R,
-@@ -4772,6 +5382,7 @@ impl Window {
+@@ -4772,6 +5388,7 @@ impl Window {
              prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
              paint_range: PaintIndex::default()..PaintIndex::default(),
              accessed_entities: FxHashSet::default(),
@@ -4072,7 +4387,7 @@ index 4e2e1a7..58cc8ed 100644
          });
      }
  
-@@ -4780,10 +5391,201 @@ impl Window {
+@@ -4780,10 +5397,201 @@ impl Window {
      /// for performance reasons.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
@@ -4274,7 +4589,7 @@ index 4e2e1a7..58cc8ed 100644
          let clipped_bounds = bounds.intersect(&content_mask.bounds);
          if !clipped_bounds.is_empty() {
              self.next_frame
-@@ -4816,9 +5618,12 @@ impl Window {
+@@ -4816,9 +5624,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -4287,7 +4602,7 @@ index 4e2e1a7..58cc8ed 100644
              if shadow.inset {
                  continue;
              }
-@@ -4838,6 +5643,55 @@ impl Window {
+@@ -4838,6 +5649,55 @@ impl Window {
          }
      }
  
@@ -4343,7 +4658,7 @@ index 4e2e1a7..58cc8ed 100644
      /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
      /// be called after the element's background so the shadow layers on top of the fill.
      /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.
-@@ -4852,9 +5706,12 @@ impl Window {
+@@ -4852,9 +5712,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -4356,7 +4671,7 @@ index 4e2e1a7..58cc8ed 100644
              if !shadow.inset {
                  continue;
              }
-@@ -4935,6 +5792,12 @@ impl Window {
+@@ -4935,6 +5798,12 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let opacity = self.element_opacity();
@@ -4369,7 +4684,7 @@ index 4e2e1a7..58cc8ed 100644
          let snapped_bounds = self.snap_bounds(quad.bounds);
          let snapped_border_widths = self.snap_border_widths(quad.border_widths);
          let quad = Quad {
-@@ -5009,6 +5872,11 @@ impl Window {
+@@ -5009,6 +5878,11 @@ impl Window {
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          path.content_mask = content_mask;
@@ -4381,7 +4696,7 @@ index 4e2e1a7..58cc8ed 100644
          let color: Background = color.into();
          path.color = color.opacity(opacity);
          self.next_frame
-@@ -5042,7 +5910,10 @@ impl Window {
+@@ -5042,7 +5916,10 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -4393,7 +4708,7 @@ index 4e2e1a7..58cc8ed 100644
          let bounds = Bounds {
              origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
              size: size(self.snap_stroke(width), self.snap_stroke(height)),
-@@ -5054,7 +5925,7 @@ impl Window {
+@@ -5054,7 +5931,7 @@ impl Window {
              pad: 0,
              bounds,
              content_mask: self.snapped_content_mask(),
@@ -4402,7 +4717,7 @@ index 4e2e1a7..58cc8ed 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +5951,9 @@ impl Window {
+@@ -5080,6 +5957,9 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
@@ -4412,7 +4727,7 @@ index 4e2e1a7..58cc8ed 100644
          let glyph_origin = origin.scale(scale_factor);
  
          let quantized_origin = Point::new(
-@@ -5100,7 +5974,7 @@ impl Window {
+@@ -5100,7 +5980,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant,
@@ -4421,7 +4736,7 @@ index 4e2e1a7..58cc8ed 100644
              is_emoji: false,
              subpixel_rendering,
              dilation,
-@@ -5183,6 +6057,8 @@ impl Window {
+@@ -5183,6 +6063,8 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -4430,7 +4745,7 @@ index 4e2e1a7..58cc8ed 100644
          let glyph_origin = origin.scale(scale_factor);
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5190,7 +6066,7 @@ impl Window {
+@@ -5190,7 +6072,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -4439,7 +4754,7 @@ index 4e2e1a7..58cc8ed 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5242,7 +6118,7 @@ impl Window {
+@@ -5242,7 +6124,7 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -4448,7 +4763,7 @@ index 4e2e1a7..58cc8ed 100644
  
          let params = RenderSvgParams {
              path,
-@@ -5311,6 +6187,9 @@ impl Window {
+@@ -5311,6 +6193,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -4458,7 +4773,7 @@ index 4e2e1a7..58cc8ed 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6198,75 @@ impl Window {
+@@ -5319,23 +6204,75 @@ impl Window {
              return Ok(());
          }
  
@@ -4543,7 +4858,7 @@ index 4e2e1a7..58cc8ed 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6342,7 @@ impl Window {
+@@ -5411,7 +6348,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -4552,7 +4867,7 @@ index 4e2e1a7..58cc8ed 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6352,187 @@ impl Window {
+@@ -5421,15 +6358,187 @@ impl Window {
          });
      }
  
@@ -4740,7 +5055,7 @@ index 4e2e1a7..58cc8ed 100644
          }
  
          Ok(())
-@@ -5444,6 +6547,7 @@ impl Window {
+@@ -5444,6 +6553,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -4748,7 +5063,7 @@ index 4e2e1a7..58cc8ed 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6629,7 @@ impl Window {
+@@ -5525,6 +6635,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -4756,7 +5071,7 @@ index 4e2e1a7..58cc8ed 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5665,6 +6770,11 @@ impl Window {
+@@ -5665,6 +6776,11 @@ impl Window {
          }
      }
  
@@ -4768,7 +5083,7 @@ index 4e2e1a7..58cc8ed 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +6974,7 @@ impl Window {
+@@ -5864,6 +6980,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -4776,7 +5091,7 @@ index 4e2e1a7..58cc8ed 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6918,6 +8029,13 @@ impl Window {
+@@ -6918,6 +8035,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -4790,7 +5105,7 @@ index 4e2e1a7..58cc8ed 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8043,31 @@ impl Window {
+@@ -6925,14 +8049,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -4822,7 +5137,7 @@ index 4e2e1a7..58cc8ed 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8292,21 @@ impl Window {
+@@ -7157,6 +8298,21 @@ impl Window {
          }
      }
  
@@ -4844,7 +5159,7 @@ index 4e2e1a7..58cc8ed 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -10517,6 +11667,69 @@ mod tests {
+@@ -10517,6 +11673,69 @@ mod tests {
      }
  }
  
@@ -4914,7 +5229,7 @@ index 4e2e1a7..58cc8ed 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +11890,121 @@ mod inspector_tests {
+@@ -10677,4 +11896,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -6572,10 +6887,71 @@ index 82ff963..e0755bf 100644
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_atlas.rs b/crates/gpui_windows/src/directx_atlas.rs
-index 622c1cb..0de7f25 100644
+index 622c1cb..0fbf5df 100644
 --- a/crates/gpui_windows/src/directx_atlas.rs
 +++ b/crates/gpui_windows/src/directx_atlas.rs
-@@ -86,6 +86,10 @@ impl PlatformAtlas for DirectXAtlas {
+@@ -13,6 +13,17 @@ use gpui::{
+     AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
+ };
+ 
++/// Minimum tile width or height (in device pixels) at which polychrome `AtlasKey::Image` tiles are
++/// routed into dedicated atlas sheets so tiny persistent avatars and emoji glyphs cannot pin large
++/// transient media textures once those images are evicted.
++const LARGE_IMAGE_MIN_DIM: i32 = 256;
++
++fn is_large_image_tile(is_image: bool, kind: AtlasTextureKind, size: Size<DevicePixels>) -> bool {
++    is_image
++        && kind == AtlasTextureKind::Polychrome
++        && (size.width.0 >= LARGE_IMAGE_MIN_DIM || size.height.0 >= LARGE_IMAGE_MIN_DIM)
++}
++
+ pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
+ 
+ struct DirectXAtlasTextures {
+@@ -21,11 +32,15 @@ struct DirectXAtlasTextures {
+     monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
+     polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
+     subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
++    /// Set by `DirectXAtlas::get_or_insert_with` while holding the mutex so `allocate` knows
++    /// whether the incoming polychrome tile belongs to `AtlasKey::Image`.
++    inserting_image: bool,
+ }
+ 
+ struct DirectXAtlasTexture {
+     id: AtlasTextureId,
+     bytes_per_pixel: u32,
++    large_image: bool,
+     allocator: BucketedAtlasAllocator,
+     texture: ID3D11Texture2D,
+     view: [Option<ID3D11ShaderResourceView>; 1],
+@@ -40,6 +55,7 @@ impl DirectXAtlas {
+             monochrome_textures: Default::default(),
+             polychrome_textures: Default::default(),
+             subpixel_textures: Default::default(),
++            inserting_image: false,
+         })))
+     }
+ 
+@@ -68,6 +84,7 @@ impl DirectXAtlas {
+             textures.monochrome_textures = AtlasTextureList::default();
+             textures.polychrome_textures = AtlasTextureList::default();
+             textures.subpixel_textures = AtlasTextureList::default();
++            textures.inserting_image = false;
+         });
+     }
+ }
+@@ -80,12 +97,20 @@ impl PlatformAtlas for DirectXAtlas {
+             Option<(Size<DevicePixels>, std::borrow::Cow<'a, [u8]>)>,
+         >,
+     ) -> anyhow::Result<Option<AtlasTile>> {
+-        self.0.lock().get_or_insert_with(key, build)
++        let mut lock = self.0.lock();
++        lock.backend.inserting_image = matches!(key, AtlasKey::Image(_));
++        let result = lock.get_or_insert_with(key, build);
++        lock.backend.inserting_image = false;
++        result
+     }
+ 
      fn remove(&self, key: &AtlasKey) {
          self.0.lock().remove(key);
      }
@@ -6586,7 +6962,7 @@ index 622c1cb..0de7f25 100644
  }
  
  impl AtlasBackend for DirectXAtlasTextures {
-@@ -105,6 +109,13 @@ impl AtlasBackend for DirectXAtlasTextures {
+@@ -105,6 +130,13 @@ impl AtlasBackend for DirectXAtlasTextures {
          Ok(tile)
      }
  
@@ -6600,7 +6976,47 @@ index 622c1cb..0de7f25 100644
      fn remove(&mut self, tile: AtlasTile) {
          let id = tile.texture_id;
  
-@@ -281,7 +292,7 @@ impl DirectXAtlasTexture {
+@@ -136,6 +168,7 @@ impl DirectXAtlasTextures {
+         size: Size<DevicePixels>,
+         texture_kind: AtlasTextureKind,
+     ) -> Option<AtlasTile> {
++        let large_image = is_large_image_tile(self.inserting_image, texture_kind, size);
+         {
+             let textures = match texture_kind {
+                 AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
+@@ -146,13 +179,14 @@ impl DirectXAtlasTextures {
+             if let Some(tile) = textures
+                 .iter_mut()
+                 .rev()
++                .filter(|texture| texture.large_image == large_image)
+                 .find_map(|texture| texture.allocate(size))
+             {
+                 return Some(tile);
+             }
+         }
+ 
+-        let texture = self.push_texture(size, texture_kind)?;
++        let texture = self.push_texture(size, texture_kind, large_image)?;
+         texture.allocate(size)
+     }
+ 
+@@ -160,6 +194,7 @@ impl DirectXAtlasTextures {
+         &mut self,
+         min_size: Size<DevicePixels>,
+         kind: AtlasTextureKind,
++        large_image: bool,
+     ) -> Option<&mut DirectXAtlasTexture> {
+         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
+             width: DevicePixels(1024),
+@@ -236,6 +271,7 @@ impl DirectXAtlasTextures {
+                 kind,
+             },
+             bytes_per_pixel,
++            large_image,
+             allocator: etagere::BucketedAtlasAllocator::new(device_size_to_etagere(size)),
+             texture,
+             view,
+@@ -281,7 +317,7 @@ impl DirectXAtlasTexture {
          device_context: &ID3D11DeviceContext,
          bounds: Bounds<DevicePixels>,
          bytes: &[u8],
@@ -6609,7 +7025,7 @@ index 622c1cb..0de7f25 100644
          // `UpdateSubresource` reads `row_pitch * height` bytes from `bytes` based on the
          // `D3D11_BOX` below. If the caller hands us a slice shorter than that, the driver would
          // over-read past the end of the source buffer (potentially by multiple megabytes), so bail
-@@ -298,7 +309,7 @@ impl DirectXAtlasTexture {
+@@ -298,7 +334,7 @@ impl DirectXAtlasTexture {
                  bounds.size.height.0,
                  expected,
              );
@@ -6618,7 +7034,7 @@ index 622c1cb..0de7f25 100644
          }
          unsafe {
              device_context.UpdateSubresource(
-@@ -317,6 +328,7 @@ impl DirectXAtlasTexture {
+@@ -317,6 +353,7 @@ impl DirectXAtlasTexture {
                  0,
              );
          }
@@ -6626,7 +7042,7 @@ index 622c1cb..0de7f25 100644
      }
  
      fn decrement_ref_count(&mut self) {
-@@ -376,6 +388,7 @@ mod tests {
+@@ -376,6 +413,7 @@ mod tests {
          AtlasKey::Image(RenderImageParams {
              image_id: ImageId(image_id),
              frame_index: 0,
@@ -6634,8 +7050,140 @@ index 622c1cb..0de7f25 100644
          })
      }
  
+@@ -389,15 +427,61 @@ mod tests {
+             .expect("callback returns Some")
+     }
+ 
++    fn make_emoji_key(glyph_id: u32) -> AtlasKey {
++        AtlasKey::Glyph(gpui::RenderGlyphParams {
++            font_id: gpui::FontId(0),
++            glyph_id: gpui::GlyphId(glyph_id),
++            font_size: gpui::px(24.0),
++            subpixel_variant: Point::default(),
++            scale_factor: 1.0,
++            is_emoji: true,
++            subpixel_rendering: false,
++            dilation: 0,
++        })
++    }
++
++    #[test]
++    fn test_is_large_image_tile_bucketing() {
++        let sz = |w, h| Size {
++            width: DevicePixels(w),
++            height: DevicePixels(h),
++        };
++        assert!(!is_large_image_tile(
++            true,
++            AtlasTextureKind::Polychrome,
++            sz(255, 255)
++        ));
++        assert!(is_large_image_tile(
++            true,
++            AtlasTextureKind::Polychrome,
++            sz(256, 32)
++        ));
++        assert!(is_large_image_tile(
++            true,
++            AtlasTextureKind::Polychrome,
++            sz(32, 256)
++        ));
++        assert!(!is_large_image_tile(
++            false,
++            AtlasTextureKind::Polychrome,
++            sz(512, 512)
++        ));
++        assert!(!is_large_image_tile(
++            true,
++            AtlasTextureKind::Monochrome,
++            sz(512, 512)
++        ));
++    }
++
+     #[test]
+     fn test_remove_deallocates_tile_space_for_reuse() {
+         let Some(atlas) = create_atlas() else {
+             return;
+         };
+ 
+-        let small = Size {
+-            width: DevicePixels(64),
+-            height: DevicePixels(64),
++        let keeper = Size {
++            width: DevicePixels(256),
++            height: DevicePixels(256),
+         };
+         let big = Size {
+             width: DevicePixels(700),
+@@ -408,7 +492,7 @@ mod tests {
+         let big_key_a = make_image_key(2);
+         let big_key_b = make_image_key(3);
+ 
+-        let keeper_tile = insert_tile(&atlas, keeper_key, small);
++        let keeper_tile = insert_tile(&atlas, keeper_key, keeper);
+         let tile_a = insert_tile(&atlas, big_key_a.clone(), big);
+         assert_eq!(keeper_tile.texture_id, tile_a.texture_id);
+ 
+@@ -417,4 +501,57 @@ mod tests {
+         let tile_b = insert_tile(&atlas, big_key_b, big);
+         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+     }
++
++    #[test]
++    fn test_large_image_tiles_isolated_from_small_and_dropped_when_empty() {
++        let Some(atlas) = create_atlas() else {
++            return;
++        };
++
++        let avatar_size = Size {
++            width: DevicePixels(32),
++            height: DevicePixels(32),
++        };
++        let banner_size = Size {
++            width: DevicePixels(512),
++            height: DevicePixels(512),
++        };
++        let wide_size = Size {
++            width: DevicePixels(256),
++            height: DevicePixels(64),
++        };
++
++        let avatar_key = make_image_key(10);
++        let emoji_key = make_emoji_key(11);
++        let big_a_key = make_image_key(12);
++        let big_b_key = make_image_key(13);
++
++        let avatar_tile = insert_tile(&atlas, avatar_key, avatar_size);
++        let emoji_tile = insert_tile(&atlas, emoji_key, avatar_size);
++        assert_eq!(avatar_tile.texture_id, emoji_tile.texture_id);
++
++        let big_a_tile = insert_tile(&atlas, big_a_key.clone(), banner_size);
++        let big_b_tile = insert_tile(&atlas, big_b_key.clone(), wide_size);
++        assert_ne!(big_a_tile.texture_id, avatar_tile.texture_id);
++        assert_eq!(big_a_tile.texture_id, big_b_tile.texture_id);
++
++        // Removing one large tile keeps the large sheet alive while `big_b` remains.
++        atlas.remove(&big_a_key);
++        assert!(atlas.get_texture_view(big_a_tile.texture_id).is_some());
++
++        // Removing the last large tile drops the large sheet completely even though tiny
++        // avatar and emoji tiles remain live in their own sheet.
++        atlas.remove(&big_b_key);
++        assert!(atlas.get_texture_view(big_a_tile.texture_id).is_none());
++        assert!(atlas.get_texture_view(avatar_tile.texture_id).is_some());
++
++        // A new large image cleanly reuses the freed slot index.
++        let big_c_tile = insert_tile(&atlas, make_image_key(14), banner_size);
++        assert_eq!(big_c_tile.texture_id, big_a_tile.texture_id);
++        assert!(atlas.get_texture_view(big_c_tile.texture_id).is_some());
++
++        // A new small image still lands on the small sheet, never the large sheet.
++        let small_tile = insert_tile(&atlas, make_image_key(15), avatar_size);
++        assert_eq!(small_tile.texture_id, avatar_tile.texture_id);
++    }
+ }
 diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 4cce3e0..4ecde19 100644
+index 4cce3e0..b32eb50 100644
 --- a/crates/gpui_windows/src/directx_renderer.rs
 +++ b/crates/gpui_windows/src/directx_renderer.rs
 @@ -16,7 +16,7 @@ use windows::{
@@ -6866,7 +7414,7 @@ index 4cce3e0..4ecde19 100644
              .device_context;
          update_buffer(
              device_context,
-@@ -246,13 +381,116 @@ impl DirectXRenderer {
+@@ -246,13 +381,153 @@ impl DirectXRenderer {
          let result = unsafe {
              self.resources
                  .as_ref()
@@ -6934,15 +7482,52 @@ index 4cce3e0..4ecde19 100644
 +        Ok(true)
 +    }
 +
-+    /// Flushes pending D3D11 commands and asks DXGI to discard internal driver staging buffers
-+    /// and unused memory pools. No-op when draws are skipped or no device is attached.
-+    pub(crate) fn trim_gpu_memory(&self) {
++    /// Releases lazily recreated intermediate render targets (`path_intermediate`,
++    /// `path_intermediate_msaa`, `blur`), clears texture shader-resource slots so dropped
++    /// intermediates and atlas sheets are not pinned by the immediate context, flushes pending
++    /// D3D11 commands, and asks DXGI to discard internal driver staging buffers and unused memory
++    /// pools. Keeps the swap chain and main render target intact. No-op when draws are skipped or
++    /// no device is attached.
++    pub(crate) fn trim_gpu_memory(&mut self) {
 +        if self.skip_draws {
 +            return;
 +        }
 +        let Some(devices) = self.devices.as_ref() else {
 +            return;
 +        };
++        let null_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
++        unsafe {
++            devices
++                .device_context
++                .VSSetShaderResources(0, Some(&null_srv));
++            devices
++                .device_context
++                .PSSetShaderResources(0, Some(&null_srv));
++            devices
++                .device_context
++                .PSSetShaderResources(2, Some(&null_srv));
++        }
++        if let Some(resources) = self.resources.as_mut()
++            && (resources.path_intermediate.is_some()
++                || resources.path_intermediate_msaa.is_some()
++                || resources.blur.is_some())
++        {
++            // Rebind only the main render target in case a prior failed path/blur draw left
++            // an intermediate RTV attached to output-merger state.
++            unsafe {
++                if resources.render_target_view.is_some() {
++                    devices.device_context.OMSetRenderTargets(
++                        Some(slice::from_ref(&resources.render_target_view)),
++                        None,
++                    );
++                } else {
++                    devices.device_context.OMSetRenderTargets(None, None);
++                }
++            }
++            resources.path_intermediate = None;
++            resources.path_intermediate_msaa = None;
++            resources.blur = None;
++        }
 +        unsafe {
 +            devices.device_context.Flush();
 +        }
@@ -6984,7 +7569,7 @@ index 4cce3e0..4ecde19 100644
      pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
          try_to_recover_from_device_lost(|| {
              self.handle_device_lost_impl(directx_devices)
-@@ -261,7 +499,14 @@ impl DirectXRenderer {
+@@ -261,7 +536,14 @@ impl DirectXRenderer {
      }
  
      fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -7000,7 +7585,7 @@ index 4cce3e0..4ecde19 100644
  
          unsafe {
              #[cfg(debug_assertions)]
-@@ -286,6 +531,10 @@ impl DirectXRenderer {
+@@ -286,6 +568,10 @@ impl DirectXRenderer {
              self.devices.take();
          }
  
@@ -7011,7 +7596,7 @@ index 4cce3e0..4ecde19 100644
          let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
              .context("Recreating DirectX devices")?;
          let resources = DirectXResources::new(
-@@ -335,8 +584,13 @@ impl DirectXRenderer {
+@@ -335,8 +621,13 @@ impl DirectXRenderer {
          if self.skip_draws {
              // skip drawing this frame, we just recovered from a device lost event
              // and so likely do not have the textures anymore that are required for drawing
@@ -7025,7 +7610,7 @@ index 4cce3e0..4ecde19 100644
          self.render(scene, background_appearance)?;
          self.present()
      }
-@@ -351,11 +605,16 @@ impl DirectXRenderer {
+@@ -351,11 +642,16 @@ impl DirectXRenderer {
          scene: &Scene,
          background_appearance: WindowBackgroundAppearance,
      ) -> Result<()> {
@@ -7042,7 +7627,7 @@ index 4cce3e0..4ecde19 100644
  
          let annotation = self
              .devices
-@@ -368,6 +627,9 @@ impl DirectXRenderer {
+@@ -368,6 +664,9 @@ impl DirectXRenderer {
                  .map(|annotation| Annotation::new(annotation, HSTRING::from(batch.label())));
              match batch {
                  PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
@@ -7052,7 +7637,7 @@ index 4cce3e0..4ecde19 100644
                  PrimitiveBatch::Quads(range) => self.draw_quads(range.start, range.len()),
                  PrimitiveBatch::Paths(range) => {
                      let paths = &scene.paths[range];
-@@ -389,9 +651,10 @@ impl DirectXRenderer {
+@@ -389,9 +688,10 @@ impl DirectXRenderer {
              .with_context(|| {
                  format!(
                      "scene too large:\
@@ -7064,7 +7649,7 @@ index 4cce3e0..4ecde19 100644
                      scene.quads.len(),
                      scene.underlines.len(),
                      scene.monochrome_sprites.len(),
-@@ -490,6 +753,9 @@ impl DirectXRenderer {
+@@ -490,6 +790,9 @@ impl DirectXRenderer {
          }
          self.width = width;
          self.height = height;
@@ -7074,7 +7659,7 @@ index 4cce3e0..4ecde19 100644
  
          // Clear the render target before resizing
          let devices = self.devices.as_ref().context("devices missing")?;
-@@ -596,6 +862,224 @@ impl DirectXRenderer {
+@@ -596,6 +899,224 @@ impl DirectXRenderer {
          )
      }
  
@@ -7299,7 +7884,7 @@ index 4cce3e0..4ecde19 100644
      fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
          if len == 0 {
              return Ok(());
-@@ -618,18 +1102,26 @@ impl DirectXRenderer {
+@@ -618,18 +1139,26 @@ impl DirectXRenderer {
          }
  
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -7335,7 +7920,7 @@ index 4cce3e0..4ecde19 100644
          }
  
          // Collect all vertices and sprites for a single draw call
-@@ -660,9 +1152,9 @@ impl DirectXRenderer {
+@@ -660,9 +1189,9 @@ impl DirectXRenderer {
          // Resolve MSAA to non-MSAA intermediate texture
          unsafe {
              devices.device_context.ResolveSubresource(
@@ -7347,7 +7932,7 @@ index 4cce3e0..4ecde19 100644
                  0,
                  RENDER_TARGET_FORMAT,
              );
-@@ -704,6 +1196,10 @@ impl DirectXRenderer {
+@@ -704,6 +1233,10 @@ impl DirectXRenderer {
  
          let devices = self.devices.as_ref().context("devices missing")?;
          let resources = self.resources.as_ref().context("resources missing")?;
@@ -7358,7 +7943,7 @@ index 4cce3e0..4ecde19 100644
          self.pipelines.path_sprite_pipeline.update_buffer(
              &devices.device,
              &devices.device_context,
-@@ -713,7 +1209,7 @@ impl DirectXRenderer {
+@@ -713,7 +1246,7 @@ impl DirectXRenderer {
          // Draw the sprites with the path texture
          self.pipelines.path_sprite_pipeline.draw_with_texture(
              &devices.device_context,
@@ -7367,7 +7952,7 @@ index 4cce3e0..4ecde19 100644
              slice::from_ref(&self.globals.sampler),
              sprites.len() as u32,
          )
-@@ -813,13 +1309,112 @@ impl DirectXRenderer {
+@@ -813,13 +1346,112 @@ impl DirectXRenderer {
          )
      }
  
@@ -7480,7 +8065,7 @@ index 4cce3e0..4ecde19 100644
      pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
          let devices = self.devices.as_ref().context("devices missing")?;
          let desc = unsafe { devices.adapter.GetDesc1() }?;
-@@ -857,8 +1452,14 @@ impl DirectXRenderer {
+@@ -857,8 +1489,14 @@ impl DirectXRenderer {
              let render_params: IDWriteRenderingParams1 =
                  factory.CreateRenderingParams().unwrap().cast().unwrap();
              FontInfo {
@@ -7497,7 +8082,7 @@ index 4cce3e0..4ecde19 100644
                  subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
                  is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
              }
-@@ -866,7 +1467,10 @@ impl DirectXRenderer {
+@@ -866,7 +1504,10 @@ impl DirectXRenderer {
      }
  
      pub(crate) fn mark_drawable(&mut self) {
@@ -7509,7 +8094,7 @@ index 4cce3e0..4ecde19 100644
      }
  }
  
-@@ -889,29 +1493,53 @@ impl DirectXResources {
+@@ -889,29 +1530,53 @@ impl DirectXResources {
              )?
          };
  
@@ -7576,7 +8161,7 @@ index 4cce3e0..4ecde19 100644
      #[inline]
      fn recreate_resources(
          &mut self,
-@@ -919,21 +1547,13 @@ impl DirectXResources {
+@@ -919,21 +1584,13 @@ impl DirectXResources {
          width: u32,
          height: u32,
      ) -> Result<()> {
@@ -7603,7 +8188,7 @@ index 4cce3e0..4ecde19 100644
          self.viewport = viewport;
          Ok(())
      }
-@@ -948,6 +1568,13 @@ impl DirectXRenderPipelines {
+@@ -948,6 +1605,13 @@ impl DirectXRenderPipelines {
              4,
              create_blend_state(device)?,
          )?;
@@ -7617,7 +8202,7 @@ index 4cce3e0..4ecde19 100644
          let quad_pipeline = PipelineState::new(
              device,
              "quad_pipeline",
-@@ -998,8 +1625,18 @@ impl DirectXRenderPipelines {
+@@ -998,8 +1662,18 @@ impl DirectXRenderPipelines {
              create_blend_state(device)?,
          )?;
  
@@ -7636,7 +8221,7 @@ index 4cce3e0..4ecde19 100644
              quad_pipeline,
              path_rasterization_pipeline,
              path_sprite_pipeline,
-@@ -1032,6 +1669,14 @@ impl DirectComposition {
+@@ -1032,6 +1706,14 @@ impl DirectComposition {
          }
          Ok(())
      }
@@ -7651,7 +8236,7 @@ index 4cce3e0..4ecde19 100644
  }
  
  impl DirectXGlobalElements {
-@@ -1057,10 +1702,29 @@ impl DirectXGlobalElements {
+@@ -1057,10 +1739,29 @@ impl DirectXGlobalElements {
              output
          };
  
@@ -7681,7 +8266,7 @@ index 4cce3e0..4ecde19 100644
          })
      }
  }
-@@ -1281,6 +1945,23 @@ struct PathSprite {
+@@ -1281,6 +1982,23 @@ struct PathSprite {
      bounds: Bounds<ScaledPixels>,
  }
  
@@ -7705,7 +8290,7 @@ index 4cce3e0..4ecde19 100644
  impl Drop for DirectXRenderer {
      fn drop(&mut self) {
          #[cfg(debug_assertions)]
-@@ -1359,20 +2040,12 @@ fn create_resources(
+@@ -1359,20 +2077,12 @@ fn create_resources(
      width: u32,
      height: u32,
  ) -> Result<(
@@ -7726,7 +8311,7 @@ index 4cce3e0..4ecde19 100644
      let viewport = D3D11_VIEWPORT {
          TopLeftX: 0.0,
          TopLeftY: 0.0,
-@@ -1381,15 +2054,7 @@ fn create_resources(
+@@ -1381,15 +2091,7 @@ fn create_resources(
          MinDepth: 0.0,
          MaxDepth: 1.0,
      };
@@ -7743,7 +8328,7 @@ index 4cce3e0..4ecde19 100644
  }
  
  #[inline]
-@@ -1403,6 +2068,16 @@ fn create_render_target_and_its_view(
+@@ -1403,6 +2105,16 @@ fn create_render_target_and_its_view(
      Ok((render_target, render_target_view))
  }
  
@@ -7760,7 +8345,7 @@ index 4cce3e0..4ecde19 100644
  #[inline]
  fn create_path_intermediate_texture(
      device: &ID3D11Device,
-@@ -1436,6 +2111,20 @@ fn create_path_intermediate_texture(
+@@ -1436,6 +2148,20 @@ fn create_path_intermediate_texture(
      Ok((texture, Some(shader_resource_view.unwrap())))
  }
  
@@ -7781,7 +8366,7 @@ index 4cce3e0..4ecde19 100644
  #[inline]
  fn create_path_intermediate_msaa_texture_and_view(
      device: &ID3D11Device,
-@@ -1490,6 +2179,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
+@@ -1490,6 +2216,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
      Ok(())
  }
  
@@ -7800,7 +8385,7 @@ index 4cce3e0..4ecde19 100644
  // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
  #[inline]
  fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
-@@ -1692,7 +2393,7 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
+@@ -1692,7 +2430,7 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
      Ok(())
  }
  
@@ -7809,7 +8394,7 @@ index 4cce3e0..4ecde19 100644
  
  pub(crate) mod shader_resources {
      use anyhow::Result;
-@@ -1710,12 +2411,14 @@ pub(crate) mod shader_resources {
+@@ -1710,12 +2448,14 @@ pub(crate) mod shader_resources {
      pub(crate) enum ShaderModule {
          Quad,
          Shadow,
@@ -7824,7 +8409,7 @@ index 4cce3e0..4ecde19 100644
      }
  
      #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-@@ -1765,6 +2468,10 @@ pub(crate) mod shader_resources {
+@@ -1765,6 +2505,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => SHADOW_VERTEX_BYTES,
                      ShaderTarget::Fragment => SHADOW_FRAGMENT_BYTES,
                  },
@@ -7835,7 +8420,7 @@ index 4cce3e0..4ecde19 100644
                  ShaderModule::Underline => match target {
                      ShaderTarget::Vertex => UNDERLINE_VERTEX_BYTES,
                      ShaderTarget::Fragment => UNDERLINE_FRAGMENT_BYTES,
-@@ -1789,6 +2496,10 @@ pub(crate) mod shader_resources {
+@@ -1789,6 +2533,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                      ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
                  },
@@ -7846,7 +8431,7 @@ index 4cce3e0..4ecde19 100644
              };
              Self { inner: bytes }
          }
-@@ -1863,12 +2574,14 @@ pub(crate) mod shader_resources {
+@@ -1863,12 +2611,14 @@ pub(crate) mod shader_resources {
              match self {
                  ShaderModule::Quad => "quad",
                  ShaderModule::Shadow => "shadow",
@@ -7861,7 +8446,7 @@ index 4cce3e0..4ecde19 100644
              }
          }
      }
-@@ -2056,3 +2769,251 @@ mod dxgi {
+@@ -2056,3 +2806,251 @@ mod dxgi {
          ))
      }
  }
@@ -10505,7 +11090,7 @@ index 5121c41..8eb2964 100644
      }
  }
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 5d8415a..ec6c0e4 100644
+index 5d8415a..56640c7 100644
 --- a/crates/gpui_windows/src/window.rs
 +++ b/crates/gpui_windows/src/window.rs
 @@ -55,6 +55,8 @@ pub struct WindowsWindowState {
@@ -10671,7 +11256,7 @@ index 5d8415a..ec6c0e4 100644
 +    }
 +
 +    fn trim_gpu_memory(&self) {
-+        if let Ok(renderer) = self.state.renderer.try_borrow() {
++        if let Ok(mut renderer) = self.state.renderer.try_borrow_mut() {
 +            renderer.trim_gpu_memory();
 +        }
 +    }
