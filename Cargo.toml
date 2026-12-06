@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["app", "crates/*", "xtask"]
-exclude = ["vendor"]
+exclude = ["vendor", "third_party"]
 
 [workspace.package]
 edition = "2024"
@@ -169,3 +169,4 @@ wreq = { git = "https://github.com/0x676e67/wreq", rev = "cd76bcdf1307153de289d3
 btls = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
 btls-sys = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
 tokio-btls = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
+rasterlottie = { path = "third_party/rasterlottie" }
