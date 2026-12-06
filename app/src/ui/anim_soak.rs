@@ -504,8 +504,11 @@ fn always_animate_multi_hour_soak_across_all_five_surfaces() {
             true,
             false
         ));
-        assert!(avatar_play::should_animate_guild_icon(true, false, always));
+        assert!(avatar_play::should_animate_guild_icon(
+            true, true, false, always
+        ));
         assert!(member_avatars::should_animate_decoration(
+            true,
             true,
             false,
             reduced_motion,
@@ -513,6 +516,7 @@ fn always_animate_multi_hour_soak_across_all_five_surfaces() {
             always
         ));
         assert!(nameplates::should_animate_nameplate(
+            true,
             true,
             reduced_motion,
             false,
@@ -596,7 +600,14 @@ fn always_animate_multi_hour_soak_across_all_five_surfaces() {
         let np_active: Vec<(u64, u64, bool)> = np_members
             .iter()
             .filter(|_| {
-                nameplates::should_animate_nameplate(true, reduced_motion, false, false, always)
+                nameplates::should_animate_nameplate(
+                    true,
+                    true,
+                    reduced_motion,
+                    false,
+                    false,
+                    always,
+                )
             })
             .map(|&(u, s, _)| (u, s, true))
             .collect();
@@ -903,51 +914,140 @@ fn always_animate_multi_hour_soak_across_all_five_surfaces() {
 
         // Pick a stress scenario for this cycle.
         match rng.range(7) {
-            // (0) Focus loss (`Reason::Unfocused`) -> verify everything STOPS -> regain focus.
+            // (0) Focus loss (`Reason::Unfocused`) while visible:
+            //     - AlwaysAnimate ON keeps every surface live.
+            //     - AlwaysAnimate OFF pauses cleanly (official parity) while keeping `cached_loop` warm.
+            //     - Heavy GPUI / Lottie trims do not run synchronously on `Unfocused`.
             0 => {
                 focus_cycles += 1;
-                assert!(!avatar_play::should_animate(
-                    false, true, false, false, true
+                // AlwaysAnimate ON + visible & unfocused -> keeps animating!
+                let eff_always = super::motion::effective_focus(false, true, true);
+                assert!(eff_always);
+                assert!(avatar_play::should_animate(
+                    eff_always, true, false, true, false
                 ));
-                assert!(!avatar_play::should_animate_guild_icon(false, true, true));
+                assert!(avatar_play::should_animate_guild_icon(
+                    false, true, false, true
+                ));
+                assert!(member_avatars::should_animate_decoration(
+                    false, true, false, true, true, true
+                ));
+                assert!(nameplates::should_animate_nameplate(
+                    false, true, true, false, false, true
+                ));
+                assert!(gif_tiles::should_play(true, eff_always, true));
+                assert_eq!(
+                    profile_effects::mode(&p_effect, &surface, eff_always, reduced_motion),
+                    expected_focused_mode
+                );
+                assert_eq!(
+                    profile_effects::mode(&i_effect, &surface, eff_always, reduced_motion),
+                    expected_focused_mode
+                );
+
+                // AlwaysAnimate OFF + visible & unfocused -> pauses cleanly (official Discord parity).
+                let eff_off = super::motion::effective_focus(false, true, false);
+                assert!(!eff_off);
+                assert!(!avatar_play::should_animate(
+                    eff_off, true, false, false, true
+                ));
+                assert!(!avatar_play::should_animate_guild_icon(
+                    false, true, true, false
+                ));
                 assert!(!member_avatars::should_animate_decoration(
-                    false, true, false, false, true
+                    false, true, true, false, false, false
                 ));
                 assert!(!nameplates::should_animate_nameplate(
-                    false, false, true, true, true
+                    false, true, false, true, true, false
                 ));
-                assert!(!gif_tiles::should_play(true, false, true));
+                assert!(!gif_tiles::should_play(true, eff_off, true));
+
+                // `Unfocused` skips store trims, immediate GPUI buffer trims, and prepared Lottie release.
                 assert!(!memory_release::trims_stores(Reason::Unfocused));
+                assert!(!memory_release::trims_gpui_immediately(Reason::Unfocused));
+                assert!(!memory_release::releases_prepared_lottie(Reason::Unfocused));
 
-                for &(user, _, _) in &np_members {
-                    nameplates.mark_seen(user, Some(member_view));
-                }
-                let np_work = nameplates.prepare_at(&[], &np_member_pairs, &empty_reused, sim_now);
-                assert!(np_work.deadline.is_none());
-                assert!(nameplates.playing_users().is_empty());
-
+                // Pausing tiles under official unfocused mode stops ticks & clears displayed frame to poster
+                // while keeping `cached_loop` warm for instant zero-redecode resume on refocus.
                 register_all_tiles(&mut gif_tiles);
                 let tile_work = gif_tiles.step_for_test(false, sim_now, &empty_reused);
                 assert!(tile_work.deadline.is_none());
                 assert!(!gif_tiles.any_playing_for_test());
+                for key in &tracked_keys {
+                    assert!(
+                        gif_tiles.has_cached_loop_for_test(key),
+                        "cycle {cycle}: cached_loop dropped on unfocused pause for {key}"
+                    );
+                    assert!(
+                        !gif_tiles.has_live_frame_for_test(key),
+                        "cycle {cycle}: unfocused official pause kept live frame instead of poster for {key}"
+                    );
+                }
                 pending_streams.clear();
+
+                // Refocus resumes directly from warm `cached_loop` with zero decoder stream spawns.
+                sim_now += ms(40);
+                sim_ms += 40;
+                register_all_tiles(&mut gif_tiles);
+                let resume_work = gif_tiles.step_for_test(true, sim_now, &empty_reused);
+                assert!(resume_work.streams.is_empty());
+                assert!(resume_work.deadline.is_some());
             }
             // (1) Window minimize/hide (`Reason::Hidden`) -> sustained hide (`Reason::HiddenAgain`) -> restore.
             1 => {
                 hide_cycles += 1;
                 let hidden_at = sim_now;
+                // Truly hidden (`visible = false`): every gate stops, even with AlwaysAnimate ON.
+                let eff_hidden = super::motion::effective_focus(false, false, true);
+                assert!(!eff_hidden);
+                assert!(!avatar_play::should_animate_guild_icon(
+                    false, false, true, true
+                ));
+                assert!(!member_avatars::should_animate_decoration(
+                    false, false, true, false, false, true
+                ));
+                assert!(!nameplates::should_animate_nameplate(
+                    false, false, false, true, true, true
+                ));
+                assert!(profile_effects::should_preserve_live_while_hidden(
+                    true,
+                    false,
+                    false,
+                    Some(profile_effects::Mode::Live),
+                    profile_effects::Mode::Live
+                ));
+                assert!(!profile_effects::should_preserve_live_while_hidden(
+                    false,
+                    false,
+                    false,
+                    Some(profile_effects::Mode::Live),
+                    profile_effects::Mode::Live
+                ));
+
                 assert!(!memory_release::releases_sprite_composites(Reason::Hidden));
+                assert!(!memory_release::trims_gpui_immediately(Reason::Hidden));
+                assert!(memory_release::releases_prepared_lottie(Reason::Hidden));
+                assert_eq!(memory_release::HIDDEN_DETACH_AFTER, Duration::from_secs(10));
+                assert!(!memory_release::should_run_hidden_detach(1, 2, true));
                 assert!(memory_release::redraws(Reason::Hidden));
                 assert!(memory_release::releases_sprite_composites(
                     Reason::HiddenAgain
                 ));
+                assert!(memory_release::trims_gpui_immediately(Reason::HiddenAgain));
                 assert!(memory_release::trims_stores(Reason::HiddenAgain));
 
-                // Immediate Hidden: stop playback & drop off-screen posters, keep sprite composites warm.
+                // Immediate Hidden under AlwaysAnimate: pause ticks cleanly, drop off-screen posters, keep
+                // sprite composites, `cached_loop`, and current live `frame` warm for zero-snap restore.
                 let _ = gif_tiles.take_off_screen_posters_for_test();
                 register_all_tiles(&mut gif_tiles);
-                let _ = gif_tiles.step_for_test(false, sim_now, &empty_reused);
+                let hidden_work =
+                    gif_tiles.step_with_pause_for_test(false, true, false, sim_now, &empty_reused);
+                assert!(hidden_work.deadline.is_none());
                 assert!(!gif_tiles.any_playing_for_test());
+                for key in &tracked_keys {
+                    assert!(gif_tiles.has_cached_loop_for_test(key));
+                    assert!(gif_tiles.has_live_frame_for_test(key));
+                }
                 assert!(nameplates.composed_count() > 0);
                 assert!(member_avatars.frame_count_for_test() > 0);
 

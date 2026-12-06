@@ -226,7 +226,13 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let live = animate && window.is_window_active() && !crate::ui::motion::reduced();
+        let focused = crate::ui::motion::effective_focus(
+            window.is_window_active(),
+            window.visibility() != gpui::WindowVisibility::Hidden,
+            crate::ui::plugin_hooks::always_animate_enabled()
+                && !crate::ui::voice_video::is_fake_unfocused(),
+        );
+        let live = animate && focused && !crate::ui::motion::reduced();
         let anim_art = if live {
             self.shop_img(animated_url)
         } else {
