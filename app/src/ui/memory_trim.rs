@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 const PERIOD: Duration = Duration::from_secs(10);
 /// The official message store (module 755364 `ChannelMessages.truncate`) shortens a channel that holds more than this
 /// many messages to [`KEEP_MESSAGES`] once it is not the open one.
-const MESSAGE_LIMIT: usize = 120;
-const KEEP_MESSAGES: usize = 60;
+#[cfg(test)]
+const MESSAGE_LIMIT: usize = dc_state::message_window::TRUNCATE_LIMIT;
+#[cfg(test)]
+const KEEP_MESSAGES: usize = dc_state::message_window::TRUNCATE_KEEP;
 
 /// Starts the timer for `root`, for as long as the view exists.
 pub(crate) fn start(root: &Entity<Root>, cx: &mut App) {
@@ -49,16 +51,45 @@ const UNPAINTED_IDLE_MS: u64 = 15_000;
 /// the user has been off those routes for this long.
 const CATALOG_JSON_IDLE: Duration = Duration::from_secs(60);
 const FETCHED_TOTAL_THRESHOLD: usize = 256;
-const FETCHED_PROFILE_CAP: usize = 128;
 const FETCHED_ACTIVITY_CAP: usize = 150;
 const FETCHED_PINS_CAP: usize = 32;
 /// Upper bound on visible users whose `profile:*` JSON is protected for active chat/row profile plugins
 /// (`BannersEverywhere`, `UserMessagesPronouns`, `ShowBadgesInChat`).
 const MAX_PLUGIN_PROFILES: usize = 256;
 
+#[derive(Default)]
+struct ProfileLru {
+    seq: u64,
+    order: std::collections::HashMap<String, u64>,
+}
+
+impl ProfileLru {
+    fn touch(&mut self, key: &str) {
+        self.seq = self.seq.saturating_add(1);
+        self.order.insert(key.to_owned(), self.seq);
+    }
+
+    fn ensure_known(&mut self, key: &str) -> u64 {
+        if let Some(&seen) = self.order.get(key) {
+            return seen;
+        }
+        self.seq = self.seq.saturating_add(1);
+        self.order.insert(key.to_owned(), self.seq);
+        self.seq
+    }
+}
+
 thread_local! {
     static SHOP_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static DISCOVER_LEFT_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static PROFILE_LRU: std::cell::RefCell<ProfileLru> = std::cell::RefCell::new(ProfileLru::default());
+}
+
+/// Records recent use/arrival of a `profile:*` key in `Root::fetched` for LRU eviction.
+pub(super) fn touch_profile_key(key: &str) {
+    if key.starts_with("profile:") {
+        PROFILE_LRU.with(|lru| lru.borrow_mut().touch(key));
+    }
 }
 
 /// Whether drawn pictures give up their encoded bytes once the atlas holds them (a perf run can measure without it:
@@ -214,18 +245,17 @@ impl Root {
         protected
     }
 
-    /// The timer's pass with the encoded pictures held to their pressure budgets, then the stores that are fetched
-    /// again on their own: the messages of channels shown nowhere, and the fetched profiles of people not shown.
+    /// The timer's pass with the encoded pictures held to their pressure budgets, clearing unshown server-recoverable
+    /// channels, enforcing [`dc_state::StoreBudget::CRITICAL`] (including partial 50-message trims for closed channels
+    /// holding unsent/ephemeral/logged messages), and applying LRU profile retention prioritizing `shown_users()`.
     /// `extra_protected` carries image ids snapshotted before a release stage cleared decoded/composite tables.
     pub(super) fn trim_memory_under_pressure(
         &mut self,
         extra_protected: &std::collections::HashSet<u64>,
         cx: &mut gpui::App,
     ) {
-        self.trim_memory_with(true, extra_protected, cx);
         self.clear_unshown_channels();
-        let keep_users = self.shown_users();
-        prune_profiles(&mut self.fetched, &mut self.requested, &keep_users);
+        self.trim_memory_with(true, extra_protected, cx);
     }
 
     fn trim_memory_with(
@@ -365,7 +395,22 @@ impl Root {
                 drop_discover_json,
             );
         }
-        self.truncate_closed_channels();
+        let budget = if pressure {
+            dc_state::StoreBudget::CRITICAL
+        } else {
+            dc_state::StoreBudget::NORMAL
+        };
+        let pins = self.build_store_pins();
+        self.stores.enforce_budget(&budget, &pins);
+        PROFILE_LRU.with(|lru| {
+            prune_profiles_lru(
+                &mut self.fetched,
+                &mut self.requested,
+                &mut lru.borrow_mut(),
+                &pins.protected_users,
+                budget.max_profiles,
+            );
+        });
         self.prune_ephemeral_fetched();
         self.images.shrink_sparse();
         super::image_retry::shrink_map_if_sparse(&mut self.fetched);
@@ -435,11 +480,8 @@ impl Root {
         keep
     }
 
-    /// Forgets the messages of every channel that no surface shows, as the store does for a channel whose kept links
-    /// expired (`clear_messages`): opening the channel fetches its newest page again. A channel that holds anything the
-    /// server cannot give back is kept: a message being sent or that failed, an ephemeral message, a message the
-    /// message logger kept.
-    fn clear_unshown_channels(&mut self) {
+    /// Open channels plus thread starter references and open thread-browser threads whose latest messages are visible.
+    fn pinned_channel_set(&self) -> std::collections::HashSet<dc_state::Id> {
         let mut shown = self.open_channel_set();
         // A shown channel's "started a thread" cards and the thread browser's cards show their threads' latest
         // message, which is not fetched again while they stay open.
@@ -458,6 +500,33 @@ impl Root {
         {
             shown.extend(guild.threads.iter().map(|thread| thread.id));
         }
+        shown
+    }
+
+    fn build_store_pins(&mut self) -> dc_state::StorePins {
+        let open_channels = self.pinned_channel_set();
+        for &channel in &open_channels {
+            self.stores.touch_channel(channel);
+        }
+        let mut active_guilds = std::collections::HashSet::new();
+        active_guilds.extend(self.guild);
+        for &channel in &open_channels {
+            active_guilds.extend(self.stores.guild_of_channel(channel).map(|guild| guild.id));
+        }
+        dc_state::StorePins {
+            open_channels,
+            active_guilds,
+            protected_users: self.shown_users(),
+            logged_messages: super::plugin_hooks::message_logger_logged(),
+        }
+    }
+
+    /// Forgets the messages of every channel that no surface shows, as the store does for a channel whose kept links
+    /// expired (`clear_messages`): opening the channel fetches its newest page again. A channel that holds anything the
+    /// server cannot give back is kept (and later partially trimmed to 50 server messages by `enforce_budget`): a
+    /// message being sent or that failed, an ephemeral message, or a message the message logger kept.
+    fn clear_unshown_channels(&mut self) {
+        let shown = self.pinned_channel_set();
         let logged = super::plugin_hooks::message_logger_logged();
         let gone: Vec<dc_state::Id> = self
             .stores
@@ -474,32 +543,12 @@ impl Root {
     }
 
     fn prune_ephemeral_fetched(&mut self) {
-        let keep_users = self.shown_users();
         prune_ephemeral_keys(
             &mut self.fetched,
             &mut self.requested,
-            &keep_users,
             self.channel,
             self.game_profile.is_some(),
         );
-    }
-
-    /// A channel that is not shown in the main pane, thread split, or `SidebarChat`, holds no server-absent messages
-    /// (unsent/failed, ephemeral, or message-logger entries), and holds more than [`MESSAGE_LIMIT`] messages keeps its
-    /// newest [`KEEP_MESSAGES`]. Its older messages are fetched again when it is opened and scrolled back.
-    fn truncate_closed_channels(&mut self) {
-        let shown = self.open_channel_set();
-        let logged = super::plugin_hooks::message_logger_logged();
-        // `truncateTop(60)`: the older messages go to the window's cache and `hasMoreBefore` is true again.
-        for (channel, messages) in &mut self.stores.messages {
-            if can_truncate_channel(*channel, messages, &shown, &logged) {
-                self.stores
-                    .windows
-                    .entry(*channel)
-                    .or_default()
-                    .truncate_top(messages, KEEP_MESSAGES);
-            }
-        }
     }
 }
 
@@ -618,19 +667,19 @@ fn shown_picker_ids(
 }
 
 /// `EPHEMERAL` of the message flags.
-const FLAG_EPHEMERAL: u64 = 1 << 6;
+#[cfg(test)]
+const FLAG_EPHEMERAL: u64 = dc_state::MESSAGE_FLAG_EPHEMERAL;
 
 fn all_server_recoverable(
     messages: &[dc_state::Message],
     logged: &std::collections::HashSet<dc_state::Id>,
 ) -> bool {
-    messages.iter().all(|message| {
-        message.state == dc_state::MessageState::Sent
-            && message.flags & FLAG_EPHEMERAL == 0
-            && !logged.contains(&message.id)
-    })
+    messages
+        .iter()
+        .all(|message| dc_state::is_server_recoverable_message(message, logged))
 }
 
+#[cfg(test)]
 fn can_truncate_channel(
     channel: dc_state::Id,
     messages: &[dc_state::Message],
@@ -701,46 +750,63 @@ fn prune_idle_catalog_json(
     }
 }
 
-/// Drops every fetched profile but those of `keep_users`; a profile opened later is fetched again.
-fn prune_profiles(
+fn profile_key_user(key: &str) -> Option<dc_state::Id> {
+    key.strip_prefix("profile:")?
+        .split(':')
+        .next()?
+        .parse::<dc_state::Id>()
+        .ok()
+}
+
+/// Bounds fetched `profile:*` entries to `cap` using LRU eviction while always preserving every user in
+/// `keep_users` (prioritizing `shown_users()` for `BannersEverywhere`, `MessagePronouns`, and `ShowBadgesInChat`).
+fn prune_profiles_lru(
     fetched: &mut std::collections::HashMap<String, serde_json::Value>,
     requested: &mut std::collections::HashSet<String>,
+    lru: &mut ProfileLru,
     keep_users: &std::collections::HashSet<dc_state::Id>,
+    cap: usize,
 ) {
-    let gone: Vec<String> = fetched
+    lru.order.retain(|key, _| fetched.contains_key(key));
+    let mut keys: Vec<String> = fetched
         .keys()
-        .filter(|key| {
-            key.strip_prefix("profile:").is_some_and(|rest| {
-                let id = rest
-                    .split(':')
-                    .next()
-                    .and_then(|s| s.parse::<dc_state::Id>().ok());
-                !id.is_some_and(|id| keep_users.contains(&id))
-            })
-        })
+        .filter(|key| key.starts_with("profile:"))
         .cloned()
         .collect();
-    for key in gone {
-        fetched.remove(&key);
-        requested.remove(&key);
+    keys.sort_unstable();
+    let mut evictable: Vec<(u64, String)> = Vec::new();
+    for key in &keys {
+        if profile_key_user(key).is_some_and(|id| keep_users.contains(&id)) {
+            lru.touch(key);
+        } else {
+            let seq = lru.ensure_known(key);
+            evictable.push((seq, key.clone()));
+        }
     }
+    if keys.len() > cap {
+        let excess = keys.len() - cap;
+        evictable.sort_unstable();
+        for (_, key) in evictable.into_iter().take(excess) {
+            fetched.remove(&key);
+            requested.remove(&key);
+            lru.order.remove(&key);
+        }
+    }
+    super::image_retry::shrink_map_if_sparse(&mut lru.order);
 }
 
 fn prune_ephemeral_keys(
     fetched: &mut std::collections::HashMap<String, serde_json::Value>,
     requested: &mut std::collections::HashSet<String>,
-    keep_users: &std::collections::HashSet<dc_state::Id>,
     open_channel: Option<dc_state::Id>,
     keep_game_profiles: bool,
 ) {
     if fetched.len() <= FETCHED_TOTAL_THRESHOLD {
         return;
     }
-    let (mut profiles, mut games, mut apps, mut pins) = (0usize, 0usize, 0usize, 0usize);
+    let (mut games, mut apps, mut pins) = (0usize, 0usize, 0usize);
     for key in fetched.keys() {
-        if key.starts_with("profile:") {
-            profiles += 1;
-        } else if key.starts_with("game-profile:") {
+        if key.starts_with("game-profile:") {
             games += 1;
         } else if key.starts_with("presence-app:") {
             apps += 1;
@@ -748,25 +814,16 @@ fn prune_ephemeral_keys(
             pins += 1;
         }
     }
-    let drop_profiles = profiles > FETCHED_PROFILE_CAP;
     let drop_games = !keep_game_profiles && games > FETCHED_ACTIVITY_CAP;
     let drop_apps = apps > FETCHED_ACTIVITY_CAP;
     let drop_pins = pins > FETCHED_PINS_CAP;
-    if !drop_profiles && !drop_games && !drop_apps && !drop_pins {
+    if !drop_games && !drop_apps && !drop_pins {
         return;
     }
 
     let mut gone = Vec::new();
     for key in fetched.keys() {
-        if drop_profiles && let Some(rest) = key.strip_prefix("profile:") {
-            let id = rest
-                .split(':')
-                .next()
-                .and_then(|s| s.parse::<dc_state::Id>().ok());
-            if !id.is_some_and(|id| keep_users.contains(&id)) {
-                gone.push(key.clone());
-            }
-        } else if (drop_games && key.starts_with("game-profile:"))
+        if (drop_games && key.starts_with("game-profile:"))
             || (drop_apps && key.starts_with("presence-app:"))
         {
             gone.push(key.clone());
@@ -829,53 +886,97 @@ mod tests {
     }
 
     #[test]
-    fn under_pressure_only_the_shown_peoples_profiles_stay() {
+    fn profiles_lru_keeps_shown_users_and_enforces_normal_and_critical_caps() {
         let mut fetched = std::collections::HashMap::new();
         let mut requested = std::collections::HashSet::new();
-        for key in ["profile:7", "profile:8:42", "profile:9", "pins:3"] {
-            fetched.insert(key.to_owned(), serde_json::json!({}));
-            requested.insert(key.to_owned());
+        let mut lru = ProfileLru::default();
+        for i in 1..=260u64 {
+            let key = format!("profile:{i}");
+            fetched.insert(key.clone(), serde_json::json!({}));
+            requested.insert(key.clone());
+            lru.touch(&key);
         }
-        prune_profiles(
+        fetched.insert("profile:8:42".to_owned(), serde_json::json!({}));
+        requested.insert("profile:8:42".to_owned());
+        fetched.insert("pins:3".to_owned(), serde_json::json!({}));
+        requested.insert("pins:3".to_owned());
+
+        // Oldest user 7 is currently shown (e.g. BannersEverywhere / MessagePronouns / ShowBadgesInChat).
+        let keep = std::collections::HashSet::from([7u64, 8u64]);
+        prune_profiles_lru(
             &mut fetched,
             &mut requested,
-            &std::collections::HashSet::from([7]),
+            &mut lru,
+            &keep,
+            dc_state::StoreBudget::NORMAL.max_profiles,
         );
-        let mut left: Vec<_> = fetched.keys().cloned().collect();
-        left.sort();
-        assert_eq!(left, vec!["pins:3", "profile:7"]);
-        assert!(!requested.contains("profile:8:42"));
+        let profile_count = fetched.keys().filter(|k| k.starts_with("profile:")).count();
+        assert_eq!(profile_count, 200);
+        assert!(fetched.contains_key("profile:7"));
+        assert!(fetched.contains_key("profile:8"));
+        assert!(fetched.contains_key("profile:8:42"));
+        assert!(fetched.contains_key("profile:260"));
+        assert!(!fetched.contains_key("profile:1"));
+        assert!(!requested.contains("profile:1"));
+        assert!(fetched.contains_key("pins:3"));
+
+        // Under Critical pressure, keep up to 50 LRU profiles (not all-or-nothing 0), still keeping shown users.
+        prune_profiles_lru(
+            &mut fetched,
+            &mut requested,
+            &mut lru,
+            &keep,
+            dc_state::StoreBudget::CRITICAL.max_profiles,
+        );
+        let profile_count = fetched.keys().filter(|k| k.starts_with("profile:")).count();
+        assert_eq!(profile_count, 50);
+        assert!(fetched.contains_key("profile:7"));
+        assert!(fetched.contains_key("profile:8"));
+        assert!(fetched.contains_key("profile:8:42"));
+        assert!(fetched.contains_key("profile:260"));
+        assert!(!fetched.contains_key("profile:100"));
+        assert!(!requested.contains("profile:100"));
+
+        // When shown_users exceeds cap, every shown user still stays protected.
+        let many_shown: std::collections::HashSet<dc_state::Id> = (210..=270).collect();
+        for &id in &many_shown {
+            fetched.insert(format!("profile:{id}"), serde_json::json!({}));
+        }
+        prune_profiles_lru(
+            &mut fetched,
+            &mut requested,
+            &mut lru,
+            &many_shown,
+            dc_state::StoreBudget::CRITICAL.max_profiles,
+        );
+        for &id in &many_shown {
+            assert!(fetched.contains_key(&format!("profile:{id}")));
+        }
+        assert!(!fetched.contains_key("profile:7"));
     }
 
     #[test]
     fn ephemeral_fetched_prunes_excess_while_keeping_active_entries() {
         let mut fetched = std::collections::HashMap::new();
         let mut requested = std::collections::HashSet::new();
-        for i in 1..=200u64 {
-            let k = format!("profile:{i}");
-            fetched.insert(k.clone(), serde_json::json!({}));
-            requested.insert(k);
-        }
         for i in 1..=160u64 {
             let k = format!("game-profile:{i}");
             fetched.insert(k.clone(), serde_json::json!([]));
+            requested.insert(k);
+        }
+        for i in 1..=160u64 {
+            let k = format!("presence-app:{i}");
+            fetched.insert(k.clone(), serde_json::json!({}));
             requested.insert(k);
         }
         fetched.insert("pins:42".to_owned(), serde_json::json!([]));
         for i in 1..=40u64 {
             fetched.insert(format!("pins:{}", 100 + i), serde_json::json!([]));
         }
-        prune_ephemeral_keys(
-            &mut fetched,
-            &mut requested,
-            &std::collections::HashSet::from([7]),
-            Some(42),
-            false,
-        );
-        assert!(fetched.contains_key("profile:7"));
-        assert!(!fetched.contains_key("profile:8"));
+        prune_ephemeral_keys(&mut fetched, &mut requested, Some(42), false);
         assert!(!fetched.contains_key("game-profile:1"));
         assert!(!requested.contains("game-profile:1"));
+        assert!(!fetched.contains_key("presence-app:1"));
         assert!(fetched.contains_key("pins:42"));
         assert!(!fetched.contains_key("pins:101"));
     }
