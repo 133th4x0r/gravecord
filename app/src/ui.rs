@@ -17274,8 +17274,23 @@ impl Render for Root {
         self.account_form_focus(window, cx);
         self.focus_new_dialog(window, cx);
         // The base layer of the layer stack fades while a full-window layer is open (module 596339).
-        let base_opacity = motion::layers::base_opacity(
-            self.server_settings.is_some() || self.channel_settings.is_some(),
+        let base_hidden = self.server_settings.is_some() || self.channel_settings.is_some();
+        let base_opacity = motion::layers::base_opacity(base_hidden);
+        // Once the base layer rests faded out, nothing of the app under the layer shows: the call view's tiles count as
+        // not drawn (User Settings adds its own cover while it is built).
+        self.video_cover_frame(
+            (base_hidden
+                && base_opacity <= 0.
+                && motion::settled(&[motion::key("base-layer-opacity")]))
+            .then(|| video_tiles::Cover {
+                rect: (
+                    0.,
+                    0.,
+                    f32::from(window.viewport_size().width),
+                    f32::from(window.viewport_size().height),
+                ),
+                radius: 0.,
+            }),
         );
         let focused = window.focused(cx);
         let top = self.list.logical_scroll_top();

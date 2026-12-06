@@ -35,7 +35,7 @@ mod quality;
 
 pub use convert::fit_size;
 pub use encode::Backend;
-pub use picture::{Colour, Layout, Picture, shrink_packed};
+pub use picture::{Colour, Layout, Picture, shrink_packed, shrink_packed_into};
 
 /// One encoded H.264 access unit in Annex B form, as the encoders hand it over.
 #[derive(Clone, Debug, PartialEq, Eq)]
