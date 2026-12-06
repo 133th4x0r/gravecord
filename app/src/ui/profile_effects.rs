@@ -153,6 +153,18 @@ pub(super) fn mode(
     }
 }
 
+/// Whether a live profile effect should keep its clock (`live_since`), current `shown` frames, and decoded clips warm
+/// without scheduling a wake timer while `AlwaysAnimate` is paused solely because the window is hidden.
+pub(super) fn should_preserve_live_while_hidden(
+    always: bool,
+    visible: bool,
+    focused: bool,
+    current_mode: Option<Mode>,
+    visible_mode: Mode,
+) -> bool {
+    always && !visible && !focused && current_mode == Some(Mode::Live) && visible_mode == Mode::Live
+}
+
 /// `ease-in-out` is `cubic-bezier(.42, 0, .58, 1)`.
 fn ease_in_out(progress: f64) -> f64 {
     let (x1, y1, x2, y2) = (0.42, 0., 0.58, 1.);
@@ -630,13 +642,20 @@ impl Root {
         if super::plugin_hooks::declutter::hides_profile_effect() {
             return None;
         }
-        let focused = window.is_window_active() || self.profile_effects.borrow().harness.is_some();
+        let visible = window.visibility() != gpui::WindowVisibility::Hidden;
+        let always = super::plugin_hooks::always_animate_enabled()
+            && !super::voice_video::is_fake_unfocused();
+        let focused = super::motion::effective_focus(
+            window.is_window_active() || self.profile_effects.borrow().harness.is_some(),
+            visible,
+            always,
+        );
         let reduced = crate::ui::motion::reduced() || self.profile_effects.borrow().force_reduced;
         let now = Instant::now();
         let mut retired = Vec::new();
         let mut decode_jobs: Vec<(ClipKey, Arc<Vec<u8>>, usize)> = Vec::new();
         let mut needs_art: Vec<String> = Vec::new();
-        let painted = {
+        let painted = 'paint: {
             let mut guard = self.profile_effects.borrow_mut();
             let cache = &mut *guard;
             if cache.store.begin_fetch(sku, monotonic_now_ms()) {
@@ -664,6 +683,44 @@ impl Root {
             instance.frozen_ms = frozen;
             instance.view = super::motion::current_view();
             let wanted_mode = mode(&effect, &surface, focused, reduced);
+            let visible_mode = mode(&effect, &surface, true, reduced);
+            if should_preserve_live_while_hidden(
+                always,
+                visible,
+                focused,
+                instance.mode,
+                visible_mode,
+            ) {
+                for clip_key in &instance.clips {
+                    if let Some(slot) = cache.clips.get_mut(clip_key) {
+                        slot.pass = pass;
+                    }
+                }
+                instance.wake = None;
+                let opacity = instance.fade.as_ref().map_or(1., |fade| fade.value(now));
+                let layers: Vec<_> = effect
+                    .layers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, layer)| {
+                        let (_, frame) = instance.shown.get(&index)?;
+                        let size = frame.size(0);
+                        let w = size.width.0.max(1) as f32;
+                        let h = size.height.0.max(1) as f32;
+                        let height = surface.width * h / w;
+                        Some((
+                            layer.position.0 as f32,
+                            layer.position.1 as f32 - surface.banner_adjustment,
+                            surface.width,
+                            height,
+                            frame.clone(),
+                        ))
+                    })
+                    .collect();
+                let painted = (!layers.is_empty()).then_some(Painted { layers, opacity });
+                cache.instances.insert(key.to_owned(), instance);
+                break 'paint painted;
+            }
             if instance.mode != Some(wanted_mode) {
                 // The component remounts when it switches between the still and the layers: its clock starts over.
                 if instance.mode == Some(Mode::Live) || wanted_mode == Mode::Live {
@@ -1518,5 +1575,62 @@ mod tests {
         assert!(s.delay_intro);
         let immediate = s.without_intro_delay();
         assert!(!immediate.delay_intro);
+    }
+
+    #[test]
+    fn always_animate_preserves_live_state_only_when_hidden() {
+        // AlwaysAnimate ON + minimized/hidden + previously Live + still Live once visible -> preserve.
+        assert!(should_preserve_live_while_hidden(
+            true,
+            false,
+            false,
+            Some(Mode::Live),
+            Mode::Live
+        ));
+        // AlwaysAnimate OFF: never preserve (official Mode::Hidden / Mode::Still applies).
+        assert!(!should_preserve_live_while_hidden(
+            false,
+            false,
+            false,
+            Some(Mode::Live),
+            Mode::Live
+        ));
+        // Visible or focused: runs normal live path.
+        assert!(!should_preserve_live_while_hidden(
+            true,
+            true,
+            false,
+            Some(Mode::Live),
+            Mode::Live
+        ));
+        assert!(!should_preserve_live_while_hidden(
+            true,
+            false,
+            true,
+            Some(Mode::Live),
+            Mode::Live
+        ));
+        // Not previously Live, or reduced motion / non-hovered preview changed visible_mode -> normal path.
+        assert!(!should_preserve_live_while_hidden(
+            true,
+            false,
+            false,
+            None,
+            Mode::Live
+        ));
+        assert!(!should_preserve_live_while_hidden(
+            true,
+            false,
+            false,
+            Some(Mode::Still { thumbnail: false }),
+            Mode::Live
+        ));
+        assert!(!should_preserve_live_while_hidden(
+            true,
+            false,
+            false,
+            Some(Mode::Live),
+            Mode::Still { thumbnail: false }
+        ));
     }
 }

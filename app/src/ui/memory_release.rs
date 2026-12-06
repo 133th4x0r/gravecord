@@ -157,10 +157,42 @@ pub(super) fn trims_stores(reason: Reason) -> bool {
     matches!(reason, HiddenAgain | Moderate | Critical)
 }
 
+/// Grace delay before a hidden window trims GPUI buffers and detaches its hidden swap chain.
+/// Quick minimize/restore cycles cancel this cleanly; sustained hides still release GPU memory.
+pub(super) const HIDDEN_DETACH_AFTER: Duration = Duration::from_secs(10);
+
 /// A window still hidden this long after it was hidden is released again (`HiddenAgain`), its stores with it.
 const HIDDEN_PURGE_AFTER: Duration = Duration::from_secs(300);
 /// Shorter delay before `HiddenAgain` while a detected game is running (`30 s`).
 const HIDDEN_PURGE_GAME_AFTER: Duration = Duration::from_secs(30);
+
+/// Whether `reason` immediately releases prepared Lottie ASTs.
+/// `Unfocused` defers to `lottie`'s own 10 s idle timer to avoid re-parse stutters on quick focus changes
+/// or while visible `AlwaysAnimate` stickers play.
+pub(super) fn releases_prepared_lottie(reason: Reason) -> bool {
+    matches!(
+        reason,
+        Hidden | HiddenAgain | SuspendShown | SuspendHidden | Critical
+    )
+}
+
+/// Whether `reason` trims GPUI layout/GPU buffers immediately. `Unfocused` relies on `memory_trim`'s
+/// periodic quiet-idle loop, and `Hidden` schedules trimming after [`HIDDEN_DETACH_AFTER`].
+pub(super) fn trims_gpui_immediately(reason: Reason) -> bool {
+    matches!(
+        reason,
+        HiddenAgain | SuspendShown | SuspendHidden | Moderate | Critical
+    )
+}
+
+/// Whether a scheduled hidden trim/detach task for `scheduled_hide` should still execute.
+pub(super) fn should_run_hidden_detach(
+    scheduled_hide: u64,
+    current_hide: u64,
+    shown: bool,
+) -> bool {
+    current_hide == scheduled_hide && !shown
+}
 
 /// Delay before a hidden window executes `HiddenAgain`.
 pub(crate) fn hidden_purge_after(game_mode_active: bool) -> Duration {
@@ -221,6 +253,36 @@ fn schedule_hidden_purge(weak: WeakEntity<Root>, hide: u64, delay: Duration, cx:
     .detach();
 }
 
+fn detach_hidden_swap_chains(cx: &mut App) {
+    // Spawn onto the next foreground turn so no window is mid-`update_window_erased`.
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            for handle in cx.windows() {
+                let _ = handle.update(cx, |_, window, _| window.release_hidden_swap_chain());
+            }
+            crate::heap_trim::wake();
+        });
+    })
+    .detach();
+}
+
+fn schedule_hidden_trim_and_detach(hide: u64, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(HIDDEN_DETACH_AFTER).await;
+        cx.update(|cx| {
+            if !should_run_hidden_detach(hide, HIDES.get(), SHOWN.get()) {
+                return;
+            }
+            super::memory_trim::trim_gpui_buffers(cx);
+            for handle in cx.windows() {
+                let _ = handle.update(cx, |_, window, _| window.release_hidden_swap_chain());
+            }
+            crate::heap_trim::wake();
+        });
+    })
+    .detach();
+}
+
 /// No window of the client is focused.
 pub(crate) fn client_unfocused(cx: &gpui::App) -> bool {
     super::voice_video::client_unfocused(cx)
@@ -251,14 +313,16 @@ pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
             };
             let hide = HIDES.get() + 1;
             HIDES.set(hide);
-            let was_shown = SHOWN.replace(visibility != WindowVisibility::Hidden);
+            let visible = visibility != WindowVisibility::Hidden;
+            super::motion::set_window_visible(visible);
+            let was_shown = SHOWN.replace(visible);
             root.update(cx, |root, cx| {
                 root.update_power_mode(cx);
                 if should_notify_on_visibility(was_shown, visibility) {
                     cx.notify();
                 }
             });
-            if visibility != WindowVisibility::Hidden {
+            if visible {
                 HIDDEN_AT.set(None);
                 return;
             }
@@ -357,8 +421,9 @@ impl Root {
                 (Stage::KeptAnimationLoops, _) => self.release_kept_loops(cx),
                 (Stage::AnimationFiles, _) => {
                     super::lottie_icon::release_unused(cx);
-                    // Nothing plays while no window is focused or shown, and a critical release takes them anyway.
-                    crate::lottie::release_prepared();
+                    if releases_prepared_lottie(reason) {
+                        crate::lottie::release_prepared();
+                    }
                     let now = std::time::Instant::now();
                     self.sticker_ui.player.borrow_mut().trim_idle(now);
                     self.profile_effects.borrow_mut().trim_idle(now);
@@ -393,25 +458,22 @@ impl Root {
             super::image_retry::shrink_set_if_sparse(&mut self.requested);
         }
         let redraw = redraws(reason);
-        let detach_hidden = matches!(reason, Hidden | HiddenAgain);
+        let trim_now = trims_gpui_immediately(reason);
+        let detach_now = reason == HiddenAgain;
+        let schedule_hidden_detach = reason == Hidden;
+        let hide = HIDES.get();
         // After the pictures released above have left the atlas (their drops are deferred too).
         cx.defer(move |cx| {
             if redraw {
                 cx.refresh_windows();
             }
-            super::memory_trim::trim_gpui_buffers(cx);
-            if detach_hidden {
-                // Spawn onto the next foreground turn so no window is mid-`update_window_erased`.
-                cx.spawn(async move |cx| {
-                    cx.update(|cx| {
-                        for handle in cx.windows() {
-                            let _ = handle
-                                .update(cx, |_, window, _| window.release_hidden_swap_chain());
-                        }
-                        crate::heap_trim::wake();
-                    });
-                })
-                .detach();
+            if trim_now {
+                super::memory_trim::trim_gpui_buffers(cx);
+            }
+            if detach_now {
+                detach_hidden_swap_chains(cx);
+            } else if schedule_hidden_detach {
+                schedule_hidden_trim_and_detach(hide, cx);
             }
             crate::heap_trim::wake();
         });
@@ -439,10 +501,15 @@ impl Root {
 
     /// EcoQoS, priority class, and per-thread media policy while the client is in the background (`crate::power`).
     pub(crate) fn update_power_mode(&self, cx: &App) {
+        let shown = SHOWN.get();
+        let always_animate_shown = shown
+            && super::plugin_hooks::always_animate_enabled()
+            && !super::voice_video::is_fake_unfocused();
         let mode = power_mode(
             !client_unfocused(cx),
+            always_animate_shown,
             self.call.is_some(),
-            self.video_hub.borrow().media_playing(SHOWN.get()),
+            self.video_hub.borrow().media_playing(shown),
             dc_voice::voice_player::engine().status().playing,
             super::plugin_hooks::picture_in_picture::is_playing(),
         );
@@ -450,17 +517,18 @@ impl Root {
     }
 }
 
-/// Power mode decision from window focus, active voice call, and real-time media playback (including
-/// `VoiceMessagesInBackground` and `PictureInPicture`).
+/// Power mode decision from window focus, visible `AlwaysAnimate` playback, active voice call, and real-time media
+/// playback (including `VoiceMessagesInBackground` and `PictureInPicture`).
 fn power_mode(
     focused: bool,
+    always_animate_shown: bool,
     voice_connected: bool,
     video_playing: bool,
     voice_message_playing: bool,
     pip_playing: bool,
 ) -> crate::power::Mode {
     crate::power::mode(
-        focused,
+        focused || always_animate_shown,
         voice_connected,
         video_playing || voice_message_playing || pip_playing,
     )
@@ -561,35 +629,74 @@ mod tests {
 
         // Focused always stays Full regardless of active call or media.
         assert_eq!(
-            power_mode(true, false, false, false, false),
+            power_mode(true, false, false, false, false, false),
             PowerMode::Full
         );
-        assert_eq!(power_mode(true, true, false, false, false), PowerMode::Full);
-        assert_eq!(power_mode(true, false, true, true, true), PowerMode::Full);
-
-        // Background with nothing active enters IdleBackground (EcoQoS + IDLE_PRIORITY_CLASS).
         assert_eq!(
-            power_mode(false, false, false, false, false),
+            power_mode(true, false, true, false, false, false),
+            PowerMode::Full
+        );
+        assert_eq!(
+            power_mode(true, false, false, true, true, true),
+            PowerMode::Full
+        );
+
+        // Visible window with AlwaysAnimate stays Full even when unfocused.
+        assert_eq!(
+            power_mode(false, true, false, false, false, false),
+            PowerMode::Full
+        );
+
+        // Background with nothing active (or hidden even with AlwaysAnimate ON) enters IdleBackground.
+        assert_eq!(
+            power_mode(false, false, false, false, false, false),
             PowerMode::IdleBackground
         );
 
         // Background with a voice call, active video, VoiceMessagesInBackground, or PictureInPicture
         // uses BackgroundMedia (normal priority + per-thread opt-out for real-time audio/video).
         assert_eq!(
-            power_mode(false, true, false, false, false),
+            power_mode(false, false, true, false, false, false),
             PowerMode::BackgroundMedia
         );
         assert_eq!(
-            power_mode(false, false, true, false, false),
+            power_mode(false, false, false, true, false, false),
             PowerMode::BackgroundMedia
         );
         assert_eq!(
-            power_mode(false, false, false, true, false),
+            power_mode(false, false, false, false, true, false),
             PowerMode::BackgroundMedia
         );
         assert_eq!(
-            power_mode(false, false, false, false, true),
+            power_mode(false, false, false, false, false, true),
             PowerMode::BackgroundMedia
         );
+    }
+
+    #[test]
+    fn unfocused_defers_heavy_trims_and_hidden_uses_grace_delay() {
+        assert!(!trims_gpui_immediately(Unfocused));
+        assert!(!trims_gpui_immediately(Hidden));
+        assert!(trims_gpui_immediately(HiddenAgain));
+        assert!(trims_gpui_immediately(SuspendShown));
+        assert!(trims_gpui_immediately(SuspendHidden));
+        assert!(trims_gpui_immediately(Moderate));
+        assert!(trims_gpui_immediately(Critical));
+
+        assert!(!releases_prepared_lottie(Unfocused));
+        assert!(releases_prepared_lottie(Hidden));
+        assert!(releases_prepared_lottie(HiddenAgain));
+        assert!(releases_prepared_lottie(SuspendShown));
+        assert!(releases_prepared_lottie(SuspendHidden));
+        assert!(releases_prepared_lottie(Critical));
+
+        assert_eq!(HIDDEN_DETACH_AFTER, Duration::from_secs(10));
+        assert!(should_run_hidden_detach(5, 5, false));
+        // Restored before the grace timer fired: cancelled.
+        assert!(!should_run_hidden_detach(5, 6, true));
+        // Restored and hidden again before the first timer fired: superseded.
+        assert!(!should_run_hidden_detach(5, 7, false));
+        // Still reported shown for same generation: skipped.
+        assert!(!should_run_hidden_detach(5, 5, true));
     }
 }

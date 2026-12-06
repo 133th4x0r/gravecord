@@ -656,6 +656,47 @@ impl Cache {
         }
     }
 
+    /// Pauses a wanted on-screen tile when the window loses focus or is hidden. Stops any running decoder stream,
+    /// keeps any promoted `cached_loop` warm with `due = None` so resuming advances cleanly without a catch-up burst
+    /// or thread spawn, and either preserves `frame` (`keep_frame = true`, e.g. `AlwaysAnimate` while hidden) or clears
+    /// it to show the poster (`keep_frame = false`, official unfocused mode) without retiring frames still owned by
+    /// `cached_loop`.
+    fn pause_focus(tile: &mut Tile, keep_frame: bool, retired: &mut Vec<Arc<RenderImage>>) {
+        if let Some(mut stream) = tile.stream.take()
+            && let Some(recorded) = stream.recording.take()
+        {
+            for (_, frame) in recorded {
+                if keep_frame
+                    && tile
+                        .frame
+                        .as_ref()
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &frame))
+                {
+                    continue;
+                }
+                push_unique_retired(retired, frame);
+            }
+        }
+        if let Some(cached) = tile.cached_loop.as_mut() {
+            cached.due = None;
+        }
+        tile.playing_now = false;
+        if !keep_frame {
+            tile.ended = false;
+            if let Some(frame) = tile.frame.take() {
+                let shared_with_loop = tile.cached_loop.as_ref().is_some_and(|cached| {
+                    cached
+                        .frames
+                        .iter()
+                        .any(|(_, kept)| Arc::ptr_eq(kept, &frame))
+                });
+                if !shared_with_loop {
+                    push_unique_retired(retired, frame);
+                }
+            }
+        }
+    }
+
     /// Once per render: retires what is no longer drawn, starts poster decodes and decoder threads, moves every
     /// playing tile on to the frame due now, and says when the next one is due.
     #[cfg(test)]
@@ -663,9 +704,22 @@ impl Cache {
         self.prepare_with_reused(focused, now, &HashSet::new(), spawn)
     }
 
+    #[cfg(test)]
     fn prepare_with_reused(
         &mut self,
         focused: bool,
+        now: Instant,
+        reused: &HashSet<EntityId>,
+        spawn: &mut dyn FnMut(StreamJob),
+    ) -> Work {
+        self.prepare_with_options(focused, false, false, now, reused, spawn)
+    }
+
+    fn prepare_with_options(
+        &mut self,
+        focused: bool,
+        keep_frame: bool,
+        force_stop: bool,
         now: Instant,
         reused: &HashSet<EntityId>,
         spawn: &mut dyn FnMut(StreamJob),
@@ -784,9 +838,17 @@ impl Cache {
             }
             let play = should_play(true, focused, tile.wanted);
             if !play {
-                if tile.is_playing() || tile.ended {
+                if !tile.wanted || force_stop {
+                    if tile.is_playing() || tile.ended || tile.frame.is_some() {
+                        used -= tile.bytes();
+                        Self::stop(tile, &mut work.retired);
+                        used += tile.bytes();
+                    }
+                } else if tile.is_playing()
+                    || (!keep_frame && (tile.ended || tile.frame.is_some()))
+                {
                     used -= tile.bytes();
-                    Self::stop(tile, &mut work.retired);
+                    Self::pause_focus(tile, keep_frame, &mut work.retired);
                     used += tile.bytes();
                 }
                 tile.clock.playing = false;
@@ -898,7 +960,11 @@ impl Cache {
                                 rec.push((delay, img.clone()));
                                 stream.recorded_bytes += fb;
                                 used += fb;
-                                tile.frame = Some(img);
+                                if let Some(old) = tile.frame.replace(img)
+                                    && !rec.iter().any(|(_, kept)| Arc::ptr_eq(kept, &old))
+                                {
+                                    push_unique_retired(&mut work.retired, old);
+                                }
                             } else {
                                 // Exceeded cache budget mid-stream: retire recorded history and keep streaming.
                                 let kept_prev = tile.frame.replace(img);
@@ -1382,12 +1448,24 @@ impl super::Root {
     pub(super) fn prepare_gif_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut jobs = Vec::new();
         // The client's focus, not this window's: a popout of the client that has the focus keeps tiles playing
-        // (and the harness's `dmcall fake-unfocused` draws the client as unfocused).
-        // The harness's `gifs still` holds every tile on its first frame, as an unfocused client does.
-        let focused = !super::voice_video::client_unfocused(cx) && !held_still();
+        // (and the harness's `dmcall fake-unfocused` draws the client as unfocused). With `AlwaysAnimate` enabled,
+        // visible unfocused windows keep advancing and pause only when truly hidden.
+        // The harness's `gifs still` holds every tile on its first frame, clearing loops as a hard stop.
+        let visible = window.visibility() != gpui::WindowVisibility::Hidden;
+        let always = super::plugin_hooks::always_animate_enabled();
+        let fake_unfocused = super::voice_video::is_fake_unfocused();
+        let still = held_still();
+        let focused = super::motion::effective_focus(
+            !super::voice_video::client_unfocused(cx),
+            visible,
+            always && !fake_unfocused,
+        ) && !still;
+        let keep_frame = always && !visible && !still && !fake_unfocused;
         let reused = super::regions::reused();
-        let work = self.gif_tiles.borrow_mut().prepare_with_reused(
+        let work = self.gif_tiles.borrow_mut().prepare_with_options(
             focused,
+            keep_frame,
+            still,
             Instant::now(),
             &reused,
             &mut |job| jobs.push(job),
@@ -1756,13 +1834,31 @@ impl Cache {
         now: Instant,
         reused: &HashSet<EntityId>,
     ) -> TestWork {
+        self.step_with_pause_for_test(focused, false, false, now, reused)
+    }
+
+    pub(super) fn step_with_pause_for_test(
+        &mut self,
+        focused: bool,
+        keep_frame: bool,
+        force_stop: bool,
+        now: Instant,
+        reused: &HashSet<EntityId>,
+    ) -> TestWork {
         let mut streams = Vec::new();
-        let work = self.prepare_with_reused(focused, now, reused, &mut |job| {
-            streams.push(TestStreamJob {
-                sender: job.sender,
-                size: job.size,
-            });
-        });
+        let work = self.prepare_with_options(
+            focused,
+            keep_frame,
+            force_stop,
+            now,
+            reused,
+            &mut |job| {
+                streams.push(TestStreamJob {
+                    sender: job.sender,
+                    size: job.size,
+                });
+            },
+        );
         TestWork {
             posters: work.posters,
             streams,
@@ -1822,7 +1918,13 @@ impl Cache {
     pub(super) fn any_playing_for_test(&self) -> bool {
         self.entries
             .values()
-            .any(|tile| tile.playing_now || tile.is_playing())
+            .any(|tile| tile.playing_now || tile.stream.is_some())
+    }
+
+    pub(super) fn has_live_frame_for_test(&self, key: &str) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|tile| tile.frame.is_some())
     }
 }
 
@@ -2520,5 +2622,179 @@ mod tests {
         assert!(!needs_main_wake(&[region_a, region_b], is_region));
         assert!(needs_main_wake(&[popout], is_region));
         assert!(needs_main_wake(&[region_a, popout], is_region));
+    }
+
+    #[test]
+    fn focus_and_hidden_pause_preserve_cached_loop_without_respawning_stream() {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Gif,
+            gif(4, 5, Some(0)),
+        ));
+        let mut cache = Cache::default();
+        let start = Instant::now();
+        seen(&mut cache, "loop", &image, true);
+        let work = step(&mut cache, true, start);
+        cache.poster_decoded(
+            "loop",
+            work.posters[0].5,
+            poster(image.bytes(), (2, 2), true, None),
+        );
+        let mut now = start;
+        for tick in 0..400u64 {
+            now = start + Duration::from_millis(tick * 25);
+            seen(&mut cache, "loop", &image, true);
+            step(&mut cache, true, now);
+            if cache.entries["loop"].cached_loop.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(cache.entries["loop"].cached_loop.is_some());
+        let used_with_loop = cache.decoded_used();
+        let poster_img = cache.entries["loop"].poster.clone().unwrap();
+
+        // Advance one frame so `frame` points at a known cached-loop frame.
+        now += Duration::from_millis(60);
+        seen(&mut cache, "loop", &image, true);
+        step(&mut cache, true, now);
+        let frame_before_hidden = cache.entries["loop"].frame.clone().unwrap();
+        let index_before_hidden = cache.entries["loop"].cached_loop.as_ref().unwrap().index;
+
+        // AlwaysAnimate pause while hidden (`keep_frame = true`): keeps both `cached_loop` and `frame`.
+        let mut spawns = 0usize;
+        now += Duration::from_millis(20);
+        seen(&mut cache, "loop", &image, true);
+        let hidden_work = cache.prepare_with_options(
+            false,
+            true,
+            false,
+            now,
+            &HashSet::new(),
+            &mut |_| spawns += 1,
+        );
+        assert!(hidden_work.deadline.is_none());
+        assert!(hidden_work.retired.is_empty());
+        assert_eq!(spawns, 0);
+        assert!(!cache.any_playing_for_test());
+        assert!(cache.entries["loop"].cached_loop.as_ref().unwrap().due.is_none());
+        assert!(Arc::ptr_eq(
+            cache.frame("loop").as_ref().unwrap(),
+            &frame_before_hidden
+        ));
+        assert_eq!(cache.decoded_used(), used_with_loop);
+
+        // Resume from hidden: advances cleanly by 1 step from the preserved index with zero decoder spawn.
+        now += Duration::from_secs(5);
+        seen(&mut cache, "loop", &image, true);
+        let resume_work = cache.prepare_with_options(
+            true,
+            false,
+            false,
+            now,
+            &HashSet::new(),
+            &mut |_| spawns += 1,
+        );
+        assert!(resume_work.deadline.is_some());
+        assert_eq!(spawns, 0);
+        assert_eq!(
+            cache.entries["loop"].cached_loop.as_ref().unwrap().index,
+            (index_before_hidden + 1) % 4
+        );
+
+        // Official unfocused pause (`keep_frame = false`): shows poster, keeps `cached_loop` warm without retiring it.
+        now += Duration::from_millis(20);
+        seen(&mut cache, "loop", &image, true);
+        let blur_work = cache.prepare_with_options(
+            false,
+            false,
+            false,
+            now,
+            &HashSet::new(),
+            &mut |_| spawns += 1,
+        );
+        assert!(blur_work.deadline.is_none());
+        assert!(blur_work.retired.is_empty());
+        assert!(!cache.any_playing_for_test());
+        assert!(cache.entries["loop"].cached_loop.is_some());
+        assert!(cache.entries["loop"].frame.is_none());
+        assert!(Arc::ptr_eq(cache.frame("loop").as_ref().unwrap(), &poster_img));
+        assert_eq!(cache.decoded_used(), used_with_loop);
+
+        // Refocus resumes immediately from warm `cached_loop` with zero stream respawn.
+        now += Duration::from_secs(3);
+        seen(&mut cache, "loop", &image, true);
+        let refocus_work = cache.prepare_with_options(
+            true,
+            false,
+            false,
+            now,
+            &HashSet::new(),
+            &mut |_| spawns += 1,
+        );
+        assert!(refocus_work.deadline.is_some());
+        assert_eq!(spawns, 0);
+        assert!(cache.entries["loop"].frame.is_some());
+
+        // `Moderate` / `Critical` loop drop still frees paused `cached_loop`.
+        seen(&mut cache, "loop", &image, true);
+        let _ = cache.prepare_with_options(
+            false,
+            false,
+            false,
+            now + Duration::from_millis(10),
+            &HashSet::new(),
+            &mut |_| {},
+        );
+        let (retired, _) = cache.take_kept_loops();
+        assert_eq!(retired.len(), 4);
+        assert!(cache.entries["loop"].cached_loop.is_none());
+        assert_eq!(cache.decoded_used(), cache.entries["loop"].frame_bytes());
+    }
+
+    #[test]
+    fn force_stop_and_unwanted_clear_cached_loop() {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Gif,
+            gif(3, 5, Some(0)),
+        ));
+        let mut cache = Cache::default();
+        let start = Instant::now();
+        for key in ["held", "hover"] {
+            seen(&mut cache, key, &image, true);
+        }
+        let work = step(&mut cache, true, start);
+        decode_posters(&mut cache, &work);
+        let mut now = start;
+        for tick in 0..400u64 {
+            now = start + Duration::from_millis(tick * 25);
+            for key in ["held", "hover"] {
+                seen(&mut cache, key, &image, true);
+            }
+            step(&mut cache, true, now);
+            if cache.entries["held"].cached_loop.is_some()
+                && cache.entries["hover"].cached_loop.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(cache.entries["held"].cached_loop.is_some());
+        assert!(cache.entries["hover"].cached_loop.is_some());
+
+        // `wanted = false` stops and clears `cached_loop`.
+        seen(&mut cache, "held", &image, true);
+        seen(&mut cache, "hover", &image, false);
+        let w = cache.prepare_with_options(true, false, false, now, &HashSet::new(), &mut |_| {});
+        assert!(cache.entries["hover"].cached_loop.is_none());
+        assert!(cache.entries["hover"].frame.is_none());
+        assert_eq!(w.retired.len(), 3);
+
+        // `force_stop = true` (`held_still()`) stops and clears `cached_loop` even when `wanted = true`.
+        seen(&mut cache, "held", &image, true);
+        seen(&mut cache, "hover", &image, false);
+        let w = cache.prepare_with_options(false, false, true, now, &HashSet::new(), &mut |_| {});
+        assert!(cache.entries["held"].cached_loop.is_none());
+        assert!(cache.entries["held"].frame.is_none());
+        assert_eq!(w.retired.len(), 3);
     }
 }

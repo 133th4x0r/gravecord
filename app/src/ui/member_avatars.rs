@@ -484,14 +484,17 @@ fn mask_decoration_frame(mut frame: RgbaImage, spec: Spec) -> RgbaImage {
 }
 
 /// Official Discord decoration animation rule (module 338932 `T`) plus `AlwaysAnimate::Icons`.
+/// With `AlwaysAnimate::Icons` enabled, decorations keep animating while the window is visible (pausing only when hidden).
 pub(super) fn should_animate_decoration(
     focused: bool,
+    visible: bool,
     hovered: bool,
     reduced_motion: bool,
     only_animate_on_hover: bool,
     always_animate: bool,
 ) -> bool {
-    focused && (hovered || always_animate || (!reduced_motion && !only_animate_on_hover))
+    super::motion::effective_focus(focused, visible, always_animate)
+        && (hovered || always_animate || (!reduced_motion && !only_animate_on_hover))
 }
 
 pub(super) fn decoration_static_key(decoration: &AvatarDecoration) -> String {
@@ -696,10 +699,16 @@ impl Root {
                 (key, url)
             }
         };
-        if !super::avatar_play::should_animate(
+        // Not in the pinned client: AlwaysAnimate's `icons` (`plugin_hooks/always_animate.rs`).
+        let always = super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Icons);
+        let focused = super::motion::effective_focus(
             super::motion::window_active(),
-            // Not in the pinned client: AlwaysAnimate's `icons` (`plugin_hooks/always_animate.rs`).
-            hovered || super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Icons),
+            super::motion::window_visible(),
+            always && !super::voice_video::is_fake_unfocused(),
+        );
+        if !super::avatar_play::should_animate(
+            focused,
+            hovered || always,
             super::motion::reduced(),
             true,
             self.pref_on("animate_gifs", true),
@@ -1066,8 +1075,11 @@ impl Root {
             }
             None => equipped.and_then(|deco| self.decoration_static_image(deco, cdn_side, cx)),
         };
+        let visible =
+            super::motion::window_visible() && !super::voice_video::is_fake_unfocused();
         let want_anim = should_animate_decoration(
             super::motion::window_active(),
+            visible,
             playing,
             super::motion::reduced(),
             true,
@@ -1199,8 +1211,11 @@ impl Root {
             }
             None => equipped.and_then(|deco| self.decoration_static_image(deco, cdn_side, cx)),
         };
+        let visible =
+            super::motion::window_visible() && !super::voice_video::is_fake_unfocused();
         let want_anim_deco = should_animate_decoration(
             super::motion::window_active(),
+            visible,
             hovered,
             super::motion::reduced(),
             opts.only_animate_decoration_on_hover,
@@ -1563,12 +1578,33 @@ mod tests {
 
     #[test]
     fn animation_gate_matches_official_rule_and_always_animate_plugin() {
-        assert!(!should_animate_decoration(false, true, false, false, true));
-        assert!(should_animate_decoration(true, true, true, true, false));
-        assert!(should_animate_decoration(true, false, false, false, false));
-        assert!(!should_animate_decoration(true, false, false, true, false));
-        assert!(!should_animate_decoration(true, false, true, false, false));
-        assert!(should_animate_decoration(true, false, true, true, true));
+        // Hidden: never animate, even with AlwaysAnimate.
+        assert!(!should_animate_decoration(
+            false, false, true, false, false, true
+        ));
+        // Visible & unfocused: plays only when AlwaysAnimate::Icons is enabled.
+        assert!(should_animate_decoration(
+            false, true, false, true, true, true
+        ));
+        assert!(!should_animate_decoration(
+            false, true, true, false, false, false
+        ));
+        // Focused: official Discord rule plus AlwaysAnimate::Icons.
+        assert!(should_animate_decoration(
+            true, true, true, true, true, false
+        ));
+        assert!(should_animate_decoration(
+            true, true, false, false, false, false
+        ));
+        assert!(!should_animate_decoration(
+            true, true, false, false, true, false
+        ));
+        assert!(!should_animate_decoration(
+            true, true, false, true, false, false
+        ));
+        assert!(should_animate_decoration(
+            true, true, false, true, true, true
+        ));
     }
 
     #[test]

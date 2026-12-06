@@ -596,10 +596,21 @@ pub(super) fn pause_own_preview_unfocused() -> bool {
 pub(super) static FAKE_UNFOCUSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Harness only: whether `dmcall fake-unfocused` is forcing the client unfocused.
+pub(in crate::ui) fn is_fake_unfocused() -> bool {
+    #[cfg(feature = "capture")]
+    {
+        FAKE_UNFOCUSED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "capture"))]
+    {
+        false
+    }
+}
+
 /// Whether no window of the client has the focus.
 pub(super) fn client_unfocused(cx: &gpui::App) -> bool {
-    #[cfg(feature = "capture")]
-    if FAKE_UNFOCUSED.load(std::sync::atomic::Ordering::Relaxed) {
+    if is_fake_unfocused() {
         return true;
     }
     cx.active_window().is_none()

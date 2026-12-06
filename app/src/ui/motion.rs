@@ -1454,6 +1454,7 @@ pub fn keyframes(stops: &[(f32, f32)], ease: Ease, t: f32) -> f32 {
 
 thread_local! {
     static WINDOW_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static WINDOW_VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// Whether the window has focus, as the root last saw it when it began a frame (`app-focused`).
@@ -1463,6 +1464,21 @@ pub fn window_active() -> bool {
 
 pub fn set_window_active(active: bool) {
     WINDOW_ACTIVE.with(|cell| cell.set(active));
+}
+
+/// Whether the window is visible (not `WindowVisibility::Hidden`), as last seen on visibility change or root render.
+pub fn window_visible() -> bool {
+    WINDOW_VISIBLE.with(|visible| visible.get())
+}
+
+pub fn set_window_visible(visible: bool) {
+    WINDOW_VISIBLE.with(|cell| cell.set(visible));
+}
+
+/// Effective focus for media and profile animations: focused windows always animate, while visible unfocused windows
+/// keep animating only when `always` is true (e.g. `AlwaysAnimate`, gated on `!voice_video::is_fake_unfocused()`).
+pub(in crate::ui) fn effective_focus(focused: bool, visible: bool, always: bool) -> bool {
+    focused || (visible && always)
 }
 
 /// Asks for a frame after this one: something that never settles (a looping animation) is on screen.

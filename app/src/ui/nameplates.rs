@@ -631,16 +631,19 @@ fn compose_scaled(picture: &RgbaImage, spec: Spec) -> RgbaImage {
     })
 }
 
-/// Matches `avatar_play::should_animate` and `member_avatars::should_animate_decoration`: focus is always required,
-/// and `AlwaysAnimate::Nameplates` plays while focused even when reduced motion is enabled.
+/// Matches `avatar_play::should_animate_guild_icon` and `member_avatars::should_animate_decoration`:
+/// without `AlwaysAnimate::Nameplates`, focus is required alongside hover/selection and no reduced motion;
+/// with `AlwaysAnimate::Nameplates`, plates keep animating whenever the window is visible (pausing only when hidden).
 pub(super) fn should_animate_nameplate(
     window_active: bool,
+    window_visible: bool,
     reduced_motion: bool,
     hovered: bool,
     selected: bool,
     always_animate: bool,
 ) -> bool {
-    window_active && (always_animate || (!reduced_motion && (hovered || selected)))
+    super::motion::effective_focus(window_active, window_visible, always_animate)
+        && (always_animate || (!reduced_motion && (hovered || selected)))
 }
 
 /// The download key of `sku`'s animation.
@@ -840,6 +843,8 @@ impl Root {
             members.push((ACCOUNT_PANEL_SLOT, plate.sku_id));
         }
         let window_active = window.is_window_active();
+        let window_visible = window.visibility() != gpui::WindowVisibility::Hidden
+            && !super::voice_video::is_fake_unfocused();
         let reduced = crate::ui::motion::reduced();
         // Not in the pinned client: AlwaysAnimate's `nameplates` (`animate:true,loop:true`, `plugin_hooks/always_animate.rs`).
         let always =
@@ -854,8 +859,15 @@ impl Root {
                 };
                 let selected = *user != ACCOUNT_PANEL_SLOT
                     && (selected_profile == Some(*user) || dm_selected_user == Some(*user));
-                should_animate_nameplate(window_active, reduced, hovered, selected, always)
-                    .then_some((*user, *sku, hovered || always))
+                should_animate_nameplate(
+                    window_active,
+                    window_visible,
+                    reduced,
+                    hovered,
+                    selected,
+                    always,
+                )
+                .then_some((*user, *sku, hovered || always))
             })
             .collect();
         let reused = super::regions::reused();
@@ -1798,21 +1810,52 @@ mod tests {
     }
 
     #[test]
-    fn nameplate_animation_stops_when_window_loses_focus_even_with_always_animate() {
-        // Unfocused / minimized / hidden: never animate, even with AlwaysAnimate and hover/selection.
-        assert!(!should_animate_nameplate(false, false, false, false, true));
-        assert!(!should_animate_nameplate(false, false, true, true, true));
-        assert!(!should_animate_nameplate(false, true, true, false, true));
-        assert!(!should_animate_nameplate(false, false, true, false, false));
+    fn nameplate_animation_follows_focus_visibility_and_always_animate() {
+        // Hidden / minimized: never animate, even with AlwaysAnimate and hover/selection.
+        assert!(!should_animate_nameplate(
+            false, false, false, false, false, true
+        ));
+        assert!(!should_animate_nameplate(
+            false, false, false, true, true, true
+        ));
+        assert!(!should_animate_nameplate(
+            false, false, true, true, false, true
+        ));
+        assert!(!should_animate_nameplate(
+            false, false, false, true, false, false
+        ));
+
+        // Visible & unfocused: AlwaysAnimate keeps playing; official mode pauses.
+        assert!(should_animate_nameplate(
+            false, true, false, false, false, true
+        ));
+        assert!(should_animate_nameplate(
+            false, true, true, false, false, true
+        ));
+        assert!(!should_animate_nameplate(
+            false, true, false, true, true, false
+        ));
 
         // Focused: AlwaysAnimate plays regardless of hover/selection or reduced motion.
-        assert!(should_animate_nameplate(true, false, false, false, true));
-        assert!(should_animate_nameplate(true, true, false, false, true));
+        assert!(should_animate_nameplate(
+            true, true, false, false, false, true
+        ));
+        assert!(should_animate_nameplate(
+            true, true, true, false, false, true
+        ));
 
         // Focused without AlwaysAnimate: requires hover or selection and no reduced motion.
-        assert!(!should_animate_nameplate(true, false, false, false, false));
-        assert!(should_animate_nameplate(true, false, true, false, false));
-        assert!(should_animate_nameplate(true, false, false, true, false));
-        assert!(!should_animate_nameplate(true, true, true, true, false));
+        assert!(!should_animate_nameplate(
+            true, true, false, false, false, false
+        ));
+        assert!(should_animate_nameplate(
+            true, true, false, true, false, false
+        ));
+        assert!(should_animate_nameplate(
+            true, true, false, false, true, false
+        ));
+        assert!(!should_animate_nameplate(
+            true, true, true, true, true, false
+        ));
     }
 }
