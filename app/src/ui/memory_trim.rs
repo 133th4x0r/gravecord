@@ -171,8 +171,20 @@ impl Root {
     fn trim_memory(&mut self, cx: &mut gpui::App) {
         let empty = std::collections::HashSet::new();
         self.trim_memory_with(false, &empty, cx);
-        trim_gpui_buffers_if_idle(Instant::now(), cx);
+        trim_gpui_buffers_if_idle(Instant::now(), self.idle_route(), cx);
         self.update_power_mode(cx);
+    }
+
+    fn idle_route(&self) -> IdleRoute {
+        IdleRoute {
+            guild: self.guild,
+            channel: self.channel,
+            shop: self.shop_active(),
+            discover: self.discover_active(),
+            quests: self.quests_active(),
+            nitro: self.nitro_open && self.guild.is_none() && self.channel.is_none(),
+            settings: self.settings.is_some(),
+        }
     }
 
     /// Collects the image ids currently pinned by painted images, animated tiles, member avatar composites,
@@ -493,6 +505,32 @@ impl Root {
 
 /// How long without a window draw before the periodic timer trims idle GPUI scratch buffers.
 const GPUI_IDLE_TRIM_AFTER: Duration = Duration::from_secs(15);
+/// Maximum draws across one [`PERIOD`] (10 s) tick still considered quiet (`<= 0.3 draws/s`), so focused idle
+/// sessions with occasional presence/typing/caret ticks still reclaim dead GPUI scratch capacity without trimming
+/// during active typing, scrolling, animations, or video calls.
+const GPUI_QUIET_MAX_DRAWS: u64 = 3;
+/// Minimum interval between quiet-rate trims when no draw burst or route change intervened.
+const GPUI_QUIET_RETRIM_AFTER: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct IdleRoute {
+    guild: Option<dc_state::Id>,
+    channel: Option<dc_state::Id>,
+    shop: bool,
+    discover: bool,
+    quests: bool,
+    nitro: bool,
+    settings: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct IdleTrimState {
+    prev_draws: Option<u64>,
+    last_trimmed_draw: Option<u64>,
+    last_trimmed_at: Option<Instant>,
+    last_route: Option<IdleRoute>,
+    pending_after_activity: bool,
+}
 
 /// Releases high-water GPUI arenas, spare frame/layout buffers, and glyph raster bounds.
 pub(super) fn trim_gpui_buffers(cx: &mut gpui::App) {
@@ -500,25 +538,68 @@ pub(super) fn trim_gpui_buffers(cx: &mut gpui::App) {
 }
 
 fn idle_trim_due(
+    state: &mut IdleTrimState,
     draws: u64,
     last_draw: Option<Instant>,
-    last_trimmed_draw: Option<u64>,
+    route: IdleRoute,
     now: Instant,
 ) -> bool {
-    last_trimmed_draw != Some(draws)
-        && last_draw
-            .is_some_and(|at| now.saturating_duration_since(at) >= GPUI_IDLE_TRIM_AFTER)
+    if state.last_route.is_some_and(|prev| prev != route) {
+        state.pending_after_activity = true;
+    }
+    state.last_route = Some(route);
+
+    let delta_draws = state.prev_draws.map(|prev| draws.saturating_sub(prev));
+    state.prev_draws = Some(draws);
+
+    if delta_draws.is_some_and(|delta| delta > GPUI_QUIET_MAX_DRAWS) {
+        state.pending_after_activity = true;
+    }
+
+    if state.last_trimmed_draw == Some(draws) {
+        return false;
+    }
+    let Some(last_draw_at) = last_draw else {
+        return false;
+    };
+
+    let fully_idle = now.saturating_duration_since(last_draw_at) >= GPUI_IDLE_TRIM_AFTER;
+    let quiet = delta_draws.is_some_and(|delta| delta <= GPUI_QUIET_MAX_DRAWS);
+    let quiet_ready = quiet
+        && (state.pending_after_activity
+            || state
+                .last_trimmed_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= GPUI_QUIET_RETRIM_AFTER));
+
+    if fully_idle || quiet_ready {
+        state.last_trimmed_draw = Some(draws);
+        state.last_trimmed_at = Some(now);
+        state.pending_after_activity = false;
+        true
+    } else {
+        false
+    }
 }
 
-fn trim_gpui_buffers_if_idle(now: Instant, cx: &mut gpui::App) {
+fn trim_gpui_buffers_if_idle(now: Instant, route: IdleRoute, cx: &mut gpui::App) {
     thread_local! {
-        static LAST_TRIMMED_DRAW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+        static STATE: std::cell::Cell<IdleTrimState> = const { std::cell::Cell::new(IdleTrimState {
+            prev_draws: None,
+            last_trimmed_draw: None,
+            last_trimmed_at: None,
+            last_route: None,
+            pending_after_activity: false,
+        }) };
     }
     let draws = gpui::draw_phase_totals().3;
-    if idle_trim_due(draws, cx.last_draw_at(), LAST_TRIMMED_DRAW.get(), now) {
-        LAST_TRIMMED_DRAW.set(Some(draws));
-        trim_gpui_buffers(cx);
-        crate::heap_trim::wake();
+    let mut state = STATE.get();
+    let due = idle_trim_due(&mut state, draws, cx.last_draw_at(), route, now);
+    STATE.set(state);
+    if due {
+        cx.defer(|cx| {
+            trim_gpui_buffers(cx);
+            crate::heap_trim::wake();
+        });
     }
 }
 
@@ -943,14 +1024,121 @@ mod tests {
     #[test]
     fn gpui_idle_trim_waits_for_settled_window_and_dedupes() {
         let base = Instant::now();
+        let route = IdleRoute::default();
         let before = base + Duration::from_secs(14);
         let at_limit = base + GPUI_IDLE_TRIM_AFTER;
 
-        assert!(!idle_trim_due(1, None, None, at_limit));
-        assert!(!idle_trim_due(1, Some(base), None, before));
-        assert!(idle_trim_due(1, Some(base), None, at_limit));
-        assert!(!idle_trim_due(1, Some(base), Some(1), at_limit));
-        assert!(idle_trim_due(2, Some(base), Some(1), at_limit));
+        let mut state = IdleTrimState::default();
+        assert!(!idle_trim_due(&mut state, 1, None, route, at_limit));
+
+        let mut state = IdleTrimState::default();
+        assert!(!idle_trim_due(&mut state, 1, Some(base), route, before));
+
+        let mut state = IdleTrimState::default();
+        assert!(idle_trim_due(&mut state, 1, Some(base), route, at_limit));
+        assert!(!idle_trim_due(&mut state, 1, Some(base), route, at_limit));
+        assert!(idle_trim_due(
+            &mut state,
+            2,
+            Some(base),
+            route,
+            at_limit + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn gpui_idle_trim_fires_on_quiet_focused_ticks_and_skips_active_bursts() {
+        let t0 = Instant::now();
+        let friends = IdleRoute::default();
+        let shop = IdleRoute {
+            shop: true,
+            ..IdleRoute::default()
+        };
+        let mut state = IdleTrimState::default();
+
+        // First periodic sample records baseline draw count without trimming mid-startup.
+        assert!(!idle_trim_due(
+            &mut state,
+            50,
+            Some(t0 + Duration::from_secs(9)),
+            friends,
+            t0 + Duration::from_secs(10),
+        ));
+
+        // Next 10 s on focused Friends has 2 occasional presence/caret draws (<= 3): trims even with recent draw!
+        assert!(idle_trim_due(
+            &mut state,
+            52,
+            Some(t0 + Duration::from_secs(18)),
+            friends,
+            t0 + Duration::from_secs(20),
+        ));
+
+        // Continued quiet draws wait for the 30 s cooldown before trimming again.
+        assert!(!idle_trim_due(
+            &mut state,
+            54,
+            Some(t0 + Duration::from_secs(28)),
+            friends,
+            t0 + Duration::from_secs(30),
+        ));
+        assert!(!idle_trim_due(
+            &mut state,
+            56,
+            Some(t0 + Duration::from_secs(38)),
+            friends,
+            t0 + Duration::from_secs(40),
+        ));
+        assert!(idle_trim_due(
+            &mut state,
+            58,
+            Some(t0 + Duration::from_secs(48)),
+            friends,
+            t0 + Duration::from_secs(50),
+        ));
+
+        // Active typing / scrolling / Shop burst (> 3 draws in 10 s): never trims while busy.
+        assert!(!idle_trim_due(
+            &mut state,
+            95,
+            Some(t0 + Duration::from_secs(59)),
+            shop,
+            t0 + Duration::from_secs(60),
+        ));
+        // Returning to Friends during tail of burst still skips.
+        assert!(!idle_trim_due(
+            &mut state,
+            120,
+            Some(t0 + Duration::from_secs(69)),
+            friends,
+            t0 + Duration::from_secs(70),
+        ));
+        // Once Friends settles to <= 3 draws per 10 s, trims immediately without waiting 30 s.
+        assert!(idle_trim_due(
+            &mut state,
+            123,
+            Some(t0 + Duration::from_secs(79)),
+            friends,
+            t0 + Duration::from_secs(80),
+        ));
+
+        // Route change with only 1-2 draws triggers an immediate post-route trim on the next quiet tick.
+        assert!(idle_trim_due(
+            &mut state,
+            125,
+            Some(t0 + Duration::from_secs(89)),
+            shop,
+            t0 + Duration::from_secs(90),
+        ));
+
+        // Zero new draws since last trim: never trims redundantly.
+        assert!(!idle_trim_due(
+            &mut state,
+            125,
+            Some(t0 + Duration::from_secs(89)),
+            shop,
+            t0 + Duration::from_secs(130),
+        ));
     }
 
     #[test]

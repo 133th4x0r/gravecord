@@ -9,9 +9,9 @@
 //! atlas tiles go with the decoded pictures they hold.
 
 use super::Root;
-use gpui::{App, Context, Entity, Window, WindowVisibility};
+use gpui::{App, Context, Entity, WeakEntity, Window, WindowVisibility};
 use std::cell::Cell;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Why the caches are released, in the official order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,15 +157,68 @@ fn trims_stores(reason: Reason) -> bool {
     matches!(reason, HiddenAgain | Moderate | Critical)
 }
 
-/// A window still hidden this long after it was hidden is released again (`HiddenAgain`), its stores with it. The
-/// official hidden purge passes this delay (`hidden_purge.rs:134`, 300 s, 0 ns).
+/// A window still hidden this long after it was hidden is released again (`HiddenAgain`), its stores with it.
 const HIDDEN_PURGE_AFTER: Duration = Duration::from_secs(300);
+/// Shorter delay before `HiddenAgain` while a detected game is running (`30 s`).
+const HIDDEN_PURGE_GAME_AFTER: Duration = Duration::from_secs(30);
+
+/// Delay before a hidden window executes `HiddenAgain`.
+pub(crate) fn hidden_purge_after(game_mode_active: bool) -> Duration {
+    if game_mode_active {
+        HIDDEN_PURGE_GAME_AFTER
+    } else {
+        HIDDEN_PURGE_AFTER
+    }
+}
+
+fn remaining_hidden_purge(
+    hidden_at: Option<Instant>,
+    now: Instant,
+    game_mode_active: bool,
+) -> Option<Duration> {
+    let target = hidden_purge_after(game_mode_active);
+    let elapsed = now.saturating_duration_since(hidden_at?);
+    Some(target.saturating_sub(elapsed))
+}
+
+/// Whether `SpriteComposites` (nameplates and member avatar composites) are dropped for `reason`.
+/// Immediate `Hidden` is kept intact so quick Alt-Tab never flashes uncomposed rows; sustained hides
+/// (`HiddenAgain`) and `Critical` pressure release them and rebuild seamlessly on restore.
+pub(crate) fn releases_sprite_composites(reason: Reason) -> bool {
+    matches!(reason, HiddenAgain | Critical)
+}
 
 thread_local! {
     /// Counts the main window's hides, so a purge timer from an earlier hide does nothing.
     static HIDES: Cell<u64> = const { Cell::new(0) };
     /// The main window is shown: neither minimised nor hidden to the tray.
     static SHOWN: Cell<bool> = const { Cell::new(true) };
+    /// When the main window entered `WindowVisibility::Hidden`, cleared when shown again.
+    static HIDDEN_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Latest `HIDES` generation for which `HiddenAgain` already executed, preventing duplicate purges.
+    static PURGED_HIDE: Cell<u64> = const { Cell::new(0) };
+}
+
+fn schedule_hidden_purge(weak: WeakEntity<Root>, hide: u64, delay: Duration, cx: &mut App) {
+    if delay.is_zero() {
+        cx.defer(move |cx| {
+            if HIDES.get() != hide || PURGED_HIDE.get() == hide {
+                return;
+            }
+            PURGED_HIDE.set(hide);
+            let _ = weak.update(cx, |root, cx| root.release_memory(HiddenAgain, cx));
+        });
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        if HIDES.get() != hide || PURGED_HIDE.get() == hide {
+            return;
+        }
+        PURGED_HIDE.set(hide);
+        let _ = weak.update(cx, |root, cx| root.release_memory(HiddenAgain, cx));
+    })
+    .detach();
 }
 
 /// No window of the client is focused.
@@ -206,18 +259,20 @@ pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
                 }
             });
             if visibility != WindowVisibility::Hidden {
+                HIDDEN_AT.set(None);
                 return;
             }
-            root.update(cx, |root, cx| root.release_memory(Hidden, cx));
-            let weak = root.downgrade();
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(HIDDEN_PURGE_AFTER).await;
-                if HIDES.get() != hide {
-                    return;
-                }
-                let _ = weak.update(cx, |root, cx| root.release_memory(HiddenAgain, cx));
-            })
-            .detach();
+            HIDDEN_AT.set(Some(Instant::now()));
+            let game_running = root.update(cx, |root, cx| {
+                root.release_memory(Hidden, cx);
+                root.game_mode_active()
+            });
+            schedule_hidden_purge(
+                root.downgrade(),
+                hide,
+                hidden_purge_after(game_running),
+                cx,
+            );
         })
         .detach();
 }
@@ -290,13 +345,11 @@ impl Root {
                     super::image_cache::release_all(cx);
                     self.release_off_screen_posters(cx);
                 }
-                // The composites of animated avatars, decorations and nameplates. The official table also releases them
-                // all when the window is hidden, stays hidden or suspends hidden; here only a critical release does.
-                // Each frame already lets go of those not drawn, so what is left is what the window showed, and
-                // rebuilding it means decoding again: dropped on hide, the avatars and nameplates on screen would be
-                // drawn without their composites until those are decoded again, each time the window comes back.
+                // The composites of animated avatars, decorations and nameplates. Immediate `Hidden` keeps them warm so
+                // quick Alt-Tab never flashes uncomposed rows; sustained hides (`HiddenAgain`) and `Critical` release
+                // them while source bytes remain pinned in `Root::images` and animations re-download cleanly on restore.
                 (Stage::SpriteComposites, _) => {
-                    if reason == Critical {
+                    if releases_sprite_composites(reason) {
                         self.release_nameplates(cx);
                         self.release_member_avatars(cx);
                     }
@@ -346,6 +399,26 @@ impl Root {
             }
             crate::heap_trim::wake();
         });
+    }
+
+    /// Whether at least one detected game is currently running.
+    pub(crate) fn game_mode_active(&self) -> bool {
+        !self.detect.store.running_games().is_empty()
+    }
+
+    /// Shortens an active hidden-purge timer to [`HIDDEN_PURGE_GAME_AFTER`] when a game launches while hidden.
+    pub(crate) fn on_game_mode_changed(&mut self, playing: bool, cx: &mut Context<Self>) {
+        if !playing || SHOWN.get() || !enabled() {
+            return;
+        }
+        let hide = HIDES.get();
+        if PURGED_HIDE.get() == hide {
+            return;
+        }
+        let Some(remaining) = remaining_hidden_purge(HIDDEN_AT.get(), Instant::now(), true) else {
+            return;
+        };
+        schedule_hidden_purge(self.weak.clone(), hide, remaining, cx);
     }
 
     /// EcoQoS while the client is in the background with nothing playing in real time (`crate::power`).
@@ -419,5 +492,35 @@ mod tests {
         assert!(!should_notify_on_visibility(false, WindowVisibility::Hidden));
         assert!(!should_notify_on_visibility(true, WindowVisibility::Visible));
         assert!(!should_notify_on_visibility(true, WindowVisibility::Hidden));
+    }
+
+    #[test]
+    fn hidden_purge_uses_30s_delay_in_game_mode_and_300s_otherwise() {
+        assert_eq!(hidden_purge_after(false), Duration::from_secs(300));
+        assert_eq!(hidden_purge_after(true), Duration::from_secs(30));
+
+        let hidden_at = Instant::now();
+        assert_eq!(remaining_hidden_purge(None, hidden_at, true), None);
+        assert_eq!(
+            remaining_hidden_purge(Some(hidden_at), hidden_at + Duration::from_secs(10), true),
+            Some(Duration::from_secs(20))
+        );
+        assert_eq!(
+            remaining_hidden_purge(Some(hidden_at), hidden_at + Duration::from_secs(45), true),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            remaining_hidden_purge(Some(hidden_at), hidden_at + Duration::from_secs(45), false),
+            Some(Duration::from_secs(255))
+        );
+    }
+
+    #[test]
+    fn sprite_composites_release_on_hidden_again_and_critical_only() {
+        assert!(!releases_sprite_composites(Unfocused));
+        assert!(!releases_sprite_composites(Hidden));
+        assert!(releases_sprite_composites(HiddenAgain));
+        assert!(!releases_sprite_composites(Moderate));
+        assert!(releases_sprite_composites(Critical));
     }
 }
