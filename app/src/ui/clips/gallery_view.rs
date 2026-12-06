@@ -472,15 +472,7 @@ impl Root {
     fn clips_card(&self, clip: &Clip, tile: f32, cx: &mut Context<Self>) -> AnyElement {
         let id = clip.meta.id.clone();
         let group = SharedString::from(format!("clips-card-{id}"));
-        let picture = self
-            .clips
-            .engine
-            .ui
-            .pictures
-            .borrow_mut()
-            .entry(id.clone())
-            .or_insert_with(|| super::panels::decode(&clip.meta.thumbnail))
-            .clone();
+        let picture = self.clip_picture(clip, cx);
         let is_new = self.clips.engine.new_clip_ids.contains(&id);
         let favourite = clip.meta.is_favorite.unwrap_or(false);
         let title = super::model::title(&clip.meta);

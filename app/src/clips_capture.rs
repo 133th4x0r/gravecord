@@ -10,6 +10,41 @@
 use dc_clips::{SourceInfo, Tap, TapGuard, Track};
 use dc_media::screen::{self, AudioCapture, Resolution, Settings, SourceId, Worker};
 use dc_media::synthetic::Synthetic;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
+
+/// How far apart the standalone clip buffer asks for compact IDR keyframes while recording: `Content::Screen` keeps
+/// `SCREEN_GOP = u16::MAX` (no periodic MFT GOP keyframes, which are ~4x larger on hardware encoders), so the clip
+/// capture explicitly requests a keyframe every two seconds, matching `dc-voice`'s stream sender.
+pub const CLIP_KEYFRAME_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Whether the clip buffer needs a keyframe now: clipping records, the last keyframe arrived at least
+/// [`CLIP_KEYFRAME_INTERVAL`] ago (or none did), and the last request for one is that old too.
+pub fn clip_keyframe_due(
+    recording: bool,
+    since_keyframe: Option<Duration>,
+    since_asked: Option<Duration>,
+) -> bool {
+    recording
+        && since_keyframe.is_none_or(|since| since >= CLIP_KEYFRAME_INTERVAL)
+        && since_asked.is_none_or(|since| since >= CLIP_KEYFRAME_INTERVAL)
+}
+
+fn encode_keyframe_ms(origin: Instant, at: Instant) -> u64 {
+    at.saturating_duration_since(origin)
+        .as_millis()
+        .min((u64::MAX - 1) as u128) as u64
+        + 1
+}
+
+fn since_keyframe(origin: Instant, raw: u64, now: Instant) -> Option<Duration> {
+    let keyframe_ms = raw.checked_sub(1)?;
+    let now_elapsed = now.saturating_duration_since(origin);
+    Some(now_elapsed.saturating_sub(Duration::from_millis(keyframe_ms)))
+}
 
 /// The window handle of a test game: no window is captured (Windows Graphics Capture reports a zero size for a window
 /// on the hidden desktop the harness runs on) and the moving test pattern is encoded in its place, at the size of a
@@ -216,6 +251,12 @@ pub struct GameCapture {
     _audio: Option<AudioCapture>,
     tap: Tap,
     _guard: TapGuard,
+    /// Origin used to encode `last_keyframe` timestamps in `AtomicU64` without locking on the encoder thread.
+    origin: Instant,
+    /// `0` before the first recorded keyframe, otherwise `(elapsed_ms + 1)` since `origin`.
+    last_keyframe: Arc<AtomicU64>,
+    /// When a clip keyframe was last requested via [`Self::tick_keyframe`].
+    last_asked: Option<Instant>,
     /// Why the game's sound is not recorded, when it is not.
     pub audio_error: Option<String>,
     /// The size and rate actually captured.
@@ -274,7 +315,16 @@ impl GameCapture {
         });
         let tap = recorder.attach();
         let guard = TapGuard(tap.clone());
+        let origin = Instant::now();
+        let last_keyframe = Arc::new(AtomicU64::new(0));
         let video_tap = tap.clone();
+        let video_keyframe = last_keyframe.clone();
+        let on_video = move |frame: dc_media::EncodedFrame| {
+            if frame.keyframe && video_tap.recording() {
+                video_keyframe.store(encode_keyframe_ms(origin, Instant::now()), Ordering::Release);
+            }
+            video_tap.push_video(&frame);
+        };
         let source = if game.window == TEST_WINDOW {
             Source::Test(
                 Synthetic::start_detailed(
@@ -282,14 +332,13 @@ impl GameCapture {
                     settings.height,
                     settings.fps,
                     settings.bitrate,
-                    move |frame| video_tap.push_video(&frame),
+                    on_video,
                 )
                 .map_err(|error| error.to_string())?,
             )
         } else {
             Source::Window(
-                Worker::start(settings, move |frame| video_tap.push_video(&frame), |_| {})
-                    .map_err(|error| error.to_string())?,
+                Worker::start(settings, on_video, |_| {}).map_err(|error| error.to_string())?,
             )
         };
         let sound_tap = tap.clone();
@@ -309,9 +358,40 @@ impl GameCapture {
             _audio: audio,
             tap,
             _guard: guard,
+            origin,
+            last_keyframe,
+            last_asked: None,
             audio_error,
             settings,
         })
+    }
+
+    /// Requests an immediate compact IDR keyframe from the running encoder.
+    pub fn force_keyframe(&self) {
+        match &self.source {
+            Source::Window(worker) => worker.force_keyframe(),
+            Source::Test(test) => test.force_keyframe(),
+        }
+    }
+
+    /// Requests a keyframe when the clip buffer is recording and at least [`CLIP_KEYFRAME_INTERVAL`] has passed since
+    /// both the last recorded keyframe and the last request. Returns `true` when a keyframe was requested.
+    pub fn tick_keyframe(&mut self) -> bool {
+        self.tick_keyframe_at(Instant::now())
+    }
+
+    fn tick_keyframe_at(&mut self, now: Instant) -> bool {
+        let elapsed_since_kf =
+            since_keyframe(self.origin, self.last_keyframe.load(Ordering::Acquire), now);
+        let elapsed_since_asked = self
+            .last_asked
+            .map(|asked| now.saturating_duration_since(asked));
+        if clip_keyframe_due(self.tap.recording(), elapsed_since_kf, elapsed_since_asked) {
+            self.last_asked = Some(now);
+            self.force_keyframe();
+            return true;
+        }
+        false
     }
 
     /// Why the capture has ended, when it has: the game's window went away, or a stream took the buffer over (its
@@ -566,5 +646,34 @@ mod tests {
         assert!(p.start);
         s.starting = true;
         assert!(!plan(&s).start);
+    }
+
+    #[test]
+    fn clip_keyframes_are_requested_only_while_recording_and_at_most_every_two_seconds() {
+        let s = Duration::from_secs;
+        let ms = Duration::from_millis;
+        // Not recording: never request keyframes.
+        assert!(!clip_keyframe_due(false, Some(s(30)), None));
+        assert!(!clip_keyframe_due(false, None, None));
+        // Recording: request after 2 seconds since last keyframe (or when none seen yet), never before.
+        assert!(clip_keyframe_due(true, Some(s(2)), None));
+        assert!(!clip_keyframe_due(true, Some(ms(1999)), None));
+        assert!(clip_keyframe_due(true, None, None));
+        // Already requested: throttle retries until another 2 seconds elapse.
+        assert!(!clip_keyframe_due(true, Some(ms(2100)), Some(ms(100))));
+        assert!(!clip_keyframe_due(true, Some(s(4)), Some(ms(1999))));
+        assert!(clip_keyframe_due(true, Some(s(4)), Some(s(2))));
+
+        // Encoded atomic timestamp round-trip (`0` means no keyframe yet).
+        let origin = Instant::now();
+        assert_eq!(since_keyframe(origin, 0, origin + s(5)), None);
+        let raw_at_origin = encode_keyframe_ms(origin, origin);
+        assert_eq!(raw_at_origin, 1);
+        assert_eq!(since_keyframe(origin, raw_at_origin, origin + s(2)), Some(s(2)));
+        let raw_later = encode_keyframe_ms(origin, origin + ms(1250));
+        assert_eq!(
+            since_keyframe(origin, raw_later, origin + ms(3250)),
+            Some(s(2))
+        );
     }
 }

@@ -147,23 +147,17 @@ fn epoch_ms() -> u64 {
 /// document allows an empty thumbnail).
 fn thumbnail(first_unit: &[u8]) -> String {
     use base64::Engine as _;
-    use image::{DynamicImage, RgbaImage, codecs::jpeg::JpegEncoder, imageops};
-    let picture = dc_media::decode::Decoder::software()
-        .ok()
-        .and_then(|mut decoder| decoder.decode(first_unit).ok().flatten());
-    let Some(picture) = picture else {
+    use image::{DynamicImage, RgbaImage, codecs::jpeg::JpegEncoder};
+    let Some(picture) = crate::ui::clips::decode_keyframe(first_unit) else {
         return String::new();
     };
-    let Some(rgba) = picture.to_rgba() else {
+    let Some((width, height, rgba)) = dc_clips::preview::scaled_rgba_area(&picture, 640, 360)
+    else {
         return String::new();
     };
-    let Some(image) = RgbaImage::from_raw(picture.width, picture.height, rgba) else {
+    let Some(image) = RgbaImage::from_raw(width, height, rgba) else {
         return String::new();
     };
-    let scale = (640.0 / f64::from(picture.width)).min(360.0 / f64::from(picture.height));
-    let width = ((f64::from(picture.width) * scale) as u32).max(1);
-    let height = ((f64::from(picture.height) * scale) as u32).max(1);
-    let image = imageops::resize(&image, width, height, imageops::FilterType::Triangle);
     let rgb = DynamicImage::ImageRgba8(image).to_rgb8();
     let mut jpeg = Vec::new();
     if JpegEncoder::new_with_quality(&mut jpeg, 90)
@@ -339,6 +333,7 @@ impl Root {
                     .as_ref()
                     .is_some_and(|game| crate::clips_capture::exclusive_fullscreen(game.window)),
         });
+        let mut capture_stopped = false;
         if let Some(why) = plan.stop
             && let Some(capture) = engine.capture.take()
         {
@@ -349,10 +344,19 @@ impl Root {
             );
             tracing::info!("{line}");
             engine.note(line);
+            drop(capture);
+            capture_stopped = true;
+        }
+        if let Some(capture) = engine.capture.as_mut() {
+            capture.tick_keyframe();
+        }
+        if capture_stopped {
+            self.update_power_mode(cx);
         }
         if !plan.start {
             return;
         }
+        let engine = &mut self.clips.engine;
         let Some(mut game) = game else { return };
         if !engine.test_game
             && let Some(fresh) = dc_detect::main_window(game.pid)
@@ -373,35 +377,43 @@ impl Root {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let engine = &mut this.clips.engine;
-                engine.capture_starting = false;
-                match result {
-                    Ok(capture) => {
-                        let line = format!(
-                            "clip buffer started for {}: {}x{} at {} fps, {} b/s, encoder {}, game sound {}",
-                            capture.game.name,
-                            capture.settings.width,
-                            capture.settings.height,
-                            capture.settings.fps,
-                            capture.settings.bitrate,
-                            capture.backend(),
-                            capture.audio_error.as_deref().unwrap_or("recorded")
-                        );
-                        tracing::info!("{line}");
-                        engine.capture = Some(capture);
-                        engine.capture_quality = Some((height, fps, percent));
-                        engine.last_error = None;
-                        engine.note(line);
+                let mut started_ok = false;
+                {
+                    let engine = &mut this.clips.engine;
+                    engine.capture_starting = false;
+                    match result {
+                        Ok(capture) => {
+                            let line = format!(
+                                "clip buffer started for {}: {}x{} at {} fps, {} b/s, encoder {}, game sound {}",
+                                capture.game.name,
+                                capture.settings.width,
+                                capture.settings.height,
+                                capture.settings.fps,
+                                capture.settings.bitrate,
+                                capture.backend(),
+                                capture.audio_error.as_deref().unwrap_or("recorded")
+                            );
+                            tracing::info!("{line}");
+                            engine.capture = Some(capture);
+                            engine.capture_quality = Some((height, fps, percent));
+                            engine.last_error = None;
+                            engine.note(line);
+                            started_ok = true;
+                        }
+                        Err(error) => {
+                            let line = format!("clip buffer could not start: {error}");
+                            tracing::info!("{line}");
+                            engine.note(line);
+                            engine.last_error = Some(error);
+                            // Try again in ten seconds, not every second.
+                            engine.game_since = Some(std::time::Instant::now());
+                            engine.game_delay = Duration::from_secs(10);
+                        }
                     }
-                    Err(error) => {
-                        let line = format!("clip buffer could not start: {error}");
-                        tracing::info!("{line}");
-                        engine.note(line);
-                        engine.last_error = Some(error);
-                        // Try again in ten seconds, not every second.
-                        engine.game_since = Some(std::time::Instant::now());
-                        engine.game_delay = Duration::from_secs(10);
-                    }
+                }
+                if started_ok {
+                    this.clips_ensure_ticking(cx);
+                    this.update_power_mode(cx);
                 }
                 cx.notify();
             });
@@ -815,5 +827,33 @@ mod tests {
             engine.trace.last().unwrap(),
             &format!("line {}", TRACE_LINES + 4)
         );
+    }
+
+    #[test]
+    fn thumbnail_decodes_profile_main_keyframe_to_jpeg_data_url() {
+        use base64::Engine as _;
+
+        let mut generator = dc_media::synthetic::Generator::new(160, 96, 30, 800_000).unwrap();
+        let keyframe = generator.next(true).unwrap().expect("encoded keyframe");
+        assert!(keyframe.keyframe);
+        let sps = dc_media::h264::nals(&keyframe.data)
+            .find(|nal| nal[0] & 31 == dc_media::h264::NAL_SPS)
+            .expect("SPS present in keyframe");
+        // `profile_idc = 77` is H.264 Main profile.
+        assert_eq!(sps[1], 77);
+
+        let url = thumbnail(&keyframe.data);
+        let payload = url
+            .strip_prefix("data:image/jpeg;base64,")
+            .expect("non-empty JPEG data URL");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .expect("valid base64");
+        let decoded = image::load_from_memory(&bytes).expect("valid JPEG");
+        assert_eq!((decoded.width(), decoded.height()), (160, 96));
+
+        // Invalid or non-keyframe input returns empty string cleanly.
+        assert!(thumbnail(&[]).is_empty());
+        assert!(thumbnail(&[0, 0, 0, 1, 0x41, 0x9a]).is_empty());
     }
 }
