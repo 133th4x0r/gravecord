@@ -1715,7 +1715,7 @@ index 0000000..ee490b5
 +    }
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..ae900c8 100644
+index b84bcc5..664ae00 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1290,6 +1290,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -1774,7 +1774,7 @@ index b84bcc5..ae900c8 100644
              });
          } else {
              position = px(0.);
-@@ -1803,6 +1831,13 @@ pub trait PlatformAtlas {
+@@ -1803,6 +1831,22 @@ pub trait PlatformAtlas {
      ) -> Result<Option<AtlasTile>>;
      fn remove(&self, key: &AtlasKey);
  
@@ -1785,10 +1785,19 @@ index b84bcc5..ae900c8 100644
 +        false
 +    }
 +
++    /// Evicts cached [`AtlasKey::Glyph`] and [`AtlasKey::Svg`] entries for which `keep` returns
++    /// `false`, leaving [`AtlasKey::Image`] entries untouched. Returns the number of evicted tiles.
++    fn evict_unused_glyphs_and_svgs(
++        &self,
++        _keep: &dyn Fn(AtlasTextureId, TileId) -> bool,
++    ) -> usize {
++        0
++    }
++
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, _key: &AtlasKey) -> bool {
          false
-@@ -1819,6 +1854,11 @@ pub trait AtlasBackend {
+@@ -1819,6 +1863,11 @@ pub trait AtlasBackend {
      ) -> Result<AtlasTile>;
  
      fn remove(&mut self, tile: AtlasTile);
@@ -1800,8 +1809,18 @@ index b84bcc5..ae900c8 100644
  }
  
  #[doc(hidden)]
-@@ -1841,6 +1881,9 @@ impl<Backend> AtlasState<Backend> {
+@@ -1839,8 +1888,19 @@ impl<Backend> AtlasState<Backend> {
+         self.tiles_by_key.contains_key(key)
+     }
  
++    pub fn len(&self) -> usize {
++        self.tiles_by_key.len()
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.tiles_by_key.is_empty()
++    }
++
      pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
          self.tiles_by_key.clear();
 +        if self.tiles_by_key.capacity() > 256 {
@@ -1810,7 +1829,7 @@ index b84bcc5..ae900c8 100644
          reset_backend(&mut self.backend);
      }
  }
-@@ -1876,8 +1919,25 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+@@ -1876,7 +1936,53 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
      pub fn remove(&mut self, key: &AtlasKey) {
          if let Some(tile) = self.tiles_by_key.remove(key) {
              self.backend.remove(tile);
@@ -1819,8 +1838,8 @@ index b84bcc5..ae900c8 100644
 +            {
 +                self.tiles_by_key.shrink_to_fit();
 +            }
-         }
-     }
++        }
++    }
 +
 +    /// See [`PlatformAtlas::replace`].
 +    pub fn replace(&mut self, key: &AtlasKey, size: Size<DevicePixels>, bytes: &[u8]) -> bool {
@@ -1833,10 +1852,47 @@ index b84bcc5..ae900c8 100644
 +        self.remove(key);
 +        false
 +    }
++
++    /// Evicts cached [`AtlasKey::Glyph`] and [`AtlasKey::Svg`] entries for which `keep` returns
++    /// `false`, leaving [`AtlasKey::Image`] entries untouched, and releases each evicted tile from
++    /// the backend. Returns the number of evicted tiles.
++    pub fn evict_unused_glyphs_and_svgs(
++        &mut self,
++        keep: impl Fn(AtlasTextureId, TileId) -> bool,
++    ) -> usize {
++        let mut evicted = 0;
++        let backend = &mut self.backend;
++        self.tiles_by_key.retain(|key, tile| {
++            if matches!(key, AtlasKey::Glyph(_) | AtlasKey::Svg(_))
++                && !keep(tile.texture_id, tile.tile_id)
++            {
++                backend.remove(*tile);
++                evicted += 1;
++                false
++            } else {
++                true
++            }
++        });
++        if evicted > 0
++            && self.tiles_by_key.capacity() > 256
++            && self.tiles_by_key.capacity() > self.tiles_by_key.len().saturating_mul(4)
++        {
++            self.tiles_by_key.shrink_to_fit();
+         }
++        evicted
+     }
  }
  
- /// A sprite atlas for windows without a GPU. It hands out uniquely identified
-@@ -3095,6 +3155,42 @@ pub enum CursorStyle {
+@@ -2016,7 +2122,7 @@ pub enum AtlasTextureKind {
+     Subpixel = 2,
+ }
+ 
+-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ #[repr(C)]
+ #[expect(missing_docs)]
+ pub struct TileId(pub u32);
+@@ -3095,6 +3201,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -1879,7 +1935,7 @@ index b84bcc5..ae900c8 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3703,6 +3799,7 @@ mod atlas_tests {
+@@ -3703,6 +3845,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -1887,6 +1943,109 @@ index b84bcc5..ae900c8 100644
          })
      }
  
+@@ -3772,6 +3915,102 @@ mod atlas_tests {
+         assert_eq!(state.backend.removed_tiles, vec![tile]);
+         Ok(())
+     }
++
++    fn glyph_key(glyph_id: u32, is_emoji: bool, subpixel_rendering: bool) -> AtlasKey {
++        AtlasKey::Glyph(RenderGlyphParams {
++            font_id: FontId(0),
++            glyph_id: GlyphId(glyph_id),
++            font_size: px(14.0),
++            subpixel_variant: Point::default(),
++            scale_factor: 1.0,
++            is_emoji,
++            subpixel_rendering,
++            dilation: 0,
++        })
++    }
++
++    fn svg_key(path: &'static str) -> AtlasKey {
++        AtlasKey::Svg(RenderSvgParams {
++            path: path.into(),
++            size: TILE_SIZE,
++        })
++    }
++
++    #[test]
++    fn evict_unused_glyphs_and_svgs_keeps_images_and_referenced_tiles_and_shrinks() -> Result<()> {
++        let mut state = AtlasState::new(RecordingAtlasBackend::default());
++        let img = image_key(1);
++        let kept_mono = glyph_key(1, false, false);
++        let kept_subpixel = glyph_key(2, false, true);
++        let kept_emoji = glyph_key(3, true, false);
++        let kept_svg = svg_key("icons/kept.svg");
++        let drop_svg = svg_key("icons/drop.svg");
++        let drop_emoji = glyph_key(4, true, false);
++
++        state.get_or_insert_with(img.clone(), &mut build_tile)?;
++        let kept_mono_tile = state
++            .get_or_insert_with(kept_mono.clone(), &mut build_tile)?
++            .context("kept mono tile")?;
++        let kept_subpixel_tile = state
++            .get_or_insert_with(kept_subpixel.clone(), &mut build_tile)?
++            .context("kept subpixel tile")?;
++        let kept_emoji_tile = state
++            .get_or_insert_with(kept_emoji.clone(), &mut build_tile)?
++            .context("kept emoji tile")?;
++        let kept_svg_tile = state
++            .get_or_insert_with(kept_svg.clone(), &mut build_tile)?
++            .context("kept svg tile")?;
++        let drop_svg_tile = state
++            .get_or_insert_with(drop_svg.clone(), &mut build_tile)?
++            .context("drop svg tile")?;
++        let drop_emoji_tile = state
++            .get_or_insert_with(drop_emoji.clone(), &mut build_tile)?
++            .context("drop emoji tile")?;
++
++        let mut drop_glyphs = Vec::new();
++        for glyph_id in 10..310u32 {
++            let key = glyph_key(glyph_id, false, false);
++            let tile = state
++                .get_or_insert_with(key.clone(), &mut build_tile)?
++                .context("drop glyph tile")?;
++            drop_glyphs.push((key, tile));
++        }
++
++        let cap_before = state.tiles_by_key.capacity();
++        assert!(cap_before > 256);
++
++        let keep: collections::FxHashSet<(AtlasTextureId, TileId)> = [
++            kept_mono_tile,
++            kept_subpixel_tile,
++            kept_emoji_tile,
++            kept_svg_tile,
++        ]
++        .into_iter()
++        .map(|tile| (tile.texture_id, tile.tile_id))
++        .collect();
++
++        let evicted =
++            state.evict_unused_glyphs_and_svgs(|tex, tile_id| keep.contains(&(tex, tile_id)));
++        assert_eq!(evicted, 2 + drop_glyphs.len());
++        assert_eq!(state.backend.removed_tiles.len(), evicted);
++        assert!(state.backend.removed_tiles.contains(&drop_svg_tile));
++        assert!(state.backend.removed_tiles.contains(&drop_emoji_tile));
++
++        // Image is preserved even though it was not in `keep`.
++        assert!(state.contains(&img));
++        assert!(state.contains(&kept_mono));
++        assert!(state.contains(&kept_subpixel));
++        assert!(state.contains(&kept_emoji));
++        assert!(state.contains(&kept_svg));
++        assert!(!state.contains(&drop_svg));
++        assert!(!state.contains(&drop_emoji));
++        for (key, _) in &drop_glyphs {
++            assert!(!state.contains(key));
++        }
++        assert_eq!(state.len(), 5);
++        assert!(state.tiles_by_key.capacity() < cap_before);
++        Ok(())
++    }
+ }
+ 
+ #[cfg(test)]
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
 index a4116aa..6632e51 100644
 --- a/crates/gpui/src/scene.rs
@@ -3341,7 +3500,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..c3a3eb8 100644
+index 4e2e1a7..e397d3a 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -4197,7 +4356,7 @@ index 4e2e1a7..c3a3eb8 100644
  
          #[cfg(feature = "profiler")]
          {
-@@ -3815,6 +4350,43 @@ impl Window {
+@@ -3815,6 +4350,63 @@ impl Window {
          arena_scope.exit(&cx.element_arena)
      }
  
@@ -4207,9 +4366,11 @@ index 4e2e1a7..c3a3eb8 100644
 +    }
 +
 +    /// Releases high-water backing capacity in idle frame and layout buffers (`next_frame`,
-+    /// oversized slack in `rendered_frame`, and `layout_engine`), and trims idle platform GPU
-+    /// driver staging memory. Preserves all live `rendered_frame` elements and is a no-op while
-+    /// drawing.
++    /// oversized slack in `rendered_frame`, and `layout_engine`), evicts cached glyph and SVG
++    /// atlas tiles not referenced by `rendered_frame.scene`, and trims idle platform GPU driver
++    /// staging memory. Preserves all live `rendered_frame` elements (including cached views, which
++    /// replay ranges of `rendered_frame.scene`, and `LayerSnapshot` ghosts painted into the frame)
++    /// and is a no-op while drawing.
 +    pub fn trim_frame_buffers(&mut self) {
 +        if !self.invalidator.not_drawing() {
 +            return;
@@ -4225,6 +4386,24 @@ index 4e2e1a7..c3a3eb8 100644
 +        {
 +            self.image_fits.shrink_to_fit();
 +        }
++        let scene = &self.rendered_frame.scene;
++        let sprite_count = scene.monochrome_sprites.len()
++            + scene.subpixel_sprites.len()
++            + scene.polychrome_sprites.len();
++        let mut keep = FxHashSet::with_capacity_and_hasher(sprite_count, Default::default());
++        for sprite in &scene.monochrome_sprites {
++            keep.insert((sprite.tile.texture_id, sprite.tile.tile_id));
++        }
++        for sprite in &scene.subpixel_sprites {
++            keep.insert((sprite.tile.texture_id, sprite.tile.tile_id));
++        }
++        for sprite in &scene.polychrome_sprites {
++            keep.insert((sprite.tile.texture_id, sprite.tile.tile_id));
++        }
++        self.sprite_atlas
++            .evict_unused_glyphs_and_svgs(&|texture_id, tile_id| {
++                keep.contains(&(texture_id, tile_id))
++            });
 +        self.platform_window.trim_gpu_memory();
 +    }
 +
@@ -4241,7 +4420,7 @@ index 4e2e1a7..c3a3eb8 100644
      fn record_entities_accessed(&mut self, cx: &mut App) {
          let entities = cx.entities.take_accessed();
          let handle = self.handle;
-@@ -3910,6 +4482,16 @@ impl Window {
+@@ -3910,6 +4502,16 @@ impl Window {
              self.a11y.begin_frame();
          }
  
@@ -4258,7 +4437,7 @@ index 4e2e1a7..c3a3eb8 100644
          let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
          let root_size = {
              #[cfg(any(feature = "inspector", debug_assertions))]
-@@ -3928,14 +4510,8 @@ impl Window {
+@@ -3928,14 +4530,8 @@ impl Window {
              }
          };
  
@@ -4274,7 +4453,7 @@ index 4e2e1a7..c3a3eb8 100644
          #[cfg(feature = "profiler")]
          let prepaint_start = Instant::now();
          self.layout_engine
-@@ -3974,6 +4550,7 @@ impl Window {
+@@ -3974,6 +4570,7 @@ impl Window {
  
          self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
  
@@ -4282,7 +4461,7 @@ index 4e2e1a7..c3a3eb8 100644
          // Now actually paint the elements.
          #[cfg(feature = "profiler")]
          let paint_start = Instant::now();
-@@ -3996,6 +4573,13 @@ impl Window {
+@@ -3996,6 +4593,13 @@ impl Window {
          #[cfg(any(feature = "inspector", debug_assertions))]
          self.paint_inspector_hitbox(cx);
  
@@ -4296,7 +4475,7 @@ index 4e2e1a7..c3a3eb8 100644
          #[cfg(feature = "profiler")]
          self.window_profiler
              .record_draw_phases(profiler::DrawPhases {
-@@ -4202,6 +4786,10 @@ impl Window {
+@@ -4202,6 +4806,10 @@ impl Window {
  
              let paint_start = self.paint_index();
              let content_mask = deferred_draw.content_mask;
@@ -4307,7 +4486,7 @@ index 4e2e1a7..c3a3eb8 100644
              if let Some(element) = deferred_draw.element.as_mut() {
                  let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                      self.with_rendered_view(deferred_draw.current_view, |window| {
-@@ -4217,6 +4805,19 @@ impl Window {
+@@ -4217,6 +4825,19 @@ impl Window {
                  self.reuse_paint(deferred_draw.paint_range.clone());
              }
              let paint_end = self.paint_index();
@@ -4327,7 +4506,7 @@ index 4e2e1a7..c3a3eb8 100644
              deferred_draw.paint_range = paint_start..paint_end;
          }
          self.next_frame.deferred_draws = deferred_draws;
-@@ -4289,6 +4890,7 @@ impl Window {
+@@ -4289,6 +4910,7 @@ impl Window {
                      prepaint_range: deferred_draw.prepaint_range.clone(),
                      paint_range: deferred_draw.paint_range.clone(),
                      accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -4335,7 +4514,7 @@ index 4e2e1a7..c3a3eb8 100644
                  }),
          );
      }
-@@ -4301,6 +4903,7 @@ impl Window {
+@@ -4301,6 +4923,7 @@ impl Window {
              mouse_listeners_index: self.next_frame.mouse_listeners.len(),
              input_handlers_index: self.next_frame.input_handlers.len(),
              cursor_styles_index: self.next_frame.cursor_styles.len(),
@@ -4343,7 +4522,7 @@ index 4e2e1a7..c3a3eb8 100644
              accessed_element_states_index: self.next_frame.accessed_element_states.len(),
              tab_handle_index: self.next_frame.tab_stops.paint_index(),
              line_layout_index: self.text_system.layout_index(),
-@@ -4328,6 +4931,14 @@ impl Window {
+@@ -4328,6 +4951,14 @@ impl Window {
                  .iter_mut()
                  .map(|handler| handler.take()),
          );
@@ -4358,7 +4537,7 @@ index 4e2e1a7..c3a3eb8 100644
          self.next_frame.mouse_listeners.extend(
              self.rendered_frame.mouse_listeners
                  [range.start.mouse_listeners_index..range.end.mouse_listeners_index]
-@@ -4416,6 +5027,9 @@ impl Window {
+@@ -4416,6 +5047,9 @@ impl Window {
      ) -> R {
          self.invalidator.debug_assert_paint_or_prepaint();
          if let Some(mask) = mask {
@@ -4368,7 +4547,7 @@ index 4e2e1a7..c3a3eb8 100644
              let mask = mask.intersect(&self.content_mask());
              self.content_mask_stack.push(mask);
              let result = f(self);
-@@ -4458,7 +5072,9 @@ impl Window {
+@@ -4458,7 +5092,9 @@ impl Window {
          result
      }
  
@@ -4379,7 +4558,7 @@ index 4e2e1a7..c3a3eb8 100644
          &mut self,
          opacity: Option<f32>,
          f: impl FnOnce(&mut Self) -> R,
-@@ -4772,6 +5388,7 @@ impl Window {
+@@ -4772,6 +5408,7 @@ impl Window {
              prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
              paint_range: PaintIndex::default()..PaintIndex::default(),
              accessed_entities: FxHashSet::default(),
@@ -4387,7 +4566,7 @@ index 4e2e1a7..c3a3eb8 100644
          });
      }
  
-@@ -4780,10 +5397,201 @@ impl Window {
+@@ -4780,10 +5417,201 @@ impl Window {
      /// for performance reasons.
      ///
      /// This method should only be called as part of the paint phase of element drawing.
@@ -4589,7 +4768,7 @@ index 4e2e1a7..c3a3eb8 100644
          let clipped_bounds = bounds.intersect(&content_mask.bounds);
          if !clipped_bounds.is_empty() {
              self.next_frame
-@@ -4816,9 +5624,12 @@ impl Window {
+@@ -4816,9 +5644,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -4602,7 +4781,7 @@ index 4e2e1a7..c3a3eb8 100644
              if shadow.inset {
                  continue;
              }
-@@ -4838,6 +5649,55 @@ impl Window {
+@@ -4838,6 +5669,55 @@ impl Window {
          }
      }
  
@@ -4658,7 +4837,7 @@ index 4e2e1a7..c3a3eb8 100644
      /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
      /// be called after the element's background so the shadow layers on top of the fill.
      /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.
-@@ -4852,9 +5712,12 @@ impl Window {
+@@ -4852,9 +5732,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -4671,7 +4850,7 @@ index 4e2e1a7..c3a3eb8 100644
              if !shadow.inset {
                  continue;
              }
-@@ -4935,6 +5798,12 @@ impl Window {
+@@ -4935,6 +5818,12 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let opacity = self.element_opacity();
@@ -4684,7 +4863,7 @@ index 4e2e1a7..c3a3eb8 100644
          let snapped_bounds = self.snap_bounds(quad.bounds);
          let snapped_border_widths = self.snap_border_widths(quad.border_widths);
          let quad = Quad {
-@@ -5009,6 +5878,11 @@ impl Window {
+@@ -5009,6 +5898,11 @@ impl Window {
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          path.content_mask = content_mask;
@@ -4696,7 +4875,7 @@ index 4e2e1a7..c3a3eb8 100644
          let color: Background = color.into();
          path.color = color.opacity(opacity);
          self.next_frame
-@@ -5042,7 +5916,10 @@ impl Window {
+@@ -5042,7 +5936,10 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -4708,7 +4887,7 @@ index 4e2e1a7..c3a3eb8 100644
          let bounds = Bounds {
              origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
              size: size(self.snap_stroke(width), self.snap_stroke(height)),
-@@ -5054,7 +5931,7 @@ impl Window {
+@@ -5054,7 +5951,7 @@ impl Window {
              pad: 0,
              bounds,
              content_mask: self.snapped_content_mask(),
@@ -4717,7 +4896,7 @@ index 4e2e1a7..c3a3eb8 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +5957,9 @@ impl Window {
+@@ -5080,6 +5977,9 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
@@ -4727,7 +4906,7 @@ index 4e2e1a7..c3a3eb8 100644
          let glyph_origin = origin.scale(scale_factor);
  
          let quantized_origin = Point::new(
-@@ -5100,7 +5980,7 @@ impl Window {
+@@ -5100,7 +6000,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant,
@@ -4736,7 +4915,7 @@ index 4e2e1a7..c3a3eb8 100644
              is_emoji: false,
              subpixel_rendering,
              dilation,
-@@ -5183,6 +6063,8 @@ impl Window {
+@@ -5183,6 +6083,8 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -4745,7 +4924,7 @@ index 4e2e1a7..c3a3eb8 100644
          let glyph_origin = origin.scale(scale_factor);
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5190,7 +6072,7 @@ impl Window {
+@@ -5190,7 +6092,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -4754,7 +4933,7 @@ index 4e2e1a7..c3a3eb8 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5242,7 +6124,7 @@ impl Window {
+@@ -5242,7 +6144,7 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -4763,7 +4942,7 @@ index 4e2e1a7..c3a3eb8 100644
  
          let params = RenderSvgParams {
              path,
-@@ -5311,6 +6193,9 @@ impl Window {
+@@ -5311,6 +6213,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -4773,7 +4952,7 @@ index 4e2e1a7..c3a3eb8 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6204,75 @@ impl Window {
+@@ -5319,23 +6224,75 @@ impl Window {
              return Ok(());
          }
  
@@ -4858,7 +5037,7 @@ index 4e2e1a7..c3a3eb8 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6348,7 @@ impl Window {
+@@ -5411,7 +6368,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -4867,7 +5046,7 @@ index 4e2e1a7..c3a3eb8 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6358,187 @@ impl Window {
+@@ -5421,15 +6378,187 @@ impl Window {
          });
      }
  
@@ -5055,7 +5234,7 @@ index 4e2e1a7..c3a3eb8 100644
          }
  
          Ok(())
-@@ -5444,6 +6553,7 @@ impl Window {
+@@ -5444,6 +6573,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -5063,7 +5242,7 @@ index 4e2e1a7..c3a3eb8 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6635,7 @@ impl Window {
+@@ -5525,6 +6655,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -5071,7 +5250,7 @@ index 4e2e1a7..c3a3eb8 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5665,6 +6776,11 @@ impl Window {
+@@ -5665,6 +6796,11 @@ impl Window {
          }
      }
  
@@ -5083,7 +5262,7 @@ index 4e2e1a7..c3a3eb8 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +6980,7 @@ impl Window {
+@@ -5864,6 +7000,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -5091,7 +5270,7 @@ index 4e2e1a7..c3a3eb8 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -6918,6 +8035,13 @@ impl Window {
+@@ -6918,6 +8055,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -5105,7 +5284,7 @@ index 4e2e1a7..c3a3eb8 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8049,31 @@ impl Window {
+@@ -6925,14 +8069,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -5137,7 +5316,7 @@ index 4e2e1a7..c3a3eb8 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8298,21 @@ impl Window {
+@@ -7157,6 +8318,21 @@ impl Window {
          }
      }
  
@@ -5159,7 +5338,7 @@ index 4e2e1a7..c3a3eb8 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -10517,6 +11673,69 @@ mod tests {
+@@ -10517,6 +11693,69 @@ mod tests {
      }
  }
  
@@ -5229,7 +5408,7 @@ index 4e2e1a7..c3a3eb8 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +11896,121 @@ mod inspector_tests {
+@@ -10677,4 +11916,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -6887,11 +7066,15 @@ index 82ff963..e0755bf 100644
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_atlas.rs b/crates/gpui_windows/src/directx_atlas.rs
-index 622c1cb..0fbf5df 100644
+index 622c1cb..5e58981 100644
 --- a/crates/gpui_windows/src/directx_atlas.rs
 +++ b/crates/gpui_windows/src/directx_atlas.rs
-@@ -13,6 +13,17 @@ use gpui::{
-     AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
+@@ -10,9 +10,65 @@ use windows::Win32::Graphics::{
+ 
+ use gpui::{
+     AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
+-    AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
++    AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size, TileId,
  };
  
 +/// Minimum tile width or height (in device pixels) at which polychrome `AtlasKey::Image` tiles are
@@ -6899,16 +7082,61 @@ index 622c1cb..0fbf5df 100644
 +/// transient media textures once those images are evicted.
 +const LARGE_IMAGE_MIN_DIM: i32 = 256;
 +
++/// Minimum tile width or height (in device pixels) at which polychrome `AtlasKey::Image` tiles get
++/// their own exact-size atlas texture so oversized banners neither over-allocate to `>= 1024 px`
++/// on the short axis nor share a sheet with unrelated large images.
++const DEDICATED_IMAGE_MIN_DIM: i32 = 1025;
++
++/// Minimum entry count in `DirectXAtlas` before `evict_unused_glyphs_and_svgs` scans the table.
++const GLYPH_EVICT_MIN_ENTRIES: usize = 256;
++
++const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
++    width: DevicePixels(1024),
++    height: DevicePixels(1024),
++};
++
++// Max texture size for DirectX. See:
++// https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-resources-limits
++const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
++    width: DevicePixels(16384),
++    height: DevicePixels(16384),
++};
++
 +fn is_large_image_tile(is_image: bool, kind: AtlasTextureKind, size: Size<DevicePixels>) -> bool {
 +    is_image
 +        && kind == AtlasTextureKind::Polychrome
 +        && (size.width.0 >= LARGE_IMAGE_MIN_DIM || size.height.0 >= LARGE_IMAGE_MIN_DIM)
 +}
 +
++fn is_dedicated_image_tile(
++    is_image: bool,
++    kind: AtlasTextureKind,
++    size: Size<DevicePixels>,
++) -> bool {
++    is_image
++        && kind == AtlasTextureKind::Polychrome
++        && (size.width.0 >= DEDICATED_IMAGE_MIN_DIM || size.height.0 >= DEDICATED_IMAGE_MIN_DIM)
++}
++
++fn atlas_texture_size(min_size: Size<DevicePixels>, dedicated: bool) -> Option<Size<DevicePixels>> {
++    if dedicated {
++        if min_size.width.0 <= 0
++            || min_size.height.0 <= 0
++            || min_size.width.0 > MAX_ATLAS_SIZE.width.0
++            || min_size.height.0 > MAX_ATLAS_SIZE.height.0
++        {
++            return None;
++        }
++        Some(min_size)
++    } else {
++        Some(min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE))
++    }
++}
++
  pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
  
  struct DirectXAtlasTextures {
-@@ -21,11 +32,15 @@ struct DirectXAtlasTextures {
+@@ -21,12 +77,17 @@ struct DirectXAtlasTextures {
      monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
      polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
      subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
@@ -6920,11 +7148,14 @@ index 622c1cb..0fbf5df 100644
  struct DirectXAtlasTexture {
      id: AtlasTextureId,
      bytes_per_pixel: u32,
+-    allocator: BucketedAtlasAllocator,
 +    large_image: bool,
-     allocator: BucketedAtlasAllocator,
++    dedicated: bool,
++    allocator: Option<BucketedAtlasAllocator>,
      texture: ID3D11Texture2D,
      view: [Option<ID3D11ShaderResourceView>; 1],
-@@ -40,6 +55,7 @@ impl DirectXAtlas {
+     live_atlas_keys: u32,
+@@ -40,6 +101,7 @@ impl DirectXAtlas {
              monochrome_textures: Default::default(),
              polychrome_textures: Default::default(),
              subpixel_textures: Default::default(),
@@ -6932,7 +7163,7 @@ index 622c1cb..0fbf5df 100644
          })))
      }
  
-@@ -68,6 +84,7 @@ impl DirectXAtlas {
+@@ -68,6 +130,7 @@ impl DirectXAtlas {
              textures.monochrome_textures = AtlasTextureList::default();
              textures.polychrome_textures = AtlasTextureList::default();
              textures.subpixel_textures = AtlasTextureList::default();
@@ -6940,7 +7171,7 @@ index 622c1cb..0fbf5df 100644
          });
      }
  }
-@@ -80,12 +97,20 @@ impl PlatformAtlas for DirectXAtlas {
+@@ -80,12 +143,28 @@ impl PlatformAtlas for DirectXAtlas {
              Option<(Size<DevicePixels>, std::borrow::Cow<'a, [u8]>)>,
          >,
      ) -> anyhow::Result<Option<AtlasTile>> {
@@ -6959,10 +7190,18 @@ index 622c1cb..0fbf5df 100644
 +    fn replace(&self, key: &AtlasKey, size: Size<DevicePixels>, bytes: &[u8]) -> bool {
 +        self.0.lock().replace(key, size, bytes)
 +    }
++
++    fn evict_unused_glyphs_and_svgs(&self, keep: &dyn Fn(AtlasTextureId, TileId) -> bool) -> usize {
++        let mut lock = self.0.lock();
++        if lock.len() <= GLYPH_EVICT_MIN_ENTRIES {
++            return 0;
++        }
++        lock.evict_unused_glyphs_and_svgs(keep)
++    }
  }
  
  impl AtlasBackend for DirectXAtlasTextures {
-@@ -105,6 +130,13 @@ impl AtlasBackend for DirectXAtlasTextures {
+@@ -105,6 +184,13 @@ impl AtlasBackend for DirectXAtlasTextures {
          Ok(tile)
      }
  
@@ -6976,19 +7215,33 @@ index 622c1cb..0fbf5df 100644
      fn remove(&mut self, tile: AtlasTile) {
          let id = tile.texture_id;
  
-@@ -136,6 +168,7 @@ impl DirectXAtlasTextures {
+@@ -119,7 +205,9 @@ impl AtlasBackend for DirectXAtlasTextures {
+         };
+ 
+         if let Some(mut texture) = texture_slot.take() {
+-            texture.allocator.deallocate(tile.tile_id.into());
++            if let Some(allocator) = texture.allocator.as_mut() {
++                allocator.deallocate(tile.tile_id.into());
++            }
+             texture.decrement_ref_count();
+             if texture.is_unreferenced() {
+                 textures.free_list.push(texture.id.index as usize);
+@@ -136,7 +224,9 @@ impl DirectXAtlasTextures {
          size: Size<DevicePixels>,
          texture_kind: AtlasTextureKind,
      ) -> Option<AtlasTile> {
+-        {
++        let dedicated = is_dedicated_image_tile(self.inserting_image, texture_kind, size);
 +        let large_image = is_large_image_tile(self.inserting_image, texture_kind, size);
-         {
++        if !dedicated {
              let textures = match texture_kind {
                  AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
-@@ -146,13 +179,14 @@ impl DirectXAtlasTextures {
+                 AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
+@@ -146,13 +236,14 @@ impl DirectXAtlasTextures {
              if let Some(tile) = textures
                  .iter_mut()
                  .rev()
-+                .filter(|texture| texture.large_image == large_image)
++                .filter(|texture| !texture.dedicated && texture.large_image == large_image)
                  .find_map(|texture| texture.allocate(size))
              {
                  return Some(tile);
@@ -6996,27 +7249,72 @@ index 622c1cb..0fbf5df 100644
          }
  
 -        let texture = self.push_texture(size, texture_kind)?;
-+        let texture = self.push_texture(size, texture_kind, large_image)?;
++        let texture = self.push_texture(size, texture_kind, large_image, dedicated)?;
          texture.allocate(size)
      }
  
-@@ -160,6 +194,7 @@ impl DirectXAtlasTextures {
+@@ -160,18 +251,10 @@ impl DirectXAtlasTextures {
          &mut self,
          min_size: Size<DevicePixels>,
          kind: AtlasTextureKind,
 +        large_image: bool,
++        dedicated: bool,
      ) -> Option<&mut DirectXAtlasTexture> {
-         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-             width: DevicePixels(1024),
-@@ -236,6 +271,7 @@ impl DirectXAtlasTextures {
+-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
+-            width: DevicePixels(1024),
+-            height: DevicePixels(1024),
+-        };
+-        // Max texture size for DirectX. See:
+-        // https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-resources-limits
+-        const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
+-            width: DevicePixels(16384),
+-            height: DevicePixels(16384),
+-        };
+-        let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
++        let size = atlas_texture_size(min_size, dedicated)?;
+         let pixel_format;
+         let bind_flag;
+         let bytes_per_pixel;
+@@ -236,7 +319,10 @@ impl DirectXAtlasTextures {
                  kind,
              },
              bytes_per_pixel,
+-            allocator: etagere::BucketedAtlasAllocator::new(device_size_to_etagere(size)),
 +            large_image,
-             allocator: etagere::BucketedAtlasAllocator::new(device_size_to_etagere(size)),
++            dedicated,
++            allocator: (!dedicated)
++                .then(|| etagere::BucketedAtlasAllocator::new(device_size_to_etagere(size))),
              texture,
              view,
-@@ -281,7 +317,7 @@ impl DirectXAtlasTexture {
+             live_atlas_keys: 0,
+@@ -262,7 +348,25 @@ impl DirectXAtlasTextures {
+ 
+ impl DirectXAtlasTexture {
+     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
+-        let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
++        if self.dedicated {
++            if self.live_atlas_keys > 0 {
++                return None;
++            }
++            self.live_atlas_keys = 1;
++            return Some(AtlasTile {
++                texture_id: self.id,
++                tile_id: TileId(0),
++                bounds: Bounds {
++                    origin: Point::default(),
++                    size,
++                },
++                padding: 0,
++            });
++        }
++        let allocation = self
++            .allocator
++            .as_mut()?
++            .allocate(device_size_to_etagere(size))?;
+         let tile = AtlasTile {
+             texture_id: self.id,
+             tile_id: allocation.id.into(),
+@@ -281,7 +385,7 @@ impl DirectXAtlasTexture {
          device_context: &ID3D11DeviceContext,
          bounds: Bounds<DevicePixels>,
          bytes: &[u8],
@@ -7025,7 +7323,7 @@ index 622c1cb..0fbf5df 100644
          // `UpdateSubresource` reads `row_pitch * height` bytes from `bytes` based on the
          // `D3D11_BOX` below. If the caller hands us a slice shorter than that, the driver would
          // over-read past the end of the source buffer (potentially by multiple megabytes), so bail
-@@ -298,7 +334,7 @@ impl DirectXAtlasTexture {
+@@ -298,7 +402,7 @@ impl DirectXAtlasTexture {
                  bounds.size.height.0,
                  expected,
              );
@@ -7034,7 +7332,7 @@ index 622c1cb..0fbf5df 100644
          }
          unsafe {
              device_context.UpdateSubresource(
-@@ -317,6 +353,7 @@ impl DirectXAtlasTexture {
+@@ -317,6 +421,7 @@ impl DirectXAtlasTexture {
                  0,
              );
          }
@@ -7042,7 +7340,7 @@ index 622c1cb..0fbf5df 100644
      }
  
      fn decrement_ref_count(&mut self) {
-@@ -376,6 +413,7 @@ mod tests {
+@@ -376,6 +481,7 @@ mod tests {
          AtlasKey::Image(RenderImageParams {
              image_id: ImageId(image_id),
              frame_index: 0,
@@ -7050,7 +7348,7 @@ index 622c1cb..0fbf5df 100644
          })
      }
  
-@@ -389,15 +427,61 @@ mod tests {
+@@ -389,15 +495,61 @@ mod tests {
              .expect("callback returns Some")
      }
  
@@ -7115,7 +7413,7 @@ index 622c1cb..0fbf5df 100644
          };
          let big = Size {
              width: DevicePixels(700),
-@@ -408,7 +492,7 @@ mod tests {
+@@ -408,7 +560,7 @@ mod tests {
          let big_key_a = make_image_key(2);
          let big_key_b = make_image_key(3);
  
@@ -7124,7 +7422,7 @@ index 622c1cb..0fbf5df 100644
          let tile_a = insert_tile(&atlas, big_key_a.clone(), big);
          assert_eq!(keeper_tile.texture_id, tile_a.texture_id);
  
-@@ -417,4 +501,57 @@ mod tests {
+@@ -417,4 +569,232 @@ mod tests {
          let tile_b = insert_tile(&atlas, big_key_b, big);
          assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
      }
@@ -7180,6 +7478,181 @@ index 622c1cb..0fbf5df 100644
 +        // A new small image still lands on the small sheet, never the large sheet.
 +        let small_tile = insert_tile(&atlas, make_image_key(15), avatar_size);
 +        assert_eq!(small_tile.texture_id, avatar_tile.texture_id);
++    }
++
++    fn make_mono_glyph_key(glyph_id: u32) -> AtlasKey {
++        AtlasKey::Glyph(gpui::RenderGlyphParams {
++            font_id: gpui::FontId(0),
++            glyph_id: gpui::GlyphId(glyph_id),
++            font_size: gpui::px(24.0),
++            subpixel_variant: Point::default(),
++            scale_factor: 1.0,
++            is_emoji: false,
++            subpixel_rendering: false,
++            dilation: 0,
++        })
++    }
++
++    fn make_svg_key(path: &'static str) -> AtlasKey {
++        AtlasKey::Svg(gpui::RenderSvgParams {
++            path: path.into(),
++            size: Size {
++                width: DevicePixels(32),
++                height: DevicePixels(32),
++            },
++        })
++    }
++
++    #[test]
++    fn test_is_dedicated_image_tile_and_exact_sizing() {
++        let sz = |w, h| Size {
++            width: DevicePixels(w),
++            height: DevicePixels(h),
++        };
++        assert!(!is_dedicated_image_tile(
++            true,
++            AtlasTextureKind::Polychrome,
++            sz(1024, 1024)
++        ));
++        assert!(is_dedicated_image_tile(
++            true,
++            AtlasTextureKind::Polychrome,
++            sz(1025, 240)
++        ));
++        assert!(is_dedicated_image_tile(
++            true,
++            AtlasTextureKind::Polychrome,
++            sz(240, 1025)
++        ));
++        assert!(!is_dedicated_image_tile(
++            false,
++            AtlasTextureKind::Polychrome,
++            sz(1280, 720)
++        ));
++        assert!(!is_dedicated_image_tile(
++            true,
++            AtlasTextureKind::Monochrome,
++            sz(1280, 720)
++        ));
++
++        assert_eq!(atlas_texture_size(sz(1025, 241), true), Some(sz(1025, 241)));
++        assert_eq!(
++            atlas_texture_size(sz(16384, 16384), true),
++            Some(sz(16384, 16384))
++        );
++        assert_eq!(atlas_texture_size(sz(16385, 240), true), None);
++        assert_eq!(atlas_texture_size(sz(1025, 0), true), None);
++        assert_eq!(
++            atlas_texture_size(sz(1280, 240), false),
++            Some(sz(1280, 1024))
++        );
++    }
++
++    #[test]
++    fn test_dedicated_oversized_image_exact_size_isolated_and_dropped() {
++        let Some(atlas) = create_atlas() else {
++            return;
++        };
++
++        let banner_size = Size {
++            width: DevicePixels(1025),
++            height: DevicePixels(241),
++        };
++        let other_large_size = Size {
++            width: DevicePixels(256),
++            height: DevicePixels(256),
++        };
++
++        let banner_key = make_image_key(100);
++        let other_key = make_image_key(101);
++        let banner_tile = insert_tile(&atlas, banner_key.clone(), banner_size);
++        assert_eq!(banner_tile.bounds.origin, Point::default());
++        assert_eq!(banner_tile.bounds.size, banner_size);
++
++        {
++            let lock = atlas.0.lock();
++            let tex = lock
++                .backend
++                .texture(banner_tile.texture_id)
++                .expect("dedicated texture should exist");
++            assert!(tex.dedicated);
++            let mut desc = D3D11_TEXTURE2D_DESC::default();
++            unsafe {
++                tex.texture.GetDesc(&mut desc);
++            }
++            assert_eq!((desc.Width, desc.Height), (1025, 241));
++        }
++
++        // Unrelated large image tiles must never share a dedicated oversized banner texture.
++        let other_tile = insert_tile(&atlas, other_key, other_large_size);
++        assert_ne!(other_tile.texture_id, banner_tile.texture_id);
++
++        // In-place replacement works for the exact same size on the dedicated texture.
++        let replacement = vec![0x7Fu8; (1025 * 241 * 4) as usize];
++        assert!(atlas.replace(&banner_key, banner_size, &replacement));
++
++        // Removing the single oversized image drops its dedicated texture immediately while
++        // keeping the regular large-image sheet alive.
++        atlas.remove(&banner_key);
++        assert!(atlas.get_texture_view(banner_tile.texture_id).is_none());
++        assert!(atlas.get_texture_view(other_tile.texture_id).is_some());
++    }
++
++    #[test]
++    fn test_evict_unused_glyphs_and_svgs_threshold_and_page_drop() {
++        let Some(atlas) = create_atlas() else {
++            return;
++        };
++
++        let glyph_size = Size {
++            width: DevicePixels(64),
++            height: DevicePixels(64),
++        };
++        let svg_size = Size {
++            width: DevicePixels(32),
++            height: DevicePixels(32),
++        };
++
++        let img_key = make_image_key(200);
++        let img_tile = insert_tile(&atlas, img_key.clone(), svg_size);
++        let kept_glyph_key = make_mono_glyph_key(0);
++        let kept_glyph_tile = insert_tile(&atlas, kept_glyph_key.clone(), glyph_size);
++        let kept_svg_key = make_svg_key("icons/keep.svg");
++        let kept_svg_tile = insert_tile(&atlas, kept_svg_key.clone(), svg_size);
++        let drop_svg_key = make_svg_key("icons/drop.svg");
++        let _drop_svg_tile = insert_tile(&atlas, drop_svg_key.clone(), svg_size);
++
++        // At or below 256 total entries, eviction skips scanning and returns 0.
++        assert_eq!(atlas.evict_unused_glyphs_and_svgs(&|_, _| false), 0);
++
++        let mut second_page_id = None;
++        for glyph_id in 1..=300u32 {
++            let tile = insert_tile(&atlas, make_mono_glyph_key(glyph_id), glyph_size);
++            if tile.texture_id != kept_glyph_tile.texture_id {
++                second_page_id = Some(tile.texture_id);
++            }
++        }
++        let second_page_id =
++            second_page_id.expect("300 64x64 glyphs must spill onto a second 1024x1024 sheet");
++        assert!(atlas.get_texture_view(second_page_id).is_some());
++
++        let evicted = atlas.evict_unused_glyphs_and_svgs(&|tex, tile_id| {
++            (tex, tile_id) == (kept_glyph_tile.texture_id, kept_glyph_tile.tile_id)
++                || (tex, tile_id) == (kept_svg_tile.texture_id, kept_svg_tile.tile_id)
++        });
++        assert_eq!(evicted, 301);
++
++        // Emptied second monochrome glyph page is dropped immediately, while page 0 and the
++        // unkept polychrome image sheet remain alive.
++        assert!(atlas.get_texture_view(second_page_id).is_none());
++        assert!(atlas.get_texture_view(kept_glyph_tile.texture_id).is_some());
++        assert!(atlas.get_texture_view(img_tile.texture_id).is_some());
++        let lock = atlas.0.lock();
++        assert!(lock.contains(&img_key));
++        assert!(lock.contains(&kept_glyph_key));
++        assert!(lock.contains(&kept_svg_key));
++        assert!(!lock.contains(&drop_svg_key));
++        assert_eq!(lock.len(), 3);
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
