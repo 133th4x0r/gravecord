@@ -2541,11 +2541,7 @@ impl Root {
             .map_or(0., |lines| {
                 8. + lines.len() as f32 * 16. + lines.len().saturating_sub(1) as f32 * 2.
             });
-        let notice_h = if self.notice_bar(cx).is_some() {
-            36.
-        } else {
-            0.
-        };
+        let notice_h = self.notice_bar_height(cx);
         (f32::from(window.viewport_size().height) - title_h - dev_h - notice_h).max(1.)
     }
 
@@ -10861,7 +10857,53 @@ impl Root {
     /// A topic with markup goes through the markdown text (`parseTruncatedTopic` of module 46054).
     /// A click opens Channel Topic (module 181094, `handleOpenTopic`), unless it was on a link, a mention or an emoji
     /// of the topic. Renders the linked lobby badge when `linked_lobby_application_id` is set.
-    fn header_topic(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Modules 96787 / 885902 / 278296: `• Discoverable` header indicator with rich bottom tooltip.
+    fn header_discoverable(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.in_favorites() {
+            return None;
+        }
+        let guild = self.current_guild()?;
+        let channel_id = self.channel?;
+        if !dc_state::is_channel_discoverable_header(guild, channel_id, &self.stores.experiments) {
+            return None;
+        }
+        let label = div()
+            .flex_none()
+            .cursor_default()
+            .text_size(px(14.))
+            .line_height(px(18.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--text-muted"))
+            .child(dc_intl::t("uneDIi"));
+        let tipped = self.with_tip(
+            SharedString::from(format!("header-discoverable-{channel_id}")),
+            tooltip::Tip::body(
+                tooltip::Body::Rich(dc_intl::t("uneDIi").into(), dc_intl::t("01KOls").into()),
+                tooltip::Side::Bottom,
+            ),
+            label,
+            cx,
+        );
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(4.))
+                        .ml(px(4.))
+                        .mr(px(12.))
+                        .rounded_full()
+                        .bg(color("--background-mod-strong")),
+                )
+                .child(tipped)
+                .into_any_element(),
+        )
+    }
+
+    fn header_topic(&self, leading_bar: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.guild?;
         // `showTopic: !h && !u` of module 289287: no topic beside the Favorites breadcrumb.
         if self.in_favorites() {
@@ -10950,20 +10992,28 @@ impl Root {
                     }
                 })
         });
+        let divider = if leading_bar {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(px(16.))
+                .ml(px(8.))
+                .bg(color("--border-subtle"))
+        } else {
+            div()
+                .flex_none()
+                .size(px(4.))
+                .mx(px(4.))
+                .rounded_full()
+                .bg(color("--background-mod-strong"))
+        };
         Some(
             div()
                 .flex()
                 .items_center()
                 .min_w(px(0.))
                 .flex_1()
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(4.))
-                        .mx(px(4.))
-                        .rounded_full()
-                        .bg(color("--background-mod-strong")),
-                )
+                .child(divider)
                 .children(lobby_el)
                 .children(topic_el)
                 .into_any_element(),
@@ -10997,7 +11047,8 @@ impl Root {
                 (forum.id, forum.name.clone(), channel_icon::name(&facts))
             });
         let dm_channel = self.current_dm().map(|channel| channel.id);
-        let topic = self.header_topic(cx);
+        let discoverable = self.header_discoverable(cx);
+        let topic = self.header_topic(discoverable.is_some(), cx);
         let has_topic = topic.is_some();
         let dm_user = self
             .current_dm()
@@ -11435,6 +11486,7 @@ impl Root {
                         )
                     }),
             )
+            .children(discoverable)
             .children(topic)
             // With a topic the topic takes the free space (`children_ybUK7Z` is `flex: 1 1 0`), so it is cut before the
             // toolbar gives up any width.
@@ -18969,7 +19021,6 @@ impl Render for Root {
                             ))
                         }),
                 )
-                .children(self.notice_bar(cx))
                 .child({
                     let rail = self
                         .regions
