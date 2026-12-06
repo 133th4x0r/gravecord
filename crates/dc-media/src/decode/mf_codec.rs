@@ -67,6 +67,7 @@ pub(super) struct MfCodecDecoder {
     backend_name: &'static str,
     output: Option<OutputFormat>,
     provides_samples: bool,
+    gpu_output: bool,
     last_pts: i64,
 }
 
@@ -76,6 +77,21 @@ impl MfCodecDecoder {
     }
 
     pub(super) fn open_with_hardware(config: &VodConfig, prefer_d3d11: bool) -> Result<Self> {
+        Self::open_with_options(config, prefer_d3d11, false, None, true)
+    }
+
+    /// Probes CPU-only Media Foundation candidates without touching the shared D3D11 device.
+    pub(super) fn open_cpu_only(config: &VodConfig) -> Result<Self> {
+        Self::open_with_options(config, false, false, None, false)
+    }
+
+    pub(super) fn open_with_options(
+        config: &VodConfig,
+        prefer_d3d11: bool,
+        gpu_output: bool,
+        adapter_luid: Option<u64>,
+        allow_d3d11_fallback: bool,
+    ) -> Result<Self> {
         let subtype = codec_subtype(config.codec)
             .ok_or(Error::Unsupported("unsupported Media Foundation codec"))?;
         let runtime = Runtime::open()?;
@@ -93,14 +109,23 @@ impl MfCodecDecoder {
                 let friendly = unsafe { friendly_name(&activate) };
                 // Try D3D11 hardware decode first; if DXVA rejects this codec/profile (e.g. VP8 on GPUs without
                 // hardware VP8 decode), retry the same MFT in CPU mode.
-                let attempt = Self::open_candidate(config, subtype, activate.clone(), true)
-                    .or_else(|_| Self::open_candidate(config, subtype, activate, false));
+                let attempt = Self::open_candidate(
+                    config,
+                    subtype,
+                    activate.clone(),
+                    true,
+                    gpu_output,
+                    adapter_luid,
+                )
+                .or_else(|_| Self::open_candidate(config, subtype, activate, false, false, None));
                 match attempt {
                     Ok(decoder) => {
                         tracing::debug!(
                             codec = config.codec.label(),
                             mft = friendly.as_deref().unwrap_or("unknown"),
                             backend = decoder.backend_name,
+                            adapter_luid = ?decoder.d3d11.as_ref().map(D3d11Readback::adapter_luid),
+                            gpu_output = decoder.gpu_output,
                             "Media Foundation VOD decoder opened"
                         );
                         drop(runtime);
@@ -119,10 +144,15 @@ impl MfCodecDecoder {
             return Err(last_err);
         }
 
-        // CPU-preferred path (single-frame thumbnails): try every candidate without touching the shared D3D11 device
-        // first, then fall back to D3D11 only if no candidate accepts CPU mode (hardware-only MFT).
+        // CPU-preferred path (thumbnails or slot-capped streams): try every candidate without touching the shared
+        // D3D11 device first, then optionally fall back to D3D11 only if no candidate accepts CPU mode.
+        let passes: &[bool] = if allow_d3d11_fallback {
+            &[false, true]
+        } else {
+            &[false]
+        };
         let mut first_pass = Some(candidates);
-        for use_d3d11 in [false, true] {
+        for &use_d3d11 in passes {
             let pass_candidates = match first_pass.take() {
                 Some(initial) => initial,
                 // Re-enumerate fresh `IMFActivate` objects after `ShutdownObject()` ran on pass 1 drops.
@@ -131,12 +161,23 @@ impl MfCodecDecoder {
             };
             for activate in pass_candidates {
                 let friendly = unsafe { friendly_name(&activate) };
-                match Self::open_candidate(config, subtype, activate, use_d3d11) {
+                let candidate_gpu = use_d3d11 && gpu_output;
+                let candidate_luid = use_d3d11.then_some(adapter_luid).flatten();
+                match Self::open_candidate(
+                    config,
+                    subtype,
+                    activate,
+                    use_d3d11,
+                    candidate_gpu,
+                    candidate_luid,
+                ) {
                     Ok(decoder) => {
                         tracing::debug!(
                             codec = config.codec.label(),
                             mft = friendly.as_deref().unwrap_or("unknown"),
                             backend = decoder.backend_name,
+                            adapter_luid = ?decoder.d3d11.as_ref().map(D3d11Readback::adapter_luid),
+                            gpu_output = decoder.gpu_output,
                             "Media Foundation VOD decoder opened"
                         );
                         drop(runtime);
@@ -162,6 +203,8 @@ impl MfCodecDecoder {
         subtype: GUID,
         activate: IMFActivate,
         use_d3d11: bool,
+        gpu_output: bool,
+        adapter_luid: Option<u64>,
     ) -> Result<Self> {
         let runtime = Runtime::open()?;
         // SAFETY: standard COM/MF calls on this thread; objects are dropped in declaration order.
@@ -187,7 +230,7 @@ impl MfCodecDecoder {
             if use_d3d11
                 && let Ok(attrs) = transform.GetAttributes()
                 && attrs.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0
-                && let Ok(mut readback) = D3d11Readback::open()
+                && let Ok(mut readback) = D3d11Readback::open_for_adapter(adapter_luid)
             {
                 match transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, readback.manager_raw())
                 {
@@ -229,6 +272,7 @@ impl MfCodecDecoder {
                 set_input(false)?;
             }
 
+            let gpu_output = d3d11.is_some() && gpu_output;
             let mut decoder = Self {
                 transform,
                 d3d11,
@@ -239,6 +283,7 @@ impl MfCodecDecoder {
                 backend_name,
                 output: None,
                 provides_samples: false,
+                gpu_output,
                 last_pts: 0,
             };
             decoder.negotiate_output()?;
@@ -264,6 +309,10 @@ impl MfCodecDecoder {
 
     pub(super) fn uses_d3d11(&self) -> bool {
         self.d3d11.is_some()
+    }
+
+    pub(super) fn output_dimensions(&self) -> Option<(u32, u32)> {
+        self.output.map(|o| (o.crop.2, o.crop.3))
     }
 
     pub(super) fn decode_vod(
@@ -542,28 +591,37 @@ impl MfCodecDecoder {
     }
 
     fn read_sample(&mut self, sample: &IMFSample, format: OutputFormat) -> Result<Picture> {
-        if let Some(readback) = self.d3d11.as_mut()
-            && let Some(picture) = readback.read_sample_texture(
-                sample,
-                MAX_OUTPUT_BYTES,
-                |bytes, tex_width, tex_height, row_pitch| {
-                    let surface_fmt = OutputFormat {
-                        width: tex_width,
-                        height: tex_height,
-                        stride: row_pitch,
-                        crop: (
-                            format.crop.0,
-                            format.crop.1,
-                            format.crop.2.min(tex_width.saturating_sub(format.crop.0)),
-                            format.crop.3.min(tex_height.saturating_sub(format.crop.1)),
-                        ),
-                        kind: format.kind,
-                    };
-                    decode_surface(bytes, surface_fmt)
-                },
-            )?
-        {
-            return Ok(picture);
+        if let Some(readback) = self.d3d11.as_mut() {
+            let read_cpu = |bytes: &[u8], tex_width, tex_height, row_pitch| {
+                let surface_fmt = OutputFormat {
+                    width: tex_width,
+                    height: tex_height,
+                    stride: row_pitch,
+                    crop: (
+                        format.crop.0,
+                        format.crop.1,
+                        format.crop.2.min(tex_width.saturating_sub(format.crop.0)),
+                        format.crop.3.min(tex_height.saturating_sub(format.crop.1)),
+                    ),
+                    kind: format.kind,
+                };
+                decode_surface(bytes, surface_fmt)
+            };
+            // Only 8-bit NV12 exports zero-copy shared textures; P010 (10-bit) and I420 go through
+            // `read_sample_texture` -> `decode_surface` (e.g. `crop_p010_to_nv12` -> CPU `Layout::Nv12`).
+            let maybe = if self.gpu_output && format.kind == PixelKind::Nv12 {
+                readback.export_or_read_sample_nv12(
+                    sample,
+                    format.crop,
+                    MAX_OUTPUT_BYTES,
+                    read_cpu,
+                )?
+            } else {
+                readback.read_sample_texture(sample, MAX_OUTPUT_BYTES, read_cpu)?
+            };
+            if let Some(picture) = maybe {
+                return Ok(picture);
+            }
         }
         // SAFETY: reads a CPU MF buffer (`IMF2DBuffer` or contiguous `IMFMediaBuffer`), balancing every lock.
         unsafe {

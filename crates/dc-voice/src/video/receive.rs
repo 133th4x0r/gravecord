@@ -1119,6 +1119,7 @@ impl Decoders {
                 let mut cost = Duration::from_millis(5);
                 // The colour the latest SPS of the stream declared.
                 let mut colour = dc_media::Colour::default();
+                let mut eviction_pli_sent = false;
                 loop {
                     loop {
                         match receive.try_recv() {
@@ -1180,6 +1181,14 @@ impl Decoders {
                     cost = (cost * 7 + decoding.elapsed()) / 8;
                     if decoder.needs_keyframe() {
                         flag.store(true, Ordering::Release);
+                    }
+                    if decoder.eviction_pending() {
+                        if !eviction_pli_sent {
+                            flag.store(true, Ordering::Release);
+                            eviction_pli_sent = true;
+                        }
+                    } else {
+                        eviction_pli_sent = false;
                     }
                 }
             })

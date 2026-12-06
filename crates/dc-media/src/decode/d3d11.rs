@@ -53,6 +53,28 @@ fn shared_pool() -> &'static Arc<DevicePool> {
     SHARED_POOL.get_or_init(|| Arc::new(DevicePool::new()))
 }
 
+/// Normalizes `target_luid` so `None` (default adapter) and `Some(default_luid)` map to the same slot-table bucket.
+pub(super) fn resolve_adapter_luid(target_luid: Option<u64>) -> u64 {
+    if let Some(luid) = target_luid {
+        return luid;
+    }
+    if let Some(live) = shared_pool().live_default_luid() {
+        return live;
+    }
+    static DEFAULT_LUID: OnceLock<u64> = OnceLock::new();
+    *DEFAULT_LUID.get_or_init(|| {
+        // SAFETY: DXGI factory and adapter 0 descriptor query with stack-local out-pointers only.
+        unsafe {
+            CreateDXGIFactory1::<IDXGIFactory1>()
+                .ok()
+                .and_then(|factory| factory.EnumAdapters1(0).ok())
+                .and_then(|adapter| adapter.GetDesc1().ok())
+                .map(|desc| pack_luid(desc.AdapterLuid))
+                .unwrap_or(0)
+        }
+    })
+}
+
 #[inline]
 fn pack_luid(luid: LUID) -> u64 {
     ((luid.HighPart as u32 as u64) << 32) | (luid.LowPart as u64)
@@ -122,6 +144,14 @@ impl DevicePool {
         self.slots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn live_default_luid(&self) -> Option<u64> {
+        let slots = self.lock_slots();
+        slots
+            .iter()
+            .find(|entry| entry.is_default && entry.weak.strong_count() > 0)
+            .map(|entry| entry.adapter_luid)
     }
 
     fn acquire(self: &Arc<Self>, target_luid: Option<u64>) -> Result<Arc<SharedDevice>> {
@@ -1061,11 +1091,6 @@ pub(super) struct D3d11Readback {
 }
 
 impl D3d11Readback {
-    /// Acquires a handle to the shared D3D11 video device on the default adapter, creating one on demand.
-    pub(super) fn open() -> Result<Self> {
-        Self::open_for_adapter(None)
-    }
-
     /// Acquires a handle to the shared D3D11 video device matching `target_luid` (or the default adapter when `None`).
     pub(super) fn open_for_adapter(target_luid: Option<u64>) -> Result<Self> {
         Self::open_in(shared_pool(), target_luid)
@@ -1317,7 +1342,6 @@ impl D3d11Readback {
         self.shared.core.id
     }
 
-    #[cfg(test)]
     pub(super) fn adapter_luid(&self) -> u64 {
         self.shared.core.adapter_luid
     }
