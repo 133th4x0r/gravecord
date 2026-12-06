@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::LUID,
-        Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
+        Graphics::{
+            Direct3D11::ID3D11Texture2D,
+            Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
+        },
         Media::MediaFoundation::*,
         System::{Com::CoTaskMemFree, Variant::VARIANT},
     },
@@ -95,6 +98,7 @@ pub(super) struct Encoder {
     need_input: usize,
     have_output: usize,
     provides_samples: bool,
+    uses_d3d11: bool,
     max_bytes: usize,
     max_buffer_bytes: usize,
     size: usize,
@@ -250,19 +254,129 @@ fn rank_indices(
     order
 }
 
+/// Options for opening [`Encoder`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct OpenOptions {
+    pub gop_override: Option<u32>,
+    pub preferred: AdapterPreference,
+    /// Raw `IMFDXGIDeviceManager` pointer for zero-copy D3D11 input (`None` for CPU memory input).
+    pub d3d11_manager: Option<usize>,
+}
+
+struct OpenGuard<'a> {
+    transform: &'a IMFTransform,
+    d3d11_bound: bool,
+    armed: bool,
+}
+
+impl Drop for OpenGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // SAFETY: tear down a partially initialized MFT before releasing `_activate` / `_runtime`.
+        unsafe {
+            if self.d3d11_bound {
+                let _ = self.transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+            }
+            if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
+                let _ = shutdown.Shutdown();
+            }
+        }
+    }
+}
+
 impl Encoder {
-    /// Opens the first hardware encoder that accepts this configuration, preferring the capture/primary adapter's
-    /// LUID and PCI vendor before activating fallback MFTs from other GPUs.
+    /// Opens the first hardware encoder that accepts this configuration, preferring the primary adapter's LUID and
+    /// PCI vendor before activating fallback MFTs from other GPUs.
+    #[cfg(test)]
     pub(super) fn new_with_gop(config: Config, gop_override: Option<u32>) -> Result<Self> {
+        Self::new_with_options(
+            config,
+            OpenOptions {
+                gop_override,
+                ..OpenOptions::default()
+            },
+        )
+    }
+
+    /// Opens the first hardware encoder matching `options`. When `options.d3d11_manager` is `Some`, attempts
+    /// zero-copy D3D11 surface binding on candidates belonging to the preferred adapter first, then falls back cleanly
+    /// to CPU-memory Media Foundation encoding without cross-adapter manager binding.
+    pub(super) fn new_with_options(config: Config, options: OpenOptions) -> Result<Self> {
         let _runtime = Runtime::open()?;
-        let preferred = AdapterPreference::default().resolve();
-        // SAFETY: enumeration only; every returned activation object is owned by the Vec and inspected via metadata
-        // attributes without calling `ActivateObject` on lower-ranked candidates first.
-        let candidates = unsafe { hardware_encoders(preferred)? };
+        let preferred = options.preferred.resolve();
         let mut last = Error::unavailable("no hardware H.264 encoder");
+
+        if let Some(manager_raw) = options.d3d11_manager.filter(|&ptr| ptr != 0) {
+            // SAFETY: enumerates metadata only; never calls `ActivateObject` on non-matching GPUs for D3D11 binding.
+            let d3d_candidates = unsafe { d3d11_encoder_candidates(preferred) };
+            for (index, activate) in d3d_candidates.into_iter().enumerate() {
+                let name = unsafe { friendly_name(&activate) };
+                match Self::open(config, activate, options.gop_override, Some(manager_raw)) {
+                    Ok(encoder) => {
+                        tracing::debug!(
+                            index,
+                            name = name.as_deref().unwrap_or("unknown"),
+                            bitrate = config.bitrate,
+                            width = config.width,
+                            height = config.height,
+                            fps = config.fps,
+                            d3d11 = true,
+                            "hardware H.264 encoder opened"
+                        );
+                        return Ok(encoder);
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            index,
+                            name = name.as_deref().unwrap_or("unknown"),
+                            "hardware H.264 encoder {index} refused D3D11 mode: {error}"
+                        );
+                        last = error;
+                    }
+                }
+            }
+        }
+
+        // Try LUID-filtered candidates first before enumerating other GPUs so non-matching MFTs are not touched when
+        // the capture/primary adapter succeeds.
+        if let Some(luid) = preferred.luid {
+            // SAFETY: MFTEnum2 filters registered MFT metadata by `MFT_ENUM_ADAPTER_LUID`.
+            let luid_only = unsafe { rank_activates(mft_enum_for_luid(luid), true, preferred.vendor_id) };
+            for (index, activate) in luid_only.into_iter().enumerate() {
+                let name = unsafe { friendly_name(&activate) };
+                match Self::open(config, activate, options.gop_override, None) {
+                    Ok(encoder) => {
+                        tracing::debug!(
+                            index,
+                            name = name.as_deref().unwrap_or("unknown"),
+                            bitrate = config.bitrate,
+                            width = config.width,
+                            height = config.height,
+                            fps = config.fps,
+                            d3d11 = false,
+                            "hardware H.264 encoder opened"
+                        );
+                        return Ok(encoder);
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            index,
+                            name = name.as_deref().unwrap_or("unknown"),
+                            "hardware H.264 encoder {index} refused the configuration: {error}"
+                        );
+                        last = error;
+                    }
+                }
+            }
+        }
+
+        // SAFETY: fallback enumeration across all adapters, ordered by preferred LUID/vendor without activating first.
+        let candidates = unsafe { hardware_encoders(preferred)? };
         for (index, activate) in candidates.into_iter().enumerate() {
             let name = unsafe { friendly_name(&activate) };
-            match Self::open(config, activate, gop_override) {
+            match Self::open(config, activate, options.gop_override, None) {
                 Ok(encoder) => {
                     tracing::debug!(
                         index,
@@ -271,6 +385,7 @@ impl Encoder {
                         width = config.width,
                         height = config.height,
                         fps = config.fps,
+                        d3d11 = false,
                         "hardware H.264 encoder opened"
                     );
                     return Ok(encoder);
@@ -288,16 +403,36 @@ impl Encoder {
         Err(last)
     }
 
-    fn open(config: Config, activate: IMFActivate, gop_override: Option<u32>) -> Result<Self> {
+    /// Whether this encoder is bound to an `IMFDXGIDeviceManager` and accepts D3D11 NV12 surfaces directly.
+    pub(super) fn uses_d3d11(&self) -> bool {
+        self.uses_d3d11
+    }
+
+    #[cfg(test)]
+    pub(super) fn input_pool_stats(&self) -> (usize, usize) {
+        (self.input_pool.len(), self.input_pool.capacity())
+    }
+
+    fn open(
+        config: Config,
+        activate: IMFActivate,
+        gop_override: Option<u32>,
+        d3d11_manager: Option<usize>,
+    ) -> Result<Self> {
         let runtime = Runtime::open()?;
-        // SAFETY: Media Foundation owns returned COM objects; the activation array is cleared before its CoTaskMem
-        // allocation is released.
+        // SAFETY: Media Foundation owns returned COM objects; `guard` detaches any bound D3D11 manager and shuts down
+        // the transform on early error before `_activate` and `_runtime` drop.
         unsafe {
             let activate = Activated(activate);
             let transform: IMFTransform = activate
                 .0
                 .ActivateObject()
                 .map_err(|e| unavailable("activate", e))?;
+            let mut guard = OpenGuard {
+                transform: &transform,
+                d3d11_bound: false,
+                armed: true,
+            };
             let attributes = transform
                 .GetAttributes()
                 .map_err(|e| unavailable("attributes", e))?;
@@ -310,6 +445,19 @@ impl Encoder {
                 .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
                 .map_err(|e| unavailable("unlock", e))?;
             let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
+            let mut uses_d3d11 = false;
+            if let Some(manager_raw) = d3d11_manager {
+                if attributes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
+                    return Err(Error::unavailable(
+                        "hardware H.264 encoder is not D3D11-aware",
+                    ));
+                }
+                transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager_raw)
+                    .map_err(|e| unavailable("set D3D11 manager", e))?;
+                guard.d3d11_bound = true;
+                uses_d3d11 = true;
+            }
             let codec: ICodecAPI = transform.cast().map_err(|e| unavailable("codec api", e))?;
             let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
             // 0 is fastest, 100 slowest/highest GPU load: a balanced real-time preset keeps text sharp without
@@ -372,18 +520,30 @@ impl Encoder {
                 .map(|ty| read_sequence_header(&ty))
                 .unwrap_or_default();
 
-            let input_type = |colour: bool| -> Result<IMFMediaType> {
+            let try_input = |colour: bool, with_stride: bool| -> Result<()> {
                 let input = video_type(config, MFVideoFormat_NV12, colour)?;
-                input
-                    .SetUINT32(&MF_MT_DEFAULT_STRIDE, config.width)
-                    .map_err(|e| unavailable("stride", e))?;
-                Ok(input)
-            };
-            if transform.SetInputType(0, &input_type(true)?, 0).is_err() {
+                if with_stride {
+                    input
+                        .SetUINT32(&MF_MT_DEFAULT_STRIDE, config.width)
+                        .map_err(|e| unavailable("stride", e))?;
+                }
                 transform
-                    .SetInputType(0, &input_type(false)?, 0)
-                    .map_err(|e| unavailable("input type", e))?;
+                    .SetInputType(0, &input, 0)
+                    .map_err(|e| unavailable("input type", e))
+            };
+            let attempts: &[(bool, bool)] = if uses_d3d11 {
+                &[(true, true), (true, false), (false, true), (false, false)]
+            } else {
+                &[(true, true), (false, true)]
+            };
+            let mut input_res = Err(Error::unavailable("hardware H.264 encoder: input type"));
+            for &(colour, with_stride) in attempts {
+                input_res = try_input(colour, with_stride);
+                if input_res.is_ok() {
+                    break;
+                }
             }
+            input_res?;
 
             let info = transform
                 .GetOutputStreamInfo(0)
@@ -411,6 +571,8 @@ impl Encoder {
             transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
                 .map_err(|e| unavailable("start of stream", e))?;
+            guard.armed = false;
+            drop(guard);
             Ok(Self {
                 transform,
                 events,
@@ -427,8 +589,13 @@ impl Encoder {
                 need_input: 0,
                 have_output: 0,
                 provides_samples,
+                uses_d3d11,
                 size: config.width as usize * config.height as usize * 3 / 2,
-                input_pool: Vec::with_capacity(SAMPLE_POOL_LIMIT),
+                input_pool: if uses_d3d11 {
+                    Vec::new()
+                } else {
+                    Vec::with_capacity(SAMPLE_POOL_LIMIT)
+                },
                 output_pool: Vec::with_capacity(SAMPLE_POOL_LIMIT),
                 pending_outputs: VecDeque::new(),
                 force_next_keyframe: false,
@@ -451,24 +618,13 @@ impl Encoder {
         }
     }
 
-    /// Encodes one tight NV12 picture captured `at` after the stream's origin, polling events without stalling
-    /// indefinitely when CBR skips or delays output. The sample carries the capture time, so rate control spends bits
-    /// by real elapsed time when capture misses frames, and each output can be paired back with its input.
-    pub(super) fn encode(
-        &mut self,
-        nv12: &[u8],
-        force_keyframe: bool,
-        at: Duration,
-    ) -> Result<Option<Output>> {
-        if nv12.len() != self.size {
-            return Err(Error::invalid("hardware encoder input has the wrong size"));
-        }
+    fn prepare_input(&mut self, force_keyframe: bool) -> Result<Option<bool>> {
         let want_keyframe = force_keyframe || self.force_next_keyframe;
         if !self.wait_until(Instant::now() + self.input_wait, |encoder| {
             encoder.need_input != 0
         })? {
             self.force_next_keyframe = want_keyframe;
-            return Ok(self.pending_outputs.pop_front());
+            return Ok(None);
         }
         self.need_input -= 1;
         self.force_next_keyframe = false;
@@ -482,6 +638,29 @@ impl Encoder {
                     .map_err(|e| failed("force keyframe", e))?;
             }
         }
+        Ok(Some(want_keyframe))
+    }
+
+    /// Encodes one tight NV12 picture captured `at` after the stream's origin, polling events without stalling
+    /// indefinitely when CBR skips or delays output. The sample carries the capture time, so rate control spends bits
+    /// by real elapsed time when capture misses frames, and each output can be paired back with its input.
+    pub(super) fn encode(
+        &mut self,
+        nv12: &[u8],
+        force_keyframe: bool,
+        at: Duration,
+    ) -> Result<Option<Output>> {
+        if self.uses_d3d11 {
+            return Err(Error::invalid(
+                "hardware encoder is bound to D3D11 surfaces and cannot take CPU NV12",
+            ));
+        }
+        if nv12.len() != self.size {
+            return Err(Error::invalid("hardware encoder input has the wrong size"));
+        }
+        let Some(want_keyframe) = self.prepare_input(force_keyframe)? else {
+            return Ok(self.pending_outputs.pop_front());
+        };
         // SAFETY: the allocation is at least the validated NV12 size; Lock is balanced by Unlock.
         unsafe {
             let length = u32::try_from(nv12.len()).map_err(|e| failed("size", e))?;
@@ -504,13 +683,14 @@ impl Encoder {
                 Self::recycle_sample(&mut self.input_pool, slot);
                 return Err(err);
             }
+            let ts = sample_time(self.last_time, at);
             let prep = slot
                 .buffer
                 .SetCurrentLength(length)
                 .map_err(|e| failed("length", e))
                 .and_then(|()| {
                     slot.sample
-                        .SetSampleTime(sample_time(self.last_time, at))
+                        .SetSampleTime(ts)
                         .map_err(|e| failed("sample time", e))
                 })
                 .and_then(|()| {
@@ -522,9 +702,69 @@ impl Encoder {
                 Self::recycle_sample(&mut self.input_pool, slot);
                 return Err(err);
             }
-            self.last_time = Some(sample_time(self.last_time, at));
+            self.last_time = Some(ts);
             let processed = self.transform.ProcessInput(0, &slot.sample, 0);
             Self::recycle_sample(&mut self.input_pool, slot);
+            match processed {
+                Ok(()) => {}
+                Err(error) if error.code() == MF_E_NOTACCEPTING => {
+                    self.force_next_keyframe = want_keyframe;
+                    self.drain_outputs()?;
+                    return Ok(self.pending_outputs.pop_front());
+                }
+                Err(error) => return Err(failed("process input", error)),
+            }
+        }
+        let _ = self.wait_until(Instant::now() + OUTPUT_WAIT, |encoder| {
+            !encoder.pending_outputs.is_empty()
+        })?;
+        Ok(self.pending_outputs.pop_front())
+    }
+
+    /// Encodes one GPU-resident `DXGI_FORMAT_NV12` `ID3D11Texture2D` on the bound `IMFDXGIDeviceManager` without
+    /// allocating or touching `input_pool`.
+    pub(super) fn encode_d3d11_at(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        force_keyframe: bool,
+        at: Duration,
+    ) -> Result<Option<Output>> {
+        if !self.uses_d3d11 {
+            return Err(Error::invalid(
+                "hardware encoder is not bound to a D3D11 device manager",
+            ));
+        }
+        let Some(want_keyframe) = self.prepare_input(force_keyframe)? else {
+            return Ok(self.pending_outputs.pop_front());
+        };
+        // SAFETY: `texture` belongs to the shared multithread-protected `ID3D11Device` bound via
+        // `MFT_MESSAGE_SET_D3D_MANAGER`. `MFCreateDXGISurfaceBuffer` AddRefs `texture` until the MFT releases the
+        // submitted sample; local `sample` and `buffer` drop immediately after `ProcessInput`.
+        unsafe {
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)
+                .map_err(|e| failed("dxgi surface buffer", e))?;
+            let contiguous_len = buffer
+                .cast::<IMF2DBuffer>()
+                .and_then(|buf2d| buf2d.GetContiguousLength())
+                .map_err(|e| failed("contiguous length", e))?;
+            buffer
+                .SetCurrentLength(contiguous_len)
+                .map_err(|e| failed("length", e))?;
+            let sample = MFCreateSample().map_err(|e| failed("sample", e))?;
+            sample
+                .AddBuffer(&buffer)
+                .map_err(|e| failed("add buffer", e))?;
+            let ts = sample_time(self.last_time, at);
+            sample
+                .SetSampleTime(ts)
+                .map_err(|e| failed("sample time", e))?;
+            sample
+                .SetSampleDuration(self.duration)
+                .map_err(|e| failed("sample duration", e))?;
+            self.last_time = Some(ts);
+            let processed = self.transform.ProcessInput(0, &sample, 0);
+            drop(sample);
+            drop(buffer);
             match processed {
                 Ok(()) => {}
                 Err(error) if error.code() == MF_E_NOTACCEPTING => {
@@ -856,6 +1096,13 @@ impl Drop for Encoder {
         self.input_pool = Vec::new();
         self.output_pool = Vec::new();
         self.sequence_header = Vec::new();
+        if self.uses_d3d11 {
+            // SAFETY: detach `IMFDXGIDeviceManager` before shutting down the MFT so no device reference lingers past
+            // `_activate` / `_runtime` teardown.
+            unsafe {
+                let _ = self.transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+            }
+        }
         if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
             // SAFETY: `shutdown` belongs to `self.transform` on the owning Media Foundation thread.
             unsafe {
@@ -944,6 +1191,66 @@ unsafe fn mft_enum_all() -> Result<Vec<IMFActivate>> {
         )
         .map_err(|e| unavailable("enumerate", e))?;
         Ok(collect_activates(entries, count))
+    }
+}
+
+unsafe fn rank_activates(
+    activates: Vec<IMFActivate>,
+    luid_match: bool,
+    preferred_vendor: Option<u32>,
+) -> Vec<IMFActivate> {
+    if activates.len() <= 1 {
+        return activates;
+    }
+    // SAFETY: reads only `IMFActivate` metadata strings without activating underlying MFT DLLs.
+    unsafe {
+        let attrs: Vec<(Option<String>, Option<String>)> = activates
+            .iter()
+            .map(|a| {
+                (
+                    mft_string_attr(a, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute),
+                    friendly_name(a),
+                )
+            })
+            .collect();
+        let meta: Vec<(bool, Option<&str>, Option<&str>)> = attrs
+            .iter()
+            .map(|(v, n)| (luid_match, v.as_deref(), n.as_deref()))
+            .collect();
+        let order = rank_indices(&meta, preferred_vendor);
+        let mut slots: Vec<Option<IMFActivate>> = activates.into_iter().map(Some).collect();
+        order.into_iter().filter_map(|i| slots[i].take()).collect()
+    }
+}
+
+/// Returns only candidates matching `preferred`'s adapter so a D3D11 device manager is never handed to a different
+/// GPU's MFT (which would load unrelated vendor DLLs or fail cross-adapter).
+unsafe fn d3d11_encoder_candidates(preferred: AdapterPreference) -> Vec<IMFActivate> {
+    // SAFETY: metadata enumeration only; `ActivateObject` is never invoked here.
+    unsafe {
+        if let Some(luid) = preferred.luid {
+            let by_luid = mft_enum_for_luid(luid);
+            if !by_luid.is_empty() {
+                return rank_activates(by_luid, true, preferred.vendor_id);
+            }
+        }
+        let Ok(all) = mft_enum_all() else {
+            return Vec::new();
+        };
+        if let Some(want_vendor) = preferred.vendor_id {
+            let mut matched = Vec::new();
+            for activate in all {
+                let vendor_attr = mft_string_attr(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+                let name = friendly_name(&activate);
+                let rank = encoder_rank(false, vendor_attr.as_deref(), name.as_deref(), Some(want_vendor));
+                if rank < 4 {
+                    matched.push((rank, activate));
+                }
+            }
+            matched.sort_by_key(|(rank, _)| *rank);
+            return matched.into_iter().map(|(_, a)| a).collect();
+        }
+        all.into_iter().take(1).collect()
     }
 }
 
