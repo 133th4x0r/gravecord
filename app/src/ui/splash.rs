@@ -606,6 +606,11 @@ impl Root {
         !self.splash.done && self.splash.loaded_at.is_none()
     }
 
+    /// Whether the connecting screen is still mounted (either opaque or fading out).
+    pub(super) fn splash_active(&self) -> bool {
+        !self.splash.done
+    }
+
     /// A start with nothing kept from the last run: the screen shows from the first frame until the first content is
     /// in. A start from the start cache draws the cached screen instead (it starts done).
     pub(crate) fn show_connecting_screen(&mut self) {
@@ -728,6 +733,11 @@ impl Root {
             #[cfg(feature = "capture")]
             crate::perf::mark(&crate::perf::SPLASH_DONE_MS);
             self.splash.done = true;
+            if self.tutorial_tips.should_show_any() {
+                cx.defer(|cx| {
+                    let _ = super::regions::wake_kinds(cx, &[super::regions::Kind::Sidebar]);
+                });
+            }
             if !keeps_frames_after_done() {
                 // Dropping the picture leaves it in the GPU atlas for the session: release it there.
                 self.splash.clip = None;
