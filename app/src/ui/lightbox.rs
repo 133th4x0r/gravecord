@@ -677,7 +677,8 @@ impl Root {
             false,
             self.viewport,
             super::media_image::pixel_ratio(),
-        ) {
+        ) && fetch_key.starts_with("lightbox:stage:")
+        {
             self.request_image(fetch_key, url);
         }
     }

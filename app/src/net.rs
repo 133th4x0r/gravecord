@@ -4135,7 +4135,21 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             }
             Request::FetchPublicJson { key, url } => {
                 tokio::spawn(async move {
+                    let streaming = crate::ui::is_streaming_public_dataset(&key);
                     let body = match client.fetch_public(&url).await {
+                        Ok(bytes) if streaming => {
+                            let key_bg = key.clone();
+                            let url_bg = url.clone();
+                            let ok = tokio::task::spawn_blocking(move || {
+                                let ok = crate::ui::ingest_public_dataset(&key_bg, &url_bg, &bytes);
+                                drop(bytes);
+                                crate::heap_trim::wake();
+                                ok
+                            })
+                            .await
+                            .unwrap_or(false);
+                            json!({ "streamed": ok })
+                        }
                         Ok(bytes) => {
                             serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|error| {
                                 warn!("public json not parsed: {error}");
@@ -4144,7 +4158,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         }
                         Err(error) => {
                             warn!("public json fetch failed: {error}");
-                            Value::Null
+                            if streaming {
+                                json!({ "streamed": false })
+                            } else {
+                                Value::Null
+                            }
                         }
                     };
                     let _ = updates.send(Update::Fetched { key, body });

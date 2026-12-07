@@ -2735,13 +2735,22 @@ impl Root {
         url: Option<&str>,
         box_aspect: f32,
     ) -> Option<AnyElement> {
-        let image = self.shop_img_box(url?, 865., 865. / box_aspect)?;
-        let aspect = image::ImageReader::new(std::io::Cursor::new(image.bytes()))
-            .with_guessed_format()
-            .ok()
-            .and_then(|reader| reader.into_dimensions().ok())
-            .filter(|(_, height)| *height > 0)
-            .map(|(width, height)| width as f32 / height as f32);
+        let url = url?;
+        let image = self.shop_img_box(url, 865., 865. / box_aspect)?;
+        let aspect = if let Some(&cached) = self.shop.img_aspect.get(url) {
+            Some(cached)
+        } else {
+            let measured = image::ImageReader::new(std::io::Cursor::new(image.bytes()))
+                .with_guessed_format()
+                .ok()
+                .and_then(|reader| reader.into_dimensions().ok())
+                .filter(|(width, height)| *width > 0 && *height > 0)
+                .map(|(width, height)| width as f32 / height as f32);
+            if let Some(ratio) = measured {
+                self.shop.img_aspect.insert(url.to_owned(), ratio);
+            }
+            measured
+        };
         match aspect {
             Some(aspect) if aspect > box_aspect => Some(
                 div()

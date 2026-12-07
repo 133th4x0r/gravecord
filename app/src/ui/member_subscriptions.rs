@@ -131,28 +131,32 @@ impl Root {
 
     /// The heights the member list draws its rows at, in order.
     pub(super) fn member_row_heights(&self, list: Option<&member_list::MemberList>) -> Vec<f32> {
+        let Some(list) = list else {
+            return Vec::new();
+        };
         let hide_headers = super::plugin_hooks::no_role_headers::is_enabled();
-        list.map(|list| list.rows.as_slice())
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let is_group = matches!(row, member_list::Row::Group { .. })
-                    || list.and_then(|list| list.group_at(index)).is_some();
-                if hide_headers && is_group {
-                    return 0.;
+        let mut heights = vec![42.; list.rows.len()];
+        if hide_headers {
+            for (index, height) in heights.iter_mut().enumerate() {
+                if list.group_at(index).is_some() {
+                    *height = 0.;
                 }
-                match row {
-                    member_list::Row::Member { user, .. }
-                        if list.and_then(|list| list.group_at(index)).is_none()
-                            && self.has_presence_line(user, self.guild) =>
-                    {
-                        44.
-                    }
-                    _ => 42.,
-                }
-            })
-            .collect()
+            }
+        }
+        for (&index, row) in list.rows.populated() {
+            if index >= heights.len() {
+                break;
+            }
+            if hide_headers && matches!(row, member_list::Row::Group { .. }) {
+                heights[index] = 0.;
+            } else if let member_list::Row::Member { user, .. } = row
+                && list.group_at(index).is_none()
+                && self.has_presence_line(user, self.guild)
+            {
+                heights[index] = 44.;
+            }
+        }
+        heights
     }
 
     /// The ranges the member list's scrolled view wants (289287 `getDimensions`, less what sits above the rows as

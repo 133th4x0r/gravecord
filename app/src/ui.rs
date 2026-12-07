@@ -100,6 +100,21 @@ mod context_menu;
 mod crawl_reset;
 mod create_channel;
 mod dangerous_link;
+
+/// Whether `key` is a large public JSON dataset streamed directly off the HTTP thread into a packed
+/// disk table without constructing an intermediate `serde_json::Value` AST.
+pub(crate) fn is_streaming_public_dataset(key: &str) -> bool {
+    key == dangerous_link::BAD_DOMAINS_KEY || plugin_hooks::is_streaming_public_dataset(key)
+}
+
+/// Stream-parses raw bytes of a large public dataset on a background worker thread and spills its
+/// packed lookup table to `cache_dir()`.
+pub(crate) fn ingest_public_dataset(key: &str, url: &str, bytes: &[u8]) -> bool {
+    if key == dangerous_link::BAD_DOMAINS_KEY {
+        return dangerous_link::ingest_bytes(bytes);
+    }
+    plugin_hooks::ingest_public_dataset(key, url, bytes)
+}
 mod deep_link_route;
 mod departure;
 mod destructive;
@@ -6269,7 +6284,7 @@ impl Root {
         });
         let roles = self.current_guild().map(|guild| &guild.roles);
         let first_activity = list.and_then(|list| {
-            list.rows.iter().find_map(|row| match row {
+            list.rows.populated_values().find_map(|row| match row {
                 MemberRow::Member { user, .. } if self.has_presence_line(user, self.guild) => {
                     Some(user.id)
                 }
@@ -6277,13 +6292,13 @@ impl Root {
             })
         });
         let first_nameplate = list.and_then(|list| {
-            list.rows.iter().find_map(|row| match row {
+            list.rows.populated_values().find_map(|row| match row {
                 MemberRow::Member { user, .. } if user.nameplate.is_some() => Some(user.id),
                 _ => None,
             })
         });
         let first_styled = list.and_then(|list| {
-            list.rows.iter().find_map(|row| match row {
+            list.rows.populated_values().find_map(|row| match row {
                 MemberRow::Member { user, .. } if self.name_styles(user, self.guild).is_some() => {
                     Some(user.id)
                 }
@@ -6291,14 +6306,15 @@ impl Root {
             })
         });
         let first_decoration = list.and_then(|list| {
-            list.rows.iter().find_map(|row| match row {
+            list.rows.populated_values().find_map(|row| match row {
                 MemberRow::Member { user, .. } if self.equipped_decoration(user).is_some() => {
                     Some(user.id)
                 }
                 _ => None,
             })
         });
-        let all_rows = list.map(|list| list.rows.as_slice()).unwrap_or_default();
+        let empty_rows = dc_state::member_list::SparseRows::default();
+        let all_rows = list.map_or(&empty_rows, |list| &list.rows);
         // Only the rows near the visible part are built; spacers of the exact height stand in for the rest.
         let full_heights = self.member_row_heights(list);
         let filtered_indices = self.client_side_block_member_indices(all_rows, self.guild);
@@ -20001,7 +20017,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             if active {
                 // Clear occlusion and restore priority class / EcoQoS synchronously before flushing
                 // held updates so the focus-restore frame never runs throttled on efficiency cores.
-                let was_occluded = memory_release::on_window_focused();
+                let was_occluded = memory_release::on_window_focused(window);
                 this.update_power_mode(cx);
                 this.flush_held_updates(cx);
                 if was_occluded {
@@ -20014,10 +20030,10 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);
                 // Once focus has settled: it may only have moved to another window of the client.
-                cx.defer_in(window, move |this, _, cx| {
+                cx.defer_in(window, move |this, window, cx| {
                     if memory_release::client_unfocused(cx) {
                         let became_unoccluded =
-                            memory_release::on_window_unfocused(this.weak.clone(), cx);
+                            memory_release::on_window_unfocused(this.weak.clone(), window, cx);
                         this.update_power_mode(cx);
                         if became_unoccluded {
                             cx.notify();
