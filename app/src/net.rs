@@ -22,6 +22,10 @@ pub enum Update {
         request: u64,
         reply: crate::spotify::Reply,
     },
+    SpotifySyncConfirmed {
+        generation: u64,
+        drift_ms: Option<i64>,
+    },
     GatewayConnected(bool),
     /// The network came or went, or the machine woke (`system_events`).
     System(dc_gateway::SystemEvent),
@@ -1576,6 +1580,9 @@ impl Request {
                     Inert::Deny
                 }
             }
+            Request::Spotify(
+                crate::spotify::Command::SystemWake | crate::spotify::Command::SetSyncing { .. },
+            ) => Inert::Allow,
             Request::Spotify(_)
             | Request::Presence { .. }
             | Request::VoiceState { .. }

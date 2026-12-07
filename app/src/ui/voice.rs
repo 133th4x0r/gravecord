@@ -1041,6 +1041,14 @@ impl Root {
     /// now when the event resets the backoff.
     pub(super) fn system_event(&mut self, event: dc_gateway::SystemEvent, cx: &mut Context<Self>) {
         let _ = self.requests.send(Request::System(event));
+        if matches!(
+            event,
+            dc_gateway::SystemEvent::NetworkOnline | dc_gateway::SystemEvent::PowerResumed
+        ) {
+            let _ = self
+                .requests
+                .send(Request::Spotify(crate::spotify::Command::SystemWake));
+        }
         self.voice_system_event(event, cx);
     }
 

@@ -48,14 +48,98 @@ impl Root {
         Some((guild_id, member_list::list_id(guild, channel, None)))
     }
 
-    /// The guilds a dropped or new connection keeps subscribed (661670 `w`): the open one and the voice call's
-    /// (`RTCConnectionStore`, module 495867).
+    /// Shared guild whose member presence subscription backs an active non-friend Listen Along host.
+    fn syncing_host_guild(&self) -> Option<Id> {
+        self.stores
+            .spotify
+            .syncing_with()
+            .and_then(|sync| sync.host_guild_id)
+            .or_else(|| self.spotify_actions.subscribed_member.map(|(guild, _)| guild))
+    }
+
+    /// The guilds a dropped or new connection keeps subscribed (661670 `w`): the open one, the voice call's
+    /// (`RTCConnectionStore`, module 495867), and the active Listen Along host's shared guild.
     fn kept_guilds(&self) -> Vec<Id> {
-        self.guild
+        let mut kept: Vec<Id> = self
+            .guild
             .into_iter()
             .chain(self.call.as_ref().map(|call| call.guild))
+            .chain(self.syncing_host_guild())
             .filter(|guild| *guild != 0)
-            .collect()
+            .collect();
+        kept.sort_unstable();
+        kept.dedup();
+        kept
+    }
+
+    /// Finds a shared guild where `user` is known so op 37 `"members"` delivers live Spotify presence updates
+    /// when `user` is not a friend (`relationships.get(&user) != Some(&1)`).
+    fn find_shared_guild_for(&self, user: Id, preferred: Option<Id>) -> Option<Id> {
+        if let Some(guild) = preferred
+            && self.stores.guild(guild).is_some()
+        {
+            return Some(guild);
+        }
+        if let Some(guild) = self.guild
+            && self.stores.guild(guild).is_some()
+            && (self.stores.members.get(guild, user).is_some()
+                || self.stores.presence.get(user, Some(guild)).is_some())
+        {
+            return Some(guild);
+        }
+        for guild in self.stores.presence.user_scopes(user) {
+            if self.stores.guild(guild).is_some() {
+                return Some(guild);
+            }
+        }
+        if let Some(guild) = self
+            .stores
+            .guilds
+            .iter()
+            .find(|guild| self.stores.members.get(guild.id, user).is_some())
+            .map(|guild| guild.id)
+        {
+            return Some(guild);
+        }
+        self.stores.voice_states.iter().find_map(|(&guild, list)| {
+            (guild != 0
+                && self.stores.guild(guild).is_some()
+                && list.iter().any(|state| state.user_id == user))
+            .then_some(guild)
+        })
+    }
+
+    /// Synchronizes the refcounted op 37 member presence subscription with the current Listen Along host.
+    pub(super) fn update_spotify_member_subscription(&mut self) {
+        let desired = if let Some(sync) = self.stores.spotify.syncing_with() {
+            let user = sync.user_id;
+            let preferred = sync.host_guild_id;
+            let is_friend = self.stores.relationships.get(&user) == Some(&1);
+            if is_friend {
+                None
+            } else {
+                let guild = self.find_shared_guild_for(user, preferred);
+                if guild != preferred {
+                    self.stores.spotify.set_sync_host_guild(guild);
+                }
+                guild.map(|g| (g, user))
+            }
+        } else {
+            None
+        };
+        if self.spotify_actions.subscribed_member == desired {
+            return;
+        }
+        if let Some((old_guild, old_user)) = self.spotify_actions.subscribed_member.take() {
+            self.guild_subscriptions
+                .unsubscribe_member(old_guild, old_user);
+        }
+        if let Some((new_guild, new_user)) = desired {
+            self.guild_subscriptions
+                .subscribe_member(new_guild, new_user);
+            self.spotify_actions.subscribed_member = Some((new_guild, new_user));
+        }
+        self.flush_guild_subscriptions();
     }
 
     /// Sends the subscription changes not sent yet (661670 `flush` and `GUILD_SUBSCRIPTIONS_FLUSH`, which leaves out

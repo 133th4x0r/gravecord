@@ -2734,12 +2734,12 @@ impl Root {
             Update::Tray(action) => self.tray_action(action, cx),
             Update::Updater => cx.notify(),
             Update::SpotifySocket { account, connected } => {
-                self.stores
-                    .spotify
-                    .set_socket_connected(&account, connected);
-                self.spotify_devices_changed(cx);
-                cx.notify();
+                self.spotify_socket_changed(&account, connected, cx);
             }
+            Update::SpotifySyncConfirmed {
+                generation,
+                drift_ms,
+            } => self.spotify_sync_confirmed(generation, drift_ms, cx),
             Update::SpotifyReply { request, reply } => self.spotify_reply(request, reply, cx),
             Update::Slowmode {
                 channel,
@@ -2915,6 +2915,9 @@ impl Root {
                     self.select(guild_id, next);
                     cx.notify();
                 }
+                if name == "SPOTIFY_ACCOUNT_ACCESS_TOKEN" {
+                    self.spotify_account_authorized(cx);
+                }
                 self.spotify_devices_changed(cx);
                 self.spotify_loading_changed();
                 if name == "READY" {
@@ -2972,7 +2975,10 @@ impl Root {
                 // The Spotify activity of the account's own presence (modules 655116, 491009 and 894768).
                 if matches!(
                     name.as_str(),
-                    "SPOTIFY_PLAYER_STATE" | "SPOTIFY_PLAYER_PLAY" | "USER_CONNECTIONS_UPDATE"
+                    "SPOTIFY_PLAYER_STATE"
+                        | "SPOTIFY_PLAYER_PLAY"
+                        | "USER_CONNECTIONS_UPDATE"
+                        | "SPOTIFY_ACCOUNT_ACCESS_TOKEN_REVOKE"
                 ) {
                     self.spotify_presence_changed(cx);
                 }
@@ -3093,6 +3099,17 @@ impl Root {
                 if name == "PRESENCE_UPDATE" {
                     self.request_presence_image_of(&data);
                     self.listen_along_presence(&data, cx);
+                }
+                if matches!(
+                    name.as_str(),
+                    "READY_SUPPLEMENTAL"
+                        | "PRESENCES_REPLACE"
+                        | "GUILD_CREATE"
+                        | "GUILD_MEMBERS_CHUNK"
+                        | "GUILD_MEMBER_LIST_UPDATE"
+                ) && self.stores.spotify.syncing_with().is_some()
+                {
+                    self.listen_along_recheck(cx);
                 }
                 if name == "MESSAGE_CREATE" {
                     self.notify_message(&data, cx);
@@ -10236,11 +10253,13 @@ impl Root {
         let quest_bar = self.quest_bar(cx);
         let activity_panel = self.activity_panel(cx);
         let clips_panels = self.clips_panels(cx);
+        let listen_along_bar = self.spotify_listen_along_bar(cx);
         let music_panels = self.music_controls_panels(cx);
         let voice_panel = self.voice_panel(cx);
         let has_upper_panel = quest_bar.is_some()
             || activity_panel.is_some()
             || clips_panels.is_some()
+            || listen_along_bar.is_some()
             || !music_panels.is_empty()
             || voice_panel.is_some();
         let top_rounded = !has_upper_panel;
@@ -10868,6 +10887,7 @@ impl Root {
             .children(quest_bar)
             .children(activity_panel)
             .children(clips_panels)
+            .children(listen_along_bar)
             .children(music_panels)
             .children(voice_panel)
             .child(row)

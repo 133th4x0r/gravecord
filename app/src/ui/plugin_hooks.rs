@@ -337,6 +337,7 @@ pub(in crate::ui) mod status_while_active;
 pub(in crate::ui) use silent_typing::{silent_typing_hides_chat_bar, silent_typing_hides_dm_list};
 mod split_large_messages;
 mod spotify_crack;
+pub(in crate::ui) use spotify_crack::spotify_keep_activity_on_idle;
 pub(in crate::ui) use spotify_crack::spotify_no_auto_pause;
 pub(crate) use spotify_crack::spotify_premium_forced;
 mod steam_status_sync;

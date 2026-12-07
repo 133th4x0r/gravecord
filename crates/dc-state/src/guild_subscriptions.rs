@@ -52,6 +52,8 @@ struct Guild {
     id: Id,
     /// Member list channels and their ranges, the most recently used first (36124).
     channels: Vec<(Id, Vec<Range>)>,
+    /// Refcounted explicit member presence subscriptions `(user_id, count)` (op 37 `"members"`).
+    members: Vec<(Id, usize)>,
     typing: bool,
     activities: bool,
     threads: bool,
@@ -66,11 +68,20 @@ impl Guild {
             "typing": self.typing,
             "threads": self.threads,
             "activities": self.activities,
-            "members": [],
+            "members": self.members_value(),
             "member_updates": false,
             "channels": self.channels_value(),
             "thread_member_lists": [],
         })
+    }
+
+    fn members_value(&self) -> Value {
+        Value::Array(
+            self.members
+                .iter()
+                .map(|(user, _)| Value::String(user.to_string()))
+                .collect(),
+        )
     }
 
     fn channels_value(&self) -> Value {
@@ -169,6 +180,48 @@ impl GuildSubscriptions {
             .map(|(_, ranges)| ranges.as_slice())
     }
 
+    /// Refcounted member presence subscription (`"members": [...]` in op 37).
+    /// Returns `true` when `user` was newly added and queued for sending.
+    pub fn subscribe_member(&mut self, guild: Id, user: Id) -> bool {
+        let known = self.guild_mut(guild);
+        if let Some((_, count)) = known.members.iter_mut().find(|(id, _)| *id == user) {
+            *count = count.saturating_add(1);
+            return false;
+        }
+        known.members.push((user, 1));
+        let members = known.members_value();
+        self.enqueue(guild, "members", members);
+        true
+    }
+
+    /// Decrements a refcounted member presence subscription.
+    /// Returns `true` when the last reference was dropped and queued for sending.
+    pub fn unsubscribe_member(&mut self, guild: Id, user: Id) -> bool {
+        let Some(known) = self.guilds.iter_mut().find(|known| known.id == guild) else {
+            return false;
+        };
+        let Some(index) = known.members.iter().position(|(id, _)| *id == user) else {
+            return false;
+        };
+        if known.members[index].1 > 1 {
+            known.members[index].1 -= 1;
+            return false;
+        }
+        known.members.remove(index);
+        let members = known.members_value();
+        self.enqueue(guild, "members", members);
+        true
+    }
+
+    /// Member IDs currently subscribed in `guild`.
+    pub fn subscribed_members(&self, guild: Id) -> Vec<Id> {
+        self.guilds
+            .iter()
+            .find(|known| known.id == guild)
+            .map(|known| known.members.iter().map(|(id, _)| *id).collect())
+            .unwrap_or_default()
+    }
+
     /// `flush`: the changes to send (guild id to subscription), and the guilds now count as subscribed.
     pub fn take_pending(&mut self) -> Option<Map<String, Value>> {
         if self.pending.is_empty() {
@@ -192,6 +245,7 @@ impl GuildSubscriptions {
         };
         let known = &mut self.guilds[index];
         known.channels.clear();
+        known.members.clear();
         known.typing = false;
         known.activities = false;
         if with_threads {
@@ -428,5 +482,34 @@ mod tests {
         assert_eq!(payloads.len(), 2);
         assert!(payloads[0]["subscriptions"].get("1").is_some());
         assert!(payloads[1]["subscriptions"].get("2").is_some());
+    }
+
+    #[test]
+    fn member_subscriptions_are_refcounted_flushed_and_kept_across_reconnect() {
+        let mut subscriptions = GuildSubscriptions::default();
+        assert!(subscriptions.subscribe_member(1, 42));
+        // Duplicate subscribe bumps refcount without queuing another diff.
+        assert!(!subscriptions.subscribe_member(1, 42));
+        assert!(subscriptions.subscribe_member(1, 99));
+        assert_eq!(subscriptions.subscribed_members(1), vec![42, 99]);
+        assert_eq!(
+            sent(&mut subscriptions),
+            json!({"1": {"members": ["42", "99"]}})
+        );
+        // Kept guild retains member subscriptions on reconnect and resends them in `whole()`.
+        let whole = subscriptions.connection_open(&[1], |_| true).unwrap();
+        assert_eq!(whole["1"]["members"], json!(["42", "99"]));
+
+        // First unsubscribe of 42 keeps it subscribed (refcount 2 -> 1).
+        assert!(!subscriptions.unsubscribe_member(1, 42));
+        assert!(subscriptions.take_pending().is_none());
+        // Second unsubscribe removes 42 and flushes the updated array.
+        assert!(subscriptions.unsubscribe_member(1, 42));
+        assert_eq!(sent(&mut subscriptions), json!({"1": {"members": ["99"]}}));
+        // Unsubscribing an unknown user is a no-op.
+        assert!(!subscriptions.unsubscribe_member(1, 777));
+        // Non-kept guild clears its members on new session.
+        assert!(subscriptions.connection_open(&[], |_| true).is_none());
+        assert!(subscriptions.subscribed_members(1).is_empty());
     }
 }

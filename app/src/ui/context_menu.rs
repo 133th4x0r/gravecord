@@ -4569,7 +4569,7 @@ impl Root {
             .unwrap_or_default();
         let spotify_controls = target_activities
             .iter()
-            .find(|activity| activity["type"].as_u64() == Some(2))
+            .find(|activity| dc_state::now_playing::is_spotify(activity))
             .map(|activity| self.stores.spotify.controls(me_id, user, activity));
         let can_send = guild.is_none()
             || guild.is_some_and(|g| {
@@ -8685,12 +8685,20 @@ impl Root {
                                 action,
                                 super::live_activity::ActivityMenuAction::SpotifyListenAlong { .. }
                             );
-                            if let Some(act) =
-                                self.stores.presence.get(user_id, None).and_then(|p| {
-                                    p.visible_activities()
-                                        .into_iter()
-                                        .find(|a| a["type"].as_u64() == Some(2))
-                                        .cloned()
+                            if let Some(act) = self
+                                .stores
+                                .presence
+                                .spotify_activity_merged(user_id)
+                                .map(|(_, a)| a)
+                                .filter(|a| dc_state::now_playing::is_spotify(a))
+                                .cloned()
+                                .or_else(|| {
+                                    self.stores.presence.get(user_id, None).and_then(|p| {
+                                        p.visible_activities()
+                                            .into_iter()
+                                            .find(|a| dc_state::now_playing::is_spotify(a))
+                                            .cloned()
+                                    })
                                 })
                             {
                                 self.spotify_clicked(

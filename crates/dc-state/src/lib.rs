@@ -5363,6 +5363,9 @@ impl Stores {
         user_pins.extend(self.members.user_ids());
 
         // 5. Prune rich guild presences, `PresenceStore::asked`, and flat `presences` status map.
+        if let Some(sync) = self.spotify.syncing_with() {
+            user_pins.insert(sync.user_id);
+        }
         report.presences_evicted =
             self.presence
                 .prune_to(budget.max_presences, &pins.active_guilds, &user_pins);
