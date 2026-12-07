@@ -915,8 +915,21 @@ pub(super) async fn run_check(
             committed.store(true, Ordering::Release);
         }
     };
+    let last_report = Mutex::new(None::<Instant>);
     let report = |done: u64, total: u64| {
-        progress.advance(Phase::Downloading { done, total });
+        let now = Instant::now();
+        let should_send = done == 0
+            || done >= total
+            || last_report
+                .lock()
+                .ok()
+                .is_none_or(|guard| guard.is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(50)));
+        if should_send {
+            if let Ok(mut guard) = last_report.lock() {
+                *guard = Some(now);
+            }
+            progress.advance(Phase::Downloading { done, total });
+        }
     };
     let check = refresh(
         source,
