@@ -9383,6 +9383,14 @@ impl Root {
                     ..SubRow::default()
                 })
                 .collect(),
+            Act::ServerSettings => match target {
+                Target::Guild(guild) => self
+                    .server_settings_submenu_pages(guild)
+                    .into_iter()
+                    .map(|(_, label)| plain(dc_intl::tr(label), false))
+                    .collect(),
+                _ => Vec::new(),
+            },
             Act::Mute => MUTE_FOR
                 .iter()
                 .map(|(_, label)| plain(dc_intl::tr(label), false))
@@ -9752,6 +9760,27 @@ impl Root {
                 } else {
                     self.composer_ai.manage_open = true;
                     cx.notify();
+                }
+            }
+            Act::ServerSettings => {
+                if let Target::Guild(guild) = target
+                    && let Some((page, _)) = self
+                        .server_settings_submenu_pages(guild)
+                        .into_iter()
+                        .nth(index)
+                {
+                    match page {
+                        super::server_settings::Page::AppDirectory => {
+                            cx.open_url(&format!(
+                                "https://discord.com/application-directory?guild_id={guild}"
+                            ));
+                        }
+                        super::server_settings::Page::Members => {
+                            self.guild = Some(guild);
+                            self.open_member_view(guild, cx);
+                        }
+                        _ => self.open_server_settings_at(guild, page, cx),
+                    }
                 }
             }
             Act::Suggestions => {
@@ -10554,6 +10583,14 @@ impl Root {
                 return;
             }
             if has_sub {
+                // Phoenix `871638`: "Server Settings" has both a submenu (`children`) and a direct click `action`
+                // that opens Server Settings immediately.
+                if matches!(act, Act::ServerSettings) && matches!(target, Target::Guild(_)) {
+                    this.close_context_menu(cx);
+                    this.run_context(act, target, window, cx);
+                    cx.notify();
+                    return;
+                }
                 // A click opens the submenu, as the hover does.
                 let bounds = this
                     .tip_anchors

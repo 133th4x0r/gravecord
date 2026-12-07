@@ -55,11 +55,11 @@ const REPAIR_WINDOW: Duration = Duration::from_millis(500);
 
 /// The most packets the pacer holds, a memory bound of ours: two of the largest access units.
 const MAX_QUEUED_PACKETS: usize = 2 * MAX_FRAGMENTS;
-/// The pacer may run up a debt of this much time at its rate before it waits for the debt to drain
-/// (`send_burst_interval_`, from the pacer config's `PacerConfig::kDefaultTimeInterval`, 40 ms), but never more than
-/// `kMaxBurstSize` (63 000 bytes) in one burst.
-const BURST_INTERVAL: Duration = Duration::from_millis(40);
-const MAX_BURST_BYTES: f64 = 63_000.0;
+/// Pace in compact 5 ms / 10 KB bursts (driven by our 1 ms `PacerClock`) instead of 40 ms / 63 KB
+/// sledgehammers that blow default OS UDP buffers and induce home-router queue spikes that starve voice
+/// and trip delay-based congestion control.
+const BURST_INTERVAL: Duration = Duration::from_millis(5);
+const MAX_BURST_BYTES: f64 = 10_000.0;
 /// `kMaxElapsedTime` of `pacing_controller.cc`: the longest gap one update accounts for.
 const MAX_ELAPSED: Duration = Duration::from_secs(2);
 
