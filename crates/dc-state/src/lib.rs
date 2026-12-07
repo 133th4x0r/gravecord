@@ -3035,6 +3035,9 @@ impl Stores {
                     id(&data["guild_id"])
                 };
                 if let (Some(guild), Some(user)) = (guild, id(&data["user_id"])) {
+                    if data["member"]["user"].is_object() {
+                        self.merge_embedded_user(&data["member"]["user"]);
+                    }
                     let list = self.voice_states.entry(guild).or_default();
                     list.retain(|state| state.user_id != user);
                     if let Some(state) = VoiceState::from_value(data) {
@@ -3288,6 +3291,9 @@ impl Stores {
             "TYPING_START" => {
                 if let (Some(channel), Some(user)) = (id(&data["channel_id"]), id(&data["user_id"]))
                 {
+                    if data["member"]["user"].is_object() {
+                        self.merge_embedded_user(&data["member"]["user"]);
+                    }
                     let list = self.typing.entry(channel).or_default();
                     list.retain(|(known, _)| *known != user);
                     list.push((user, Instant::now() + TYPING_DURATION));
@@ -3986,6 +3992,25 @@ impl Stores {
             return String::new();
         }
         let (patch, updated) = settings::soundboard_volume::write(&self.settings_raw, volume);
+        self.settings_raw = updated;
+        patch
+    }
+
+    /// `voice_and_video.soundmoji_volume` (0 to 100), `None` before the settings arrived or when unset (default 100).
+    pub fn soundmoji_volume(&self) -> Option<f32> {
+        self.settings_loaded
+            .then(|| settings::soundboard_volume::read_soundmoji(&self.settings_raw))
+            .flatten()
+    }
+
+    /// Sets `voice_and_video.soundmoji_volume`: kept at once, returning the whole `voice_and_video` PATCH base64,
+    /// or empty before settings arrive.
+    pub fn set_soundmoji_volume(&mut self, volume: f32) -> String {
+        if !self.settings_loaded {
+            return String::new();
+        }
+        let (patch, updated) =
+            settings::soundboard_volume::write_soundmoji(&self.settings_raw, volume);
         self.settings_raw = updated;
         patch
     }
@@ -5159,7 +5184,9 @@ impl Stores {
         let window = self.windows.entry(channel).or_default();
         window.load_complete(list, fetched, &loaded);
         if spec.truncate && spec.is_before() != spec.is_after() {
-            let limit = spec.truncate_limit.unwrap_or(message_window::TRUNCATE_LIMIT);
+            let limit = spec
+                .truncate_limit
+                .unwrap_or(message_window::TRUNCATE_LIMIT);
             let keep = spec.truncate_keep.unwrap_or(message_window::TRUNCATE_KEEP);
             if spec.is_before() {
                 if window.at_bottom {
@@ -5270,13 +5297,12 @@ impl Stores {
                     .filter(|msg| is_server_recoverable_message(msg, &pins.logged_messages))
                     .count();
                 if unprotected > budget.partial_keep_messages || has_cached {
-                    report.messages_discarded += self
-                        .windows
-                        .entry(channel)
-                        .or_default()
-                        .discard_history_to(list, budget.partial_keep_messages, |msg| {
-                            !is_server_recoverable_message(msg, &pins.logged_messages)
-                        });
+                    report.messages_discarded +=
+                        self.windows.entry(channel).or_default().discard_history_to(
+                            list,
+                            budget.partial_keep_messages,
+                            |msg| !is_server_recoverable_message(msg, &pins.logged_messages),
+                        );
                 }
             }
         }
@@ -8174,7 +8200,8 @@ mod tests {
     }
 
     #[test]
-    fn enforce_budget_evicts_lru_channels_partially_trims_logged_channels_and_protects_visible_data() {
+    fn enforce_budget_evicts_lru_channels_partially_trims_logged_channels_and_protects_visible_data()
+     {
         let mut stores = Stores {
             current_user: Some(User {
                 id: 1,
@@ -8238,7 +8265,9 @@ mod tests {
 
         // 15 closed recoverable channels (20..35) with channel 34 touched most recently.
         for ch in 20..35u64 {
-            stores.messages.insert(ch, vec![make_msg(ch, 1000 + ch, 600 + ch)]);
+            stores
+                .messages
+                .insert(ch, vec![make_msg(ch, 1000 + ch, 600 + ch)]);
             stores.touch_channel(ch);
         }
         // Populate closed recoverable channel 34 with scroll caches and 180 messages.
@@ -8251,13 +8280,19 @@ mod tests {
         // Populate members in active guild 100 (self 1 + author 500 + extra) and inactive guild 200 (self 1 + 300 extra).
         for user in [1u64, 500] {
             let u = json!({"id": user.to_string(), "username": format!("u{user}")});
-            stores.members.apply_member(100, &json!({"roles": ["9"]}), Some(&u));
+            stores
+                .members
+                .apply_member(100, &json!({"roles": ["9"]}), Some(&u));
         }
         let me_json = json!({"id": "1", "username": "me"});
-        stores.members.apply_member(200, &json!({"roles": ["8"]}), Some(&me_json));
+        stores
+            .members
+            .apply_member(200, &json!({"roles": ["8"]}), Some(&me_json));
         for user in 2000..2300u64 {
             let u = json!({"id": user.to_string(), "username": format!("u{user}")});
-            stores.members.apply_member(200, &json!({"roles": []}), Some(&u));
+            stores
+                .members
+                .apply_member(200, &json!({"roles": []}), Some(&u));
             stores.users.insert(
                 user,
                 User {
@@ -8274,7 +8309,14 @@ mod tests {
         }
         // Protect a friend (9000) and a DM recipient (9001).
         stores.relationships.insert(9000, 1);
-        stores.users.insert(9000, User { id: 9000, username: "friend".to_owned(), ..User::default() });
+        stores.users.insert(
+            9000,
+            User {
+                id: 9000,
+                username: "friend".to_owned(),
+                ..User::default()
+            },
+        );
         stores.private_channels.push(
             PrivateChannel::from_value(&json!({
                 "id": "77",
@@ -8283,8 +8325,22 @@ mod tests {
             }))
             .expect("private channel"),
         );
-        stores.users.insert(9001, User { id: 9001, username: "dm".to_owned(), ..User::default() });
-        stores.users.insert(500, User { id: 500, username: "author".to_owned(), ..User::default() });
+        stores.users.insert(
+            9001,
+            User {
+                id: 9001,
+                username: "dm".to_owned(),
+                ..User::default()
+            },
+        );
+        stores.users.insert(
+            500,
+            User {
+                id: 500,
+                username: "author".to_owned(),
+                ..User::default()
+            },
+        );
 
         let budget = StoreBudget {
             max_message_channels: 5,
@@ -8303,7 +8359,11 @@ mod tests {
             logged_messages: HashSet::from([51]), // id 51 is inside ch 11's remaining `array` (51..=250)
         };
         // Mark id 52 ephemeral inside ch 11 as well.
-        if let Some(m) = stores.messages.get_mut(&11).and_then(|v| v.iter_mut().find(|m| m.id == 52)) {
+        if let Some(m) = stores
+            .messages
+            .get_mut(&11)
+            .and_then(|v| v.iter_mut().find(|m| m.id == 52))
+        {
             m.flags = MESSAGE_FLAG_EPHEMERAL;
         }
 
@@ -8447,34 +8507,102 @@ mod tests {
         stores.dispatch("READY", &ready);
 
         let mut guild = guild_base();
-        assert!(is_channel_discoverable_header(&guild, 1, &stores.experiments));
-        assert!(is_channel_discoverable_header(&guild, 2, &stores.experiments));
-        assert!(is_channel_discoverable_header(&guild, 3, &stores.experiments));
-        assert!(!is_channel_discoverable_header(&guild, 4, &stores.experiments));
-        assert!(!is_channel_discoverable_header(&guild, 5, &stores.experiments));
-        assert!(!is_channel_discoverable_header(&guild, 6, &stores.experiments));
-        assert!(!is_channel_discoverable_header(&guild, 7, &stores.experiments));
+        assert!(is_channel_discoverable_header(
+            &guild,
+            1,
+            &stores.experiments
+        ));
+        assert!(is_channel_discoverable_header(
+            &guild,
+            2,
+            &stores.experiments
+        ));
+        assert!(is_channel_discoverable_header(
+            &guild,
+            3,
+            &stores.experiments
+        ));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            4,
+            &stores.experiments
+        ));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            5,
+            &stores.experiments
+        ));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            6,
+            &stores.experiments
+        ));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            7,
+            &stores.experiments
+        ));
         // Only one SWP flag excluded still leaves the other path eligible.
-        assert!(is_channel_discoverable_header(&guild, 8, &stores.experiments));
-        assert!(is_channel_discoverable_header(&guild, 9, &stores.experiments));
+        assert!(is_channel_discoverable_header(
+            &guild,
+            8,
+            &stores.experiments
+        ));
+        assert!(is_channel_discoverable_header(
+            &guild,
+            9,
+            &stores.experiments
+        ));
         // Both SWP flags excluded -> false.
-        assert!(!is_channel_discoverable_header(&guild, 100, &stores.experiments));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            100,
+            &stores.experiments
+        ));
         // Threads: public & announcement unwrap to parent; private & NSFW parent are false.
-        assert!(is_channel_discoverable_header(&guild, 201, &stores.experiments));
-        assert!(is_channel_discoverable_header(&guild, 202, &stores.experiments));
-        assert!(!is_channel_discoverable_header(&guild, 203, &stores.experiments));
-        assert!(!is_channel_discoverable_header(&guild, 204, &stores.experiments));
+        assert!(is_channel_discoverable_header(
+            &guild,
+            201,
+            &stores.experiments
+        ));
+        assert!(is_channel_discoverable_header(
+            &guild,
+            202,
+            &stores.experiments
+        ));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            203,
+            &stores.experiments
+        ));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            204,
+            &stores.experiments
+        ));
 
         // Guild feature disabling messages combines with channel summaries exclusion -> false.
         guild
             .features
             .push("SWP_CHANNEL_MESSAGES_DISABLED".to_owned());
-        assert!(!is_channel_discoverable_header(&guild, 8, &stores.experiments));
-        assert!(is_channel_discoverable_header(&guild, 9, &stores.experiments));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            8,
+            &stores.experiments
+        ));
+        assert!(is_channel_discoverable_header(
+            &guild,
+            9,
+            &stores.experiments
+        ));
         guild
             .features
             .push("SWP_CHANNEL_SUMMARIES_DISABLED".to_owned());
-        assert!(!is_channel_discoverable_header(&guild, 1, &stores.experiments));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            1,
+            &stores.experiments
+        ));
 
         // GUILD_CREATE turning off notice experiment disables header.
         guild.features.clear();
@@ -8493,7 +8621,11 @@ mod tests {
                 }
             }),
         );
-        assert!(!is_channel_discoverable_header(&guild, 1, &stores.experiments));
+        assert!(!is_channel_discoverable_header(
+            &guild,
+            1,
+            &stores.experiments
+        ));
     }
 
     #[test]
@@ -8512,5 +8644,59 @@ mod tests {
         assert_eq!(guild.discovery_splash.as_deref(), Some("sp2"));
         guild.apply_update(&json!({"discovery_splash": null}));
         assert_eq!(guild.discovery_splash, None);
+    }
+
+    #[test]
+    fn typing_and_voice_state_ingest_embedded_user_and_tag() {
+        let mut stores = Stores::default();
+        stores.dispatch(
+            "TYPING_START",
+            &json!({
+                "guild_id": "10",
+                "channel_id": "20",
+                "user_id": "301",
+                "member": {
+                    "user": {
+                        "id": "301",
+                        "username": "typer",
+                        "avatar": "av_typer"
+                    },
+                    "nick": "TyperNick",
+                    "roles": []
+                }
+            }),
+        );
+        let typer = stores.users.get(&301).expect("typing user stored");
+        assert_eq!(typer.avatar.as_deref(), Some("av_typer"));
+        assert_eq!(
+            stores.members.get(10, 301).and_then(|m| m.nick.as_deref()),
+            Some("TyperNick")
+        );
+
+        stores.dispatch(
+            "VOICE_STATE_UPDATE",
+            &json!({
+                "guild_id": "10",
+                "channel_id": "21",
+                "user_id": "302",
+                "member": {
+                    "user": {
+                        "id": "302",
+                        "username": "speaker",
+                        "avatar": "av_spk",
+                        "primary_guild": {
+                            "identity_guild_id": "10",
+                            "identity_enabled": true,
+                            "tag": "HNGR",
+                            "badge": "b1"
+                        }
+                    },
+                    "roles": []
+                }
+            }),
+        );
+        let spk = stores.users.get(&302).expect("voice user stored");
+        assert_eq!(spk.avatar.as_deref(), Some("av_spk"));
+        assert_eq!(spk.tag.as_ref().map(|t| t.tag.as_str()), Some("HNGR"));
     }
 }

@@ -1095,7 +1095,9 @@ impl Root {
                     let next = !open;
                     this.setting_choices.insert(open_key, Choice::On(next));
                     if next && let Some(settings) = this.settings.as_ref() {
-                        settings.select_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        settings
+                            .select_scroll
+                            .set_offset(gpui::point(px(0.), px(0.)));
                     }
                     cx.notify();
                 })),
@@ -1446,6 +1448,7 @@ impl Root {
             } if *key == voice::INPUT_VOLUME
                 || *key == voice::OUTPUT_VOLUME
                 || *key == voice::SOUNDBOARD_VOLUME
+                || *key == voice::SOUNDMOJI_VOLUME
                 || *key == voice::extra::ATTENUATION
                 || *key == voice::extra::STREAM_ATTEN_STRENGTH =>
             {

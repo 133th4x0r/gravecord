@@ -497,10 +497,10 @@ impl Root {
             row_selected,
             timer.is_some() || marked || pinned,
         ) {
-                Some((time, true)) => (None, Some(time)),
-                Some((time, false)) => (Some(time), None),
-                None => (None, None),
-            };
+            Some((time, true)) => (None, Some(time)),
+            Some((time, false)) => (Some(time), None),
+            None => (None, None),
+        };
         Some(
             div()
                 .id(SharedString::from(format!("dm-{id}")))
@@ -1368,7 +1368,8 @@ impl Root {
                             // `scroller_Bce46W`: padding-bottom so the last DM row clears the floating `user_panel`.
                             .child(div().flex_none().h(px(24.))),
                     )
-                    .child(self.dm_scroll.bar()),
+                    // `scroller_Bce46W::-webkit-scrollbar-track { margin-bottom: 16px }` (+4px clear above user panel).
+                    .child(self.dm_scroll.bar_with_bottom(20.)),
             )
             .child(
                 div()
@@ -1426,7 +1427,9 @@ impl Root {
             .w_full()
             .min_w(px(0.))
             .h_full()
-            .child(super::settings::client_theme::frame_border_row(super::settings::client_theme::BorderOver::Chat))
+            .child(super::settings::client_theme::frame_border_row(
+                super::settings::client_theme::BorderOver::Chat,
+            ))
             .child(self.friends_header(cx))
             .child(
                 div()
@@ -1690,14 +1693,38 @@ mod tests {
 
     #[test]
     fn dm_right_accessory_matches_hover_blocked_ignored_pinned_precedence() {
-        assert_eq!(dm_right_accessory(false, false, false, false), DmRightAccessory::None);
-        assert_eq!(dm_right_accessory(true, false, false, false), DmRightAccessory::Close);
-        assert_eq!(dm_right_accessory(false, false, false, true), DmRightAccessory::Pinned);
-        assert_eq!(dm_right_accessory(true, false, false, true), DmRightAccessory::Close);
-        assert_eq!(dm_right_accessory(false, true, false, true), DmRightAccessory::Blocked);
-        assert_eq!(dm_right_accessory(false, false, true, true), DmRightAccessory::Ignored);
-        assert_eq!(dm_right_accessory(false, true, true, false), DmRightAccessory::Blocked);
-        assert_eq!(dm_right_accessory(true, true, true, true), DmRightAccessory::Close);
+        assert_eq!(
+            dm_right_accessory(false, false, false, false),
+            DmRightAccessory::None
+        );
+        assert_eq!(
+            dm_right_accessory(true, false, false, false),
+            DmRightAccessory::Close
+        );
+        assert_eq!(
+            dm_right_accessory(false, false, false, true),
+            DmRightAccessory::Pinned
+        );
+        assert_eq!(
+            dm_right_accessory(true, false, false, true),
+            DmRightAccessory::Close
+        );
+        assert_eq!(
+            dm_right_accessory(false, true, false, true),
+            DmRightAccessory::Blocked
+        );
+        assert_eq!(
+            dm_right_accessory(false, false, true, true),
+            DmRightAccessory::Ignored
+        );
+        assert_eq!(
+            dm_right_accessory(false, true, true, false),
+            DmRightAccessory::Blocked
+        );
+        assert_eq!(
+            dm_right_accessory(true, true, true, true),
+            DmRightAccessory::Close
+        );
     }
 
     #[test]

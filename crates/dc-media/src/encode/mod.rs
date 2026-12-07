@@ -1041,6 +1041,9 @@ fn software_encoder(
     bitrate: u32,
     gop_override: Option<u32>,
 ) -> Result<SoftwareEncoder> {
+    if !crate::openh264_enabled() {
+        return Err(Error::unavailable("openh264 encoder is disabled"));
+    }
     // The colour of the pictures (`convert.rs`), written into the SPS as the hardware encoder writes it: BT.601 limited
     // range, BT.709 (sRGB) primaries and transfer, so a viewer that reads the VUI converts back with the same matrix.
     let colour = VuiConfig::new()
@@ -1462,5 +1465,20 @@ pub(crate) mod tests {
         );
         assert_eq!(next_retry(s(10)), s(20));
         assert_eq!(next_retry(s(200)), HARDWARE_RETRY_MAX);
+    }
+
+    #[test]
+    fn software_encoder_refuses_to_open_when_openh264_is_disabled() {
+        let config = Config {
+            width: 64,
+            height: 64,
+            fps: 30,
+            bitrate: 200_000,
+            max_bytes: 65_536,
+            profile: Profile::Baseline,
+            content: Content::Screen,
+        };
+        let err = crate::with_openh264_override(false, || Encoder::software(config).err());
+        assert!(matches!(err, Some(Error::Unavailable(_))), "{err:?}");
     }
 }

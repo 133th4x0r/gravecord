@@ -291,6 +291,12 @@ impl GuildMembers {
             "MESSAGE_CREATE" if data["member"].is_object() => {
                 self.apply_member(guild, &data["member"], Some(&data["author"]));
             }
+            "TYPING_START" if data["member"].is_object() => {
+                let member = &data["member"];
+                if member["user"].is_object() {
+                    self.apply_member(guild, member, None);
+                }
+            }
             _ => {}
         }
     }
@@ -318,6 +324,29 @@ mod tests {
             &json!({"guild_id": "9", "user": {"id": "1", "username": "ann"}, "roles": []}),
         );
         assert!(store.of(9)[0].roles.is_empty());
+    }
+
+    #[test]
+    fn typing_start_ingests_embedded_member_in_large_guilds() {
+        let mut store = GuildMembers::default();
+        store.dispatch(
+            "TYPING_START",
+            &json!({
+                "guild_id": "42",
+                "channel_id": "99",
+                "user_id": "7",
+                "member": {
+                    "user": {"id": "7", "username": "bob", "avatar": "avhash"},
+                    "nick": "Bobby",
+                    "avatar": "gavhash",
+                    "roles": ["11"]
+                }
+            }),
+        );
+        let m = store.get(42, 7).expect("embedded typing member stored");
+        assert_eq!(m.nick.as_deref(), Some("Bobby"));
+        assert_eq!(m.avatar.as_deref(), Some("gavhash"));
+        assert_eq!(m.roles, vec![11]);
     }
 
     #[test]

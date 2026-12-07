@@ -387,7 +387,9 @@ fn should_run_delayed_media_reclaim(
     active_streams: usize,
     require_no_call: bool,
 ) -> bool {
-    scheduled_generation == current_generation && active_streams == 0 && (!require_no_call || !in_call)
+    scheduled_generation == current_generation
+        && active_streams == 0
+        && (!require_no_call || !in_call)
 }
 
 /// Whether our own outgoing screen share should schedule GPU->CPU NV12 readbacks for the local preview tile.
@@ -1230,10 +1232,7 @@ impl Root {
             if self.own_stream_active() {
                 debug!(
                     enabled = own_preview_wanted,
-                    pause_all,
-                    pause_own,
-                    own_hidden,
-                    "own stream local preview readback"
+                    pause_all, pause_own, own_hidden, "own stream local preview readback"
                 );
             }
         }
@@ -1663,9 +1662,7 @@ impl Root {
             crate::heap_trim::wake();
         });
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(MEDIA_RECLAIM_FOLLOWUP)
-                .await;
+            cx.background_executor().timer(MEDIA_RECLAIM_FOLLOWUP).await;
             let _ = this.update(cx, |root, cx| {
                 if !should_run_delayed_media_reclaim(
                     generation,
@@ -1816,12 +1813,21 @@ impl Root {
         }
     }
 
-    fn stream_previews_on(&self) -> bool {
+    pub(super) fn stream_previews_on(&self) -> bool {
         match self.setting_choices.get("streaming_show_stream_previews") {
             Some(super::settings::Choice::On(on)) => *on,
-            _ => crate::storage::get("audio.stream_previews")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(true),
+            _ => self
+                .stores
+                .prefs
+                .get("streaming_show_stream_previews")
+                .map_or_else(
+                    || {
+                        crate::storage::get("audio.stream_previews")
+                            .and_then(|value| value.as_bool())
+                            .unwrap_or(true)
+                    },
+                    |raw| *raw == 0,
+                ),
         }
     }
 
@@ -2772,11 +2778,39 @@ impl Root {
             return;
         };
         let key = dispatch.key();
+        let created = matches!(dispatch, Dispatch::Create { .. });
         let ended_by_server = matches!(dispatch, Dispatch::Delete { .. });
         let stage = self
             .call
             .as_ref()
             .is_some_and(|call| self.is_stage_voice_channel(call.guild, call.channel));
+        if created
+            && self
+                .video
+                .streams
+                .get(&key)
+                .is_some_and(|live| live.last.role == Role::Send)
+            && let StreamKey::Guild { guild, owner, .. } = key
+            && self
+                .stores
+                .current_user
+                .as_ref()
+                .is_some_and(|me| me.id == owner)
+        {
+            let member_count = self.stores.member_counts.get_member_count(guild);
+            if super::go_live::should_notify_friends_on_stream_create(
+                Some(guild),
+                member_count,
+                self.notify_friends_on_go_live(),
+            ) {
+                let _ = self.requests.send(Request::Rest {
+                    key: None,
+                    method: reqwest::Method::POST,
+                    route: format!("/streams/{key}/notify"),
+                    body: None,
+                });
+            }
+        }
         if let Some(live) = self.video.streams.get_mut(&key) {
             let step = live.tracker.dispatch(&dispatch, Instant::now());
             if let Some(mut join) = step.join {

@@ -557,6 +557,44 @@ impl Drop for ForgetAudio {
     }
 }
 
+/// Applies or clears Windows qWAVE `QosFlow::voice` on the Go Live UDP socket to match `wanted`.
+fn sync_stream_qos(
+    udp: Option<&UdpSocket>,
+    qos_flow: &mut Option<dc_winaudio::QosFlow>,
+    qos_wanted: &mut Option<bool>,
+    wanted: bool,
+) {
+    if *qos_wanted == Some(wanted) {
+        return;
+    }
+    let Some(socket) = udp else {
+        return;
+    };
+    *qos_wanted = Some(wanted);
+    match dc_winaudio::qos::plan(wanted, qos_flow.is_some()) {
+        dc_winaudio::Plan::Add => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawSocket;
+                match dc_winaudio::QosFlow::voice(socket.as_raw_socket()) {
+                    Ok(flow) => {
+                        debug!("stream packets marked as high priority");
+                        *qos_flow = Some(flow);
+                    }
+                    Err(error) => warn!("stream packet priority not set: {error}"),
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = socket;
+        }
+        dc_winaudio::Plan::Remove => {
+            *qos_flow = None;
+            debug!("stream packets back to normal priority");
+        }
+        dc_winaudio::Plan::Keep => {}
+    }
+}
+
 pub(crate) async fn run(
     join: StreamJoin,
     source: Option<StreamSource>,
@@ -618,6 +656,9 @@ pub(crate) async fn run(
     let mut transport: Option<Transport> = None;
     let mut secured_at: Option<Instant> = None;
     let mut udp: Option<UdpSocket> = None;
+    // Dropped before `udp` so `QOSRemoveSocketFromFlow` sees a still-open socket handle.
+    let mut qos_flow: Option<dc_winaudio::QosFlow> = None;
+    let mut qos_wanted: Option<bool> = None;
     let mut udp_peer: Option<SocketAddr> = None;
     let mut udp_failures = UdpFailures::default();
     let mut next_udp_ping = Instant::now();
@@ -813,7 +854,15 @@ pub(crate) async fn run(
                             && let Some(fresh_udp) = rebind_udp(peer).await
                         {
                             debug!("stream fast UDP reconnect refreshed local socket");
+                            qos_flow = None;
+                            qos_wanted = None;
                             udp = Some(fresh_udp);
+                            sync_stream_qos(
+                                udp.as_ref(),
+                                &mut qos_flow,
+                                &mut qos_wanted,
+                                crate::prefs().qos(),
+                            );
                             udp_failures.reset();
                         }
                         if text(&mut reopened.ws, signal::resume(&ids(), seq_ack)).await.is_ok() {
@@ -964,6 +1013,13 @@ pub(crate) async fn run(
                     udp_failures.send_best_effort(socket, &rtp::keepalive(udp_ping_sequence));
                     next_udp_ping = now + UDP_KEEPALIVE;
                 }
+                // Quality of Service follows the setting while the stream runs.
+                sync_stream_qos(
+                    udp.as_ref(),
+                    &mut qos_flow,
+                    &mut qos_wanted,
+                    crate::prefs().qos(),
+                );
                 if ws.is_some() && let Some(interval) = heartbeat_ms && now >= heartbeat_at {
                     // One unacknowledged heartbeat by the next tick is a dead socket (`handleHeartbeatTimeout`).
                     if awaiting_ack.is_some() {
@@ -1169,7 +1225,15 @@ pub(crate) async fn run(
                                         && let Some(fresh_udp) = rebind_udp(peer).await
                                     {
                                         debug!("stream audio UDP send outage triggered fast UDP reconnect");
+                                        qos_flow = None;
+                                        qos_wanted = None;
                                         udp = Some(fresh_udp);
+                                        sync_stream_qos(
+                                            udp.as_ref(),
+                                            &mut qos_flow,
+                                            &mut qos_wanted,
+                                            crate::prefs().qos(),
+                                        );
                                         udp_failures.reset();
                                     } else {
                                         return Err("Stream audio UDP send failed");
@@ -1912,7 +1976,15 @@ pub(crate) async fn run(
                                     .map_err(|_| "Could not connect stream UDP socket")?;
                                 let _ = socket.try_send(&rtp::discovery_request(ssrc));
                                 udp_peer = Some(peer);
+                                qos_flow = None;
+                                qos_wanted = None;
                                 udp = Some(socket);
+                                sync_stream_qos(
+                                    udp.as_ref(),
+                                    &mut qos_flow,
+                                    &mut qos_wanted,
+                                    crate::prefs().qos(),
+                                );
                                 discovering = true;
                                 discovery_started = Instant::now();
                                 discovery_retry_at = discovery_started + DISCOVERY_RETRY;
@@ -2484,5 +2556,17 @@ mod tests {
             stream_round_trip(&tracker, video_ssrc, audio_ssrc, at_audio_refresh),
             Some(Duration::from_millis(62))
         );
+    }
+
+    #[test]
+    fn sync_stream_qos_defers_until_udp_socket_exists() {
+        let mut flow = None;
+        let mut wanted = None;
+        sync_stream_qos(None, &mut flow, &mut wanted, true);
+        assert_eq!(wanted, None);
+        assert!(flow.is_none());
+        sync_stream_qos(None, &mut flow, &mut wanted, false);
+        assert_eq!(wanted, None);
+        assert!(flow.is_none());
     }
 }

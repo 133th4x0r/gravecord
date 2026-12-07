@@ -13,6 +13,8 @@ use dc_state::Id;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, img, prelude::*, px};
 use tracing::info;
 
+/// `CLIPS_ENABLED`: the Clips setting "Enable Clipping" (advertised in op 4 voice flags).
+const CLIPS_ENABLED: u64 = 1;
 /// `ALLOW_VOICE_RECORDING`: the Data & Privacy switch "Allow my voice to be recorded in Clips".
 const ALLOW_VOICE_RECORDING: u64 = 2;
 
@@ -211,8 +213,14 @@ static VOICE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 
 impl Root {
     fn voice_flags(&self) -> u64 {
-        let allowed = self.pref_on("clips_allow_voice_recording_setting", true);
-        if allowed { ALLOW_VOICE_RECORDING } else { 0 }
+        let mut flags = 0;
+        if self.clips_enabled() {
+            flags |= CLIPS_ENABLED;
+        }
+        if self.pref_on("clips_allow_voice_recording_setting", true) {
+            flags |= ALLOW_VOICE_RECORDING;
+        }
+        flags
     }
 
     pub(super) fn send_voice_state(&self, guild: Id, channel: Option<Id>) {
@@ -1937,7 +1945,8 @@ impl Root {
                 });
             (name.to_lowercase(), state.user_id)
         });
-        members.into_iter()
+        members
+            .into_iter()
             .filter(|state| !self.client_side_block_hides_voice_member(state.user_id, guild))
             .map(|state| {
                 let scope = (guild != 0).then_some(guild);
@@ -1985,11 +1994,31 @@ impl Root {
                     super::plugin_hooks::voice_buttons::ButtonPosition::Right,
                     cx,
                 );
+                let voice_name = self
+                    .smyn_first_name(
+                        &user,
+                        scope,
+                        super::plugin_hooks::show_me_your_name::Place::VoiceChannels,
+                    )
+                    .or_else(|| member_info.and_then(|member| member.nick.clone()))
+                    .unwrap_or_else(|| user.display_name().to_owned());
                 let row_selected = self.profile.as_ref().is_some_and(|p| p.user == member);
                 let row_group = gpui::SharedString::from(format!("{prefix}-grp-{member}"));
+                let can_drag =
+                    !popout && guild != 0 && self.can_drag_voice_member(guild, channel, member);
+                let drag_payload = can_drag.then(|| super::voice_drag::VoiceUserDrag {
+                    guild,
+                    user: member,
+                    from_channel: channel,
+                    label: gpui::SharedString::from(voice_name.clone()),
+                    avatar: avatar.clone(),
+                });
                 div()
                     .id(gpui::SharedString::from(format!("{prefix}-{member}")))
                     .group(row_group.clone())
+                    .when_some(drag_payload, |row, drag| {
+                        row.on_drag(drag, |drag, _, _, cx| Root::voice_drag_ghost(drag, cx))
+                    })
                     .ml(px(if popout { 0. } else { 32. }))
                     .mr(px(if popout { 0. } else { 9. }))
                     .on_mouse_up(
@@ -2104,53 +2133,95 @@ impl Root {
                                     )
                             }),
                     )
-                    // `username_YUoOxm`: `flex: 1 1 auto`, one line cut with an ellipsis.
-                    .child(
+                    // `username_YUoOxm`: `flex: 1 1 auto`, one line cut with an ellipsis, followed by the
+                    // user's primary-guild clan tag chiplet (`clanTagChiplet`) when present.
+                    .child({
+                        let tag_chip = (!super::plugin_hooks::declutter::hides_clan_tag())
+                            .then_some(user.tag.as_ref())
+                            .flatten()
+                            .map(|tag| {
+                                let badge = tag.badge_url().and_then(|url| {
+                                    let found = self.images.get(&url).cloned();
+                                    if found.is_none() {
+                                        self.want_image(url.clone(), url, cx);
+                                    }
+                                    found
+                                });
+                                div()
+                                    .flex_none()
+                                    .ml(px(4.))
+                                    .h(px(16.))
+                                    .px(px(4.))
+                                    .rounded(px(4.))
+                                    .bg(color("--background-mod-strong"))
+                                    .flex()
+                                    .items_center()
+                                    .children(
+                                        badge.map(|image| img(image).size(px(12.)).mr(px(2.))),
+                                    )
+                                    .child(
+                                        div()
+                                            .max_w(px(56.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_size(px(11.))
+                                            .line_height(px(14.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(color("--text-default"))
+                                            .child(gpui::SharedString::from(tag.tag.clone())),
+                                    )
+                            });
+                        let name_el = match role_look.and_then(|look| look.gradient) {
+                            Some(colors) => {
+                                super::role_gradient::name(voice_name, colors).into_any_element()
+                            }
+                            None => super::name_styles::name(
+                                format!("voice-member-name-{}", user.id),
+                                voice_name,
+                                self.name_styles(&user, scope).as_ref(),
+                                super::name_styles::Display::Font,
+                            )
+                            .into_any_element(),
+                        };
+                        let name_line = div()
+                            .min_w(px(0.))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight(500.))
+                                    .text_color(match role_look {
+                                        Some(look) => gpui::rgb(look.color),
+                                        None => color(if speaking || row_selected {
+                                            "--interactive-text-active"
+                                        } else {
+                                            "--channels-default"
+                                        }),
+                                    })
+                                    .when(
+                                        role_look.is_none() && !speaking && !row_selected,
+                                        |this| {
+                                            this.group_hover(row_group, |style| {
+                                                style.text_color(color("--interactive-text-hover"))
+                                            })
+                                        },
+                                    )
+                                    .child(name_el),
+                            )
+                            .children(tag_chip);
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(match role_look {
-                                Some(look) => gpui::rgb(look.color),
-                                None => color(if speaking || row_selected {
-                                    "--interactive-text-active"
-                                } else {
-                                    "--channels-default"
-                                }),
-                            })
-                            .when(role_look.is_none() && !speaking && !row_selected, |this| {
-                                this.group_hover(row_group, |style| {
-                                    style.text_color(color("--interactive-text-hover"))
-                                })
-                            })
-                            .child({
-                                let voice_name = self
-                                    .smyn_first_name(
-                                        &user,
-                                        scope,
-                                        super::plugin_hooks::show_me_your_name::Place::VoiceChannels,
-                                    )
-                                    .or_else(|| member_info.and_then(|member| member.nick.clone()))
-                                    .unwrap_or_else(|| user.display_name().to_owned());
-                                match role_look.and_then(|look| look.gradient) {
-                                    Some(colors) => {
-                                        super::role_gradient::name(voice_name, colors)
-                                            .into_any_element()
-                                    }
-                                    None => super::name_styles::name(
-                                        format!("voice-member-name-{}", user.id),
-                                        voice_name,
-                                        self.name_styles(&user, scope).as_ref(),
-                                        super::name_styles::Display::Font,
-                                    )
-                                    .into_any_element(),
-                                }
-                            })
-                            .children(timer_under),
-                    )
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .child(name_line)
+                            .children(timer_under)
+                    })
                     .children(buttons_left)
                     // `icons_YUoOxm` (`Kc`, module 293277): the microphone mark, then the headphones mark, 16px in
                     // `--channels-default`, a server's in `--icon-feedback-critical` (`iconServer_YUoOxm`).
