@@ -824,6 +824,13 @@ impl Aimd {
                 if decreased > BACKOFF_TERM_BPS {
                     decreased -= BACKOFF_TERM_BPS;
                 }
+                if self.in_alr {
+                    // On a still screen share or other deeply application-limited stream, `estimated` reflects idle
+                    // output (e.g. ~60 kb/s of repeat frames) rather than link capacity. Step down smoothly from the
+                    // current estimate instead of collapsing straight to `self.minimum` on a transient delay spike;
+                    // sustained real congestion still steps down once per RTT until capacity is reached and ALR ends.
+                    decreased = decreased.max(self.current * BACKOFF);
+                }
                 if decreased > self.current
                     && !self.link_capacity_fix
                     && let Some(capacity) = self.link.estimate_kbps
@@ -833,10 +840,12 @@ impl Aimd {
                 if decreased < self.current {
                     new = Some(decreased);
                 }
-                if estimated < self.link.lower_bound() {
-                    self.link.estimate_kbps = None;
+                if !(self.in_alr && estimated < 0.5 * self.current) {
+                    if estimated < self.link.lower_bound() {
+                        self.link.estimate_kbps = None;
+                    }
+                    self.link.on_overuse(estimated);
                 }
-                self.link.on_overuse(estimated);
                 self.state = RateState::Hold;
                 self.last_change = Some(now);
             }
@@ -879,7 +888,7 @@ impl Aimd {
         {
             return true;
         }
-        throughput < 0.5 * self.current
+        !self.in_alr && throughput < 0.5 * self.current
     }
 
     fn set_estimate(&mut self, bitrate: f64, now: Instant) {
@@ -924,6 +933,11 @@ pub(crate) struct DelayBased {
 impl DelayBased {
     pub fn set_round_trip(&mut self, rtt: Duration) {
         self.rate.rtt = rtt;
+    }
+
+    pub fn set_minimum(&mut self, minimum: u32) {
+        self.rate.minimum = f64::from(minimum);
+        self.rate.current = self.rate.current.max(self.rate.minimum);
     }
 
     pub fn new(start: u32, minimum: u32, now: Instant) -> Self {
@@ -2434,5 +2448,33 @@ mod tests {
             at_probe + Duration::from_millis(600),
         );
         assert_eq!(reduced, 900_000.0 * BACKOFF - BACKOFF_TERM_BPS);
+    }
+
+    #[test]
+    fn aimd_overuse_in_alr_steps_down_smoothly_without_collapsing_to_floor() {
+        let start = Instant::now();
+        let mut aimd = Aimd::new(9_000_000, 500_000);
+        aimd.rtt = Duration::from_millis(45);
+        aimd.in_alr = true;
+        // Static screen share emitting ~60 kb/s of idle repeat frames under a 9 Mb/s target.
+        let first = aimd.update(Usage::Overusing, Some(60_000.0), start);
+        assert_eq!(first, 9_000_000.0 * BACKOFF);
+        // Idle 60 kb/s throughput must not poison the link capacity estimate or bypass the RTT reduction interval.
+        assert!(aimd.link.estimate_kbps.is_none());
+        assert!(
+            !aimd.time_to_reduce_further(start + Duration::from_millis(20), 60_000.0),
+            "sub-RTT feedback during ALR must wait for the reduction interval"
+        );
+        assert!(aimd.time_to_reduce_further(start + Duration::from_millis(200), 60_000.0));
+        // Sustained congestion still steps down cleanly on each reduction interval down to the floor.
+        let mut current = first;
+        for step in 1..=20u64 {
+            current = aimd.update(
+                Usage::Overusing,
+                Some(60_000.0),
+                start + Duration::from_millis(step * 200),
+            );
+        }
+        assert_eq!(current, 500_000.0);
     }
 }

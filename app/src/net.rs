@@ -27,6 +27,10 @@ pub enum Update {
         drift_ms: Option<i64>,
     },
     GatewayConnected(bool),
+    /// Gateway dropped or could not connect and will retry after `delay_ms` (from `Event::Reconnecting`).
+    GatewayReconnecting {
+        delay_ms: u64,
+    },
     /// The network came or went, or the machine woke (`system_events`).
     System(dc_gateway::SystemEvent),
     /// The gateway forgot its session (`CONNECTION_CLOSED` of the official client): the voice connection ends.
@@ -3230,6 +3234,34 @@ async fn installation_id(identity: &Identity) -> Option<String> {
     Some(known)
 }
 
+/// First schema key path and error code inside Discord's `50035` `errors` tree (no user values).
+fn first_form_error_location(errors: &Value, prefix: &mut Vec<String>) -> Option<(String, String)> {
+    let obj = errors.as_object()?;
+    if let Some(first) = obj
+        .get("_errors")
+        .and_then(Value::as_array)
+        .and_then(|list| list.first())
+    {
+        let path = if prefix.is_empty() {
+            "_root".to_owned()
+        } else {
+            prefix.join(".")
+        };
+        let code = first["code"].as_str().unwrap_or("UNKNOWN").to_owned();
+        return Some((path, code));
+    }
+    for (key, value) in obj {
+        if key != "_errors" && value.is_object() {
+            prefix.push(key.clone());
+            if let Some(found) = first_form_error_location(value, prefix) {
+                return Some(found);
+            }
+            prefix.pop();
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_rest_request(
     client: &Arc<Client>,
@@ -3315,10 +3347,20 @@ fn dispatch_rest_request(
                 if expected_empty_reply(&expected_method, &route, status.as_u16()) {
                     debug!("{} found nothing: {status}", dc_http::redact::url(&route));
                 } else if let Some(code) = body["code"].as_u64() {
-                    warn!(
-                        "{} failed: {status} (code {code}, msg={safe_msg:?})",
-                        dc_http::redact::url(&route)
-                    );
+                    if code == 50035
+                        && let Some((field, err_code)) =
+                            first_form_error_location(&body["errors"], &mut Vec::new())
+                    {
+                        warn!(
+                            "{} failed: {status} (code {code}, field={field}, err_code={err_code}, msg={safe_msg:?})",
+                            dc_http::redact::url(&route)
+                        );
+                    } else {
+                        warn!(
+                            "{} failed: {status} (code {code}, msg={safe_msg:?})",
+                            dc_http::redact::url(&route)
+                        );
+                    }
                 } else if body.get("captcha_key").is_some() {
                     let service = body["captcha_service"].as_str().unwrap_or("unknown");
                     let has_sitekey = body["captcha_sitekey"]
@@ -3462,6 +3504,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     disconnected = true;
                     GATEWAY_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
                     let _ = forward.send(Update::GatewayConnected(false));
+                    let _ = forward.send(Update::GatewayReconnecting {
+                        delay_ms: delay.as_millis() as u64,
+                    });
                 }
                 Event::Connected => crate::start_trace::mark("gw_hello"),
                 Event::Reset => {

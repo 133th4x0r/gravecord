@@ -343,6 +343,30 @@ impl VideoSender {
         self.fps = fps.max(1);
     }
 
+    /// Updates resolution/FPS rate bounds for an in-place source reconfigure without resetting the learned bandwidth
+    /// estimate, drops stale packets from the previous encoder session, triggers an allocation probe when `maximum`
+    /// grows, and returns the payload bitrate the replacement encoder should open at.
+    pub fn reconfigure_limits(&mut self, minimum: u32, maximum: u32, fps: u32, now: Instant) -> u32 {
+        let minimum = minimum.min(maximum);
+        self.minimum = minimum;
+        self.maximum = maximum;
+        self.fps = fps.max(1);
+        self.rate.reconfigure(minimum, maximum);
+        self.delay.set_minimum(minimum);
+        self.clear();
+        if self.started.is_some() {
+            let allocated = self
+                .probes
+                .on_max_total_allocated(f64::from(maximum), now);
+            self.add_probes(&allocated, now);
+        }
+        self.reported_network = None;
+        self.network_changed(now);
+        let encoder = self.encoder_bitrate();
+        self.reported_encoder = Some(encoder);
+        encoder
+    }
+
     /// The simulation's "before" runs: another pacing.
     #[cfg(test)]
     pub fn set_pacing(&mut self, pacing: super::send::Pacing) {
@@ -1135,5 +1159,28 @@ mod tests {
         );
         assert_eq!(sender.cwnd.outstanding(), wire.sent.in_flight());
         assert_eq!(sender.cwnd.outstanding(), bytes_sent);
+    }
+
+    #[test]
+    fn reconfigure_limits_preserves_estimate_across_quality_switches() {
+        let start = Instant::now();
+        let mut sender = VideoSender::new(10, 11, 500_000, 6_500_000, 9_000_000);
+        sender.set_screen_share(true);
+        sender.set_framerate(60);
+        let mut keyframe = vec![0x44u8; 4_000];
+        keyframe[..5].copy_from_slice(&[0, 0, 0, 1, 0x65]);
+        assert!(sender.offer_plain(&keyframe, 0, true, start).unwrap());
+        assert!(!sender.idle());
+
+        // Switching 1440p60 -> 720p30 (max 4 Mb/s) clamps cleanly and drops stale queued packets.
+        let down = sender.reconfigure_limits(500_000, 4_000_000, 30, start + Duration::from_secs(1));
+        assert!(sender.idle(), "stale old-resolution packets are cleared");
+        assert_eq!(sender.bitrate(), 4_000_000);
+        assert_eq!(down, sender.encoder_bitrate());
+
+        // Switching 720p30 -> 1080p60 (max 9 Mb/s) keeps the 4 Mb/s estimate (no reset to 600 kb/s).
+        let up = sender.reconfigure_limits(500_000, 9_000_000, 60, start + Duration::from_secs(2));
+        assert_eq!(sender.bitrate(), 4_000_000);
+        assert_eq!(up, sender.encoder_bitrate());
     }
 }

@@ -833,6 +833,7 @@ pub(crate) async fn run(
     let mut audio: Option<Audio> = None;
     let mut was_playout_active = false;
     let mut local_activity = 0u8;
+    let mut remote_speaking = activity::RemoteSpeaking::default();
     let mut speakers_at = Instant::now();
     let mut speaking_buf: Vec<u64> = Vec::with_capacity(crate::dave::MAX_PARTICIPANTS);
     let mut last_speakers = BTreeSet::new();
@@ -1272,6 +1273,7 @@ pub(crate) async fn run(
                 let playout_active = enabled && !control.self_deaf;
                 if was_playout_active && !playout_active {
                     playout.clear();
+                    remote_speaking.clear();
                     playout.clear_all_streams();
                     hub.clear_stream_audio();
                 }
@@ -1591,6 +1593,9 @@ pub(crate) async fn run(
                 if now >= speakers_at {
                     playout.speaking_users(&mut speaking_buf);
                     let mut current: BTreeSet<u64> = speaking_buf.iter().copied().collect();
+                    if !controls.borrow().self_deaf {
+                        remote_speaking.collect_active(now, &mut current);
+                    }
                     if local_activity > 0 {
                         current.insert(own);
                     }
@@ -1966,6 +1971,7 @@ pub(crate) async fn run(
                     continue;
                 };
                 tally[3] += 1;
+                remote_speaking.on_audio_packet(user, &opus, arrived);
                 playout.push_packet(rtp.ssrc, rtp.sequence, rtp.timestamp, &opus);
             },
             event = async {
@@ -2163,6 +2169,11 @@ pub(crate) async fn run(
                                 if user != own && dave.contains(user) {
                                     let value = u32::try_from(signal::number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
                                     playout.announce(user, value)?;
+                                    if !controls.borrow().self_deaf
+                                        && let Some(voice_speaking) = activity::parse_speaking_voice(&data["speaking"])
+                                    {
+                                        remote_speaking.on_speaking_op(user, voice_speaking, Instant::now());
+                                    }
                                 }
                             }
                             Some(VoiceOp::Flags) => {
@@ -2187,12 +2198,14 @@ pub(crate) async fn run(
                                     } else {
                                         deadline = Some(Instant::now() + NEGOTIATION);
                                         playout.clear();
+                                        remote_speaking.clear();
                                     }
                                 }
                             }
                             Some(VoiceOp::ClientDisconnect) => {
                                 let user = signal::id(data, "user_id")?;
                                 playout.remove(user);
+                                remote_speaking.remove(user);
                                 playout.set_user_clips(user, false);
                                 receivers.remove(user);
                                 decoders.remove(user);
@@ -2209,6 +2222,7 @@ pub(crate) async fn run(
                                     } else if was_group_member {
                                         deadline = Some(Instant::now() + RENEGOTIATION);
                                         playout.clear();
+                                        remote_speaking.clear();
                                     }
                                 }
                             }
@@ -2244,6 +2258,7 @@ pub(crate) async fn run(
                                     ready_announced = false;
                                     waiting_announced = false;
                                     playout.clear();
+                                    remote_speaking.clear();
                                     if id != 0 {
                                         text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::invalid_commit_welcome(id)).await?;
                                     }
@@ -2345,6 +2360,7 @@ pub(crate) async fn run(
                                         ready_announced = false;
                                         waiting_announced = false;
                                         playout.clear();
+                                        remote_speaking.clear();
                                         dave.reset()?;
                                         deadline = Some(Instant::now() + RENEGOTIATION);
                                         send_or_resume(&mut ws, &mut reconnect, transport.is_some(), Message::Binary(dave.key_package()?.into())).await?;
@@ -2374,6 +2390,7 @@ pub(crate) async fn run(
                                     deadline = None;
                                 } else {
                                     playout.clear();
+                                    remote_speaking.clear();
                                     deadline = Some(Instant::now() + RENEGOTIATION);
                                 }
                             }
