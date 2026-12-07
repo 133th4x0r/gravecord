@@ -443,7 +443,8 @@ impl Root {
             && !self.quests_active()
             && !self.message_requests_active()
             && !self.library_active();
-        let hovered = self.hovered_dm == Some(id);
+        let hovered =
+            self.hovered_dm == Some(id) || self.hover_popout.shown_for_dm_user(recipient.id);
         let context_menu_open = self
             .context
             .open
@@ -558,6 +559,9 @@ impl Root {
                         // 181254): hover overrides the selected fill and active restores it.
                         .when(row_selected, |this| {
                             this.bg(color("--interactive-background-selected"))
+                        })
+                        .when(hovered && !row_selected, |this| {
+                            this.bg(color("--interactive-background-hover"))
                         })
                         .hover(|style| style.bg(color("--interactive-background-hover")))
                         .active(|style| style.bg(color("--interactive-background-selected")))

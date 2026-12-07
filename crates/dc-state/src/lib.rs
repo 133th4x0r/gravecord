@@ -2972,6 +2972,11 @@ impl Stores {
                     if let (Some(guild_id), Some(states)) =
                         (id(&guild["id"]), guild["voice_states"].as_array())
                     {
+                        for value in states {
+                            if value["member"]["user"].is_object() {
+                                self.merge_embedded_user(&value["member"]["user"]);
+                            }
+                        }
                         let list = self.voice_states.entry(guild_id).or_default();
                         for state in states.iter().filter_map(VoiceState::from_value) {
                             list.retain(|known| known.user_id != state.user_id);
@@ -3001,8 +3006,8 @@ impl Stores {
             "PRESENCE_UPDATE" => self.set_presence(data),
             "GUILD_MEMBERS_CHUNK" => {
                 for member in data["members"].as_array().into_iter().flatten() {
-                    if let Some(user) = User::from_value(&member["user"]) {
-                        self.users.insert(user.id, user);
+                    if member["user"].is_object() {
+                        self.merge_user(&member["user"]);
                     }
                 }
                 for presence in data["presences"].as_array().into_iter().flatten() {
@@ -3020,8 +3025,8 @@ impl Stores {
                             .flatten()
                             .chain(std::iter::once(&op["item"]))
                         {
-                            if let Some(user) = User::from_value(&item["member"]["user"]) {
-                                self.users.insert(user.id, user);
+                            if item["member"]["user"].is_object() {
+                                self.merge_user(&item["member"]["user"]);
                             }
                         }
                     }
@@ -3146,6 +3151,11 @@ impl Stores {
                         self.note_thread_latest(thread);
                     }
                     // 225123 replaces the guild then dispatches its complete voice snapshot; 977997 clears the old one.
+                    for value in data["voice_states"].as_array().into_iter().flatten() {
+                        if value["member"]["user"].is_object() {
+                            self.merge_embedded_user(&value["member"]["user"]);
+                        }
+                    }
                     self.voice_states.insert(
                         guild.id,
                         data["voice_states"]
@@ -5548,6 +5558,15 @@ impl Stores {
             self.merge_user(&member["user"]);
         }
         if let Some(guild) = guild_id {
+            for value in data["updated_voice_states"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if value["member"]["user"].is_object() {
+                    self.merge_embedded_user(&value["member"]["user"]);
+                }
+            }
             let voices = self.voice_states.entry(guild).or_default();
             for value in data["updated_voice_states"]
                 .as_array()
@@ -8698,5 +8717,174 @@ mod tests {
         let spk = stores.users.get(&302).expect("voice user stored");
         assert_eq!(spk.avatar.as_deref(), Some("av_spk"));
         assert_eq!(spk.tag.as_ref().map(|t| t.tag.as_str()), Some("HNGR"));
+    }
+
+    #[test]
+    fn voice_state_embedded_users_and_passive_members_are_ingested() {
+        let mut stores = Stores::default();
+        stores.dispatch(
+            "READY_SUPPLEMENTAL",
+            &json!({
+                "guilds": [{
+                    "id": "10",
+                    "voice_states": [{
+                        "channel_id": "20",
+                        "user_id": "401",
+                        "session_id": "s1",
+                        "member": {
+                            "user": {"id": "401", "username": "supp_user", "avatar": "av1"},
+                            "nick": "SuppNick",
+                            "roles": []
+                        }
+                    }]
+                }]
+            }),
+        );
+        assert_eq!(
+            stores.users.get(&401).map(|u| u.username.as_str()),
+            Some("supp_user")
+        );
+        assert_eq!(
+            stores.members.get(10, 401).and_then(|m| m.nick.as_deref()),
+            Some("SuppNick")
+        );
+
+        stores.dispatch(
+            "GUILD_CREATE",
+            &json!({
+                "id": "11",
+                "name": "G11",
+                "channels": [],
+                "roles": [],
+                "voice_states": [{
+                    "channel_id": "21",
+                    "user_id": "402",
+                    "session_id": "s2",
+                    "member": {
+                        "user": {"id": "402", "username": "gc_user"},
+                        "roles": ["1"]
+                    }
+                }]
+            }),
+        );
+        assert_eq!(
+            stores.users.get(&402).map(|u| u.username.as_str()),
+            Some("gc_user")
+        );
+        assert!(stores.members.get(11, 402).is_some());
+
+        stores.dispatch(
+            "PASSIVE_UPDATE_V2",
+            &json!({
+                "guild_id": "11",
+                "updated_members": [{
+                    "user": {"id": "403", "username": "pm_user"},
+                    "nick": "PassiveNick",
+                    "roles": []
+                }],
+                "updated_voice_states": [{
+                    "channel_id": "21",
+                    "user_id": "404",
+                    "session_id": "s4",
+                    "member": {
+                        "user": {"id": "404", "username": "pvs_user"},
+                        "roles": []
+                    }
+                }]
+            }),
+        );
+        assert_eq!(
+            stores.members.get(11, 403).and_then(|m| m.nick.as_deref()),
+            Some("PassiveNick")
+        );
+        assert_eq!(
+            stores.users.get(&404).map(|u| u.username.as_str()),
+            Some("pvs_user")
+        );
+        assert!(stores.members.get(11, 404).is_some());
+    }
+
+    #[test]
+    fn partial_member_and_chunk_updates_preserve_display_name_styles() {
+        let mut stores = Stores::default();
+        stores.merge_user(&json!({
+            "id": "777",
+            "username": "chas.jhin",
+            "display_name_styles": { "font_id": 11, "effect_id": 3, "colors": [0x22c55e] },
+            "primary_guild": { "identity_guild_id": "99", "identity_enabled": true, "tag": "PHX" }
+        }));
+        stores.members.apply_member(
+            55,
+            &json!({
+                "user": { "id": "777", "username": "chas.jhin" },
+                "nick": "Chas",
+                "roles": ["1"],
+                "display_name_styles": { "font_id": 11, "effect_id": 3, "colors": [0x39e174] }
+            }),
+            None,
+        );
+        // Member list update and chunk lacking `display_name_styles` must never wipe known styles.
+        stores.dispatch(
+            "GUILD_MEMBER_LIST_UPDATE",
+            &json!({
+                "guild_id": "55",
+                "id": "everyone",
+                "ops": [{
+                    "op": "SYNC",
+                    "range": [0, 0],
+                    "items": [{
+                        "member": {
+                            "user": { "id": "777", "username": "chas.jhin" },
+                            "roles": ["1"]
+                        }
+                    }]
+                }]
+            }),
+        );
+        stores.dispatch(
+            "GUILD_MEMBERS_CHUNK",
+            &json!({
+                "guild_id": "55",
+                "members": [{
+                    "user": { "id": "777", "username": "chas.jhin" },
+                    "roles": ["1"]
+                }]
+            }),
+        );
+        assert!(
+            stores
+                .users
+                .get(&777)
+                .and_then(|u| u.display_name_styles.as_ref())
+                .is_some()
+        );
+        assert_eq!(
+            stores
+                .users
+                .get(&777)
+                .and_then(|u| u.tag.as_ref())
+                .map(|t| t.tag.as_str()),
+            Some("PHX")
+        );
+        assert!(
+            stores
+                .members
+                .get(55, 777)
+                .and_then(|m| m.display_name_styles.as_ref())
+                .is_some()
+        );
+        assert_eq!(
+            stores.members.get(55, 777).and_then(|m| m.nick.as_deref()),
+            Some("Chas")
+        );
+        // Explicit `null` still clears when a user removes their style.
+        stores.merge_user(&json!({ "id": "777", "display_name_styles": null }));
+        assert!(
+            stores
+                .users
+                .get(&777)
+                .and_then(|u| u.display_name_styles.as_ref())
+                .is_none()
+        );
     }
 }

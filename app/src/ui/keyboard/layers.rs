@@ -640,6 +640,8 @@ impl Root {
     /// `ContextMenuStore` (module 712687): opening any context menu closes any other open context menu first.
     pub(in crate::ui) fn close_all_context_menus(&mut self) {
         self.clear_transient_hovers();
+        self.distributor_menu = None;
+        self.distributor_menu_hover_owner = None;
         self.tip = None;
         self.tip_pending = None;
         self.menu = None;

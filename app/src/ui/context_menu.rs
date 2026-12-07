@@ -4553,7 +4553,12 @@ fn level_label(level: u64) -> &'static str {
 impl Root {
     /// Module 468389 (`useActivityMenuItems`) for `user`'s menu: Join / Ask to Join / Invite / Spotify rows, each
     /// action queued in `activity_actions` (the caller clears it).
-    fn activity_menu_rows(&mut self, user: Id, guild: Option<Id>, from_voice_row: bool) -> Vec<Entry> {
+    fn activity_menu_rows(
+        &mut self,
+        user: Id,
+        guild: Option<Id>,
+        from_voice_row: bool,
+    ) -> Vec<Entry> {
         let me_id = self.stores.current_user.as_ref().map_or(0, |u| u.id);
         let own_activities: Vec<serde_json::Value> = self
             .stores
@@ -4848,7 +4853,12 @@ impl Root {
         }
     }
 
-    pub(super) fn my_permission_any(&self, guild: Id, channel: Option<&Channel>, bits: u64) -> bool {
+    pub(super) fn my_permission_any(
+        &self,
+        guild: Id,
+        channel: Option<&Channel>,
+        bits: u64,
+    ) -> bool {
         let Some(me) = self.stores.me() else {
             return false;
         };
@@ -5677,7 +5687,9 @@ impl Root {
                     rows.insert(1, Entry::Row(Row::new(Act::PluginGcCopyUrl, copy_lbl)));
                 }
                 rows.push(Entry::Separator);
-                rows.push(Entry::Row(Row::new(Act::PluginGcRemoveGif, remove_lbl).danger()));
+                rows.push(Entry::Row(
+                    Row::new(Act::PluginGcRemoveGif, remove_lbl).danger(),
+                ));
                 rows
             }
             Target::PickerEmoji => {
@@ -6292,7 +6304,9 @@ impl Root {
                     if !activity_rows.is_empty() {
                         let at = items
                             .iter()
-                            .position(|entry| matches!(entry, Entry::Row(row) if row.act == Act::CloseDm))
+                            .position(
+                                |entry| matches!(entry, Entry::Row(row) if row.act == Act::CloseDm),
+                            )
                             .map_or(items.len(), |at| at + 1);
                         let mut group = vec![Entry::Separator];
                         group.extend(activity_rows);
@@ -6352,15 +6366,20 @@ impl Root {
                 guild,
                 channel,
             } => {
-                let Some(known) = self
-                    .stores
-                    .users
-                    .get(&user)
-                    .cloned()
-                    .or_else(|| self.stores.current_user.clone().filter(|me| me.id == user))
-                else {
+                let Some(known) = resolve_context_user(&self.stores, user, guild, true) else {
                     return;
                 };
+                if known.username.is_empty()
+                    && let Some(gid) = guild.filter(|&g| g != 0)
+                    && self.requested.insert(format!("ctx-member:{gid}:{user}"))
+                {
+                    let _ = self.requests.send(Request::GuildMembers {
+                        guilds: vec![gid],
+                        query: String::new(),
+                        limit: 0,
+                        user_ids: vec![user],
+                    });
+                }
                 let me = self
                     .stores
                     .current_user
@@ -6409,14 +6428,25 @@ impl Root {
             Target::User { user, guild } => {
                 // The Apps submenu lists the user commands of the channel's index (module 173500).
                 self.request_command_index();
-                let Some(known) = self
-                    .stores
-                    .users
-                    .get(&user)
-                    .cloned()
-                    .or_else(|| self.stores.current_user.clone().filter(|me| me.id == user))
+                let Some(known) = resolve_context_user(&self.stores, user, guild, from_voice_row)
                 else {
                     return;
+                };
+                if known.username.is_empty()
+                    && let Some(gid) = guild.filter(|&g| g != 0)
+                    && self.requested.insert(format!("ctx-member:{gid}:{user}"))
+                {
+                    let _ = self.requests.send(Request::GuildMembers {
+                        guilds: vec![gid],
+                        query: String::new(),
+                        limit: 0,
+                        user_ids: vec![user],
+                    });
+                }
+                let display_username = if known.username.is_empty() {
+                    user.to_string()
+                } else {
+                    known.username.clone()
                 };
                 let me = self
                     .stores
@@ -6429,7 +6459,7 @@ impl Root {
                         && !self.member_is_admin(guild, user)
                 });
                 let facts = UserFacts {
-                    name: known.username.clone(),
+                    name: display_username,
                     me,
                     bot: known.bot,
                     in_guild: guild.is_some(),
@@ -7595,8 +7625,7 @@ impl Root {
                     0,
                 );
                 if let Some(ed) = self.profile_editor.as_mut() {
-                    ed.pending.badge_display_order =
-                        Some(self.context.badge_display_order.clone());
+                    ed.pending.badge_display_order = Some(self.context.badge_display_order.clone());
                 } else {
                     let _ = self.requests.send(Request::Rest {
                         key: None,
@@ -7615,8 +7644,7 @@ impl Root {
                     len,
                 );
                 if let Some(ed) = self.profile_editor.as_mut() {
-                    ed.pending.badge_display_order =
-                        Some(self.context.badge_display_order.clone());
+                    ed.pending.badge_display_order = Some(self.context.badge_display_order.clone());
                 } else {
                     let _ = self.requests.send(Request::Rest {
                         key: None,
@@ -7638,10 +7666,8 @@ impl Root {
                     .badge_display_order
                     .retain(|&id| id != badge_id);
                 if let Some(ed) = self.profile_editor.as_mut() {
-                    ed.pending.badge_hidden_badges =
-                        Some(self.context.badge_hidden_badges.clone());
-                    ed.pending.badge_display_order =
-                        Some(self.context.badge_display_order.clone());
+                    ed.pending.badge_hidden_badges = Some(self.context.badge_hidden_badges.clone());
+                    ed.pending.badge_display_order = Some(self.context.badge_display_order.clone());
                 } else {
                     let _ = self.requests.send(Request::Rest {
                         key: None,
@@ -7660,10 +7686,8 @@ impl Root {
                     self.context.badge_display_order.push(badge_id);
                 }
                 if let Some(ed) = self.profile_editor.as_mut() {
-                    ed.pending.badge_hidden_badges =
-                        Some(self.context.badge_hidden_badges.clone());
-                    ed.pending.badge_display_order =
-                        Some(self.context.badge_display_order.clone());
+                    ed.pending.badge_hidden_badges = Some(self.context.badge_hidden_badges.clone());
+                    ed.pending.badge_display_order = Some(self.context.badge_display_order.clone());
                 } else {
                     let _ = self.requests.send(Request::Rest {
                         key: None,
@@ -7879,12 +7903,10 @@ impl Root {
                 Act::EditProfile,
                 Target::Guild(guild)
                 | Target::User {
-                    guild: Some(guild),
-                    ..
+                    guild: Some(guild), ..
                 }
                 | Target::OverlayUser {
-                    guild: Some(guild),
-                    ..
+                    guild: Some(guild), ..
                 },
             ) => self.open_profile_editor_for(Some(guild), None, cx),
             (Act::EditProfile, _) => self.open_profile_editor_for(None, None, cx),
@@ -10714,7 +10736,11 @@ impl super::Root {
             Target::User { user, .. } => {
                 let rdb = super::plugin_hooks::review_db::config().is_some();
                 let sc = super::plugin_hooks::sidebar_chat::on()
-                    && self.stores.current_user.as_ref().is_none_or(|me| me.id != user);
+                    && self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .is_none_or(|me| me.id != user);
                 if rdb || sc {
                     items.push(Entry::Separator);
                 }
@@ -10732,10 +10758,15 @@ impl super::Root {
                         .iter()
                         .find(|dm| dm.recipients == [user])
                         .map(|dm| dm.id);
-                    let open = existing_dm.is_some_and(super::plugin_hooks::sidebar_chat::has_popout_open);
+                    let open =
+                        existing_dm.is_some_and(super::plugin_hooks::sidebar_chat::has_popout_open);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                        if open {
+                            "Close Popout Chat"
+                        } else {
+                            "Popout Chat"
+                        },
                     )));
                 }
             }
@@ -10763,7 +10794,11 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                        if open {
+                            "Close Popout Chat"
+                        } else {
+                            "Popout Chat"
+                        },
                     )));
                 }
             }
@@ -10849,7 +10884,11 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                        if open {
+                            "Close Popout Chat"
+                        } else {
+                            "Popout Chat"
+                        },
                     )));
                 }
             }
@@ -10863,7 +10902,11 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open { "Close Popout Chat" } else { "Popout Chat" },
+                        if open {
+                            "Close Popout Chat"
+                        } else {
+                            "Popout Chat"
+                        },
                     )));
                 }
             }
@@ -10874,9 +10917,7 @@ impl super::Root {
                     added_sep = true;
                     items.push(Entry::Row(Row::new(Act::PluginRemixImage, "Remix")));
                 }
-                if super::plugin_hooks::file_upload::on()
-                    && self.context.image_target.is_some()
-                {
+                if super::plugin_hooks::file_upload::on() && self.context.image_target.is_some() {
                     if !added_sep {
                         items.push(Entry::Separator);
                     }
@@ -10900,8 +10941,7 @@ impl super::Root {
                     added_sep = true;
                     items.push(Entry::Row(Row::new(Act::PluginFavoriteFile, label)));
                 }
-                if super::plugin_hooks::file_upload::on()
-                    && self.context.attachment_link.is_some()
+                if super::plugin_hooks::file_upload::on() && self.context.attachment_link.is_some()
                 {
                     if !added_sep {
                         items.push(Entry::Separator);
@@ -10916,6 +10956,34 @@ impl super::Root {
         }
         tidy(items)
     }
+}
+
+/// Resolves a context-menu user target across `stores.users`, guild `stores.members`, and `current_user`.
+/// Voice rows (`allow_placeholder`) still open with a minimal placeholder `User` so right-clicking a visible
+/// voice participant never silently drops while op 8 fetches their full record.
+fn resolve_context_user(
+    stores: &dc_state::Stores,
+    user: Id,
+    guild: Option<Id>,
+    allow_placeholder: bool,
+) -> Option<dc_state::User> {
+    stores
+        .users
+        .get(&user)
+        .cloned()
+        .or_else(|| {
+            guild
+                .filter(|&g| g != 0)
+                .and_then(|g| stores.members.get(g, user))
+                .map(|member| member.user.clone())
+        })
+        .or_else(|| stores.current_user.clone().filter(|me| me.id == user))
+        .or_else(|| {
+            allow_placeholder.then(|| dc_state::User {
+                id: user,
+                ..Default::default()
+            })
+        })
 }
 
 #[cfg(test)]
@@ -12639,5 +12707,31 @@ mod tests {
             ]
         );
         assert!(link_context_items("").is_empty());
+    }
+
+    #[test]
+    fn resolve_context_user_handles_member_only_and_voice_placeholders() {
+        let mut stores = dc_state::Stores::default();
+        // Member-only user (not yet inserted in `stores.users`): resolves via guild member store.
+        stores.members.apply_member(
+            77,
+            &serde_json::json!({
+                "user": {"id": "9001", "username": "voice_member_only"},
+                "roles": []
+            }),
+            None,
+        );
+        let found = super::resolve_context_user(&stores, 9001, Some(77), false)
+            .expect("member-only user must resolve");
+        assert_eq!(found.username, "voice_member_only");
+        // DM scope (`guild: None` or `Some(0)`) does not falsely match guild 77 without placeholder.
+        assert!(super::resolve_context_user(&stores, 9001, None, false).is_none());
+        assert!(super::resolve_context_user(&stores, 9001, Some(0), false).is_none());
+        // Completely unknown voice participant still resolves when opened from a voice row.
+        assert!(super::resolve_context_user(&stores, 9002, Some(77), false).is_none());
+        let placeholder = super::resolve_context_user(&stores, 9002, Some(77), true)
+            .expect("voice row placeholder must open menu");
+        assert_eq!(placeholder.id, 9002);
+        assert!(placeholder.username.is_empty());
     }
 }

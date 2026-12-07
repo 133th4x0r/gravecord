@@ -1108,6 +1108,8 @@ pub struct Root {
     template_accept: Option<add_server::TemplateAcceptModal>,
     /// Open Play-on-Distributor "Store options" menu key (module 607781, `live_activity`).
     distributor_menu: Option<String>,
+    /// Active `hover_popout` trigger key that owns `distributor_menu` when opened inside an interactive tooltip card.
+    distributor_menu_hover_owner: Option<SharedString>,
     /// "Invite to Play" ActivityInviteManager modal (module 196492 + 333189, `activity_invite_embed`).
     activity_invite_modal: Option<activity_invite_embed::ActivityInviteModalState>,
     /// Nitro offer countdown & feature upsell modal (module 811611, `nitro_upsell`).
@@ -2003,6 +2005,7 @@ impl Root {
             nitro_required_modal: false,
             template_accept: None,
             distributor_menu: None,
+            distributor_menu_hover_owner: None,
             activity_invite_modal: None,
             nitro_upsell_modal: None,
             gift_ready_modal: None,
@@ -5108,7 +5111,7 @@ impl Root {
         self.account_panel_hovered = false;
         self.group_header_hover = false;
         self.hovered_welcome = false;
-        self.hover_popout.dismiss();
+        self.dismiss_hover_popout();
     }
 
     pub(in crate::ui) fn overlay_modal_count(&self) -> usize {
@@ -5343,8 +5346,15 @@ impl Root {
             self.close_shop_checkout_review();
             return true;
         }
+        if self.distributor_menu.take().is_some() {
+            if let Some(owner) = self.distributor_menu_hover_owner.take()
+                && self.hover_popout.set_pinned(&owner, false).is_some()
+            {
+                self.hover_popout.dismiss();
+            }
+            return true;
+        }
         if self.shop_collections_overlay.take().is_some()
-            || self.distributor_menu.take().is_some()
             || self.billing_address_modal.take().is_some()
             || self.payment_source_picker.take().is_some()
             || self.payment_auth_modal.take().is_some()
@@ -9813,13 +9823,35 @@ impl Root {
                     }
                     if is_vocal {
                         let mut children = Vec::new();
+                        let mut extra_h = 0.;
+                        let collapsed = self.names_hidden(row.id);
                         if row.kind == ChannelKind::Voice {
-                            // Hide Names collapses the channel (`CollapsedVoiceChannelStore`): no participant rows.
-                            if !self.names_hidden(row.id) {
-                                children.extend(self.voice_members(guild.id, row.id, cx));
+                            // Hide Names collapses the channel (`CollapsedVoiceChannelStore`) into an overlapping
+                            // avatar strip (up to 6 avatars + `+N` overflow pill, module 588224 `collapsed: true`).
+                            if collapsed {
+                                if let Some((strip, strip_h)) =
+                                    self.voice_members_collapsed(guild.id, row.id, false, cx)
+                                {
+                                    children.push(strip);
+                                    extra_h += strip_h;
+                                }
+                            } else {
+                                let members = self.voice_members(guild.id, row.id, cx);
+                                extra_h += 32. * (members.len() as f32);
+                                children.extend(members);
                             }
-                            children.extend(self.voice_activity_rows(row.id, cx));
-                            children.extend(self.voice_invite_row(guild.id, row.id, cx));
+                            let activity_rows = self.voice_activity_rows(row.id, cx);
+                            extra_h += 32. * (activity_rows.len() as f32);
+                            children.extend(activity_rows);
+                            if let Some(invite) = self.voice_invite_row(guild.id, row.id, cx) {
+                                extra_h += 32.;
+                                children.push(invite);
+                            }
+                        } else if row.kind == ChannelKind::Other(13) {
+                            let (stage_rows, stage_h) =
+                                self.stage_members_and_audience(guild.id, row.id, collapsed, cx);
+                            extra_h += stage_h;
+                            children.extend(stage_rows);
                         }
                         let added = children.len();
                         if let Some(header) = wrapped_header.take() {
@@ -9828,7 +9860,7 @@ impl Root {
                         if added > 0 {
                             // `.list_6Du7S1`: `padding-bottom: var(--space-xs)` (8px) after non-empty voice list.
                             rows.push(div().flex_none().h(px(8.)).into_any_element());
-                            y += 32. * (added as f32) + 8.;
+                            y += extra_h + 8.;
                         }
                     }
                 }
@@ -10775,47 +10807,29 @@ impl Root {
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--interactive-text-default"))
-                                    // `activityStatus`: in voice, this replaces the status line.
-                                    // Out of voice it is the account's activity or custom status, or else its status.
-                                    .when(!in_voice, |this| {
-                                        match self.presence_line_with(
+                                    // `activityStatus` (module 342312): running activities lead with `+N`
+                                    // counting the call alongside extra activities; `In a call` / `In voice` /
+                                    // `In a stage` shows when no higher-priority activity leads.
+                                    .child({
+                                        let own_voice = in_voice.then_some(if dm_call {
+                                            presence::VoiceStatus::Call
+                                        } else if stage_call {
+                                            presence::VoiceStatus::Stage
+                                        } else {
+                                            presence::VoiceStatus::Voice
+                                        });
+                                        let sharing = in_voice && self.own_stream().is_some();
+                                        match self.account_presence_line(
                                             &user,
-                                            None,
-                                            true,
+                                            own_voice,
+                                            sharing,
                                             13.,
                                             "--interactive-text-default",
                                         ) {
-                                            Some(line) => this.child(line),
-                                            None => this.child(status_label(&self.stores.status)),
+                                            Some(line) => line,
+                                            None => status_label(&self.stores.status)
+                                                .into_any_element(),
                                         }
-                                    })
-                                    .when(in_voice, |this| {
-                                        let sharing = self.own_stream().is_some();
-                                        this.flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .child(icon(
-                                                if sharing {
-                                                    "voice_status_sharing"
-                                                } else if dm_call {
-                                                    "status_in_call"
-                                                } else if stage_call {
-                                                    "stage_channel"
-                                                } else {
-                                                    "voice_status_in_voice"
-                                                },
-                                                12.,
-                                                "--text-feedback-positive",
-                                            ))
-                                            .child(dc_intl::tr(if sharing {
-                                                "Sharing their screen"
-                                            } else if dm_call {
-                                                "In a call"
-                                            } else if stage_call {
-                                                "In a stage"
-                                            } else {
-                                                "In voice"
-                                            }))
                                     }),
                             )
                     }),
