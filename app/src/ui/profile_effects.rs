@@ -1079,7 +1079,7 @@ impl Root {
             cache.instances.insert(key.to_owned(), instance);
             if let Some(wake) = wake {
                 let deadline = now + wake;
-                if cache.deadline.is_none_or(|old| deadline < old) {
+                if super::gif_tiles::should_reschedule_deadline(cache.deadline, deadline, now) {
                     cache.generation += 1;
                     cache.deadline = Some(deadline);
                     let generation = cache.generation;
@@ -1343,6 +1343,10 @@ impl Root {
         }
         if cache.instances.is_empty() && cache.clips.is_empty() && cache.stream_images.is_empty() {
             cache.hovered.clear();
+            if cache.deadline.is_some() {
+                cache.generation += 1;
+                cache.deadline = None;
+            }
             cache.pass += 1;
             return;
         }
@@ -1386,6 +1390,10 @@ impl Root {
         // their hover state.
         let live: HashSet<String> = cache.instances.keys().cloned().collect();
         cache.hovered.retain(|key| live.contains(key));
+        if cache.instances.is_empty() && cache.deadline.is_some() {
+            cache.generation += 1;
+            cache.deadline = None;
+        }
         let unused: Vec<ClipKey> = cache
             .clips
             .iter()

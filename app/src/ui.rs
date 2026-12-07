@@ -2712,8 +2712,14 @@ impl Root {
             Update::GatewayReset => self.voice_gateway_reset(cx),
             Update::GatewayConnected(connected) => {
                 if connected {
+                    let was_offline = self.vv.notices.reconnect_at.take().is_some();
+                    self.vv.notices.retrying_now = false;
+                    self.vv.notices.reconnect_tick_gen =
+                        self.vv.notices.reconnect_tick_gen.wrapping_add(1);
+                    crate::retry_missing_core_fonts(cx);
                     // Pictures that gave up while the connection was down go out again at their next draw.
-                    if !self.images.retries.online(image_retry::now_ms()).is_empty() {
+                    if was_offline || !self.images.retries.online(image_retry::now_ms()).is_empty()
+                    {
                         cx.notify();
                     }
                 } else {
@@ -2723,6 +2729,37 @@ impl Root {
                 self.tutorial_connection(connected);
                 self.inventory_connection_changed(connected, cx);
                 self.detect_connection_changed(connected, cx);
+            }
+            Update::GatewayReconnecting { delay_ms } => {
+                let target = Instant::now() + std::time::Duration::from_millis(delay_ms);
+                self.vv.notices.reconnect_at = Some(target);
+                self.vv.notices.retrying_now = false;
+                self.vv.notices.reconnect_tick_gen =
+                    self.vv.notices.reconnect_tick_gen.wrapping_add(1);
+                let tick_gen = self.vv.notices.reconnect_tick_gen;
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(1))
+                            .await;
+                        let keep = this
+                            .update(cx, |this, cx| {
+                                if this.vv.notices.reconnect_tick_gen != tick_gen
+                                    || this.vv.notices.reconnect_at.is_none()
+                                {
+                                    return false;
+                                }
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !keep {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                cx.notify();
             }
             Update::Games(scan) => {
                 self.detect_scanned(*scan, cx);
@@ -6248,7 +6285,13 @@ impl Root {
             self.guild_display_name(user),
             self.name_styles(user, self.guild).as_ref(),
             if in_dm {
-                name_styles::Display::FontOnHover
+                if plugin_hooks::always_animate(
+                    plugin_hooks::AnimatePart::ChatAndMemberGradients,
+                ) {
+                    name_styles::Display::Animated
+                } else {
+                    name_styles::Display::FontOnHover
+                }
             } else {
                 name_styles::Display::Font
             },
@@ -6743,6 +6786,9 @@ impl Root {
                                                                 name_styles::Display::Font
                                                             } else if self.hovered_nameplate
                                                                 == Some(user.id)
+                                                                || plugin_hooks::always_animate(
+                                                                    plugin_hooks::AnimatePart::ChatAndMemberGradients,
+                                                                )
                                                             {
                                                                 name_styles::Display::Animated
                                                             } else {
@@ -10750,7 +10796,11 @@ impl Root {
                                 "panel-name".to_owned(),
                                 user.display_name().to_owned(),
                                 self.name_styles(&user, None).as_ref(),
-                                if account_hovered {
+                                if account_hovered
+                                    || plugin_hooks::always_animate(
+                                        plugin_hooks::AnimatePart::ChatAndMemberGradients,
+                                    )
+                                {
                                     name_styles::Display::Animated
                                 } else {
                                     name_styles::Display::Static

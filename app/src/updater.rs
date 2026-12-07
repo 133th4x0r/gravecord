@@ -803,24 +803,112 @@ pub fn apply_with(
 }
 
 #[cfg(windows)]
-fn spawn_detached(path: &Path, args: &[OsString]) -> std::io::Result<()> {
+fn spawn_detached_launch(
+    path: &Path,
+    args: &[OsString],
+    hidden: bool,
+    inactive: bool,
+) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     std::process::Command::new(path)
         .args(args)
+        .env("GRAVECORD_SETUP_SPLASH", if hidden { "0" } else { "1" })
+        .env("GRAVECORD_SETUP_INACTIVE", if inactive { "1" } else { "0" })
         .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW)
         .spawn()
         .map(drop)
 }
 
 #[cfg(not(windows))]
-fn spawn_detached(path: &Path, args: &[OsString]) -> std::io::Result<()> {
+fn spawn_detached_launch(
+    path: &Path,
+    args: &[OsString],
+    _hidden: bool,
+    _inactive: bool,
+) -> std::io::Result<()> {
     std::process::Command::new(path)
         .args(args)
         .spawn()
         .map(drop)
+}
+
+fn spawn_detached(path: &Path, args: &[OsString]) -> std::io::Result<()> {
+    spawn_detached_launch(path, args, false, false)
+}
+
+/// Checks whether `gravecord-setup` is already installing into the current executable's folder.
+/// If so, brings its live progress splash to the foreground and returns `true` so this second launch
+/// does not fight the installer for file locks or get silently closed mid-update.
+pub fn wake_running_setup_for_current_exe() -> bool {
+    if crate::storage::is_capture_run() {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(install_dir) = installed_dir(&exe) else {
+        return false;
+    };
+    wake_running_setup(&install_dir)
+}
+
+#[cfg(windows)]
+pub fn wake_running_setup(install_dir: &Path) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        EVENT_MODIFY_STATE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    use windows::core::HSTRING;
+
+    let canonical = install_dir
+        .canonicalize()
+        .unwrap_or_else(|_| install_dir.to_path_buf());
+    let (active_name, show_name) = dc_release::setup_event_names(&canonical);
+    let active_h = unsafe {
+        OpenEventW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            &HSTRING::from(active_name.as_str()),
+        )
+    };
+    let Ok(handle) = active_h else {
+        return false;
+    };
+    unsafe {
+        let _ = CloseHandle(handle);
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if let Ok(show) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(show_name.as_str()))
+        {
+            let _ = SetEvent(show);
+            let _ = CloseHandle(show);
+        }
+    }
+    // Re-check briefly in case the installer exited right as we probed; never exit into nothing.
+    std::thread::sleep(Duration::from_millis(120));
+    match unsafe {
+        OpenEventW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            &HSTRING::from(active_name.as_str()),
+        )
+    } {
+        Ok(still) => {
+            unsafe {
+                let _ = CloseHandle(still);
+            }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn wake_running_setup(_install_dir: &Path) -> bool {
+    false
 }
 
 /// The folder of the running exe when it is a gravecord install (the installer's record is beside it). Updates apply

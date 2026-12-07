@@ -1288,7 +1288,7 @@ impl Root {
                         inverted: None,
                         flipped: false,
                     })
-                    .with_priority(200)
+                    .with_priority(230)
                     .into_any_element(),
                 )
             })

@@ -307,7 +307,7 @@ pub(super) fn region<V: 'static>(
 }
 
 impl Root {
-    fn schedule_root_hover_popout(&mut self, wait: Option<Wait>, cx: &mut Context<Self>) {
+    pub(super) fn schedule_root_hover_popout(&mut self, wait: Option<Wait>, cx: &mut Context<Self>) {
         let Some(wait) = wait else {
             return;
         };
@@ -325,13 +325,22 @@ impl Root {
         .detach();
     }
 
-    /// Clears any Play-on-Distributor "Store options" menu owned by a hover popout that is no longer shown.
+    /// Clears any nested menu owned by a hover popout that is no longer shown.
     pub(super) fn sync_distributor_menu_to_hover_popout(&mut self) {
         if let Some(owner) = self.distributor_menu_hover_owner.as_deref()
             && !self.hover_popout.shown(owner)
         {
             self.distributor_menu = None;
             self.distributor_menu_hover_owner = None;
+        }
+        if let Some(owner) = self
+            .context
+            .open
+            .as_ref()
+            .and_then(|open| open.hover_owner.as_deref())
+            && !self.hover_popout.shown(owner)
+        {
+            self.context.open = None;
         }
     }
 
@@ -348,6 +357,13 @@ impl Root {
         hover_owner: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(prev_menu) = self.context.open.take()
+            && let Some(prev_owner) = prev_menu.hover_owner
+            && hover_owner.as_ref() != Some(&prev_owner)
+        {
+            let wait = self.hover_popout.set_pinned(&prev_owner, false);
+            self.schedule_root_hover_popout(wait, cx);
+        }
         if let Some(prev_owner) = self.distributor_menu_hover_owner.take()
             && hover_owner.as_ref() != Some(&prev_owner)
         {

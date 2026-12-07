@@ -27,6 +27,10 @@ pub enum Update {
         drift_ms: Option<i64>,
     },
     GatewayConnected(bool),
+    /// Gateway dropped or could not connect and will retry after `delay_ms` (from `Event::Reconnecting`).
+    GatewayReconnecting {
+        delay_ms: u64,
+    },
     /// The network came or went, or the machine woke (`system_events`).
     System(dc_gateway::SystemEvent),
     /// The gateway forgot its session (`CONNECTION_CLOSED` of the official client): the voice connection ends.
@@ -3500,6 +3504,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     disconnected = true;
                     GATEWAY_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
                     let _ = forward.send(Update::GatewayConnected(false));
+                    let _ = forward.send(Update::GatewayReconnecting {
+                        delay_ms: delay.as_millis() as u64,
+                    });
                 }
                 Event::Connected => crate::start_trace::mark("gw_hello"),
                 Event::Reset => {

@@ -1757,6 +1757,7 @@ impl Root {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.profile = None;
                                 this.status_popout = None;
+                                this.dismiss_hover_popout();
                                 this.open_full_profile_tab(user, super::full_profile::Tab::Activity, window, cx);
                                 cx.stop_propagation();
                             }))
@@ -1804,6 +1805,7 @@ impl Root {
                                 let key_focus = focus.clone();
                                 let popout = surface == Surface::Popout;
                                 let (game_click, game_right, game_key) = (game.clone(), game.clone(), game.clone());
+                                let (owner_click, owner_right, owner_key) = (hover_owner.clone(), hover_owner.clone(), hover_owner.clone());
                                 this.child(
                                     div()
                                         .w(px(20.))
@@ -1825,16 +1827,16 @@ impl Root {
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     cx.stop_propagation();
-                                                    this.open_live_activity_menu(user, spotify, game_click.clone(), popout, &clicked, window, cx);
+                                                    this.open_live_activity_menu(user, spotify, game_click.clone(), popout, owner_click.clone(), &clicked, window, cx);
                                                 }))
                                                 .on_mouse_up(gpui::MouseButton::Right, cx.listener(move |this, _, window, cx| {
                                                     cx.stop_propagation();
-                                                    this.open_live_activity_menu(user, spotify, game_right.clone(), popout, &right_clicked, window, cx);
+                                                    this.open_live_activity_menu(user, spotify, game_right.clone(), popout, owner_right.clone(), &right_clicked, window, cx);
                                                 }))
                                                 .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                                                     if key_focus.is_focused(window) && matches!(event.keystroke.key.as_str(), "enter" | "space") {
                                                         cx.stop_propagation();
-                                                        this.open_live_activity_menu(user, spotify, game_key.clone(), popout, &keyboard, window, cx);
+                                                        this.open_live_activity_menu(user, spotify, game_key.clone(), popout, owner_key.clone(), &keyboard, window, cx);
                                                     }
                                                 }))
                                                 .child(icon("more_horizontal", 16., "--interactive-text-default")),

@@ -654,11 +654,17 @@ impl Root {
                                                         }
                                                         .as_ref(),
                                                         self.smyn_dm_display_mode(
-                                                            dm_name_display(
-                                                                selected,
-                                                                hovered,
-                                                                context_menu_open,
-                                                            ),
+                                                            if super::plugin_hooks::always_animate(
+                                                                super::plugin_hooks::AnimatePart::ChatAndMemberGradients,
+                                                            ) {
+                                                                super::name_styles::Display::Animated
+                                                            } else {
+                                                                dm_name_display(
+                                                                    selected,
+                                                                    hovered,
+                                                                    context_menu_open,
+                                                                )
+                                                            },
                                                             hovered,
                                                             selected,
                                                         ),
