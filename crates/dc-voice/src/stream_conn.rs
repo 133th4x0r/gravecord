@@ -140,7 +140,7 @@ pub enum StreamEvent {
     Ended { reason: DisconnectReason },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct StreamControlState {
     pub stop: bool,
     pub paused: bool,
@@ -148,6 +148,8 @@ pub(crate) struct StreamControlState {
     pub previews: bool,
     /// Whether the sender reads back frames for its own local preview tile.
     pub local_preview: bool,
+    /// Pending in-place source/quality/audio switch tagged with a monotonic sequence number.
+    pub reconfigure: Option<(u64, StreamSource)>,
 }
 
 enum Capture {
@@ -415,6 +417,7 @@ fn stream_start_bitrate(max_bitrate: u32) -> u32 {
 
 fn start_capture(
     source: StreamSource,
+    initial_bitrate: Option<u32>,
     frames: mpsc::Sender<EncodedFrame>,
     audio: mpsc::Sender<AudioChunk>,
     clips: dc_clips::Tap,
@@ -436,15 +439,24 @@ fn start_capture(
     };
     match source {
         StreamSource::Screen(settings) => {
-            let start = settings.overrides.start_bitrate.map_or_else(
-                || stream_start_bitrate(settings.bitrate),
-                |s| {
-                    s.clamp(
-                        settings.effective_min_bitrate().min(settings.bitrate),
+            let start = initial_bitrate
+                .map(|bps| {
+                    bps.clamp(
+                        screen::BITRATE_OVERRIDE_MIN.min(settings.bitrate),
                         settings.bitrate,
                     )
-                },
-            );
+                })
+                .unwrap_or_else(|| {
+                    settings.overrides.start_bitrate.map_or_else(
+                        || stream_start_bitrate(settings.bitrate),
+                        |s| {
+                            s.clamp(
+                                settings.effective_min_bitrate().min(settings.bitrate),
+                                settings.bitrate,
+                            )
+                        },
+                    )
+                });
             #[cfg(any(windows, target_os = "linux"))]
             let worker = screen::Worker::start_at(settings, start, video, sound);
             #[cfg(not(any(windows, target_os = "linux")))]
@@ -597,7 +609,7 @@ fn sync_stream_qos(
 
 pub(crate) async fn run(
     join: StreamJoin,
-    source: Option<StreamSource>,
+    mut source: Option<StreamSource>,
     mut controls: watch::Receiver<StreamControlState>,
     hub: VideoHub,
     events: mpsc::UnboundedSender<StreamEvent>,
@@ -712,10 +724,13 @@ pub(crate) async fn run(
     // One picture in this many the capture drops for the sender's congestion window.
     let mut cwnd_drop: Option<u32> = None;
     let mut sender: Option<VideoSender> = None;
-    let overrides = source_overrides(source);
+    let mut overrides = source_overrides(source);
     // The server's keyframe interval (op 4 or 14) or plugin override, applied to the sender when it starts.
     let mut keyframe_interval = overrides.keyframe_interval_ms.unwrap_or(0);
     let mut announced = false;
+    let mut announce_update_pending = false;
+    let mut last_reconfigure_seq = 0u64;
+    let mut pending_capture_bitrate: Option<u32> = None;
     let mut awaiting_keyframe = true;
     let mut live_announced = false;
     let mut sent_keyframe = false;
@@ -787,7 +802,7 @@ pub(crate) async fn run(
     let mut last_sr_audio_packets = 0u64;
     let mut last_sr_video_packets = 0u64;
     let mut next_sr_at = Instant::now() + Duration::from_secs(2);
-    let sent_dims = source.map(|s| {
+    let mut sent_dims = source.map(|s| {
         let l = s.limits();
         (l.width, l.height)
     });
@@ -894,10 +909,12 @@ pub(crate) async fn run(
                         udp_failures.send_best_effort(socket, data);
                         Ok::<(), &'static str>(())
                     });
-                    if !was_empty && sender.idle() && sent_keyframe && !live_announced {
-                        live_announced = true;
+                    if !was_empty && sender.idle() && sent_keyframe {
                         awaiting_keyframe = false;
-                        let _ = events.send(StreamEvent::Live { privacy_code: dave.session.voice_privacy_code().map(str::to_owned) });
+                        if !live_announced {
+                            live_announced = true;
+                            let _ = events.send(StreamEvent::Live { privacy_code: dave.session.voice_privacy_code().map(str::to_owned) });
+                        }
                     }
                 }
             },
@@ -1055,9 +1072,79 @@ pub(crate) async fn run(
                 let secure = enabled && dave.session.is_ready() && !dave.transitioning();
 
                 if sending {
+                    if capture_task.as_ref().is_some_and(|task| task.is_finished()) {
+                        let task = capture_task.take().ok_or("Capture task missing")?;
+                        let started = task.await.map_err(|_| "Capture task failed")??;
+                        shown_locally = started.show_locally(hub.clone(), owner);
+                        last_local_preview = controls.borrow().local_preview;
+                        started.set_local_preview_enabled(last_local_preview);
+                        capture = Some(started);
+                    }
+                    // Apply any live source / quality / audio switch once no capture open is in flight, coalescing
+                    // rapid clicks and releasing the old encoder session before spawning its replacement.
+                    if capture_task.is_none()
+                        && let Some((seq, new_source)) = controls.borrow().reconfigure
+                        && seq != last_reconfigure_seq
+                    {
+                        last_reconfigure_seq = seq;
+                        source = Some(new_source);
+                        overrides = source_overrides(source);
+                        if let Some(interval) = overrides.keyframe_interval_ms {
+                            keyframe_interval = interval;
+                        }
+                        let limits = new_source.limits();
+                        sent_dims = Some((limits.width, limits.height));
+                        capture = None;
+                        _clip_guard = None;
+                        shown_locally = false;
+                        last_preview = None;
+                        while frames.try_recv().is_ok() {}
+                        dropped.store(false, Ordering::Release);
+                        while sound.try_recv().is_ok() {}
+                        pending_audio.clear();
+                        if matches!(new_source, StreamSource::Screen(s) if !s.audio) && audio_speaking {
+                            if !resuming && ws.is_some() {
+                                text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::speaking_flags(0, ssrc)).await?;
+                            }
+                            audio_speaking = false;
+                        }
+                        if announced && let Some(sender) = sender.as_mut() {
+                            let min_bitrate = overrides
+                                .min_bitrate
+                                .unwrap_or(STREAM_MIN_BITRATE)
+                                .clamp(screen::BITRATE_OVERRIDE_MIN, screen::BITRATE_OVERRIDE_MAX)
+                                .min(limits.bitrate);
+                            let keep_bitrate = sender.reconfigure_limits(
+                                min_bitrate,
+                                limits.bitrate,
+                                limits.framerate,
+                                now,
+                            );
+                            sender.set_keyframe_interval(keyframe_interval);
+                            pending_capture_bitrate = Some(keep_bitrate);
+                            awaiting_keyframe = true;
+                            sent_keyframe = false;
+                            clip_keyframe_asked = None;
+                            cwnd_drop = None;
+                            announce_update_pending = true;
+                        }
+                        debug!(
+                            width = limits.width,
+                            height = limits.height,
+                            fps = limits.framerate,
+                            bitrate = limits.bitrate,
+                            keep_bitrate = ?pending_capture_bitrate,
+                            "stream source reconfigured in place"
+                        );
+                    }
+                    if announce_update_pending && announced && ws.is_some() && !discovering && !resuming && let Some(source) = source {
+                        text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::video(ssrc, Some((video_ssrc, rtx_ssrc, Context::Stream, Some(source.limits()))))).await?;
+                        announce_update_pending = false;
+                    }
                     // Capture starts once the connection is secured or waiting; the blocking start runs off the loop.
                     if (enabled || waiting) && capture.is_none() && capture_task.is_none() && let Some(source) = source {
                         let (frames, audio, dropped) = (frame_send.clone(), audio_send.clone(), dropped.clone());
+                        let initial_bitrate = pending_capture_bitrate.take();
                         let tap = dc_clips::recorder().attach();
                         _clip_guard = Some(dc_clips::TapGuard(tap.clone()));
                         #[cfg(feature = "sim")]
@@ -1067,16 +1154,8 @@ pub(crate) async fn run(
                             if let Some(plan) = simulated {
                                 return start_simulated_capture(plan, source, frames, audio, dropped);
                             }
-                            start_capture(source, frames, audio, tap, dropped)
+                            start_capture(source, initial_bitrate, frames, audio, tap, dropped)
                         }));
-                    }
-                    if capture_task.as_ref().is_some_and(|task| task.is_finished()) {
-                        let task = capture_task.take().ok_or("Capture task missing")?;
-                        let started = task.await.map_err(|_| "Capture task failed")??;
-                        shown_locally = started.show_locally(hub.clone(), owner);
-                        last_local_preview = controls.borrow().local_preview;
-                        started.set_local_preview_enabled(last_local_preview);
-                        capture = Some(started);
                     }
                     if let Some(capture) = &capture {
                         let want_local = controls.borrow().local_preview;
@@ -2282,10 +2361,12 @@ pub(crate) async fn run(
     }
 }
 
-/// How far apart the clip buffer wants keyframes while clipping is on: a clip's window starts on the last keyframe
-/// before it, and the buffer drops nothing newer than the oldest keyframe a clip needs. The screen encoder makes none
-/// of its own, so the stream asks for them. Two seconds, the group of pictures the encoder had before.
-const CLIP_KEYFRAME_INTERVAL: Duration = Duration::from_secs(2);
+/// How far apart the live stream injects keyframes for the clip buffer while clipping is on: a clip's window starts on
+/// the last keyframe at or before it, and the buffer drops nothing newer than the oldest keyframe a clip needs. The
+/// screen encoder makes none of its own, so the stream asks for them. Ten seconds keeps clip cuts aligned cleanly for
+/// 15–120 s buffers without flooding still screen shares with periodic IDR bursts every two seconds (which spike
+/// queuing delay and overwrite crisp static text whenever bitrate dips).
+const CLIP_KEYFRAME_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Whether the clip buffer needs a keyframe now: clipping records, the last keyframe left at least
 /// [`CLIP_KEYFRAME_INTERVAL`] ago (or none did), and the last request for one is that old too.
@@ -2397,18 +2478,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keyframes_are_asked_for_the_clip_buffer_only_while_clipping_and_at_most_every_two_seconds() {
+    fn keyframes_are_asked_for_the_clip_buffer_only_while_clipping_and_at_most_every_ten_seconds() {
         let s = Duration::from_secs;
         let ms = Duration::from_millis;
         // Clipping off: the screen encoder's own keyframes (on request only) are all there is.
         assert!(!clip_keyframe_due(false, Some(s(30)), None));
-        // Clipping on: a keyframe two seconds after the last, and none before.
-        assert!(clip_keyframe_due(true, Some(s(2)), None));
-        assert!(!clip_keyframe_due(true, Some(ms(1999)), None));
+        // Clipping on: a keyframe ten seconds after the last, and none before.
+        assert!(clip_keyframe_due(true, Some(s(10)), None));
+        assert!(!clip_keyframe_due(true, Some(ms(9_999)), None));
         assert!(clip_keyframe_due(true, None, None));
         // Asked already: not again on every tick while the encoder makes it.
-        assert!(!clip_keyframe_due(true, Some(ms(2100)), Some(ms(100))));
-        assert!(clip_keyframe_due(true, Some(s(4)), Some(s(2))));
+        assert!(!clip_keyframe_due(true, Some(ms(10_100)), Some(ms(100))));
+        assert!(!clip_keyframe_due(true, Some(s(20)), Some(ms(9_999))));
+        assert!(clip_keyframe_due(true, Some(s(20)), Some(s(10))));
     }
 
     #[test]

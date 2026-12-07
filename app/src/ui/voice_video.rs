@@ -1953,8 +1953,8 @@ impl Root {
         cx.notify();
     }
 
-    /// Stops our running stream and queues the replacement to start once `STREAM_DELETE` lands (so op 18 and local
-    /// events never collide under the same `StreamKey`).
+    /// Reconfigures our running stream in place when its transport is already connected (keeping the stream socket,
+    /// DAVE group, and viewers alive); falls back to a stop + `STREAM_DELETE` restart only if it is not yet connected.
     pub(super) fn stream_restart(
         &mut self,
         source: StreamSource,
@@ -1967,12 +1967,35 @@ impl Root {
             .streams
             .iter()
             .find(|(_, live)| live.last.role == Role::Send)
-            .map(|(key, _)| *key);
-        let Some(key) = own else {
+            .map(|(key, live)| (*key, live.connected));
+        let Some((key, connected)) = own else {
             self.stream_start(source, started, cx);
             self.vv.focus.tile = focus;
             return;
         };
+        if connected && let Some(live) = self.video.streams.get_mut(&key) {
+            let source_changed = live
+                .started
+                .as_ref()
+                .is_none_or(|prev| prev.info.id != started.info.id || prev.name != started.name);
+            let quality = started.quality;
+            let clip_meta = source_changed.then(|| (started.name.clone(), started.info.id));
+            live.source = Some(source);
+            live.started = Some(started);
+            live.controls.reconfigure(source);
+            if let Some((name, id)) = clip_meta {
+                self.clips_stream_starting(&name, id);
+            }
+            self.vv.focus.tile = focus;
+            info!(
+                resolution = ?quality.0,
+                fps = ?quality.1,
+                source_changed,
+                "stream: reconfigure in place"
+            );
+            cx.notify();
+            return;
+        }
         self.stream_stop_key(key, cx);
         self.video.pending_restart = Some(PendingRestart {
             key,

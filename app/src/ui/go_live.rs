@@ -1582,7 +1582,7 @@ impl Root {
         .save();
         let icon = LISTING.with(|listing| listing.borrow().icons.get(&id).cloned());
         self.close_go_live(cx);
-        // Change Stream: the old stream ends first (the official switches the source of the running one).
+        // Change Stream: switches the running stream's capture source in place when connected.
         let focus = self.vv.focus.tile;
         self.stream_restart(
             dc_voice::StreamSource::Screen(settings),
@@ -1597,9 +1597,8 @@ impl Root {
         );
     }
 
-    /// Stream Quality or Share Stream Audio changed while streaming: the store takes the new choices; the capture's
-    /// size, rate and audio are fixed when it starts, so the stream restarts from the same source, keeping the call
-    /// view's focus.
+    /// Stream Quality or Share Stream Audio changed while streaming: saves the new preferences and reconfigures the
+    /// active stream capture in place without tearing down the session or kicking viewers.
     pub(super) fn restart_stream_with(&mut self, prefs: Prefs, cx: &mut Context<Self>) {
         prefs.save();
         let Some(started) = self.own_started() else {
