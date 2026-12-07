@@ -222,6 +222,63 @@ impl GuildSubscriptions {
             .unwrap_or_default()
     }
 
+    /// Clears member-list channel range subscriptions for guilds outside `keep_guilds` and, when
+    /// `active_channel` is given for a kept guild, drops every other channel's ranges in that guild.
+    /// Enqueues updated `channels` maps so the gateway stops pushing background `GUILD_MEMBER_LIST_UPDATE`
+    /// events and re-syncs cleanly when the user revisits those servers or channels.
+    /// Returns `true` when at least one pending gateway update was enqueued.
+    pub fn prune_member_list_channels(
+        &mut self,
+        keep_guilds: &std::collections::HashSet<Id>,
+        active_channel: Option<(Id, Id)>,
+    ) -> bool {
+        let mut updates: Vec<(Id, Value)> = Vec::new();
+        let mut drop_pending_channels: Vec<Id> = Vec::new();
+        for known in &mut self.guilds {
+            if known.channels.is_empty() {
+                continue;
+            }
+            if !keep_guilds.contains(&known.id) {
+                known.channels.clear();
+                if known.subscribed {
+                    updates.push((known.id, json!({})));
+                } else {
+                    drop_pending_channels.push(known.id);
+                }
+            } else if let Some((active_guild, active_ch)) = active_channel
+                && known.id == active_guild
+            {
+                let before = known.channels.len();
+                known.channels.retain(|(ch, _)| *ch == active_ch);
+                if known.channels.len() != before {
+                    if !known.subscribed && known.channels.is_empty() {
+                        drop_pending_channels.push(known.id);
+                    } else {
+                        updates.push((known.id, known.channels_value()));
+                    }
+                }
+            }
+        }
+        for guild in drop_pending_channels {
+            let key = guild.to_string();
+            let remove_guild =
+                if let Some(obj) = self.pending.get_mut(&key).and_then(Value::as_object_mut) {
+                    obj.remove("channels");
+                    obj.is_empty()
+                } else {
+                    false
+                };
+            if remove_guild {
+                self.pending.remove(&key);
+            }
+        }
+        let changed = !updates.is_empty();
+        for (guild, channels) in updates {
+            self.enqueue(guild, "channels", channels);
+        }
+        changed
+    }
+
     /// `flush`: the changes to send (guild id to subscription), and the guilds now count as subscribed.
     pub fn take_pending(&mut self) -> Option<Map<String, Value>> {
         if self.pending.is_empty() {
@@ -511,5 +568,28 @@ mod tests {
         // Non-kept guild clears its members on new session.
         assert!(subscriptions.connection_open(&[], |_| true).is_none());
         assert!(subscriptions.subscribed_members(1).is_empty());
+    }
+
+    #[test]
+    fn prune_member_list_channels_unsubscribes_inactive_guilds_and_channels() {
+        let mut subscriptions = GuildSubscriptions::default();
+        subscriptions.subscribe_guild(1);
+        subscriptions.subscribe_channel(1, 10, &DEFAULT_RANGES, true);
+        subscriptions.subscribe_channel(1, 11, &DEFAULT_RANGES, true);
+        subscriptions.subscribe_guild(2);
+        subscriptions.subscribe_channel(2, 20, &DEFAULT_RANGES, true);
+        assert!(subscriptions.take_pending().is_some());
+
+        let keep = std::collections::HashSet::from([1]);
+        assert!(subscriptions.prune_member_list_channels(&keep, Some((1, 11))));
+        let pending = subscriptions.take_pending().expect("pending prune");
+        assert_eq!(pending["1"]["channels"], json!({"11": [[0, 99]]}));
+        assert_eq!(pending["2"]["channels"], json!({}));
+        assert!(subscriptions.ranges(1, 10).is_none());
+        assert_eq!(subscriptions.ranges(1, 11), Some(&DEFAULT_RANGES[..]));
+        assert!(subscriptions.ranges(2, 20).is_none());
+
+        // Returning to guild 2 re-subscribes cleanly even with `only_if_new = true`.
+        assert!(subscriptions.subscribe_channel(2, 20, &DEFAULT_RANGES, true));
     }
 }

@@ -36,7 +36,9 @@ pub(super) const REST_MS: u64 = 10_000;
 /// How long a picture the server refused (a 404) rests before a new demand sends it again.
 pub(super) const REST_PERMANENT_MS: u64 = 300_000;
 /// Most encoded bytes kept for pictures not currently on screen.
-pub(super) const ENCODED_BUDGET: usize = 8 * 1024 * 1024;
+pub(super) const ENCODED_BUDGET: usize = 6 * 1024 * 1024;
+/// Soft target below which idle-age eviction pauses during normal periodic trims.
+pub(super) const ENCODED_SOFT_BUDGET: usize = 3 * 1024 * 1024;
 /// Off-screen encoded pictures untouched for this long are evicted even under `ENCODED_BUDGET`.
 pub(super) const ENCODED_IDLE_MS: u64 = 20_000;
 /// Recently drawn or newly arrived pictures are kept across eviction ticks for at least this long.
@@ -459,19 +461,35 @@ impl Images {
     /// `key` that `allowed` names keeps the same image (id and format) without its bytes, provided every key holding
     /// that same `image.id` has a remembered URL and satisfies `allowed` (so a shared non-thinnable key never loses
     /// its bytes in the decoded cache). Returns one thin image per thinned id, for the decoded cache to hold.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn thin_drawn(
         &mut self,
         hollow: &HashSet<u64>,
         allowed: impl Fn(&str, &str) -> bool,
+    ) -> Vec<Arc<Image>> {
+        self.thin_drawn_if(hollow, |key, url, _, _| allowed(key, url))
+    }
+
+    /// Like [`Self::thin_drawn`], passing `(key, url, image_id, encoded_byte_len)` to `allowed` so callers can
+    /// apply size or active-surface rules (for instance thinning large on-screen static disk-backed stills while
+    /// keeping small on-screen images warm).
+    pub(super) fn thin_drawn_if(
+        &mut self,
+        hollow: &HashSet<u64>,
+        allowed: impl Fn(&str, &str, u64, usize) -> bool,
     ) -> Vec<Arc<Image>> {
         let mut blocked: HashSet<u64> = HashSet::new();
         for (key, image) in &self.map {
             if !hollow.contains(&image.id) || blocked.contains(&image.id) {
                 continue;
             }
+            let bytes = image.bytes();
             let ok = image.format != gpui::ImageFormat::Gif
-                && !super::gif_tiles::animated(image.bytes())
-                && self.urls.get(key).is_some_and(|url| allowed(key, url));
+                && !super::gif_tiles::animated(bytes)
+                && self
+                    .urls
+                    .get(key)
+                    .is_some_and(|url| allowed(key, url, image.id, bytes.len()));
             if !ok {
                 blocked.insert(image.id);
             }

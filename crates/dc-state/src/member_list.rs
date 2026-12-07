@@ -500,6 +500,42 @@ impl MemberLists {
     pub fn values(&self) -> impl Iterator<Item = &MemberList> {
         self.lists.values().flat_map(HashMap::values)
     }
+
+    /// Total number of cached `(guild, list_id)` member lists across all guilds.
+    pub fn list_count(&self) -> usize {
+        self.lists.values().map(HashMap::len).sum()
+    }
+
+    /// Drops every cached member list except the single active list named in `keep` for each retained guild,
+    /// returning how many lists were removed.
+    pub fn retain_active(&mut self, keep: &HashMap<Id, String>) -> usize {
+        let mut dropped = 0usize;
+        self.lists.retain(|guild, guild_lists| {
+            let Some(active_list) = keep.get(guild) else {
+                dropped += guild_lists.len();
+                return false;
+            };
+            let before = guild_lists.len();
+            guild_lists.retain(|list_id, _| list_id == active_list);
+            dropped += before - guild_lists.len();
+            if guild_lists.capacity() > guild_lists.len().saturating_mul(4)
+                && guild_lists.capacity() > 16
+            {
+                guild_lists.shrink_to_fit();
+            }
+            !guild_lists.is_empty()
+        });
+        self.shown.retain(|guild, _| keep.contains_key(guild));
+        if self.lists.capacity() > self.lists.len().saturating_mul(4) && self.lists.capacity() > 16
+        {
+            self.lists.shrink_to_fit();
+        }
+        if self.shown.capacity() > self.shown.len().saturating_mul(4) && self.shown.capacity() > 16
+        {
+            self.shown.shrink_to_fit();
+        }
+        dropped
+    }
 }
 
 /// 488926 `Ib`: whether @everyone holds `permission` in the channel and no overwrite denies it. A private thread
@@ -889,5 +925,33 @@ mod tests {
         }));
         assert_eq!(list.rows.len(), 11);
         assert_eq!(list.rows.populated_len(), 3);
+    }
+
+    #[test]
+    fn retain_active_drops_stale_guild_and_channel_lists() {
+        let mut lists = MemberLists::default();
+        let sync = |id: &str, uid: &str| {
+            json!({
+                "id": id,
+                "groups": [{"id": "online", "count": 1}],
+                "ops": [{"op": "SYNC", "range": [0, 99], "items": [{"group": {"id": "online"}}, member(uid, "online")]}],
+            })
+        };
+        lists.apply(1, &sync("everyone", "10"));
+        lists.apply(1, &sync("staff", "11"));
+        lists.apply(2, &sync("everyone", "20"));
+        lists.apply(3, &sync("everyone", "30"));
+        lists.show(1, "staff");
+        lists.show(2, "everyone");
+        assert_eq!(lists.list_count(), 4);
+
+        let keep = HashMap::from([(1, "staff".to_owned())]);
+        assert_eq!(lists.retain_active(&keep), 3);
+        assert_eq!(lists.list_count(), 1);
+        assert!(lists.list(1, "staff").is_some());
+        assert!(lists.list(1, "everyone").is_none());
+        assert!(lists.list(2, "everyone").is_none());
+        assert!(lists.list(3, "everyone").is_none());
+        assert_eq!(lists.shown_id(1), "staff");
     }
 }

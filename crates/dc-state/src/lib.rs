@@ -5318,7 +5318,7 @@ impl Stores {
         for &guild in &pins.active_guilds {
             if let Some(list) = self.member_lists.get(&guild) {
                 let entry = guild_member_pins.entry(guild).or_default();
-                for row in &list.rows {
+                for row in list.rows.populated_values() {
                     if let member_list::Row::Member { user, .. } = row {
                         entry.insert(user.id);
                     }

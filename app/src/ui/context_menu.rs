@@ -7906,14 +7906,11 @@ impl Root {
                 }
             }
             (Act::CopyImage, Target::Image) => {
-                let picture = self
-                    .context
-                    .image_target
-                    .as_ref()
-                    .and_then(|(_, key)| key.as_deref())
-                    .and_then(|key| self.images.get(key).cloned());
-                if let Some(picture) = picture {
-                    self.copy_picture(picture, cx);
+                let target = self.context.image_target.clone();
+                if let Some((url, key)) = target
+                    && let Some(picture) = key.as_deref().and_then(|k| self.images.get(k).cloned())
+                {
+                    self.copy_picture_with_source(key, Some(url), picture, cx);
                 } else {
                     self.show_app_toast(dc_intl::t("PTPbjx"), cx);
                 }
@@ -7923,7 +7920,7 @@ impl Root {
                 if let Some((url, key)) = target
                     && let Some(picture) = key.as_deref().and_then(|k| self.images.get(k).cloned())
                 {
-                    self.save_picture(picture, &url, cx);
+                    self.save_picture_with_source(key, &url, picture, cx);
                 } else {
                     self.show_app_toast(dc_intl::t("8Ve/S0"), cx);
                 }
@@ -8237,7 +8234,9 @@ impl Root {
             (Act::ReportStage, Target::Channel(channel)) => self.open_report_stage(channel, cx),
             (Act::OpenChat, Target::Channel(channel)) => {
                 if let Some(guild) = self.guild_of_channel(channel) {
-                    self.vv.full_chat.remove(&channel);
+                    if self.vv.full_chat.remove(&channel) {
+                        self.save_channel_full_view();
+                    }
                     self.vv.chat_open.insert(channel);
                     self.select(guild, Some(channel));
                     if !self.stores.messages.contains_key(&channel) {

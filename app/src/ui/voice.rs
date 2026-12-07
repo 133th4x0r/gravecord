@@ -534,12 +534,13 @@ impl Root {
         });
     }
 
-    /// A guild call opens the voice view; a DM or group DM call opens its channel, whose call area shows it.
+    /// A guild call opens the voice channel (preserving persisted full-view chat when returning from sidebar);
+    /// a DM or group DM call opens its channel, whose call area shows it.
     fn show_call_channel(&mut self, guild: Id, channel: Id, cx: &mut Context<Self>) {
         if guild == 0 {
             self.select_home(Some(channel));
         } else {
-            self.open_voice_view(guild, channel, cx);
+            self.open_voice_view_mode(guild, channel, false, cx);
         }
     }
 

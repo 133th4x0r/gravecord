@@ -321,4 +321,36 @@ impl Root {
             self.flush_guild_subscriptions();
         }
     }
+
+    /// Drops cached `MemberList` entries and gateway channel range subscriptions for inactive guilds
+    /// and non-active channel lists inside the open guild, keeping only the active guild's active list
+    /// and any guild currently shown in `SidebarChat`.
+    pub(super) fn prune_inactive_member_lists(&mut self) {
+        let mut keep_lists = std::collections::HashMap::new();
+        let mut active_channel = None;
+        if let Some((guild_id, list_id)) = self.open_list_id() {
+            keep_lists.insert(guild_id, list_id);
+            if let Some(channel) = self.channel
+                && let Some(guild) = self.stores.guild(guild_id)
+                && let Some(list_ch) = list_channel(guild, channel)
+            {
+                active_channel = Some((guild_id, list_ch.id));
+            }
+        }
+        for channel in super::plugin_hooks::sidebar_chat::shown_channels() {
+            if let Some(guild) = self.stores.guild_of_channel(channel) {
+                keep_lists
+                    .entry(guild.id)
+                    .or_insert_with(|| self.stores.member_lists.shown_id(guild.id).to_owned());
+            }
+        }
+        let keep_guilds: std::collections::HashSet<Id> = keep_lists.keys().copied().collect();
+        self.stores.member_lists.retain_active(&keep_lists);
+        if self
+            .guild_subscriptions
+            .prune_member_list_channels(&keep_guilds, active_channel)
+        {
+            self.flush_guild_subscriptions();
+        }
+    }
 }

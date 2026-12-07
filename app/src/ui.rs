@@ -1869,6 +1869,7 @@ impl Root {
             this.refresh_autocomplete(false, cx)
         })
         .detach();
+        let persisted_full_view = voice_view::PersistedFullView::load();
         Self {
             stores: {
                 let mut stores = Stores::default();
@@ -2105,7 +2106,10 @@ impl Root {
             how_boosting_works: None,
             guild_room_selector: None,
             game_org_error_modal: None,
-            app_channels: app_channel::AppChannelState::default(),
+            app_channels: app_channel::AppChannelState {
+                full_chat_channels: persisted_full_view.app_full_chat,
+                ..app_channel::AppChannelState::default()
+            },
             join_request_reject_modal: None,
             guild_friends_modal: None,
             powerup_coachmark: None,
@@ -2171,7 +2175,11 @@ impl Root {
             view_reactions: None,
             polls: poll::PollUi::default(),
             audio_menu: None,
-            vv: voice_view::State::default(),
+            vv: {
+                let mut vv = voice_view::State::default();
+                vv.full_chat = persisted_full_view.voice_full_chat;
+                vv
+            },
             call_volume: call_volume::State::default(),
             stream_previews: stream_previews::Previews::default(),
             stream_zoom: stream_zoom::State::default(),
@@ -2379,7 +2387,7 @@ impl Root {
             upload_scroll: gpui::ScrollHandle::new(),
             composer_scroll: gpui::ScrollHandle::new(),
             thread_side: None,
-            forum_post_full_view: None,
+            forum_post_full_view: persisted_full_view.forum_post_full_view,
             header_title_clip: Rc::default(),
             composer_caret_seen: Rc::default(),
             edit_scroll: gpui::ScrollHandle::new(),
@@ -4965,13 +4973,16 @@ impl Root {
         // (778858 `transitionToGuildSync` never routes to a server without a channel).
         let channel = channel.or_else(|| self.last_channel_of(guild));
         let same_channel = channel == self.channel;
+        let route_changed = !same_channel
+            || self.guild != Some(guild)
+            || self.shop_active()
+            || self.discover_active()
+            || self.quests_active()
+            || self.nitro_open;
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         self.better_backreading_save_current();
         if !same_channel {
             self.thread_side = None;
-            self.forum_post_full_view = None;
-            self.vv.full_chat.clear();
-            self.app_channels.full_chat_channels.clear();
             motion::arrival::clear();
             motion::reactions::clear();
         }
@@ -5012,6 +5023,9 @@ impl Root {
         }
         self.guild = Some(guild);
         self.channel = channel;
+        if route_changed {
+            self.trim_offscreen_encoded_on_route_change();
+        }
         if !same_channel {
             self.pins_loading_more = false;
             self.picker = None;
@@ -9277,7 +9291,6 @@ impl Root {
                     } else {
                         let guild = this.guild;
                         if let Some(guild) = guild {
-                            this.vv.full_chat.remove(&target);
                             this.select(guild, Some(target));
                             this.request_images();
                             if this.composer_reachable() {
@@ -9460,7 +9473,6 @@ impl Root {
                                                         move |this, _, window, cx| {
                                                             cx.stop_propagation();
                                                             if let Some(guild) = this.guild {
-                                                                this.vv.full_chat.remove(&target);
                                                                 this.vv.chat_open.insert(target);
                                                                 this.select(guild, Some(target));
                                                                 if this.composer_reachable() {
