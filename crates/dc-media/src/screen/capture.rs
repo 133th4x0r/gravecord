@@ -7,11 +7,13 @@
 use super::SourceId;
 use crate::picture::pack_plane;
 use crate::{Error, Layout, Picture, Result};
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex, Weak,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::{
     Foundation::TypedEventHandler,
@@ -35,10 +37,14 @@ use windows::{
             DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo,
             GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
         },
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HMODULE, HWND, LUID, RECT},
+        Foundation::{
+            CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, GENERIC_ALL, HANDLE, HMODULE,
+            HWND, LUID, RECT, S_OK,
+        },
         Graphics::{
             Direct3D::{
-                D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
                 D3D11_SRV_DIMENSION_TEXTURE2D,
                 Fxc::{D3DCOMPILE_IEEE_STRICTNESS, D3DCompile},
                 ID3DBlob,
@@ -48,17 +54,22 @@ use windows::{
             Dxgi::{
                 Common::{
                     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601, DXGI_FORMAT,
+                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
+                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_FORMAT,
                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_R8_UNORM,
                     DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL,
                     DXGI_SAMPLE_DESC,
                 },
-                IDXGIDevice, IDXGIDevice3,
+                CreateDXGIFactory1, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice, IDXGIDevice3,
+                IDXGIFactory1, IDXGIResource1,
             },
             Gdi::{GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow},
         },
         Media::MediaFoundation::{IMFDXGIDeviceManager, MFCreateDXGIDeviceManager},
         System::Com::CoIncrementMTAUsage,
+        System::Threading::{
+            CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects,
+        },
         System::WinRT::{
             CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -71,13 +82,17 @@ use windows::{
             WM_QUIT,
         },
     },
-    core::{IInspectable, IUnknown, Interface, PCSTR},
+    core::{IInspectable, IUnknown, Interface, PCSTR, PCWSTR},
 };
 
 const FRAME_POOL_LIMIT: usize = 2;
-const POOL_BUFFERS: i32 = 3;
+const POOL_BUFFERS: i32 = 4;
 const MAX_NV12_SLOTS: usize = 6;
 const MAX_VPIV_CACHE: usize = 4;
+const CLOSE_WAIT_TIMEOUT_MS: u32 = 200;
+const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_millis(50);
+/// Discard an unconsumed VPE preview slot if it sat idle longer than this (e.g. across the 5-minute upload interval).
+const PREVIEW_STALE_AGE: Duration = Duration::from_secs(2);
 
 /// Whether zero-copy GPU WGC -> NV12 -> Media Foundation H.264 encoding is enabled (`GRAVECORD_GPU_ENCODE=0` forces
 /// the CPU readback path for debugging or fallback).
@@ -217,18 +232,1045 @@ impl BufferPool {
     }
 }
 
+/// RAII owner of a Win32 NT kernel handle (exported shared DXGI/D3D11 resource/fence or event handle).
+struct OwnedWinHandle(HANDLE);
+
+// SAFETY: Win32 kernel handles are process-global identifiers valid on any thread until closed once.
+unsafe impl Send for OwnedWinHandle {}
+unsafe impl Sync for OwnedWinHandle {}
+
+impl OwnedWinHandle {
+    fn new(handle: HANDLE) -> Option<Self> {
+        if handle.is_invalid() || handle.0.is_null() {
+            return None;
+        }
+        Some(Self(handle))
+    }
+
+    fn create_event(manual_reset: bool) -> Option<Self> {
+        // SAFETY: creates an unnamed private Win32 event handle.
+        let handle = unsafe { CreateEventW(None, manual_reset, false, PCWSTR::null()) }.ok()?;
+        Self::new(handle)
+    }
+
+    #[inline]
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedWinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: sole owner of this Win32 handle.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Pure 2-slot double-buffered staging ring state machine used for non-blocking `DO_NOT_WAIT` readbacks.
+#[derive(Clone, Debug, Default)]
+struct StagingRingState {
+    pending: [bool; 2],
+    order: VecDeque<usize>,
+}
+
+impl StagingRingState {
+    /// Returns an idle slot index eligible for a new GPU `CopyResource`, or `None` when both slots are still pending.
+    fn free_slot(&self) -> Option<usize> {
+        self.pending.iter().position(|&busy| !busy)
+    }
+
+    /// Marks `slot` as having an in-flight GPU copy queued into it (FIFO order).
+    fn mark_queued(&mut self, slot: usize) {
+        debug_assert!(slot < 2 && !self.pending[slot]);
+        self.pending[slot] = true;
+        self.order.push_back(slot);
+    }
+
+    /// Returns the oldest pending slot eligible for non-blocking `Map(DO_NOT_WAIT)`.
+    ///
+    /// Waits until both slots are queued (`order.len() >= 2`) so a slot is never mapped on the same frame it was
+    /// just submitted (1-frame pipeline delay, avoiding immediate `DXGI_ERROR_WAS_STILL_DRAWING` stalls).
+    fn ready_candidate(&self) -> Option<usize> {
+        (self.order.len() >= 2).then(|| self.order.front().copied()).flatten()
+    }
+
+    /// Releases `slot` after `Unmap` (or on fatal map error).
+    fn mark_consumed(&mut self, slot: usize) {
+        if slot < 2 {
+            self.pending[slot] = false;
+        }
+        if let Some(pos) = self.order.iter().position(|&entry| entry == slot) {
+            self.order.remove(pos);
+        }
+    }
+
+    /// Drops any pending-slot bookkeeping (e.g. on dimension change or stale preview expiry).
+    fn reset(&mut self) {
+        self.pending = [false; 2];
+        self.order.clear();
+    }
+}
+
+/// Bounded FIFO queue used by [`WgcCloseQueue`] to track submitted WGC frames awaiting GPU read completion.
+#[derive(Debug)]
+struct PendingCloseQueue<T> {
+    items: VecDeque<T>,
+    max_len: usize,
+}
+
+impl<T> PendingCloseQueue<T> {
+    fn new(max_len: usize) -> Self {
+        let cap = max_len.max(1);
+        Self {
+            items: VecDeque::with_capacity(cap),
+            max_len: cap,
+        }
+    }
+
+    /// Enqueues `item`, returning the evicted oldest item if the queue was already at capacity.
+    fn push_bounded(&mut self, item: T) -> Option<T> {
+        let evicted = if self.items.len() >= self.max_len {
+            self.items.pop_front()
+        } else {
+            None
+        };
+        self.items.push_back(item);
+        evicted
+    }
+
+    fn pop_front(&mut self) -> Option<T> {
+        self.items.pop_front()
+    }
+
+    fn drain_all(&mut self) -> Vec<T> {
+        self.items.drain(..).collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
+enum CloseWait {
+    /// Preferred WDDM 2.x path: event-driven `ID3D11Fence::SetEventOnCompletion` + `WaitForMultipleObjects`.
+    Fence { fence: ID3D11Fence, value: u64 },
+    /// Fallback when `ID3D11Device5` / `ID3D11Fence` is unavailable: 1 ms non-flushing `D3D11_QUERY_EVENT` poll.
+    Query {
+        context: ID3D11DeviceContext,
+        query: ID3D11Query,
+    },
+    /// Close without waiting (fence/query creation unavailable).
+    Immediate,
+}
+
+struct PendingClose {
+    frame: ClosingFrame,
+    wait: CloseWait,
+}
+
+// SAFETY: `Direct3D11CaptureFrame` from `CreateFreeThreaded` is agile/free-threaded, and the D3D11 fence/query/context
+// objects belong to a multithread-protected free-threaded D3D11 device.
+unsafe impl Send for PendingClose {}
+
+struct CloseQueueInner {
+    pending: PendingCloseQueue<PendingClose>,
+    in_flight: bool,
+    shutdown: bool,
+}
+
+/// Dedicated background worker (`dc-media-wgc-close`) that calls `Direct3D11CaptureFrame::Close()` as soon as the
+/// capture GPU signals it finished reading each WGC frame. Returning pool buffers via an event wait keeps DWM from
+/// stalling on in-flight GPU reads and releases buffers within <1 ms even during static screens or cursor-only motion.
+struct WgcCloseQueue {
+    state: Arc<(Mutex<CloseQueueInner>, Condvar, Condvar)>,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_event: Option<Arc<OwnedWinHandle>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WgcCloseQueue {
+    fn start(max_pending: usize) -> Self {
+        let state = Arc::new((
+            Mutex::new(CloseQueueInner {
+                pending: PendingCloseQueue::new(max_pending),
+                in_flight: false,
+                shutdown: false,
+            }),
+            Condvar::new(),
+            Condvar::new(),
+        ));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_event = OwnedWinHandle::create_event(true).map(Arc::new);
+        let worker_state = Arc::clone(&state);
+        let worker_cancel = Arc::clone(&cancel_flag);
+        let worker_cancel_event = cancel_event.clone();
+        let thread = std::thread::Builder::new()
+            .name("dc-media-wgc-close".into())
+            .spawn(move || {
+                let _unthrottled = crate::throttle::Guard::acquire();
+                let fence_event = OwnedWinHandle::create_event(false);
+                let waiter = crate::throttle::Waiter::new();
+                let (lock, item_cv, drained_cv) = &*worker_state;
+                loop {
+                    let mut entry = {
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(next) = guard.pending.pop_front() {
+                                guard.in_flight = true;
+                                break next;
+                            }
+                            if guard.shutdown {
+                                drained_cv.notify_all();
+                                return;
+                            }
+                            guard = item_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    if !worker_cancel.load(Ordering::Acquire) {
+                        wait_for_close(&entry.wait, fence_event.as_ref(), worker_cancel_event.as_deref(), &worker_cancel, &waiter);
+                    }
+                    entry.frame.close_now();
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.in_flight = false;
+                    if guard.pending.is_empty() {
+                        drained_cv.notify_all();
+                    }
+                }
+            })
+            .ok();
+        Self {
+            state,
+            cancel_flag,
+            cancel_event,
+            thread,
+        }
+    }
+
+    fn enqueue(&self, mut frame: ClosingFrame, wait: CloseWait) {
+        if self.thread.is_none() || matches!(wait, CloseWait::Immediate) {
+            frame.close_now();
+            return;
+        }
+        let (lock, item_cv, _) = &*self.state;
+        let evicted = {
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutdown {
+                drop(guard);
+                frame.close_now();
+                return;
+            }
+            let evicted = guard.pending.push_bounded(PendingClose { frame, wait });
+            item_cv.notify_one();
+            evicted
+        };
+        if let Some(mut old) = evicted {
+            old.frame.close_now();
+        }
+    }
+
+    /// Waits up to `timeout` for all queued WGC frames to finish GPU reading and close; force-closes any stragglers
+    /// on timeout so `pool.Recreate` or shutdown never deadlocks on a stalled/removed device.
+    fn flush_sync(&self, timeout: Duration) {
+        let (lock, _, drained_cv) = &*self.state;
+        let deadline = Instant::now() + timeout;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !guard.pending.is_empty() || guard.in_flight {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (next, res) = drained_cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next;
+            if res.timed_out() {
+                break;
+            }
+        }
+        if guard.pending.is_empty() && !guard.in_flight {
+            return;
+        }
+        let leftover = guard.pending.drain_all();
+        self.cancel_flag.store(true, Ordering::Release);
+        if let Some(ev) = &self.cancel_event {
+            // SAFETY: signaling private manual-reset Win32 event owned by `self`.
+            unsafe {
+                let _ = SetEvent(ev.raw());
+            }
+        }
+        drop(guard);
+        for mut entry in leftover {
+            entry.frame.close_now();
+        }
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let cancel_deadline = Instant::now() + Duration::from_millis(100);
+        while guard.in_flight {
+            let remaining = cancel_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (next, _) = drained_cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next;
+        }
+        if !guard.shutdown {
+            if let Some(ev) = &self.cancel_event {
+                // SAFETY: resetting private manual-reset Win32 event once cancelled drain finishes.
+                unsafe {
+                    let _ = ResetEvent(ev.raw());
+                }
+            }
+            self.cancel_flag.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for WgcCloseQueue {
+    fn drop(&mut self) {
+        self.flush_sync(CLOSE_FLUSH_TIMEOUT);
+        let (lock, item_cv, _) = &*self.state;
+        let leftover = {
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            let leftover = guard.pending.drain_all();
+            item_cv.notify_all();
+            leftover
+        };
+        self.cancel_flag.store(true, Ordering::Release);
+        if let Some(ev) = &self.cancel_event {
+            // SAFETY: wake worker thread if still inside `WaitForMultipleObjects`.
+            unsafe {
+                let _ = SetEvent(ev.raw());
+            }
+        }
+        for mut entry in leftover {
+            entry.frame.close_now();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn wait_for_close(
+    wait: &CloseWait,
+    fence_event: Option<&OwnedWinHandle>,
+    cancel_event: Option<&OwnedWinHandle>,
+    cancel_flag: &AtomicBool,
+    waiter: &crate::throttle::Waiter,
+) {
+    match wait {
+        CloseWait::Immediate => {}
+        CloseWait::Fence { fence, value } => {
+            // SAFETY: `GetCompletedValue` is lock-free and thread-safe on a free-threaded D3D11 fence.
+            let done = unsafe { fence.GetCompletedValue() };
+            if done >= *value || done == u64::MAX {
+                return;
+            }
+            if let Some(ev) = fence_event {
+                // SAFETY: `ev` is an auto-reset Win32 event alive for the duration of the wait.
+                if unsafe { fence.SetEventOnCompletion(*value, ev.raw()) }.is_ok() {
+                    if let Some(cancel_ev) = cancel_event {
+                        let handles = [ev.raw(), cancel_ev.raw()];
+                        // SAFETY: both handles stay valid across the wait.
+                        unsafe {
+                            let _ = WaitForMultipleObjects(&handles, false, CLOSE_WAIT_TIMEOUT_MS);
+                        }
+                    } else {
+                        let handles = [ev.raw()];
+                        // SAFETY: `ev` stays valid across the wait.
+                        unsafe {
+                            let _ = WaitForMultipleObjects(&handles, false, CLOSE_WAIT_TIMEOUT_MS);
+                        }
+                    }
+                    return;
+                }
+            }
+            let deadline = Instant::now() + Duration::from_millis(u64::from(CLOSE_WAIT_TIMEOUT_MS));
+            while !cancel_flag.load(Ordering::Acquire) && Instant::now() < deadline {
+                // SAFETY: lock-free fence value poll when `CreateEventW`/`SetEventOnCompletion` failed.
+                let cur = unsafe { fence.GetCompletedValue() };
+                if cur >= *value || cur == u64::MAX {
+                    return;
+                }
+                waiter.sleep(Duration::from_millis(1));
+            }
+        }
+        CloseWait::Query { context, query } => {
+            let deadline = Instant::now() + Duration::from_millis(u64::from(CLOSE_WAIT_TIMEOUT_MS));
+            while !cancel_flag.load(Ordering::Acquire) && Instant::now() < deadline {
+                // SAFETY: `context` has `SetMultithreadProtected(true)` enabled; `DONOTFLUSH` never submits work.
+                if unsafe { poll_event_query(context, query) } {
+                    return;
+                }
+                waiter.sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// Non-blocking poll of a `D3D11_QUERY_EVENT` query.
+///
+/// Invokes the raw vtable method because `windows` 0.62's `ID3D11DeviceContext::GetData` converts `HRESULT` with
+/// `.ok()`, which conflates `S_FALSE` (still running) with `S_OK` (completed).
+unsafe fn poll_event_query(context: &ID3D11DeviceContext, query: &ID3D11Query) -> bool {
+    let mut done: u32 = 0;
+    // SAFETY: `ID3D11Query` inherits directly from `ID3D11Asynchronous`; `done` is a valid 4-byte out buffer for
+    // `D3D11_QUERY_EVENT` (`BOOL`).
+    let hr = unsafe {
+        (Interface::vtable(context).GetData)(
+            context.as_raw(),
+            query.as_raw(),
+            (&raw mut done).cast(),
+            size_of::<u32>() as u32,
+            D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+        )
+    };
+    (hr == S_OK && done != 0) || hr.is_err()
+}
+
+enum CaptureCloseSync {
+    Fence {
+        context4: ID3D11DeviceContext4,
+        fence: ID3D11Fence,
+        next_value: u64,
+    },
+    Query,
+}
+
+impl CaptureCloseSync {
+    fn new(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Self {
+        if let (Ok(dev5), Ok(ctx4)) = (
+            device.cast::<ID3D11Device5>(),
+            context.cast::<ID3D11DeviceContext4>(),
+        ) {
+            let mut fence: Option<ID3D11Fence> = None;
+            // SAFETY: creates a local (non-shared) D3D11 fence on the live capture device.
+            if unsafe { dev5.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence) }.is_ok()
+                && let Some(fence) = fence
+            {
+                return Self::Fence {
+                    context4: ctx4,
+                    fence,
+                    next_value: 0,
+                };
+            }
+        }
+        Self::Query
+    }
+
+    /// Queues a GPU completion marker on `context` (caller must call `context.Flush()` right afterward).
+    unsafe fn signal(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext) -> CloseWait {
+        match self {
+            Self::Fence {
+                context4,
+                fence,
+                next_value,
+            } => {
+                *next_value = next_value.saturating_add(1);
+                let value = *next_value;
+                // SAFETY: called under `reader` lock right after GPU commands on the capture context.
+                if unsafe { context4.Signal(&*fence, value) }.is_ok() {
+                    CloseWait::Fence {
+                        fence: fence.clone(),
+                        value,
+                    }
+                } else {
+                    CloseWait::Immediate
+                }
+            }
+            Self::Query => {
+                let desc = D3D11_QUERY_DESC {
+                    Query: D3D11_QUERY_EVENT,
+                    MiscFlags: 0,
+                };
+                let mut query: Option<ID3D11Query> = None;
+                // SAFETY: creates a lightweight event query on the live capture device.
+                if unsafe { device.CreateQuery(&desc, Some(&mut query)) }.is_ok()
+                    && let Some(query) = query
+                {
+                    // SAFETY: ends the event query right after the GPU blit under `reader` lock.
+                    unsafe {
+                        context.End(&query);
+                    }
+                    CloseWait::Query {
+                        context: context.clone(),
+                        query,
+                    }
+                } else {
+                    CloseWait::Immediate
+                }
+            }
+        }
+    }
+}
+
+/// Capture-side handles for cross-device shared NT NV12 slots synchronized by dual shared `ID3D11Fence`s.
+struct CaptureShareSync {
+    encode_device1: ID3D11Device1,
+    capture_context4: ID3D11DeviceContext4,
+    ready_fence: ID3D11Fence,
+    release_fence: ID3D11Fence,
+    next_ready: u64,
+}
+
+/// Local same-device GPU completion sync when a dedicated encode device is unavailable.
+enum SameDeviceSlotSync {
+    Fence {
+        context4: ID3D11DeviceContext4,
+        fence: ID3D11Fence,
+        next_value: u64,
+    },
+    Query,
+}
+
+impl SameDeviceSlotSync {
+    fn new(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Self {
+        if let (Ok(dev5), Ok(ctx4)) = (
+            device.cast::<ID3D11Device5>(),
+            context.cast::<ID3D11DeviceContext4>(),
+        ) {
+            let mut fence: Option<ID3D11Fence> = None;
+            // SAFETY: local non-shared fence for gating NV12 slot reuse in same-device fallback mode.
+            if unsafe { dev5.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence) }.is_ok()
+                && let Some(fence) = fence
+            {
+                return Self::Fence {
+                    context4: ctx4,
+                    fence,
+                    next_value: 0,
+                };
+            }
+        }
+        Self::Query
+    }
+
+    unsafe fn mark_submitted(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        slot: &Nv12Slot,
+    ) {
+        match self {
+            Self::Fence {
+                context4,
+                fence,
+                next_value,
+            } => {
+                *next_value = next_value.saturating_add(1);
+                let value = *next_value;
+                // SAFETY: called under `reader` lock immediately after encoder submission.
+                if unsafe { context4.Signal(&*fence, value) }.is_ok() {
+                    unsafe {
+                        context.Flush();
+                    }
+                    slot.release_value.store(value, Ordering::Release);
+                }
+            }
+            Self::Query => {
+                let desc = D3D11_QUERY_DESC {
+                    Query: D3D11_QUERY_EVENT,
+                    MiscFlags: 0,
+                };
+                let mut query: Option<ID3D11Query> = None;
+                // SAFETY: creates an event query on the live capture device.
+                if unsafe { device.CreateQuery(&desc, Some(&mut query)) }.is_ok()
+                    && let Some(query) = query
+                {
+                    // SAFETY: ends the event query and flushes so non-blocking polls advance.
+                    unsafe {
+                        context.End(&query);
+                        context.Flush();
+                    }
+                    *slot.done_query.lock().unwrap_or_else(|e| e.into_inner()) = Some(query);
+                }
+            }
+        }
+    }
+
+    fn is_slot_complete(&self, context: &ID3D11DeviceContext, slot: &Nv12Slot) -> bool {
+        match self {
+            Self::Fence { fence, .. } => {
+                let target = slot.release_value.load(Ordering::Acquire);
+                if target == 0 {
+                    return true;
+                }
+                // SAFETY: lock-free fence query on a live D3D11 fence.
+                let done = unsafe { fence.GetCompletedValue() };
+                done >= target || done == u64::MAX
+            }
+            Self::Query => {
+                let mut guard = slot.done_query.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(query) = guard.as_ref() else {
+                    return true;
+                };
+                // SAFETY: `DONOTFLUSH` non-blocking completion check under `reader` lock.
+                if unsafe { poll_event_query(context, query) } {
+                    *guard = None;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+/// Encode-device-private `DXGI_FORMAT_NV12` texture slot handed directly to Media Foundation after the cross-device
+/// `ready_fence` wait and intra-VRAM `CopyResource` complete on `encode_context`.
+struct EncodeLocalSlot {
+    texture: ID3D11Texture2D,
+    idle_refcount: u32,
+    done_value: u64,
+}
+
+/// Dedicated hardware encode `ID3D11Device` paired with the WGC capture device on the same adapter LUID via dual
+/// shared `ID3D11Fence`s (`ready` capture->encode, `release` encode->capture).
+///
+/// Field order keeps opened fences, shared NT handles, and encode-local slots releasing before `encode_context` and
+/// `encode_device`.
+struct EncodeBridge {
+    local_pool: Vec<EncodeLocalSlot>,
+    local_size: (u32, u32),
+    last_local_idx: Option<usize>,
+    pending_releases: Vec<Weak<Nv12Slot>>,
+    ready_fence: ID3D11Fence,
+    release_fence: ID3D11Fence,
+    capture_ready_fence: ID3D11Fence,
+    capture_release_fence: ID3D11Fence,
+    _ready_handle: OwnedWinHandle,
+    _release_handle: OwnedWinHandle,
+    encode_device1: ID3D11Device1,
+    encode_context4: ID3D11DeviceContext4,
+    encode_context: ID3D11DeviceContext,
+    encode_device: ID3D11Device,
+    next_release: u64,
+}
+
+impl EncodeBridge {
+    /// Attempts to open a separate hardware encode `ID3D11Device` matching `adapter_luid` and verifies shared NT
+    /// `DXGI_FORMAT_NV12` texture + dual `ID3D11Fence` sharing before returning `Some`.
+    fn try_create(
+        capture_device: &ID3D11Device,
+        capture_context: &ID3D11DeviceContext,
+        adapter_luid: Option<u64>,
+    ) -> Option<Self> {
+        let cap_dev5: ID3D11Device5 = match capture_device.cast() {
+            Ok(dev) => dev,
+            Err(err) => {
+                tracing::debug!("separate encode device skipped (capture ID3D11Device5 unavailable): {err}");
+                return None;
+            }
+        };
+        if let Err(err) = capture_context.cast::<ID3D11DeviceContext4>() {
+            tracing::debug!("separate encode device skipped (capture ID3D11DeviceContext4 unavailable): {err}");
+            return None;
+        }
+        let (encode_device, encode_context) = create_encode_device(adapter_luid)?;
+        let encode_device1: ID3D11Device1 = encode_device.cast().ok()?;
+        let encode_device5: ID3D11Device5 = encode_device.cast().ok()?;
+        let encode_context4: ID3D11DeviceContext4 = encode_context.cast().ok()?;
+        // SAFETY: both devices are live multithread-protected hardware D3D11 devices on the same adapter LUID;
+        // every exported NT handle is wrapped immediately in RAII `OwnedWinHandle`.
+        unsafe {
+            let mut cap_ready: Option<ID3D11Fence> = None;
+            if let Err(err) = cap_dev5.CreateFence(0, D3D11_FENCE_FLAG_SHARED, &mut cap_ready) {
+                tracing::debug!("separate encode device skipped (shared ready fence failed): {err}");
+                return None;
+            }
+            let capture_ready_fence = cap_ready?;
+            let ready_raw = capture_ready_fence
+                .CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null())
+                .ok()?;
+            let ready_handle = OwnedWinHandle::new(ready_raw)?;
+
+            let mut cap_release: Option<ID3D11Fence> = None;
+            if let Err(err) = cap_dev5.CreateFence(0, D3D11_FENCE_FLAG_SHARED, &mut cap_release) {
+                tracing::debug!("separate encode device skipped (shared release fence failed): {err}");
+                return None;
+            }
+            let capture_release_fence = cap_release?;
+            let release_raw = capture_release_fence
+                .CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null())
+                .ok()?;
+            let release_handle = OwnedWinHandle::new(release_raw)?;
+
+            let mut enc_ready: Option<ID3D11Fence> = None;
+            if let Err(err) = encode_device5.OpenSharedFence(ready_handle.raw(), &mut enc_ready) {
+                tracing::debug!("separate encode device skipped (OpenSharedFence ready failed): {err}");
+                return None;
+            }
+            let ready_fence = enc_ready?;
+
+            let mut enc_release: Option<ID3D11Fence> = None;
+            if let Err(err) = encode_device5.OpenSharedFence(release_handle.raw(), &mut enc_release)
+            {
+                tracing::debug!("separate encode device skipped (OpenSharedFence release failed): {err}");
+                return None;
+            }
+            let release_fence = enc_release?;
+
+            // Probe a tiny 16x16 shared NT NV12 surface before binding `IMFDXGIDeviceManager` to `encode_device`.
+            if let Err(err) = create_shared_nv12_pair(capture_device, &encode_device1, 16, 16) {
+                tracing::debug!("separate encode device skipped (shared NT NV12 probe failed): {err}");
+                return None;
+            }
+
+            Some(Self {
+                local_pool: Vec::with_capacity(MAX_NV12_SLOTS),
+                local_size: (0, 0),
+                last_local_idx: None,
+                pending_releases: Vec::with_capacity(MAX_NV12_SLOTS),
+                ready_fence,
+                release_fence,
+                capture_ready_fence,
+                capture_release_fence,
+                _ready_handle: ready_handle,
+                _release_handle: release_handle,
+                encode_device1,
+                encode_context4,
+                encode_context,
+                encode_device,
+                next_release: 0,
+            })
+        }
+    }
+
+    fn capture_sync(&self, capture_context: &ID3D11DeviceContext) -> Option<CaptureShareSync> {
+        Some(CaptureShareSync {
+            encode_device1: self.encode_device1.clone(),
+            capture_context4: capture_context.cast().ok()?,
+            ready_fence: self.capture_ready_fence.clone(),
+            release_fence: self.capture_release_fence.clone(),
+            next_ready: 0,
+        })
+    }
+
+    fn acquire_local_slot(&mut self, width: u32, height: u32) -> Option<usize> {
+        if self.local_size != (width, height) {
+            self.local_pool.clear();
+            self.local_size = (width, height);
+            self.last_local_idx = None;
+        }
+        // SAFETY: lock-free completion check on `release_fence`.
+        let completed = unsafe { self.release_fence.GetCompletedValue() };
+        for (idx, slot) in self.local_pool.iter().enumerate() {
+            // SAFETY: queries public COM refcount on encode-device-local NV12 texture.
+            let idle_ref = unsafe { com_refcount(&slot.texture) } <= slot.idle_refcount;
+            let gpu_done = slot.done_value == 0 || completed == u64::MAX || completed >= slot.done_value;
+            if idle_ref && gpu_done {
+                return Some(idx);
+            }
+        }
+        if self.local_pool.len() < MAX_NV12_SLOTS {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            // SAFETY: creates a non-shared NV12 texture local to `encode_device` for WDDM intra-device NVENC sync.
+            unsafe {
+                self.encode_device
+                    .CreateTexture2D(&desc, None, Some(&mut tex))
+                    .ok()?;
+                let texture = tex?;
+                let idle_refcount = com_refcount(&texture);
+                self.local_pool.push(EncodeLocalSlot {
+                    texture,
+                    idle_refcount,
+                    done_value: 0,
+                });
+            }
+            return Some(self.local_pool.len() - 1);
+        }
+        None
+    }
+
+    /// Waits on `ready_fence` on `encode_context`, copies the shared cross-device NT NV12 surface into an
+    /// encode-device-local NV12 slot, signals `release_fence` + `Flush()`, and returns the local texture for
+    /// `ProcessInput`.
+    ///
+    /// Hardware video encoders (such as `nvEncMFTH264`) execute on a separate Video Encode engine and do not observe
+    /// an unattached `ID3D11DeviceContext4::Wait` on a shared texture that has no pending writes on `encode_device`.
+    /// Performing the ~6 us intra-VRAM `CopyResource` between `Wait(ready)` and `Signal(release)` ensures:
+    /// 1. `CopyResource` strictly waits on capture's `ready_fence` (zero CPU blocking).
+    /// 2. WDDM intra-device hazard tracking strictly orders NVENC reads behind `CopyResource`.
+    /// 3. The shared capture slot is released right after `CopyResource` instead of being pinned by async NVENC.
+    fn stage_for_encode(&mut self, gpu: &GpuFrame) -> ID3D11Texture2D {
+        let ready_value = gpu.ready_value();
+        self.last_local_idx = None;
+        if let Some(local_idx) = self.acquire_local_slot(gpu.out_width, gpu.out_height) {
+            self.next_release = self.next_release.saturating_add(1);
+            let rel = self.next_release;
+            let local_tex = self.local_pool[local_idx].texture.clone();
+            // SAFETY: `ready_fence`, `release_fence`, `gpu.encode_texture()`, and `local_tex` all belong to
+            // `encode_device`; capture already called `Flush()` after signaling `ready_value`.
+            unsafe {
+                if ready_value > 0 {
+                    let _ = self.encode_context4.Wait(&self.ready_fence, ready_value);
+                }
+                self.encode_context
+                    .CopyResource(&local_tex, gpu.encode_texture());
+                let _ = self.encode_context4.Signal(&self.release_fence, rel);
+                self.encode_context.Flush();
+            }
+            gpu.slot.release_value.store(rel, Ordering::Release);
+            gpu.slot.release_pending.store(false, Ordering::Release);
+            self.local_pool[local_idx].done_value = rel;
+            self.last_local_idx = Some(local_idx);
+            return local_tex;
+        }
+        if ready_value > 0 {
+            // SAFETY: fallback when all `MAX_NV12_SLOTS` local textures are still held by the async encoder.
+            unsafe {
+                let _ = self.encode_context4.Wait(&self.ready_fence, ready_value);
+                self.encode_context.Flush();
+            }
+        }
+        gpu.encode_texture().clone()
+    }
+
+    fn mark_encoded(&mut self, slot: &Arc<Nv12Slot>) {
+        if let Some(local_idx) = self.last_local_idx.take() {
+            if let Some(local) = self.local_pool.get_mut(local_idx) {
+                self.next_release = self.next_release.saturating_add(1);
+                let value = self.next_release;
+                // SAFETY: signals `release_fence` on `encode_context` after `ProcessInput` so `local` is gated on
+                // both COM refcount return and GPU completion before reuse.
+                unsafe {
+                    let _ = self.encode_context4.Signal(&self.release_fence, value);
+                    self.encode_context.Flush();
+                }
+                local.done_value = value;
+            }
+            self.poll_releases();
+            return;
+        }
+        self.next_release = self.next_release.saturating_add(1);
+        let value = self.next_release;
+        // SAFETY: signals `release_fence` on `encode_context` and flushes so the capture device observes completion.
+        unsafe {
+            let _ = self.encode_context4.Signal(&self.release_fence, value);
+            self.encode_context.Flush();
+        }
+        slot.release_value.store(value, Ordering::Release);
+        let still_held = slot.encode_texture.as_ref().is_some_and(|tex| {
+            // SAFETY: queries public COM refcount on `encode_texture`.
+            unsafe { com_refcount(tex) > slot.encode_idle_refcount }
+        });
+        if still_held {
+            slot.release_pending.store(true, Ordering::Release);
+            let already_tracked = self
+                .pending_releases
+                .iter()
+                .any(|weak| weak.upgrade().is_some_and(|existing| Arc::ptr_eq(&existing, slot)));
+            if !already_tracked {
+                self.pending_releases.push(Arc::downgrade(slot));
+            }
+        } else {
+            slot.release_pending.store(false, Ordering::Release);
+        }
+        self.poll_releases();
+    }
+
+    /// Re-signals `release_fence` for any async-MFT slot whose `encode_texture` COM refcount has now returned to idle.
+    fn poll_releases(&mut self) {
+        if self.pending_releases.is_empty() {
+            return;
+        }
+        let mut newly_idle: Vec<Arc<Nv12Slot>> = Vec::new();
+        self.pending_releases.retain(|weak| {
+            let Some(slot) = weak.upgrade() else {
+                return false;
+            };
+            let held = slot.encode_texture.as_ref().is_some_and(|tex| {
+                // SAFETY: queries public COM refcount on `encode_texture`.
+                unsafe { com_refcount(tex) > slot.encode_idle_refcount }
+            });
+            if held {
+                true
+            } else {
+                newly_idle.push(slot);
+                false
+            }
+        });
+        if newly_idle.is_empty() {
+            return;
+        }
+        self.next_release = self.next_release.saturating_add(1);
+        let value = self.next_release;
+        // SAFETY: ordered after the async encoder released all textures in `newly_idle`.
+        unsafe {
+            let _ = self.encode_context4.Signal(&self.release_fence, value);
+            self.encode_context.Flush();
+        }
+        for slot in newly_idle {
+            slot.release_value.store(value, Ordering::Release);
+            slot.release_pending.store(false, Ordering::Release);
+        }
+    }
+
+    fn trim(&mut self) {
+        self.pending_releases.clear();
+        self.local_pool.clear();
+        self.local_size = (0, 0);
+        self.last_local_idx = None;
+        // SAFETY: called during `Capture::drop` after `encoder` and `dxgi_manager` have already dropped.
+        unsafe {
+            self.encode_context.ClearState();
+            self.encode_context.Flush();
+            if let Ok(dxgi) = self.encode_device.cast::<IDXGIDevice3>() {
+                dxgi.Trim();
+            }
+        }
+    }
+}
+
+fn create_encode_device(adapter_luid: Option<u64>) -> Option<(ID3D11Device, ID3D11DeviceContext)> {
+    let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+    let flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    let mut device: Option<ID3D11Device> = None;
+    let mut context: Option<ID3D11DeviceContext> = None;
+    // SAFETY: DXGI adapter lookup and `D3D11CreateDevice` using stack-local out-pointers.
+    let res = unsafe {
+        if let Some(wanted) = adapter_luid {
+            let factory = CreateDXGIFactory1::<IDXGIFactory1>().ok()?;
+            let mut chosen = None;
+            for index in 0u32.. {
+                let Ok(adapter) = factory.EnumAdapters1(index) else {
+                    break;
+                };
+                if let Ok(desc) = adapter.GetDesc1()
+                    && pack_luid(desc.AdapterLuid) == wanted
+                {
+                    chosen = Some(adapter);
+                    break;
+                }
+            }
+            let adapter = chosen?;
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                flags,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        } else {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                flags,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+    };
+    if let Err(err) = res {
+        tracing::debug!("separate encode D3D11 device creation failed: {err}");
+        return None;
+    }
+    let (device, context) = (device?, context?);
+    if let Ok(mt) = context
+        .cast::<ID3D11Multithread>()
+        .or_else(|_| device.cast::<ID3D11Multithread>())
+    {
+        // SAFETY: enables D3D11 runtime critical section for the async Media Foundation encoder.
+        unsafe {
+            let _ = mt.SetMultithreadProtected(true);
+        }
+    }
+    Some((device, context))
+}
+
+unsafe fn create_shared_nv12_pair(
+    capture_device: &ID3D11Device,
+    encode_device1: &ID3D11Device1,
+    width: u32,
+    height: u32,
+) -> windows::core::Result<(ID3D11Texture2D, ID3D11Texture2D, OwnedWinHandle)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32,
+    };
+    // SAFETY: creates a fence-synced shared NT NV12 texture on `capture_device` and opens it on `encode_device1`.
+    unsafe {
+        let mut tex = None;
+        capture_device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+        let capture_tex = tex.ok_or_else(e_fail)?;
+        let resource: IDXGIResource1 = capture_tex.cast()?;
+        let raw_handle = resource.CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null())?;
+        let shared_handle = OwnedWinHandle::new(raw_handle).ok_or_else(e_fail)?;
+        let encode_tex: ID3D11Texture2D = encode_device1.OpenSharedResource1(shared_handle.raw())?;
+        Ok((capture_tex, encode_tex, shared_handle))
+    }
+}
+
 struct Nv12Slot {
     vpov: Option<(u64, ID3D11VideoProcessorOutputView)>,
     y_rtv: Option<ID3D11RenderTargetView>,
     uv_rtv: Option<ID3D11RenderTargetView>,
+    /// Capture-device NV12 texture (written by VPE/HLSL, read by local preview / thumbnail staging copies).
     texture: ID3D11Texture2D,
     /// Baseline COM refcount of `texture` when only this slot (and its cached views) hold references.
     idle_refcount: u32,
+    /// Opened texture on the dedicated encode `ID3D11Device` (`None` in same-device fallback mode).
+    encode_texture: Option<ID3D11Texture2D>,
+    /// Baseline COM refcount of `encode_texture` when idle.
+    encode_idle_refcount: u32,
+    /// Exported NT handle kept alive for the lifetime of the cross-device texture pair.
+    _shared_handle: Option<OwnedWinHandle>,
+    /// `ready_fence` value signaled on capture after writing this slot (`0` if unsynced / same-device).
+    ready_value: AtomicU64,
+    /// `release_fence` value signaled after encoder submission / release (`0` if never submitted).
+    release_value: AtomicU64,
+    /// `true` while the async encoder still held a COM ref to `encode_texture` after `ProcessInput`.
+    release_pending: AtomicBool,
+    /// Optional non-blocking `D3D11_QUERY_EVENT` fallback when `ID3D11Fence` is unavailable.
+    done_query: Mutex<Option<ID3D11Query>>,
 }
 
-// SAFETY: `ID3D11Texture2D` and its views belong to a multithread-protected D3D11 device; writes only occur when
-// `Arc::strong_count == 1` under the `Reader` mutex, and external encoder reads are synchronized by D3D11 FIFO
-// ordering plus `com_refcount <= idle_refcount`.
+// SAFETY: `ID3D11Texture2D` and its views belong to multithread-protected D3D11 devices; writes only occur when
+// `Arc::strong_count == 1` under the `Reader` mutex after both COM refcounts and GPU fences/queries report idle.
 unsafe impl Send for Nv12Slot {}
 unsafe impl Sync for Nv12Slot {}
 
@@ -242,8 +1284,23 @@ pub(crate) struct GpuFrame {
 }
 
 impl GpuFrame {
+    /// Capture-device NV12 texture (for local preview / VPE thumbnail copies or same-device encode).
     pub(crate) fn texture(&self) -> &ID3D11Texture2D {
         &self.slot.texture
+    }
+
+    /// Encode-device NV12 texture (cross-device opened texture when separate encode device is active, otherwise
+    /// `self.texture()`).
+    pub(crate) fn encode_texture(&self) -> &ID3D11Texture2D {
+        self.slot
+            .encode_texture
+            .as_ref()
+            .unwrap_or(&self.slot.texture)
+    }
+
+    /// Capture-device `ready_fence` value that the encode device must wait on before reading `encode_texture()`.
+    pub(crate) fn ready_value(&self) -> u64 {
+        self.slot.ready_value.load(Ordering::Acquire)
     }
 }
 
@@ -327,6 +1384,14 @@ struct Reader {
     context: ID3D11DeviceContext,
     d3d: IDirect3DDevice,
     staging: Option<(ID3D11Texture2D, u32, u32, DXGI_FORMAT)>,
+    /// Persistent 2-slot NV12 staging ring for non-blocking local preview readbacks.
+    nv12_staging: Option<Nv12StagingRing>,
+    /// Persistent VPE processor, small BGRA target, and 2-slot BGRA staging ring for uploaded thumbnails.
+    preview_vpe: Option<PreviewVpeState>,
+    /// GPU completion marker source for deferring `Direct3D11CaptureFrame::Close()` until reads finish.
+    close_sync: CaptureCloseSync,
+    /// Event-driven worker thread closing WGC frames right after the GPU finishes reading them.
+    close_queue: WgcCloseQueue,
     /// A shared window, cropped to its client area; `None` for a display.
     window: Option<HWND>,
     last_size: SizeInt32,
@@ -597,6 +1662,8 @@ cbuffer Nv12Params : register(b0) {
     float2 uv_size;
     float2 lb_origin;
     float2 lb_size;
+    float bt709;
+    float3 _pad;
 };
 Texture2D<float4> srcTex : register(t0);
 SamplerState linearSamp : register(s0);
@@ -624,7 +1691,9 @@ float PSY(float4 pos : SV_Position) : SV_Target {
     srcTex.GetDimensions(sw, sh);
     float2 half_texel = 0.5 / max(float2(sw, sh), 1.0);
     float3 rgb = sample_rgb(floor(pos.xy), half_texel);
-    float y = ((66.0 * rgb.r + 129.0 * rgb.g + 25.0 * rgb.b) / 256.0 + 16.0) / 255.0;
+    float y = (bt709 >= 0.5)
+        ? ((0.182586 * rgb.r + 0.614231 * rgb.g + 0.062007 * rgb.b + 16.0) / 255.0)
+        : (((66.0 * rgb.r + 129.0 * rgb.g + 25.0 * rgb.b) / 256.0 + 16.0) / 255.0);
     return saturate(y);
 }
 
@@ -639,8 +1708,12 @@ float2 PSUV(float4 pos : SV_Position) : SV_Target {
         + sample_rgb(base + float2(0.0, 1.0), half_texel)
         + sample_rgb(base + float2(1.0, 1.0), half_texel)
     );
-    float u = ((-38.0 * rgb.r - 74.0 * rgb.g + 112.0 * rgb.b) / 256.0 + 128.0) / 255.0;
-    float v = ((112.0 * rgb.r - 94.0 * rgb.g - 18.0 * rgb.b) / 256.0 + 128.0) / 255.0;
+    float u = (bt709 >= 0.5)
+        ? ((-0.100644 * rgb.r - 0.338572 * rgb.g + 0.439216 * rgb.b + 128.0) / 255.0)
+        : (((-38.0 * rgb.r - 74.0 * rgb.g + 112.0 * rgb.b) / 256.0 + 128.0) / 255.0);
+    float v = (bt709 >= 0.5)
+        ? ((0.439216 * rgb.r - 0.398942 * rgb.g - 0.040274 * rgb.b + 128.0) / 255.0)
+        : (((112.0 * rgb.r - 94.0 * rgb.g - 18.0 * rgb.b) / 256.0 + 128.0) / 255.0);
     return float2(saturate(u), saturate(v));
 }
 ";
@@ -652,6 +1725,8 @@ struct Nv12Params {
     uv_size: [f32; 2],
     lb_origin: [f32; 2],
     lb_size: [f32; 2],
+    bt709: f32,
+    _pad: [f32; 3],
 }
 
 /// Fixed-function D3D11 video processor converting BGRA -> letterboxed BT.601 studio-range NV12.
@@ -733,6 +1808,7 @@ impl VideoProcConverter {
             );
             self.video_context
                 .VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+            let bt709 = crate::picture::is_hd_bt709(dst_size.1);
             if let Some(ctx1) = &self.video_context1 {
                 ctx1.VideoProcessorSetStreamColorSpace1(
                     &processor,
@@ -741,13 +1817,19 @@ impl VideoProcConverter {
                 );
                 ctx1.VideoProcessorSetOutputColorSpace1(
                     &processor,
-                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
+                    if bt709 {
+                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+                    } else {
+                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601
+                    },
                 );
             } else {
-                // D3D11_VIDEO_PROCESSOR_COLOR_SPACE: bits 4..5 are Nominal_Range (1 = 16..235, 2 = 0..255);
-                // RGB_Range = 0 (full 0..255), YCbCr_Matrix = 0 (BT.601).
+                // D3D11_VIDEO_PROCESSOR_COLOR_SPACE: bit 2 is YCbCr_Matrix (0 = BT.601, 1 = BT.709);
+                // bits 4..5 are Nominal_Range (1 = 16..235, 2 = 0..255); RGB_Range = 0 (full 0..255).
                 let in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 2 << 4 };
-                let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 4 };
+                let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                    _bitfield: (1 << 4) | if bt709 { 1 << 2 } else { 0 },
+                };
                 self.video_context
                     .VideoProcessorSetStreamColorSpace(&processor, 0, &in_cs);
                 self.video_context
@@ -1041,6 +2123,12 @@ impl HlslNv12Converter {
                 uv_size: [crop.width as f32 / sw, crop.height as f32 / sh],
                 lb_origin: [lb.0 as f32, lb.1 as f32],
                 lb_size: [lb.2.max(1) as f32, lb.3.max(1) as f32],
+                bt709: if crate::picture::is_hd_bt709(dst_size.1) {
+                    1.0
+                } else {
+                    0.0
+                },
+                _pad: [0.0; 3],
             };
             let vp_y = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -1095,14 +2183,27 @@ pub(crate) struct GpuNv12Pipeline {
     out_height: u32,
     backend: Nv12Backend,
     slots: Vec<Arc<Nv12Slot>>,
+    share: Option<CaptureShareSync>,
+    same_device_sync: SameDeviceSlotSync,
 }
 
 impl GpuNv12Pipeline {
+    #[cfg(test)]
     pub(crate) fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         out_width: u32,
         out_height: u32,
+    ) -> windows::core::Result<Self> {
+        Self::new_with_share(device, context, out_width, out_height, None)
+    }
+
+    fn new_with_share(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        out_width: u32,
+        out_height: u32,
+        share: Option<CaptureShareSync>,
     ) -> windows::core::Result<Self> {
         if out_width < 2
             || out_height < 2
@@ -1115,15 +2216,46 @@ impl GpuNv12Pipeline {
             Ok(vpe) => Nv12Backend::VideoProc(vpe),
             Err(_) => Nv12Backend::Hlsl(HlslNv12Converter::new(device)?),
         };
+        let same_device_sync = SameDeviceSlotSync::new(device, context);
         Ok(Self {
             out_width,
             out_height,
             backend,
             slots: Vec::with_capacity(MAX_NV12_SLOTS),
+            share,
+            same_device_sync,
         })
     }
 
     fn create_slot(&self, device: &ID3D11Device) -> windows::core::Result<Arc<Nv12Slot>> {
+        if let Some(share) = self.share.as_ref() {
+            // SAFETY: creates a fence-synced shared NT NV12 texture on `device` and opens it on the dedicated encode
+            // device matched to the same adapter LUID.
+            unsafe {
+                let (texture, encode_texture, shared_handle) = create_shared_nv12_pair(
+                    device,
+                    &share.encode_device1,
+                    self.out_width,
+                    self.out_height,
+                )?;
+                let idle_refcount = com_refcount(&texture);
+                let encode_idle_refcount = com_refcount(&encode_texture);
+                return Ok(Arc::new(Nv12Slot {
+                    vpov: None,
+                    y_rtv: None,
+                    uv_rtv: None,
+                    texture,
+                    idle_refcount,
+                    encode_texture: Some(encode_texture),
+                    encode_idle_refcount,
+                    _shared_handle: Some(shared_handle),
+                    ready_value: AtomicU64::new(0),
+                    release_value: AtomicU64::new(0),
+                    release_pending: AtomicBool::new(false),
+                    done_query: Mutex::new(None),
+                }));
+            }
+        }
         let desc = D3D11_TEXTURE2D_DESC {
             Width: self.out_width,
             Height: self.out_height,
@@ -1151,6 +2283,13 @@ impl GpuNv12Pipeline {
                 uv_rtv: None,
                 texture,
                 idle_refcount,
+                encode_texture: None,
+                encode_idle_refcount: 0,
+                _shared_handle: None,
+                ready_value: AtomicU64::new(0),
+                release_value: AtomicU64::new(0),
+                release_pending: AtomicBool::new(false),
+                done_query: Mutex::new(None),
             }))
         }
     }
@@ -1161,22 +2300,61 @@ impl GpuNv12Pipeline {
         }
     }
 
-    fn has_idle_slot(&self) -> bool {
-        self.slots.len() < MAX_NV12_SLOTS
-            || self.slots.iter().any(|slot| {
-                Arc::strong_count(slot) == 1
-                    // SAFETY: queries public COM refcount to confirm the async MF encoder has released this texture.
-                    && unsafe { com_refcount(&slot.texture) } <= slot.idle_refcount
-            })
+    fn slot_is_idle(&self, slot: &Arc<Nv12Slot>, context: &ID3D11DeviceContext) -> bool {
+        if Arc::strong_count(slot) != 1 {
+            return false;
+        }
+        if slot.release_pending.load(Ordering::Acquire) {
+            return false;
+        }
+        // SAFETY: queries public COM refcounts to confirm the async MF encoder has released this texture.
+        if unsafe { com_refcount(&slot.texture) } > slot.idle_refcount {
+            return false;
+        }
+        if let Some(enc_tex) = slot.encode_texture.as_ref() {
+            // SAFETY: queries public COM refcount on the opened cross-device encode texture.
+            if unsafe { com_refcount(enc_tex) } > slot.encode_idle_refcount {
+                return false;
+            }
+        }
+        if let Some(share) = self.share.as_ref() {
+            let ready = slot.ready_value.load(Ordering::Acquire);
+            if ready > 0 {
+                // SAFETY: lock-free GPU completion poll; never blocks.
+                let done = unsafe { share.ready_fence.GetCompletedValue() };
+                if done != u64::MAX && done < ready {
+                    return false;
+                }
+            }
+            let release = slot.release_value.load(Ordering::Acquire);
+            if release > 0 {
+                // SAFETY: lock-free GPU completion poll on the shared encode->capture release fence.
+                let done = unsafe { share.release_fence.GetCompletedValue() };
+                if done != u64::MAX && done < release {
+                    return false;
+                }
+            }
+            true
+        } else {
+            self.same_device_sync.is_slot_complete(context, slot)
+        }
     }
 
-    fn acquire_idle_index(&mut self, device: &ID3D11Device) -> windows::core::Result<Option<usize>> {
+    fn has_idle_slot(&self, context: &ID3D11DeviceContext) -> bool {
+        self.slots.len() < MAX_NV12_SLOTS
+            || self
+                .slots
+                .iter()
+                .any(|slot| self.slot_is_idle(slot, context))
+    }
+
+    fn acquire_idle_index(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+    ) -> windows::core::Result<Option<usize>> {
         for (idx, slot) in self.slots.iter().enumerate() {
-            if Arc::strong_count(slot) != 1 {
-                continue;
-            }
-            // SAFETY: queries public COM refcount to confirm the async MF encoder has released this texture.
-            if unsafe { com_refcount(&slot.texture) } <= slot.idle_refcount {
+            if self.slot_is_idle(slot, context) {
                 return Ok(Some(idx));
             }
         }
@@ -1185,6 +2363,32 @@ impl GpuNv12Pipeline {
             return Ok(Some(self.slots.len() - 1));
         }
         Ok(None)
+    }
+
+    /// Signals `ready_fence` on the capture context for `frame` in separate-device mode (caller must `Flush()` right
+    /// afterward so the encode device never waits on an unsubmitted signal).
+    unsafe fn signal_ready_for_encode(&mut self, frame: &GpuFrame) {
+        if let Some(share) = self.share.as_mut() {
+            share.next_ready = share.next_ready.saturating_add(1);
+            let value = share.next_ready;
+            // SAFETY: called under `reader` lock right after `VideoProcessorBlt` / HLSL draw, before `Flush()`.
+            if unsafe { share.capture_context4.Signal(&share.ready_fence, value) }.is_ok() {
+                frame.slot.ready_value.store(value, Ordering::Release);
+            }
+        }
+    }
+
+    /// Marks `slot` submitted to the encoder in same-device fallback mode so reuse waits on GPU completion.
+    unsafe fn mark_same_device_encoded(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        slot: &Nv12Slot,
+    ) {
+        // SAFETY: forwarded from caller holding `reader` lock.
+        unsafe {
+            self.same_device_sync.mark_submitted(device, context, slot);
+        }
     }
 
     /// Converts `crop` of `src_tex` (`DXGI_FORMAT_B8G8R8A8_UNORM`) into an idle pooled `DXGI_FORMAT_NV12` slot.
@@ -1197,7 +2401,7 @@ impl GpuNv12Pipeline {
         src_size: (u32, u32),
         crop: Crop,
     ) -> windows::core::Result<Option<GpuFrame>> {
-        let Some(index) = self.acquire_idle_index(device)? else {
+        let Some(index) = self.acquire_idle_index(device, context)? else {
             return Ok(None);
         };
         let dst_size = (self.out_width, self.out_height);
@@ -1232,16 +2436,106 @@ impl GpuNv12Pipeline {
             }
         };
         res?;
-        Ok(Some(GpuFrame {
+        let frame = GpuFrame {
             slot: Arc::clone(&self.slots[index]),
             out_width: self.out_width,
             out_height: self.out_height,
             content_rect: lb,
-        }))
+        };
+        Ok(Some(frame))
     }
 }
 
-/// Reads a GPU `DXGI_FORMAT_NV12` texture back into tightly packed `out` using a transient staging texture.
+/// Persistent 2-slot double-buffered `D3D11_USAGE_STAGING` NV12 ring eliminating per-frame `CreateTexture2D` and
+/// blocking `Map(READ, 0)` stalls on local preview readbacks.
+struct Nv12StagingRing {
+    width: u32,
+    height: u32,
+    slots: [ID3D11Texture2D; 2],
+    state: StagingRingState,
+}
+
+impl Nv12StagingRing {
+    fn ensure<'a>(
+        slot: &'a mut Option<Self>,
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+    ) -> Result<&'a mut Self> {
+        let recreate = slot
+            .as_ref()
+            .is_none_or(|existing| existing.width != width || existing.height != height);
+        if recreate {
+            *slot = None;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let make = || -> Result<ID3D11Texture2D> {
+                let mut tex = None;
+                // SAFETY: creates a persistent readback staging texture on `device`.
+                unsafe {
+                    device
+                        .CreateTexture2D(&desc, None, Some(&mut tex))
+                        .map_err(|e| Error::failed(format!("NV12 staging texture: {e}")))?;
+                }
+                tex.ok_or_else(|| Error::failed("NV12 staging texture was null"))
+            };
+            *slot = Some(Self {
+                width,
+                height,
+                slots: [make()?, make()?],
+                state: StagingRingState::default(),
+            });
+        }
+        slot.as_mut()
+            .ok_or_else(|| Error::failed("NV12 staging ring missing"))
+    }
+}
+
+unsafe fn pack_mapped_nv12(
+    mapped: &D3D11_MAPPED_SUBRESOURCE,
+    width: u32,
+    height: u32,
+    packed_len: usize,
+    out: &mut Vec<u8>,
+) -> bool {
+    if mapped.pData.is_null() {
+        return false;
+    }
+    let stride = mapped.RowPitch as usize;
+    let (w, h) = (width as usize, height as usize);
+    let Some(luma_len) = stride.checked_mul(h) else {
+        return false;
+    };
+    let chroma_rows = h / 2;
+    let Some(total) = h.checked_add(chroma_rows).and_then(|r| stride.checked_mul(r)) else {
+        return false;
+    };
+    // SAFETY: caller holds an active `D3D11_MAP_READ` mapping covering `total` bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), total) };
+    let (luma, chroma) = bytes.split_at(luma_len);
+    out.clear();
+    if out.capacity() < packed_len {
+        out.reserve(packed_len - out.len());
+    }
+    pack_plane(out, luma, stride, w, h).is_some()
+        && pack_plane(out, chroma, stride, w, chroma_rows).is_some()
+        && out.len() == packed_len
+}
+
+/// One-shot synchronous NV12 readback used ONLY on rare mid-stream GPU->CPU encoder failure fallback and unit tests.
 unsafe fn read_nv12_texture(
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
@@ -1280,29 +2574,7 @@ unsafe fn read_nv12_texture(
         context
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .map_err(|e| Error::failed(format!("NV12 staging map: {e}")))?;
-        let packed = (|| {
-            if mapped.pData.is_null() {
-                return false;
-            }
-            let stride = mapped.RowPitch as usize;
-            let (w, h) = (width as usize, height as usize);
-            let Some(luma_len) = stride.checked_mul(h) else {
-                return false;
-            };
-            let chroma_rows = h / 2;
-            let Some(total) = h.checked_add(chroma_rows).and_then(|r| stride.checked_mul(r)) else {
-                return false;
-            };
-            let bytes = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), total);
-            let (luma, chroma) = bytes.split_at(luma_len);
-            out.clear();
-            if out.capacity() < packed_len {
-                out.reserve(packed_len - out.len());
-            }
-            pack_plane(out, luma, stride, w, h).is_some()
-                && pack_plane(out, chroma, stride, w, chroma_rows).is_some()
-                && out.len() == packed_len
-        })();
+        let packed = pack_mapped_nv12(&mapped, width, height, packed_len, out);
         context.Unmap(&staging, 0);
         if !packed {
             return Err(Error::failed("NV12 staging readback layout mismatch"));
@@ -1311,79 +2583,170 @@ unsafe fn read_nv12_texture(
     }
 }
 
-/// Downscales `content_rect` of a GPU NV12 texture into a small RGBA preview using a transient VPE target + staging
-/// texture so zero full-resolution host buffers are allocated or retained.
-unsafe fn read_nv12_preview_vpe(
-    device: &ID3D11Device,
-    context: &ID3D11DeviceContext,
-    gpu: &GpuFrame,
-    pw: u32,
-    ph: u32,
-) -> Option<Picture> {
-    let video_device: ID3D11VideoDevice = device.cast().ok()?;
-    let video_context: ID3D11VideoContext = context.cast().ok()?;
-    let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-        InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-        InputFrameRate: DXGI_RATIONAL {
-            Numerator: 30,
-            Denominator: 1,
-        },
-        InputWidth: gpu.out_width,
-        InputHeight: gpu.out_height,
-        OutputFrameRate: DXGI_RATIONAL {
-            Numerator: 30,
-            Denominator: 1,
-        },
-        OutputWidth: pw,
-        OutputHeight: ph,
-        Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
-    };
-    // SAFETY: transient small (<= 640x360) BGRA preview target and staging texture created and released in one call.
-    unsafe {
-        let enumerator = video_device.CreateVideoProcessorEnumerator(&desc).ok()?;
-        let processor = video_device.CreateVideoProcessor(&enumerator, 0).ok()?;
-        video_context.VideoProcessorSetStreamFrameFormat(
-            &processor,
-            0,
-            D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-        );
-        video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-        if let Ok(ctx1) = context.cast::<ID3D11VideoContext1>() {
-            ctx1.VideoProcessorSetStreamColorSpace1(
-                &processor,
-                0,
-                DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
-            );
-            ctx1.VideoProcessorSetOutputColorSpace1(
-                &processor,
-                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-            );
-        } else {
-            let in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 4 };
-            let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 2 << 4 };
-            video_context.VideoProcessorSetStreamColorSpace(&processor, 0, &in_cs);
-            video_context.VideoProcessorSetOutputColorSpace(&processor, &out_cs);
+/// Persistent fixed-function VPE preview downscaler + 2-slot `D3D11_USAGE_STAGING` BGRA ring with non-blocking
+/// `D3D11_MAP_FLAG_DO_NOT_WAIT` readback. Eliminates per-call VPE/RT/staging creation and synchronous CPU stalls.
+struct PreviewVpeState {
+    vpov: ID3D11VideoProcessorOutputView,
+    rt: ID3D11Texture2D,
+    staging: [ID3D11Texture2D; 2],
+    processor: ID3D11VideoProcessor,
+    enumerator: ID3D11VideoProcessorEnumerator,
+    video_device: ID3D11VideoDevice,
+    video_context: ID3D11VideoContext,
+    src_size: (u32, u32),
+    dst_size: (u32, u32),
+    state: StagingRingState,
+    last_queued: Option<Instant>,
+}
+
+impl PreviewVpeState {
+    fn ensure<'a>(
+        slot: &'a mut Option<Self>,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        src_size: (u32, u32),
+        dst_size: (u32, u32),
+    ) -> std::result::Result<&'a mut Self, ()> {
+        let recreate = slot
+            .as_ref()
+            .is_none_or(|existing| existing.src_size != src_size || existing.dst_size != dst_size);
+        if recreate {
+            *slot = None;
+            let video_device: ID3D11VideoDevice = device.cast().map_err(|_| ())?;
+            let video_context: ID3D11VideoContext = context.cast().map_err(|_| ())?;
+            let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+                InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                InputFrameRate: DXGI_RATIONAL {
+                    Numerator: 30,
+                    Denominator: 1,
+                },
+                InputWidth: src_size.0,
+                InputHeight: src_size.1,
+                OutputFrameRate: DXGI_RATIONAL {
+                    Numerator: 30,
+                    Denominator: 1,
+                },
+                OutputWidth: dst_size.0,
+                OutputHeight: dst_size.1,
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+            };
+            // SAFETY: creates small persistent (<= 640x360) BGRA preview target, VPE state, and 2-slot staging ring.
+            let created = unsafe {
+                let enumerator = video_device
+                    .CreateVideoProcessorEnumerator(&desc)
+                    .map_err(|_| ())?;
+                let processor = video_device
+                    .CreateVideoProcessor(&enumerator, 0)
+                    .map_err(|_| ())?;
+                video_context.VideoProcessorSetStreamFrameFormat(
+                    &processor,
+                    0,
+                    D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                );
+                video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+                let src_bt709 = crate::picture::is_hd_bt709(src_size.1);
+                if let Ok(ctx1) = context.cast::<ID3D11VideoContext1>() {
+                    ctx1.VideoProcessorSetStreamColorSpace1(
+                        &processor,
+                        0,
+                        if src_bt709 {
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+                        } else {
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601
+                        },
+                    );
+                    ctx1.VideoProcessorSetOutputColorSpace1(
+                        &processor,
+                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                    );
+                } else {
+                    let in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                        _bitfield: (1 << 4) | if src_bt709 { 1 << 2 } else { 0 },
+                    };
+                    let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 2 << 4 };
+                    video_context.VideoProcessorSetStreamColorSpace(&processor, 0, &in_cs);
+                    video_context.VideoProcessorSetOutputColorSpace(&processor, &out_cs);
+                }
+                let rt_desc = D3D11_TEXTURE2D_DESC {
+                    Width: dst_size.0,
+                    Height: dst_size.1,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut rt = None;
+                device
+                    .CreateTexture2D(&rt_desc, None, Some(&mut rt))
+                    .map_err(|_| ())?;
+                let rt = rt.ok_or(())?;
+                let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                    Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                        Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+                    },
+                };
+                let mut vpov = None;
+                video_device
+                    .CreateVideoProcessorOutputView(&rt, &enumerator, &out_desc, Some(&mut vpov))
+                    .map_err(|_| ())?;
+                let vpov = vpov.ok_or(())?;
+                let staging_desc = D3D11_TEXTURE2D_DESC {
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..rt_desc
+                };
+                let make_staging = || -> std::result::Result<ID3D11Texture2D, ()> {
+                    let mut tex = None;
+                    device
+                        .CreateTexture2D(&staging_desc, None, Some(&mut tex))
+                        .map_err(|_| ())?;
+                    tex.ok_or(())
+                };
+                Self {
+                    vpov,
+                    rt,
+                    staging: [make_staging()?, make_staging()?],
+                    processor,
+                    enumerator,
+                    video_device,
+                    video_context,
+                    src_size,
+                    dst_size,
+                    state: StagingRingState::default(),
+                    last_queued: None,
+                }
+            };
+            *slot = Some(created);
         }
-        let rt_desc = D3D11_TEXTURE2D_DESC {
-            Width: pw,
-            Height: ph,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
+        slot.as_mut().ok_or(())
+    }
+
+    /// Queues a VPE downscale + `CopyResource` into an idle ring slot when available, using a transient input view so
+    /// cached `Nv12Slot::idle_refcount` is never elevated.
+    unsafe fn queue_blit(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        gpu: &GpuFrame,
+    ) -> std::result::Result<(), ()> {
+        if self
+            .last_queued
+            .is_some_and(|at| at.elapsed() > PREVIEW_STALE_AGE)
+        {
+            self.state.reset();
+        }
+        let Some(write_idx) = self.state.free_slot() else {
+            return Ok(());
         };
-        let mut rt = None;
-        device
-            .CreateTexture2D(&rt_desc, None, Some(&mut rt))
-            .ok()?;
-        let rt = rt?;
+        let (pw, ph) = self.dst_size;
         let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -1394,102 +2757,129 @@ unsafe fn read_nv12_preview_vpe(
                 },
             },
         };
-        let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-            },
-        };
-        let mut vpiv = None;
-        let mut vpov = None;
-        video_device
-            .CreateVideoProcessorInputView(gpu.texture(), &enumerator, &in_desc, Some(&mut vpiv))
-            .ok()?;
-        video_device
-            .CreateVideoProcessorOutputView(&rt, &enumerator, &out_desc, Some(&mut vpov))
-            .ok()?;
-        let vpov = vpov?;
-        let (lx, ly, lw, lh) = gpu.content_rect;
-        let src_rect = RECT {
-            left: lx as i32,
-            top: ly as i32,
-            right: (lx + lw.max(1)) as i32,
-            bottom: (ly + lh.max(1)) as i32,
-        };
-        let dst_rect = RECT {
-            left: 0,
-            top: 0,
-            right: pw as i32,
-            bottom: ph as i32,
-        };
-        video_context.VideoProcessorSetStreamSourceRect(
-            &processor,
-            0,
-            true,
-            Some(&raw const src_rect),
-        );
-        video_context.VideoProcessorSetStreamDestRect(
-            &processor,
-            0,
-            true,
-            Some(&raw const dst_rect),
-        );
-        video_context.VideoProcessorSetOutputTargetRect(
-            &processor,
-            true,
-            Some(&raw const dst_rect),
-        );
-        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-            Enable: true.into(),
-            pInputSurface: ManuallyDrop::new(vpiv),
-            ..Default::default()
-        };
-        let blit = video_context.VideoProcessorBlt(
-            &processor,
-            &vpov,
-            0,
-            std::slice::from_ref(&stream),
-        );
-        drop(ManuallyDrop::into_inner(stream.pInputSurface));
-        blit.ok()?;
-        let staging_desc = D3D11_TEXTURE2D_DESC {
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..rt_desc
-        };
-        let mut staging = None;
-        device
-            .CreateTexture2D(&staging_desc, None, Some(&mut staging))
-            .ok()?;
-        let staging = staging?;
-        context.CopyResource(&staging, &rt);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        context
-            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-            .ok()?;
-        let row_bytes = pw as usize * 4;
-        let pitch = mapped.RowPitch as usize;
-        let rgba = if !mapped.pData.is_null() && pitch >= row_bytes {
-            let mut out = vec![0u8; row_bytes * ph as usize];
-            let src = mapped.pData.cast::<u8>();
-            for y in 0..ph as usize {
-                let srow = std::slice::from_raw_parts(src.add(y * pitch), row_bytes);
-                let drow = &mut out[y * row_bytes..(y + 1) * row_bytes];
-                for (spx, dpx) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
-                    dpx[0] = spx[2];
-                    dpx[1] = spx[1];
-                    dpx[2] = spx[0];
-                    dpx[3] = 255;
+        // SAFETY: `gpu.texture()` belongs to the capture device; transient VPIV drops immediately after `VideoProcessorBlt`.
+        unsafe {
+            let mut vpiv = None;
+            self.video_device
+                .CreateVideoProcessorInputView(
+                    gpu.texture(),
+                    &self.enumerator,
+                    &in_desc,
+                    Some(&mut vpiv),
+                )
+                .map_err(|_| ())?;
+            let (lx, ly, lw, lh) = gpu.content_rect;
+            let src_rect = RECT {
+                left: lx as i32,
+                top: ly as i32,
+                right: (lx + lw.max(1)) as i32,
+                bottom: (ly + lh.max(1)) as i32,
+            };
+            let dst_rect = RECT {
+                left: 0,
+                top: 0,
+                right: pw as i32,
+                bottom: ph as i32,
+            };
+            self.video_context.VideoProcessorSetStreamSourceRect(
+                &self.processor,
+                0,
+                true,
+                Some(&raw const src_rect),
+            );
+            self.video_context.VideoProcessorSetStreamDestRect(
+                &self.processor,
+                0,
+                true,
+                Some(&raw const dst_rect),
+            );
+            self.video_context.VideoProcessorSetOutputTargetRect(
+                &self.processor,
+                true,
+                Some(&raw const dst_rect),
+            );
+            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                pInputSurface: ManuallyDrop::new(vpiv),
+                ..Default::default()
+            };
+            let blit = self.video_context.VideoProcessorBlt(
+                &self.processor,
+                &self.vpov,
+                0,
+                std::slice::from_ref(&stream),
+            );
+            drop(ManuallyDrop::into_inner(stream.pInputSurface));
+            blit.map_err(|_| ())?;
+            context.CopyResource(&self.staging[write_idx], &self.rt);
+            context.Flush();
+        }
+        self.state.mark_queued(write_idx);
+        self.last_queued = Some(Instant::now());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    unsafe fn step_nonblocking(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        gpu: &GpuFrame,
+    ) -> std::result::Result<Option<Picture>, ()> {
+        // SAFETY: forwarded from caller holding exclusive context access in unit tests.
+        unsafe {
+            self.queue_blit(context, gpu)?;
+            let Some(read_idx) = self.state.ready_candidate() else {
+                return Ok(None);
+            };
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            match context.Map(
+                &self.staging[read_idx],
+                0,
+                D3D11_MAP_READ,
+                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                Some(&mut mapped),
+            ) {
+                Ok(()) => {
+                    let (pw, ph) = self.dst_size;
+                    let pic = swizzle_mapped_bgra(&mapped, pw, ph);
+                    context.Unmap(&self.staging[read_idx], 0);
+                    self.state.mark_consumed(read_idx);
+                    Ok(pic)
+                }
+                Err(err) if err.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(None),
+                Err(_) => {
+                    self.state.mark_consumed(read_idx);
+                    Err(())
                 }
             }
-            Some(out)
-        } else {
-            None
-        };
-        context.Unmap(&staging, 0);
-        rgba.map(|bytes| Picture::from_bytes(pw, ph, Layout::Rgba, bytes))
+        }
     }
+}
+
+unsafe fn swizzle_mapped_bgra(
+    mapped: &D3D11_MAPPED_SUBRESOURCE,
+    pw: u32,
+    ph: u32,
+) -> Option<Picture> {
+    let row_bytes = pw as usize * 4;
+    let pitch = mapped.RowPitch as usize;
+    if mapped.pData.is_null() || pitch < row_bytes {
+        return None;
+    }
+    let mut out = vec![0u8; row_bytes * ph as usize];
+    let src = mapped.pData.cast::<u8>();
+    for y in 0..ph as usize {
+        // SAFETY: caller holds an active `D3D11_MAP_READ` mapping of `(pw, ph)` BGRA with `RowPitch == pitch`.
+        let srow = unsafe { std::slice::from_raw_parts(src.add(y * pitch), row_bytes) };
+        let drow = &mut out[y * row_bytes..(y + 1) * row_bytes];
+        for (spx, dpx) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
+            dpx[0] = spx[2];
+            dpx[1] = spx[1];
+            dpx[2] = spx[0];
+            dpx[3] = 255;
+        }
+    }
+    Some(Picture::from_bytes(pw, ph, Layout::Rgba, out))
 }
 
 fn nv12_preview_cpu(nv12: &[u8], gpu: &GpuFrame, pw: u32, ph: u32) -> Option<Picture> {
@@ -1505,6 +2895,7 @@ fn nv12_preview_cpu(nv12: &[u8], gpu: &GpuFrame, pw: u32, ph: u32) -> Option<Pic
         gpu.content_rect.2.max(1) as usize,
         gpu.content_rect.3.max(1) as usize,
     );
+    let bt709 = crate::picture::is_hd_bt709(gpu.out_height);
     let mut out = vec![0u8; pw as usize * ph as usize * 4];
     for dy in 0..ph as usize {
         let sy = (ly + dy * lh / ph as usize).min(h - 1);
@@ -1517,9 +2908,15 @@ fn nv12_preview_cpu(nv12: &[u8], gpu: &GpuFrame, pw: u32, ph: u32) -> Option<Pic
             let d = i32::from(uv_plane[uv_off]) - 128;
             let e = i32::from(uv_plane[uv_off + 1]) - 128;
             let off = (dy * pw as usize + dx) * 4;
-            out[off] = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-            out[off + 1] = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-            out[off + 2] = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+            if bt709 {
+                out[off] = ((298 * c + 459 * e + 128) >> 8).clamp(0, 255) as u8;
+                out[off + 1] = ((298 * c - 55 * d - 136 * e + 128) >> 8).clamp(0, 255) as u8;
+                out[off + 2] = ((298 * c + 541 * d + 128) >> 8).clamp(0, 255) as u8;
+            } else {
+                out[off] = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+                out[off + 1] = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+                out[off + 2] = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+            }
             out[off + 3] = 255;
         }
     }
@@ -1727,6 +3124,11 @@ pub(crate) struct Capture {
     reader: SharedReader,
     adapter_luid: Option<u64>,
     adapter_vendor: Option<u32>,
+    /// Dedicated encode `ID3D11Device` + dual shared `ID3D11Fence`s (`None` when falling back to same-device).
+    /// Dropped strictly after `dxgi_manager` and after `reader.gpu_pipeline` releases cross-device `Nv12Slot`s.
+    encode_bridge: Option<EncodeBridge>,
+    /// Fast atomic guard so `clear_local_staging()` is lock-free when no local NV12 staging ring is allocated.
+    local_staging_active: AtomicBool,
     /// Owned on the worker thread and dropped before `_mf_runtime` (`MFShutdown`).
     dxgi_manager: Option<IMFDXGIDeviceManager>,
     _mf_runtime: Option<crate::mfrt::Runtime>,
@@ -1844,19 +3246,25 @@ impl Capture {
         if let Some(cursor) = cursor_capture(source, cursor) {
             let _ = session.SetIsCursorCaptureEnabled(cursor);
         }
-        // Pace WGC callbacks proportionally to the requested stream rate (with a 10% phase margin) instead of waking
-        // every 1 ms regardless of stream FPS. Builds without the property keep the default.
-        let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan {
-            Duration: min_update_interval_100ns(fps),
-        });
+        // Omit `SetMinUpdateInterval` at >= 60 fps so WGC delivers full VSync frames instead of quantizing 15.0 ms
+        // against the 15.6 ms system timer / high-refresh VSync (which halved 60 fps captures to 31-39 fps).
+        if let Some(interval) = min_update_interval_100ns(fps) {
+            let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: interval });
+        }
         // Hide the yellow border where the system allows it; older builds keep the default.
         let _ = session.SetIsBorderRequired(false);
+        let close_sync = CaptureCloseSync::new(&device, &context);
+        let close_queue = WgcCloseQueue::start(POOL_BUFFERS as usize);
         let reader: SharedReader = Arc::new(Mutex::new(Locked((
             Reader {
                 device,
                 context,
                 d3d,
                 staging: None,
+                nv12_staging: None,
+                preview_vpe: None,
+                close_sync,
+                close_queue,
                 window: match source {
                     SourceId::Window(handle) => Some(HWND(handle as usize as _)),
                     SourceId::Display(_) => None,
@@ -1925,6 +3333,8 @@ impl Capture {
             reader,
             adapter_luid,
             adapter_vendor,
+            encode_bridge: None,
+            local_staging_active: AtomicBool::new(false),
             dxgi_manager: None,
             _mf_runtime: None,
             window: match source {
@@ -1959,27 +3369,51 @@ impl Capture {
         self.adapter_vendor
     }
 
-    /// Lazily initializes an `IMFDXGIDeviceManager` bound to the capture `ID3D11Device` and returns its raw pointer
-    /// for `MFT_MESSAGE_SET_D3D_MANAGER`. Any encoder using it MUST drop before this `Capture`.
+    /// Whether zero-copy GPU encoding runs on a dedicated `ID3D11Device` isolated from WGC capture.
+    pub(crate) fn uses_separate_encode_device(&self) -> bool {
+        self.encode_bridge.is_some()
+    }
+
+    /// Lazily initializes an `IMFDXGIDeviceManager` bound to a dedicated hardware encode `ID3D11Device` on the same
+    /// adapter LUID (falling back cleanly to the capture `ID3D11Device` at priority `0` if `ID3D11Device5` / shared
+    /// NT NV12 / shared `ID3D11Fence` creation fails). Any encoder using it MUST drop before this `Capture`.
     pub(crate) fn d3d11_manager_raw(&mut self) -> Option<usize> {
         if let Some(manager) = self.dxgi_manager.as_ref() {
             return Some(manager.as_raw() as usize);
         }
         let runtime = crate::mfrt::Runtime::open().ok()?;
-        let device = {
+        let (capture_device, capture_context) = {
             let guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-            guard.0.0.device.clone()
+            (guard.0.0.device.clone(), guard.0.0.context.clone())
         };
-        // SAFETY: `runtime` initialized Media Foundation on this thread; `device` has multithread protection enabled.
+        let bridge = EncodeBridge::try_create(&capture_device, &capture_context, self.adapter_luid);
+        let manager_device = match bridge.as_ref() {
+            Some(bridge) => {
+                tracing::info!(
+                    adapter_luid = self.adapter_luid,
+                    "using dedicated encode ID3D11Device isolated from WGC capture (shared NT NV12 + dual fences)"
+                );
+                bridge.encode_device.clone()
+            }
+            None => {
+                tracing::info!(
+                    adapter_luid = self.adapter_luid,
+                    "falling back to shared capture/encode ID3D11Device at default GPU priority 0"
+                );
+                capture_device
+            }
+        };
+        // SAFETY: `runtime` initialized Media Foundation on this thread; `manager_device` has multithread protection.
         let manager = unsafe {
             let mut reset_token = 0u32;
             let mut manager: Option<IMFDXGIDeviceManager> = None;
             MFCreateDXGIDeviceManager(&mut reset_token, &mut manager).ok()?;
             let manager = manager?;
-            manager.ResetDevice(&device, reset_token).ok()?;
+            manager.ResetDevice(&manager_device, reset_token).ok()?;
             manager
         };
         let raw = manager.as_raw() as usize;
+        self.encode_bridge = bridge;
         self._mf_runtime = Some(runtime);
         self.dxgi_manager = Some(manager);
         Some(raw)
@@ -1995,7 +3429,22 @@ impl Capture {
         }
         match size {
             Some((width, height)) => {
-                match GpuNv12Pipeline::new(&reader.device, &reader.context, width, height) {
+                let share = self
+                    .encode_bridge
+                    .as_ref()
+                    .and_then(|bridge| bridge.capture_sync(&reader.context));
+                if self.encode_bridge.is_some() && share.is_none() {
+                    tracing::debug!("GPU NV12 capture share sync unavailable");
+                    reader.gpu_pipeline = None;
+                    return false;
+                }
+                match GpuNv12Pipeline::new_with_share(
+                    &reader.device,
+                    &reader.context,
+                    width,
+                    height,
+                    share,
+                ) {
                     Ok(pipeline) => {
                         reader.gpu_pipeline = Some(pipeline);
                         reader.staging = None;
@@ -2011,12 +3460,153 @@ impl Capture {
             }
             None => {
                 reader.gpu_pipeline = None;
+                reader.nv12_staging = None;
+                reader.preview_vpe = None;
+                self.local_staging_active.store(false, Ordering::Release);
                 true
             }
         }
     }
 
-    /// Copies a GPU-resident NV12 frame into tightly packed CPU bytes (`local_sink` or mid-stream CPU fallback).
+    /// Synchronizes `gpu` across `ready_fence` on the dedicated encode device (copying into an encode-local NV12
+    /// slot for strict WDDM intra-device Video Encode engine ordering) and returns the texture to hand to
+    /// `encode_d3d11_at`. In same-device fallback mode, returns `gpu.texture().clone()` directly.
+    pub(crate) fn prepare_encode_gpu(&mut self, gpu: &GpuFrame) -> ID3D11Texture2D {
+        if let Some(bridge) = self.encode_bridge.as_mut() {
+            bridge.stage_for_encode(gpu)
+        } else {
+            gpu.texture().clone()
+        }
+    }
+
+    /// Signals GPU completion tracking after handing `gpu` to `encode_d3d11_at` so `Nv12Slot` reuse waits on real GPU
+    /// completion rather than COM refcounts alone.
+    pub(crate) fn finish_encode_gpu(&mut self, gpu: &GpuFrame) {
+        if let Some(bridge) = self.encode_bridge.as_mut() {
+            bridge.mark_encoded(&gpu.slot);
+            return;
+        }
+        let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        let Locked((reader, _)) = &mut *guard;
+        if reader.stopped {
+            return;
+        }
+        if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
+            // SAFETY: serialized under `reader` lock; same-device fallback mode.
+            unsafe {
+                pipeline.mark_same_device_encoded(&reader.device, &reader.context, &gpu.slot);
+            }
+        }
+    }
+
+    /// Advances release fences for any async-MFT slots whose `encode_texture` COM refcount dropped back to idle.
+    pub(crate) fn poll_encode_releases(&mut self) {
+        if let Some(bridge) = self.encode_bridge.as_mut() {
+            bridge.poll_releases();
+        }
+    }
+
+    /// Releases the persistent 2-slot local preview NV12 staging ring when the own preview is paused or hidden.
+    pub(crate) fn clear_local_staging(&self) {
+        if !self.local_staging_active.load(Ordering::Acquire) {
+            return;
+        }
+        let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.0.nv12_staging = None;
+        self.local_staging_active.store(false, Ordering::Release);
+    }
+
+    /// Non-blocking double-buffered GPU->CPU NV12 readback for the local self-preview tile.
+    ///
+    /// Schedules `CopyResource` into a persistent 2-slot staging ring (before `ProcessInput` on the worker thread) and
+    /// maps the previous pending slot with `D3D11_MAP_FLAG_DO_NOT_WAIT`. Returns `Ok(false)` on priming or when the GPU
+    /// is still copying (`DXGI_ERROR_WAS_STILL_DRAWING`), never blocking the CPU or holding `reader` across memcpy.
+    pub(crate) fn read_nv12_frame_async(&self, gpu: &GpuFrame, out: &mut Vec<u8>) -> Result<bool> {
+        let (width, height) = (gpu.out_width, gpu.out_height);
+        let packed_len = Layout::Nv12
+            .len(width, height)
+            .ok_or_else(|| Error::invalid("invalid NV12 dimensions"))?;
+        let mapped_slot: Option<(usize, ID3D11Texture2D, D3D11_MAPPED_SUBRESOURCE)> = {
+            let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+            let Locked((reader, _)) = &mut *guard;
+            if reader.stopped {
+                return Err(Error::unavailable("screen capture has stopped"));
+            }
+            let ring = Nv12StagingRing::ensure(&mut reader.nv12_staging, &reader.device, width, height)?;
+            self.local_staging_active.store(true, Ordering::Release);
+            if let Some(write_idx) = ring.state.free_slot() {
+                // SAFETY: `gpu.texture()` and `ring.slots[write_idx]` belong to `reader.device`; serialized by `reader`.
+                unsafe {
+                    reader.context.CopyResource(&ring.slots[write_idx], gpu.texture());
+                    reader.context.Flush();
+                }
+                ring.state.mark_queued(write_idx);
+            }
+            if let Some(read_idx) = ring.state.ready_candidate() {
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                // SAFETY: non-blocking `DO_NOT_WAIT` map on the oldest pending staging slot under `reader` lock.
+                match unsafe {
+                    reader.context.Map(
+                        &ring.slots[read_idx],
+                        0,
+                        D3D11_MAP_READ,
+                        D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                        Some(&mut mapped),
+                    )
+                } {
+                    Ok(()) => Some((read_idx, ring.slots[read_idx].clone(), mapped)),
+                    Err(err) if err.code() == DXGI_ERROR_WAS_STILL_DRAWING => None,
+                    Err(err) => {
+                        ring.state.mark_consumed(read_idx);
+                        return Err(Error::failed(format!("NV12 staging map: {err}")));
+                    }
+                }
+            } else {
+                None
+            }
+        };
+        let Some((read_idx, mapped_tex, mapped)) = mapped_slot else {
+            return Ok(false);
+        };
+        struct UnmapNv12<'a> {
+            reader: &'a SharedReader,
+            tex: ID3D11Texture2D,
+            slot_idx: usize,
+            width: u32,
+            height: u32,
+        }
+        impl Drop for UnmapNv12<'_> {
+            fn drop(&mut self) {
+                let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+                let Locked((reader, _)) = &mut *guard;
+                // SAFETY: balances the `Map` above on the same staging texture under `reader` lock.
+                unsafe {
+                    reader.context.Unmap(&self.tex, 0);
+                }
+                if let Some(ring) = reader.nv12_staging.as_mut()
+                    && ring.width == self.width
+                    && ring.height == self.height
+                {
+                    ring.state.mark_consumed(self.slot_idx);
+                }
+            }
+        }
+        let _unmap = UnmapNv12 {
+            reader: &self.reader,
+            tex: mapped_tex,
+            slot_idx: read_idx,
+            width,
+            height,
+        };
+        // SAFETY: `_unmap` keeps `mapped` valid until this function returns; `reader` lock is released during memcpy.
+        let packed = unsafe { pack_mapped_nv12(&mapped, width, height, packed_len, out) };
+        if !packed {
+            return Err(Error::failed("NV12 staging readback layout mismatch"));
+        }
+        Ok(true)
+    }
+
+    /// One-shot synchronous NV12 readback used ONLY for mid-stream GPU->CPU encoder failure fallback.
     pub(crate) fn read_nv12_frame(&self, gpu: &GpuFrame, out: &mut Vec<u8>) -> Result<()> {
         let guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
         let Locked((reader, _)) = &*guard;
@@ -2036,8 +3626,8 @@ impl Capture {
         }
     }
 
-    /// Produces a small (`<= max_w x max_h`) RGBA preview thumbnail from a GPU NV12 frame using a tiny GPU-downscaled
-    /// readback (`<= 640x360`) instead of mapping a full-resolution frame.
+    /// Non-blocking small (`<= max_w x max_h`) RGBA preview thumbnail from a GPU NV12 frame using a persistent VPE
+    /// processor + 2-slot `DO_NOT_WAIT` staging ring. Returns `None` while priming or when the GPU is still drawing.
     pub(crate) fn read_gpu_preview(
         &self,
         gpu: &GpuFrame,
@@ -2047,29 +3637,90 @@ impl Capture {
         max_h: u32,
     ) -> Option<Picture> {
         let (pw, ph) = crate::convert::fit_size(src_w, src_h, max_w, max_h);
-        let guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-        let Locked((reader, _)) = &*guard;
-        if reader.stopped {
-            return None;
-        }
-        // SAFETY: serialized under `reader` lock; `gpu` texture belongs to `reader.device`.
-        if let Some(pic) = unsafe { read_nv12_preview_vpe(&reader.device, &reader.context, gpu, pw, ph) } {
-            return Some(pic);
-        }
-        let mut scratch = Vec::new();
-        // SAFETY: fallback when fixed-function VPE preview is unavailable.
-        unsafe {
-            read_nv12_texture(
+        let vpe_step: std::result::Result<Option<(usize, ID3D11Texture2D, D3D11_MAPPED_SUBRESOURCE)>, ()> = {
+            let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+            let Locked((reader, _)) = &mut *guard;
+            if reader.stopped {
+                return None;
+            }
+            PreviewVpeState::ensure(
+                &mut reader.preview_vpe,
                 &reader.device,
                 &reader.context,
-                gpu.texture(),
-                gpu.out_width,
-                gpu.out_height,
-                &mut scratch,
+                (gpu.out_width, gpu.out_height),
+                (pw, ph),
             )
-            .ok()?;
+            .and_then(|vpe| {
+                // SAFETY: serialized under `reader` lock; `gpu.texture()` belongs to `reader.device`.
+                unsafe {
+                    vpe.queue_blit(&reader.context, gpu)?;
+                    let Some(read_idx) = vpe.state.ready_candidate() else {
+                        return Ok(None);
+                    };
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    match reader.context.Map(
+                        &vpe.staging[read_idx],
+                        0,
+                        D3D11_MAP_READ,
+                        D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                        Some(&mut mapped),
+                    ) {
+                        Ok(()) => Ok(Some((read_idx, vpe.staging[read_idx].clone(), mapped))),
+                        Err(err) if err.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(None),
+                        Err(_) => {
+                            vpe.state.mark_consumed(read_idx);
+                            Err(())
+                        }
+                    }
+                }
+            })
+        };
+        match vpe_step {
+            Ok(Some((read_idx, mapped_tex, mapped))) => {
+                struct UnmapPreview<'a> {
+                    reader: &'a SharedReader,
+                    tex: ID3D11Texture2D,
+                    slot_idx: usize,
+                    src_size: (u32, u32),
+                    dst_size: (u32, u32),
+                }
+                impl Drop for UnmapPreview<'_> {
+                    fn drop(&mut self) {
+                        let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+                        let Locked((reader, _)) = &mut *guard;
+                        // SAFETY: balances the `Map` above on the same staging texture under `reader` lock.
+                        unsafe {
+                            reader.context.Unmap(&self.tex, 0);
+                        }
+                        if let Some(vpe) = reader.preview_vpe.as_mut()
+                            && vpe.src_size == self.src_size
+                            && vpe.dst_size == self.dst_size
+                        {
+                            vpe.state.mark_consumed(self.slot_idx);
+                        }
+                    }
+                }
+                let _unmap = UnmapPreview {
+                    reader: &self.reader,
+                    tex: mapped_tex,
+                    slot_idx: read_idx,
+                    src_size: (gpu.out_width, gpu.out_height),
+                    dst_size: (pw, ph),
+                };
+                // SAFETY: `_unmap` holds the mapping open while `reader` lock is released for row swizzle.
+                unsafe { swizzle_mapped_bgra(&mapped, pw, ph) }
+            }
+            Ok(None) => None,
+            Err(()) => {
+                // Non-blocking fallback when fixed-function VPE preview is unavailable on this adapter.
+                let mut scratch = Vec::new();
+                if self.read_nv12_frame_async(gpu, &mut scratch).ok()? {
+                    nv12_preview_cpu(&scratch, gpu, pw, ph)
+                } else {
+                    None
+                }
+            }
         }
-        nv12_preview_cpu(&scratch, gpu, pw, ph)
     }
 
     /// Drains queued WinRT DispatcherQueue messages on this capture thread so `GraphicsCaptureItem::Closed` fires.
@@ -2140,6 +3791,7 @@ impl Capture {
                 }
                 let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
                 let Locked((reader, _)) = &mut *guard;
+                reader.close_queue.flush_sync(CLOSE_FLUSH_TIMEOUT);
                 if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
                     pipeline.clear_input_views();
                 }
@@ -2169,11 +3821,12 @@ impl Drop for Capture {
     fn drop(&mut self) {
         let _ = self.pool.RemoveFrameArrived(self.arrived);
         let _ = self.item.RemoveClosed(self.closed);
-        // Release cached input views on WGC frame-pool textures before closing the session/pool.
+        // Release any deferred WGC frames and cached input views on frame-pool textures before closing session/pool.
         {
             let mut guard = self.reader.lock().unwrap_or_else(|e| e.into_inner());
             let Locked((reader, _)) = &mut *guard;
             reader.stopped = true;
+            reader.close_queue.flush_sync(CLOSE_FLUSH_TIMEOUT);
             if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
                 pipeline.clear_input_views();
             }
@@ -2188,13 +3841,19 @@ impl Drop for Capture {
             unsafe {
                 reader.context.ClearState();
             }
+            reader.nv12_staging = None;
+            reader.preview_vpe = None;
+            self.local_staging_active.store(false, Ordering::Release);
             reader.gpu_pipeline = None;
             reader.staging = None;
             reader.tonemapper = None;
             reader.buffers.clear();
-            // Release `IMFDXGIDeviceManager` before flushing/trimming the D3D11 device and before `_mf_runtime` calls
-            // `MFShutdown`.
+            // Release `IMFDXGIDeviceManager` before flushing/trimming the encode and capture D3D11 devices and before
+            // `_mf_runtime` calls `MFShutdown`.
             self.dxgi_manager = None;
+            if let Some(mut bridge) = self.encode_bridge.take() {
+                bridge.trim();
+            }
             // SAFETY: flushes deferred resource destruction and asks DXGI to release driver staging/command pools.
             unsafe {
                 reader.context.Flush();
@@ -2313,13 +3972,8 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
                     let _ = mt.SetMultithreadProtected(true);
                 }
             }
-            if let Ok(dxgi) = device.cast::<IDXGIDevice>() {
-                // Lowest DXGI GPU scheduling priority (`[-7, 7]`) so foreground games and `dwm.exe`
-                // cursor composition always win WDDM scheduling ahead of capture work.
-                // SAFETY: `dxgi` is a live `IDXGIDevice`; `-7` is the documented minimum priority.
-                let res = unsafe { dxgi.SetGPUThreadPriority(-7) };
-                tracing::debug!(?res, "set capture DXGI GPU thread priority to -7");
-            }
+            // Keep default DXGI GPU thread priority `0` on the WGC capture device: lowering it (e.g. `-7`) causes
+            // WDDM priority inversion whenever `dwm.exe` waits on a WGC frame-pool surface being read by capture.
             Ok((device, context))
         }
         _ => Err(Error::unavailable(
@@ -2524,7 +4178,7 @@ fn read_frame(
                 && reader
                     .gpu_pipeline
                     .as_ref()
-                    .is_some_and(|pipeline| !pipeline.has_idle_slot())
+                    .is_some_and(|pipeline| !pipeline.has_idle_slot(&reader.context))
             {
                 drop(texture);
                 drop(access);
@@ -2532,6 +4186,7 @@ fn read_frame(
                 frame.close_now();
                 if resized {
                     reader.last_size = content;
+                    reader.close_queue.flush_sync(CLOSE_FLUSH_TIMEOUT);
                     if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
                         pipeline.clear_input_views();
                     }
@@ -2567,17 +4222,23 @@ fn read_frame(
                 match pipeline.convert(&reader.device, &reader.context, &src_tex, src_size, src_crop)
                 {
                     Ok(gpu_frame) => {
-                        if gpu_frame.is_some() {
-                            // Submit GPU work referencing the WGC texture before releasing its frame pool slot.
+                        let close_wait = if let Some(ref gpu) = gpu_frame {
+                            pipeline.signal_ready_for_encode(gpu);
+                            let wait = reader.close_sync.signal(&reader.device, &reader.context);
+                            // Single flush submits the blit, cross-device `ready_fence` signal, and WGC close marker.
                             reader.context.Flush();
-                        }
+                            wait
+                        } else {
+                            CloseWait::Immediate
+                        };
                         drop(src_tex);
                         drop(texture);
                         drop(access);
                         drop(surface);
-                        frame.close_now();
+                        reader.close_queue.enqueue(frame, close_wait);
                         if resized {
                             reader.last_size = content;
+                            reader.close_queue.flush_sync(CLOSE_FLUSH_TIMEOUT);
                             pipeline.clear_input_views();
                             pool.Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, content)?;
                         }
@@ -2666,21 +4327,24 @@ fn read_frame(
                 .context
                 .CopySubresourceRegion(staging, 0, 0, 0, 0, &texture, 0, Some(&region));
         }
-        // Submit GPU commands referencing the WGC surface before returning the frame slot to DWM.
+        // Submit GPU commands referencing the WGC surface, map the staging copy (which guarantees the GPU copy finished
+        // reading `texture`), and then close the WGC frame before any `pool.Recreate`.
         reader.context.Flush();
         drop(texture);
         drop(access);
         drop(surface);
+        let mapped = map_staging(reader, crop.width, crop.height, at, is_hdr_frame);
         frame.close_now();
         if resized {
             // The source was resized: later frames come at the new size.
             reader.last_size = content;
+            reader.close_queue.flush_sync(CLOSE_FLUSH_TIMEOUT);
             if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
                 pipeline.clear_input_views();
             }
             pool.Recreate(&reader.d3d, reader.pool_format, POOL_BUFFERS, content)?;
         }
-        map_staging(reader, crop.width, crop.height, at, is_hdr_frame)
+        mapped
     }
 }
 
@@ -2745,8 +4409,12 @@ fn failed(what: &str, error: &windows::core::Error) -> Error {
     ))
 }
 
-fn min_update_interval_100ns(fps: u32) -> i64 {
-    (10_000_000_i64 / i64::from(fps.clamp(1, 240))) * 9 / 10
+fn min_update_interval_100ns(fps: u32) -> Option<i64> {
+    if fps >= 60 {
+        None
+    } else {
+        Some((10_000_000_i64 / i64::from(fps.clamp(1, 240))) * 9 / 10)
+    }
 }
 
 #[cfg(test)]
@@ -2764,8 +4432,9 @@ mod tests {
 
     #[test]
     fn min_update_interval_scales_with_target_fps() {
-        assert_eq!(min_update_interval_100ns(30), 299_999);
-        assert_eq!(min_update_interval_100ns(60), 149_999);
+        assert_eq!(min_update_interval_100ns(30), Some(299_999));
+        assert_eq!(min_update_interval_100ns(60), None);
+        assert_eq!(min_update_interval_100ns(120), None);
         assert!(min_update_interval_100ns(0) > min_update_interval_100ns(30));
     }
 
@@ -3327,6 +4996,8 @@ mod tests {
             out_height: 360,
             backend: Nv12Backend::Hlsl(hlsl),
             slots: Vec::with_capacity(MAX_NV12_SLOTS),
+            share: None,
+            same_device_sync: SameDeviceSlotSync::new(&device, &context),
         };
         // Solid pure red 480x360 BGRA -> pillarboxed into 640x360 (bars at x in 0..80 and 560..640).
         let mut bgra = vec![0u8; 480 * 360 * 4];
@@ -3367,6 +5038,45 @@ mod tests {
         assert!(
             red.0.abs_diff(82) <= 1 && red.1.abs_diff(90) <= 1 && red.2.abs_diff(240) <= 1,
             "expected BT.601 studio red ~(82, 90, 240), got {red:?}"
+        );
+
+        // HD (`height >= 720`) switches the HLSL fallback cleanly to BT.709 studio range: pure red ~(63, 102, 240).
+        let hlsl_hd = HlslNv12Converter::new(&device).expect("init HlslNv12Converter HD");
+        let mut hd_pipeline = GpuNv12Pipeline {
+            out_width: 1280,
+            out_height: 720,
+            backend: Nv12Backend::Hlsl(hlsl_hd),
+            slots: Vec::with_capacity(MAX_NV12_SLOTS),
+            share: None,
+            same_device_sync: SameDeviceSlotSync::new(&device, &context),
+        };
+        let gpu_hd = unsafe {
+            hd_pipeline
+                .convert(
+                    &device,
+                    &context,
+                    &src,
+                    (480, 360),
+                    Crop {
+                        x: 0,
+                        y: 0,
+                        width: 480,
+                        height: 360,
+                    },
+                )
+                .expect("hlsl hd convert")
+                .expect("hd nv12 slot")
+        };
+        let mut packed_hd = Vec::new();
+        unsafe {
+            read_nv12_texture(&device, &context, gpu_hd.texture(), 1280, 720, &mut packed_hd)
+                .expect("readback hd nv12");
+        }
+        let pic_hd = Picture::from_bytes(1280, 720, Layout::Nv12, packed_hd);
+        let red_hd = sample_decoded_yuv(&pic_hd, 640, 360);
+        assert!(
+            red_hd.0.abs_diff(63) <= 1 && red_hd.1.abs_diff(102) <= 1 && red_hd.2.abs_diff(240) <= 1,
+            "expected BT.709 studio red ~(63, 102, 240), got {red_hd:?}"
         );
     }
 
@@ -3487,9 +5197,29 @@ mod tests {
                 units.push(out);
             }
             if idx == 0 {
-                // Verify tiny GPU preview helper produces a crisp downscaled RGBA picture.
-                let preview = unsafe { read_nv12_preview_vpe(&device, &context, &gpu, 320, 180) }
-                    .expect("vpe preview");
+                // Verify persistent VPE preview helper primes cleanly without blocking and returns a crisp red
+                // top-left RGBA picture via its 2-slot `DO_NOT_WAIT` staging ring.
+                let mut preview_vpe = None;
+                let vpe = PreviewVpeState::ensure(
+                    &mut preview_vpe,
+                    &device,
+                    &context,
+                    (w, h),
+                    (320, 180),
+                )
+                .expect("preview vpe init");
+                // First call primes slot 0 and returns `Ok(None)` without blocking.
+                let first = unsafe { vpe.step_nonblocking(&context, &gpu) }.expect("prime preview");
+                assert!(first.is_none(), "initial prime must not block");
+                let mut preview = None;
+                for _ in 0..40 {
+                    if let Some(pic) = unsafe { vpe.step_nonblocking(&context, &gpu) }.expect("poll preview") {
+                        preview = Some(pic);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let preview = preview.expect("vpe preview");
                 assert_eq!((preview.width, preview.height, preview.layout), (320, 180, Layout::Rgba));
                 let pbytes = preview.cpu_bytes().expect("preview bytes");
                 let tl = (40 * 320 + 40) * 4;
@@ -3530,22 +5260,22 @@ mod tests {
         }
         let pic = decoded_first.expect("decoded keyframe from D3D11 encoder");
         assert_eq!((pic.width, pic.height), (w, h));
-        // Sample inside each quadrant of pattern A: red, green, blue, white.
+        // Sample inside each quadrant of pattern A (1280x720 -> BT.709 studio range): red, green, blue, white.
         let tl = sample_decoded_yuv(&pic, w / 4, h / 4);
         let tr = sample_decoded_yuv(&pic, 3 * w / 4, h / 4);
         let bl = sample_decoded_yuv(&pic, w / 4, 3 * h / 4);
         let br = sample_decoded_yuv(&pic, 3 * w / 4, 3 * h / 4);
         assert!(
-            tl.0.abs_diff(82) <= 12 && tl.1 < 110 && tl.2 > 215,
-            "red quadrant mismatch: {tl:?}"
+            tl.0.abs_diff(63) <= 12 && tl.1.abs_diff(102) <= 15 && tl.2 > 215,
+            "red quadrant mismatch (BT.709 ~63,102,240): {tl:?}"
         );
         assert!(
-            tr.0.abs_diff(145) <= 15 && tr.1 < 80 && tr.2 < 60,
-            "green quadrant mismatch: {tr:?}"
+            tr.0.abs_diff(173) <= 15 && tr.1 < 65 && tr.2 < 50,
+            "green quadrant mismatch (BT.709 ~173,42,26): {tr:?}"
         );
         assert!(
-            bl.0.abs_diff(41) <= 12 && bl.1 > 215 && bl.2 < 125,
-            "blue quadrant mismatch: {bl:?}"
+            bl.0.abs_diff(32) <= 12 && bl.1 > 215 && bl.2 < 135,
+            "blue quadrant mismatch (BT.709 ~32,240,118): {bl:?}"
         );
         assert!(
             br.0 >= 225 && br.1.abs_diff(128) <= 6 && br.2.abs_diff(128) <= 6,
@@ -3673,7 +5403,7 @@ mod tests {
     }
 
     #[test]
-    fn create_device_sets_lowest_gpu_thread_priority_and_vpiv_cache_reuses_and_clears() {
+    fn create_device_uses_default_gpu_thread_priority_and_vpiv_cache_reuses_and_clears() {
         let Ok((device, context)) = create_device() else {
             return;
         };
@@ -3682,7 +5412,10 @@ mod tests {
         let priority = unsafe { dxgi.GetGPUThreadPriority() };
         println!("GPU_THREAD_PRIORITY={priority:?}");
         if let Ok(prio) = priority {
-            assert_eq!(prio, -7, "capture device should request lowest DXGI GPU priority");
+            assert_eq!(
+                prio, 0,
+                "capture device must stay at default DXGI GPU priority 0 to avoid WDDM priority inversion with DWM"
+            );
         }
 
         let mut pipeline = GpuNv12Pipeline::new(&device, &context, 320, 180).expect("pipeline");
@@ -3772,7 +5505,7 @@ mod tests {
             };
             held.push(frame);
         }
-        assert!(!pipeline.has_idle_slot());
+        assert!(!pipeline.has_idle_slot(&context));
         // SAFETY: local D3D11 textures on `device`.
         let skipped = unsafe {
             pipeline
@@ -3781,7 +5514,238 @@ mod tests {
         };
         assert!(skipped.is_none());
         drop(held);
-        assert!(pipeline.has_idle_slot());
+        assert!(pipeline.has_idle_slot(&context));
+    }
+
+    #[test]
+    fn staging_ring_state_double_buffers_and_skips_when_still_drawing() {
+        let mut ring = StagingRingState::default();
+        // Frame 0 primes slot 0; nothing is mapped immediately on the submission frame.
+        assert_eq!(ring.free_slot(), Some(0));
+        ring.mark_queued(0);
+        assert_eq!(ring.ready_candidate(), None);
+
+        // Frame 1 queues slot 1, making slot 0 eligible for non-blocking `DO_NOT_WAIT` map.
+        assert_eq!(ring.free_slot(), Some(1));
+        ring.mark_queued(1);
+        assert_eq!(ring.free_slot(), None);
+        assert_eq!(ring.ready_candidate(), Some(0));
+
+        // Simulate `DXGI_ERROR_WAS_STILL_DRAWING`: slot 0 stays pending and no extra copy is queued.
+        assert_eq!(ring.free_slot(), None);
+        assert_eq!(ring.ready_candidate(), Some(0));
+
+        // Once slot 0 completes and is consumed, slot 0 becomes free while slot 1 stays queued.
+        ring.mark_consumed(0);
+        assert_eq!(ring.free_slot(), Some(0));
+        assert_eq!(ring.ready_candidate(), None);
+
+        // Frame 2 queues slot 0, making slot 1 the oldest ready candidate (strict FIFO).
+        ring.mark_queued(0);
+        assert_eq!(ring.ready_candidate(), Some(1));
+        ring.mark_consumed(1);
+        ring.reset();
+        assert_eq!(ring.free_slot(), Some(0));
+        assert_eq!(ring.ready_candidate(), None);
+    }
+
+    #[test]
+    fn pending_close_queue_preserves_fifo_order_and_enforces_cap() {
+        let mut q = PendingCloseQueue::new(POOL_BUFFERS as usize);
+        assert_eq!(POOL_BUFFERS, 4);
+        assert_eq!(q.push_bounded(1), None);
+        assert_eq!(q.push_bounded(2), None);
+        assert_eq!(q.push_bounded(3), None);
+        assert_eq!(q.push_bounded(4), None);
+        assert_eq!(q.len(), 4);
+        // Pushing past capacity evicts the oldest entry without blocking.
+        assert_eq!(q.push_bounded(5), Some(1));
+        assert_eq!(q.len(), 4);
+        assert_eq!(q.pop_front(), Some(2));
+        assert_eq!(q.drain_all(), vec![3, 4, 5]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    #[ignore = "exercises separate capture/encode ID3D11Devices, shared NT NV12 slots, and dual fences on real GPU"]
+    fn separate_capture_and_encode_devices_share_nt_nv12_with_dual_fences() {
+        let (cap_device, cap_context) = create_device().expect("capture create_device");
+        let cap_dxgi: IDXGIDevice = cap_device.cast().expect("IDXGIDevice");
+        let (adapter_luid, adapter_vendor) = adapter_identity(&cap_dxgi);
+        let prio = unsafe { cap_dxgi.GetGPUThreadPriority() }.expect("priority");
+        assert_eq!(prio, 0, "capture device priority must be 0");
+
+        let mut bridge = EncodeBridge::try_create(&cap_device, &cap_context, adapter_luid)
+            .expect("EncodeBridge::try_create should succeed on WDDM 2.x hardware GPU");
+        assert_ne!(
+            cap_device.as_raw(),
+            bridge.encode_device.as_raw(),
+            "encode device must be distinct from capture device"
+        );
+        let enc_dxgi: IDXGIDevice = bridge.encode_device.cast().expect("encode IDXGIDevice");
+        let enc_prio = unsafe { enc_dxgi.GetGPUThreadPriority() }.expect("encode priority");
+        assert_eq!(enc_prio, 0, "encode device priority must be 0");
+
+        let mf_runtime = crate::mfrt::Runtime::open().expect("MF runtime");
+        // SAFETY: `mf_runtime` stays alive past `manager` drop below.
+        let manager = unsafe {
+            let mut reset_token = 0u32;
+            let mut mgr: Option<IMFDXGIDeviceManager> = None;
+            MFCreateDXGIDeviceManager(&mut reset_token, &mut mgr).expect("MFCreateDXGIDeviceManager");
+            let mgr = mgr.expect("manager non-null");
+            mgr.ResetDevice(&bridge.encode_device, reset_token)
+                .expect("ResetDevice(encode_device)");
+            mgr
+        };
+        let manager_raw = manager.as_raw() as usize;
+
+        let (w, h) = (640u32, 360u32);
+        let mut red_bgra = vec![0u8; (w * h * 4) as usize];
+        let mut blue_bgra = vec![0u8; (w * h * 4) as usize];
+        for px in red_bgra.chunks_exact_mut(4) {
+            px.copy_from_slice(&[0, 0, 255, 255]);
+        }
+        for px in blue_bgra.chunks_exact_mut(4) {
+            px.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        let tex_red = make_bgra_texture(&cap_device, w, h, &red_bgra);
+        let tex_blue = make_bgra_texture(&cap_device, w, h, &blue_bgra);
+
+        let share_sync = bridge
+            .capture_sync(&cap_context)
+            .expect("capture_sync");
+        let mut pipeline =
+            GpuNv12Pipeline::new_with_share(&cap_device, &cap_context, w, h, Some(share_sync))
+                .expect("shared GpuNv12Pipeline");
+
+        let cfg = crate::encode::Config {
+            width: w,
+            height: h,
+            fps: 60,
+            bitrate: 3_000_000,
+            max_bytes: crate::h264::MAX_ACCESS_UNIT,
+            profile: crate::encode::Profile::Main,
+            content: crate::encode::Content::Screen,
+        };
+        let mut encoder = crate::encode::Encoder::new_with_d3d11(
+            cfg,
+            Some(120),
+            adapter_luid,
+            adapter_vendor,
+            Some(manager_raw),
+        )
+        .expect("Encoder::new_with_d3d11");
+        assert!(
+            encoder.uses_d3d11(),
+            "hardware encoder must accept dedicated encode device manager"
+        );
+
+        let crop = Crop {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        let mut units = Vec::new();
+        let mut reused_cycles = 0usize;
+        for idx in 0..16u64 {
+            let src = if idx < 8 { &tex_red } else { &tex_blue };
+            // SAFETY: local D3D11 textures on `cap_device`.
+            let gpu = loop {
+                bridge.poll_releases();
+                let maybe = unsafe {
+                    pipeline
+                        .convert(&cap_device, &cap_context, src, (w, h), crop)
+                        .expect("shared convert")
+                };
+                if let Some(frame) = maybe {
+                    unsafe {
+                        pipeline.signal_ready_for_encode(&frame);
+                        cap_context.Flush();
+                    }
+                    break frame;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert_ne!(
+                gpu.texture().as_raw(),
+                gpu.encode_texture().as_raw(),
+                "slot must expose distinct cross-device opened encode texture"
+            );
+            assert!(gpu.ready_value() > 0);
+            if idx >= MAX_NV12_SLOTS as u64 {
+                reused_cycles += 1;
+            }
+            let enc_tex = bridge.stage_for_encode(&gpu);
+            if let Some(out) = encoder
+                .encode_d3d11_at(
+                    &enc_tex,
+                    idx == 0 || idx == 8,
+                    Duration::from_millis(idx * 16),
+                )
+                .expect("encode_d3d11_at on cross-device shared NT NV12")
+            {
+                units.push(out);
+            }
+            bridge.mark_encoded(&gpu.slot);
+        }
+        for _ in 0..10 {
+            if let Some(out) = encoder.take_pending_output().expect("drain") {
+                units.push(out);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            bridge.poll_releases();
+        }
+        let keyframes = units.iter().filter(|u| u.keyframe).count();
+        assert!(
+            units.len() == 16 && keyframes >= 2,
+            "expected 16 units and >=2 keyframes, got {} units / {} keyframes",
+            units.len(),
+            keyframes
+        );
+        let mut decoder = crate::decode::Decoder::new().expect("decoder");
+        let mut decoded = Vec::new();
+        for (ui, u) in units.iter().enumerate() {
+            let pic = decoder
+                .decode(&u.data)
+                .expect("decode unit")
+                .expect("decoded frame");
+            let yuv = sample_decoded_yuv(&pic, w / 2, h / 2);
+            if ui < 8 {
+                assert!(
+                    yuv.0.abs_diff(82) <= 12 && yuv.2 > 215,
+                    "frame {ui} expected BT.601 red, got {yuv:?} (cross-device fence race!)"
+                );
+            } else {
+                assert!(
+                    yuv.0.abs_diff(41) <= 12 && yuv.1 > 215,
+                    "frame {ui} expected BT.601 blue, got {yuv:?} (cross-device fence race!)"
+                );
+            }
+            decoded.push(yuv);
+        }
+        let red_yuv = decoded[0];
+        let blue_yuv = decoded[15];
+        println!(
+            "SEPARATE_DEVICE_SHARED_NT_OK cap_prio={prio} enc_prio={enc_prio} shared_slots={} local_slots={} reused_cycles={reused_cycles} units={} keyframes={} red={red_yuv:?} blue={blue_yuv:?} ready_done={} release_done={}",
+            pipeline.slots.len(),
+            bridge.local_pool.len(),
+            units.len(),
+            keyframes,
+            unsafe { bridge.capture_ready_fence.GetCompletedValue() },
+            unsafe { bridge.capture_release_fence.GetCompletedValue() },
+        );
+        drop(encoder);
+        drop(pipeline);
+        drop(manager);
+        bridge.trim();
+        drop(bridge);
+        unsafe {
+            cap_context.ClearState();
+            cap_context.Flush();
+        }
+        drop(mf_runtime);
     }
 
     #[test]

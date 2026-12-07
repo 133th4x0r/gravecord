@@ -157,6 +157,7 @@ mod inventory_feed;
 mod inventory_popout;
 mod integration_apps;
 mod invite;
+mod gift_box_player;
 mod gift_embed;
 mod invite_embed;
 mod join_request_page;
@@ -1522,6 +1523,7 @@ pub struct Root {
     profile_editor: Option<profile_editor::Open>,
     /// Invite codes already resolved or on their way.
     requested_invites: HashSet<String>,
+    expanded_invites: HashSet<String>,
     /// The command mentions of the loaded messages that are links here (module 990474), by id and name; worked out
     /// when the messages or the command index change, never while painting.
     command_mentions: Vec<(u64, String)>,
@@ -2257,6 +2259,7 @@ impl Root {
             full_profile: None,
             profile_editor: None,
             requested_invites: HashSet::new(),
+            expanded_invites: HashSet::new(),
             command_mentions: Vec::new(),
             generated_images: std::cell::RefCell::new(HashMap::new()),
             voice_backdrops: std::cell::RefCell::new(HashMap::new()),
@@ -2539,11 +2542,7 @@ impl Root {
             .map_or(0., |lines| {
                 8. + lines.len() as f32 * 16. + lines.len().saturating_sub(1) as f32 * 2.
             });
-        let notice_h = if self.notice_bar(cx).is_some() {
-            36.
-        } else {
-            0.
-        };
+        let notice_h = self.notice_bar_height(cx);
         (f32::from(window.viewport_size().height) - title_h - dev_h - notice_h).max(1.)
     }
 
@@ -4421,6 +4420,12 @@ impl Root {
                     self.invite_fetched(&key);
                     self.invite_click_resolved(&key, cx);
                 }
+                if let Some(gid) = key
+                    .strip_prefix("guildprof:")
+                    .and_then(|guild| guild.parse::<Id>().ok())
+                {
+                    self.request_guild_profile_images(gid);
+                }
                 if key.starts_with("command-index:") {
                     self.refresh_command_mentions();
                 }
@@ -4574,6 +4579,8 @@ impl Root {
                     self.profile_effect_art_failed(&key, failure, cx);
                 } else if key.starts_with(sticker_player::PREFIX) {
                     self.sticker_art_failed(&key);
+                } else if key.starts_with(gift_box_player::PREFIX) {
+                    self.gift_box_art_failed(&key, cx);
                 } else if key.starts_with(inline_video::PREFIX) {
                     self.inline_video_failed(&key);
                     cx.notify();
@@ -4596,6 +4603,9 @@ impl Root {
             }
             Update::Image { key, bytes } if key.starts_with(sticker_player::PREFIX) => {
                 self.sticker_art_fetched(&key, bytes, cx);
+            }
+            Update::Image { key, bytes } if key.starts_with(gift_box_player::PREFIX) => {
+                self.gift_box_art_fetched(&key, bytes, cx);
             }
             Update::Image { key, bytes } if key.starts_with(inline_video::PREFIX) => {
                 self.inline_video_fetched(&key, bytes);
@@ -10853,7 +10863,53 @@ impl Root {
     /// A topic with markup goes through the markdown text (`parseTruncatedTopic` of module 46054).
     /// A click opens Channel Topic (module 181094, `handleOpenTopic`), unless it was on a link, a mention or an emoji
     /// of the topic. Renders the linked lobby badge when `linked_lobby_application_id` is set.
-    fn header_topic(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Modules 96787 / 885902 / 278296: `• Discoverable` header indicator with rich bottom tooltip.
+    fn header_discoverable(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.in_favorites() {
+            return None;
+        }
+        let guild = self.current_guild()?;
+        let channel_id = self.channel?;
+        if !dc_state::is_channel_discoverable_header(guild, channel_id, &self.stores.experiments) {
+            return None;
+        }
+        let label = div()
+            .flex_none()
+            .cursor_default()
+            .text_size(px(14.))
+            .line_height(px(18.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--text-muted"))
+            .child(dc_intl::t("uneDIi"));
+        let tipped = self.with_tip(
+            SharedString::from(format!("header-discoverable-{channel_id}")),
+            tooltip::Tip::body(
+                tooltip::Body::Rich(dc_intl::t("uneDIi").into(), dc_intl::t("01KOls").into()),
+                tooltip::Side::Bottom,
+            ),
+            label,
+            cx,
+        );
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(4.))
+                        .ml(px(4.))
+                        .mr(px(12.))
+                        .rounded_full()
+                        .bg(color("--background-mod-strong")),
+                )
+                .child(tipped)
+                .into_any_element(),
+        )
+    }
+
+    fn header_topic(&self, leading_bar: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.guild?;
         // `showTopic: !h && !u` of module 289287: no topic beside the Favorites breadcrumb.
         if self.in_favorites() {
@@ -10942,20 +10998,28 @@ impl Root {
                     }
                 })
         });
+        let divider = if leading_bar {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(px(16.))
+                .ml(px(8.))
+                .bg(color("--border-subtle"))
+        } else {
+            div()
+                .flex_none()
+                .size(px(4.))
+                .mx(px(4.))
+                .rounded_full()
+                .bg(color("--background-mod-strong"))
+        };
         Some(
             div()
                 .flex()
                 .items_center()
                 .min_w(px(0.))
                 .flex_1()
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(4.))
-                        .mx(px(4.))
-                        .rounded_full()
-                        .bg(color("--background-mod-strong")),
-                )
+                .child(divider)
                 .children(lobby_el)
                 .children(topic_el)
                 .into_any_element(),
@@ -10989,7 +11053,8 @@ impl Root {
                 (forum.id, forum.name.clone(), channel_icon::name(&facts))
             });
         let dm_channel = self.current_dm().map(|channel| channel.id);
-        let topic = self.header_topic(cx);
+        let discoverable = self.header_discoverable(cx);
+        let topic = self.header_topic(discoverable.is_some(), cx);
         let has_topic = topic.is_some();
         let dm_user = self
             .current_dm()
@@ -11427,6 +11492,7 @@ impl Root {
                         )
                     }),
             )
+            .children(discoverable)
             .children(topic)
             // With a topic the topic takes the free space (`children_ybUK7Z` is `flex: 1 1 0`), so it is cut before the
             // toolbar gives up any width.
@@ -18961,7 +19027,6 @@ impl Render for Root {
                             ))
                         }),
                 )
-                .children(self.notice_bar(cx))
                 .child({
                     let rail = self
                         .regions
@@ -19504,7 +19569,7 @@ impl Render for Root {
             .children(self.camera_error_modal(cx))
             .children(self.incoming_call_layer(window, cx))
             .children(self.search_filters_modal(cx))
-            .children(self.add_server_modal(cx))
+            .children(self.add_server_modal(window, cx))
             .children(
                 (!self.invite_over_events())
                     .then(|| self.invite_modal(cx))

@@ -49,6 +49,10 @@ struct State {
     preview: Mutex<Option<Picture>>,
     /// The owner's own view of the share.
     local: Mutex<Option<LocalSink>>,
+    /// Whether the owner's local stream preview tile is currently visible and requesting readbacks.
+    local_preview_enabled: AtomicBool,
+    /// Whether pictures handed to `local` are encoded in BT.709 (GPU NV12 at `height >= 720`).
+    local_bt709: Arc<AtomicBool>,
     /// Microseconds since `origin` of the last `take_preview`.
     preview_taken: AtomicU64,
     /// When the pacing gate takes the next frame.
@@ -105,6 +109,8 @@ impl Worker {
             error: Mutex::new(None),
             preview: Mutex::new(None),
             local: Mutex::new(None),
+            local_preview_enabled: AtomicBool::new(true),
+            local_bt709: Arc::new(AtomicBool::new(false)),
             preview_taken: AtomicU64::new(0),
             cadence: Cadence::new(settings.fps),
             held: AtomicBool::new(false),
@@ -214,6 +220,19 @@ impl Worker {
     /// planes are copied; the UI converts them on its worker and keeps only the newest frame. `None` stops it.
     pub fn set_local_sink(&self, sink: Option<LocalSink>) {
         *self.state.local.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+
+    /// Gates local preview GPU->CPU readback and delivery (`false` while unfocused, occluded, or hidden).
+    /// When `false`, zero NV12 staging copies or CPU readbacks occur on the encode thread.
+    pub fn set_local_preview_enabled(&self, enabled: bool) {
+        self.state
+            .local_preview_enabled
+            .store(enabled, Ordering::Release);
+    }
+
+    /// Shared flag reporting whether pictures delivered to `local` use HD BT.709 (`height >= 720` GPU NV12).
+    pub fn local_bt709_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.state.local_bt709)
     }
 
     /// The newest preview (at most 640 wide, RGBA), once; `None` when there is nothing new. Calling this is what keeps
@@ -432,20 +451,22 @@ fn open_encoder(
     config: Config,
     bitrate: u32,
     gop_override: Option<u32>,
+    clips_preset: bool,
 ) -> Result<Encoder> {
     #[cfg(windows)]
     {
-        Encoder::new_with_d3d11(
+        Encoder::new_with_d3d11_preset(
             Config { bitrate, ..config },
             gop_override,
             capture.adapter_luid(),
             capture.adapter_vendor(),
             None,
+            clips_preset,
         )
     }
     #[cfg(not(windows))]
     {
-        let _ = capture;
+        let _ = (capture, clips_preset);
         Encoder::new_with_gop(Config { bitrate, ..config }, gop_override)
     }
 }
@@ -525,13 +546,18 @@ fn run(
         .store(capture.hdr_capable(), Ordering::Release);
     let _ = started.try_send(Ok(()));
 
+    let clips_preset = settings.overrides.clips_preset;
     let config = Config {
         width: settings.width,
         height: settings.height,
         fps: settings.fps,
         bitrate: settings.bitrate,
         max_bytes: h264::MAX_ACCESS_UNIT,
-        profile: Profile::Main,
+        profile: if clips_preset {
+            Profile::High
+        } else {
+            Profile::Main
+        },
         content: Content::Screen,
     };
     let gop_override = gop_override_for(&settings);
@@ -547,12 +573,13 @@ fn run(
             && let Some(manager_raw) = capture.d3d11_manager_raw()
         {
             let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
-            match Encoder::new_with_d3d11(
+            match Encoder::new_with_d3d11_preset(
                 Config { bitrate, ..config },
                 gop_override,
                 capture.adapter_luid(),
                 capture.adapter_vendor(),
                 Some(manager_raw),
+                clips_preset,
             ) {
                 Ok(mut enc) => {
                     if enc.uses_d3d11()
@@ -560,9 +587,16 @@ fn run(
                     {
                         gpu_mode = true;
                         gpu_active.store(true, Ordering::Release);
+                        state.local_bt709.store(
+                            crate::picture::is_hd_bt709(settings.height),
+                            Ordering::Release,
+                        );
                         tracing::info!(
                             width = settings.width,
                             height = settings.height,
+                            clips_preset,
+                            bt709 = crate::picture::is_hd_bt709(settings.height),
+                            separate_encode_device = capture.uses_separate_encode_device(),
                             "enabled zero-copy GPU WGC -> NV12 -> Media Foundation H.264 encode"
                         );
                     } else if enc.uses_d3d11() {
@@ -582,6 +616,7 @@ fn run(
     let mut last_encoded = Instant::now();
     let mut last_preview = Instant::now() - PREVIEW_INTERVAL;
     let mut initial_preview_sent = false;
+    let mut initial_preview_attempts: u8 = 0;
     let mut keyframe_wait: Option<Instant> = None;
     let mut stats = ShareStats::new();
     let mut last_at: Option<Duration> = None;
@@ -638,10 +673,13 @@ fn run(
                         &mut last_out,
                     )?;
                     #[cfg(windows)]
-                    if gpu_mode && !enc.uses_d3d11() {
-                        gpu_mode = false;
-                        gpu_active.store(false, Ordering::Release);
-                        capture.set_gpu_output(None);
+                    {
+                        capture.poll_encode_releases();
+                        if gpu_mode && !enc.uses_d3d11() {
+                            gpu_mode = false;
+                            gpu_active.store(false, Ordering::Release);
+                            capture.set_gpu_output(None);
+                        }
                     }
                 }
                 // Held frames are skipped on purpose; only a source that stopped delivering is stale.
@@ -693,13 +731,18 @@ fn run(
         let preview_due = active && last_preview.elapsed() >= PREVIEW_INTERVAL;
         if preview_due {
             last_preview = Instant::now();
-            initial_preview_sent = true;
         }
 
         if encoder.is_none() {
             // Opened at the rate asked for now, not the top: the first keyframe is sized for it.
             let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
-            encoder = Some(open_encoder(&capture, config, bitrate, gop_override)?);
+            encoder = Some(open_encoder(
+                &capture,
+                config,
+                bitrate,
+                gop_override,
+                clips_preset,
+            )?);
         }
         let Some(encoder) = encoder.as_mut() else {
             continue;
@@ -743,14 +786,41 @@ fn run(
         let at = rising(captured_at.saturating_duration_since(state.origin), last_at);
         last_at = Some(at);
 
+        let local_wanted = state.local_preview_enabled.load(Ordering::Acquire);
+        let local = if local_wanted {
+            state
+                .local
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        } else {
+            None
+        };
         #[cfg(windows)]
         let mut encoded_on_gpu = false;
+        #[cfg(windows)]
+        let mut local_nv12_ready = false;
         #[cfg(windows)]
         let (convert_elapsed, encode_elapsed, output, local_chroma) = if gpu_mode
             && let Some(gpu) = frame.gpu.as_ref()
         {
+            // Schedule non-blocking double-buffered NV12 readback BEFORE submitting to async NVENC so we never race
+            // against the encoder or allocate/stall when own preview is unfocused, occluded, or hidden.
+            if local.is_some() {
+                local_nv12_ready = capture
+                    .read_nv12_frame_async(gpu, &mut yuv)
+                    .unwrap_or(false);
+            } else {
+                capture.clear_local_staging();
+                if !yuv.is_empty() {
+                    yuv = Vec::new();
+                }
+            }
             let encoding = Instant::now();
-            match encoder.encode_d3d11_at(gpu.texture(), force, at) {
+            let encode_tex = capture.prepare_encode_gpu(gpu);
+            let encoded = encoder.encode_d3d11_at(&encode_tex, force, at);
+            capture.finish_encode_gpu(gpu);
+            match encoded {
                 Ok(output) => {
                     encoded_on_gpu = true;
                     (
@@ -899,10 +969,13 @@ fn run(
             &mut last_out,
         )?;
         #[cfg(windows)]
-        if gpu_mode && !encoder.uses_d3d11() {
-            gpu_mode = false;
-            gpu_active.store(false, Ordering::Release);
-            capture.set_gpu_output(None);
+        {
+            capture.poll_encode_releases();
+            if gpu_mode && !encoder.uses_d3d11() {
+                gpu_mode = false;
+                gpu_active.store(false, Ordering::Release);
+                capture.set_gpu_output(None);
+            }
         }
         stats.report(
             (frame_w, frame_h),
@@ -911,22 +984,19 @@ fn run(
             settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire)),
         );
 
-        let local = state
-            .local
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
         #[cfg(windows)]
         if encoded_on_gpu {
-            if let Some(sink) = local
-                && let Some(gpu) = frame.gpu.as_ref()
-                && capture.read_nv12_frame(gpu, &mut yuv).is_ok()
+            state.local_bt709.store(
+                crate::picture::is_hd_bt709(settings.height),
+                Ordering::Release,
+            );
+            if local_nv12_ready
+                && let Some(sink) = local
             {
                 publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
-            } else if !yuv.is_empty() {
-                yuv = Vec::new();
             }
         } else if let Some(sink) = local {
+            state.local_bt709.store(false, Ordering::Release);
             publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
         }
         #[cfg(not(windows))]
@@ -934,6 +1004,7 @@ fn run(
             publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
         }
         if preview_due {
+            let mut produced_preview = false;
             #[cfg(windows)]
             if let Some(gpu) = frame.gpu.as_ref() {
                 if let Some(downscaled) = capture.read_gpu_preview(
@@ -944,6 +1015,7 @@ fn run(
                     PREVIEW_HEIGHT,
                 ) {
                     *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
+                    produced_preview = true;
                 }
             } else {
                 let raw = Raw {
@@ -955,6 +1027,7 @@ fn run(
                 };
                 if let Ok(downscaled) = downscale_rgba(raw, PREVIEW_WIDTH, PREVIEW_HEIGHT) {
                     *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
+                    produced_preview = true;
                 }
             }
             #[cfg(not(windows))]
@@ -968,6 +1041,15 @@ fn run(
                 };
                 if let Ok(downscaled) = downscale_rgba(raw, PREVIEW_WIDTH, PREVIEW_HEIGHT) {
                     *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
+                    produced_preview = true;
+                }
+            }
+            if produced_preview {
+                initial_preview_sent = true;
+            } else if !initial_preview_sent {
+                initial_preview_attempts = initial_preview_attempts.saturating_add(1);
+                if initial_preview_attempts >= 6 {
+                    initial_preview_sent = true;
                 }
             }
         }

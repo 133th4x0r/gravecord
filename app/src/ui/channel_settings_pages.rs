@@ -438,6 +438,7 @@ impl Root {
             theirs.sort_by_key(|entry| entry.id);
             ours == theirs
         });
+        let is_category = channel.kind == dc_state::ChannelKind::Category;
         let vocal = matches!(
             channel.kind,
             dc_state::ChannelKind::Voice | dc_state::ChannelKind::Other(13)
@@ -480,14 +481,22 @@ impl Root {
         div()
             .flex()
             .flex_col()
-            .child(Self::page_title("Channel Permissions"))
+            .child(Self::page_title(if is_category {
+                dc_intl::t("PgkvDf")
+            } else {
+                dc_intl::t("BAZMBn")
+            }))
             .child(
                 div()
                     .mb(px(16.))
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-default"))
-                    .child("Use permissions to customize who can do what in this channel."),
+                    .child(if is_category {
+                        dc_intl::t("8iAg3Q")
+                    } else {
+                        dc_intl::t("XLrZyp")
+                    }),
             )
             .when_some(parent.filter(|_| !synced), |this, parent| {
                 // `OIhm0M` with Sync Now (module 336541): the category's overwrites after a confirmation.
@@ -568,7 +577,11 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
-                                    .child("Private Channel"),
+                                    .child(if is_category {
+                                        dc_intl::t("lEPAZ5")
+                                    } else {
+                                        dc_intl::t("aUI70g")
+                                    }),
                             )
                             .child(
                                 div()
@@ -633,13 +646,31 @@ impl Root {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(color("--text-default"))
-                            .child("By making a channel private, only select members and roles will be able to view this channel."),
+                            .child(if is_category {
+                                dc_intl::t("RQUk61")
+                            } else {
+                                dc_intl::t("hfbjIH")
+                            }),
                     )
                     .when(private, |box_div| {
                         let guild_id = guild_id_resolved.or(self.guild).unwrap_or(1);
-                        box_div.child(
-                            div()
-                                .id("channel-settings-add-members-roles")
+                        box_div
+                            .child(
+                                div()
+                                    .mt(px(8.))
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-strong"))
+                                    .child(if is_category {
+                                        dc_intl::t("8VIxJu")
+                                    } else {
+                                        dc_intl::t("P6eCbP")
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("channel-settings-add-members-roles")
                                 .mt(px(4.))
                                 .self_start()
                                 .cursor_pointer()

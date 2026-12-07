@@ -2113,7 +2113,7 @@ index b84bcc5..f6d1ff3 100644
  
  #[cfg(test)]
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index a4116aa..6632e51 100644
+index a4116aa..bc4e065 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
 @@ -43,6 +43,7 @@ pub struct Scene {
@@ -2208,7 +2208,7 @@ index a4116aa..6632e51 100644
      #[default]
      Quad,
      Path,
-@@ -211,16 +247,129 @@ pub(crate) enum PrimitiveKind {
+@@ -211,16 +247,139 @@ pub(crate) enum PrimitiveKind {
      Surface,
  }
  
@@ -2325,7 +2325,17 @@ index a4116aa..6632e51 100644
 +                }
 +                Primitive::Path(p)
 +            }
-+            Primitive::Surface(s) => Primitive::Surface(s.clone()),
++            Primitive::Surface(s) => {
++                let mut s = s.clone();
++                s.bounds = sb(s.bounds);
++                s.content_mask = sm(s.content_mask);
++                #[cfg(target_os = "windows")]
++                {
++                    s.opacity *= opacity;
++                    s.corner_radius = sv(s.corner_radius);
++                }
++                Primitive::Surface(s)
++            }
 +        }
 +    }
 +}
@@ -2338,7 +2348,7 @@ index a4116aa..6632e51 100644
      Quad(Quad),
      Path(Path<ScaledPixels>),
      Underline(Underline),
-@@ -235,6 +384,7 @@ impl Primitive {
+@@ -235,6 +394,7 @@ impl Primitive {
      pub fn bounds(&self) -> &Bounds<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.bounds,
@@ -2346,7 +2356,7 @@ index a4116aa..6632e51 100644
              Primitive::Quad(quad) => &quad.bounds,
              Primitive::Path(path) => &path.bounds,
              Primitive::Underline(underline) => &underline.bounds,
-@@ -248,6 +398,7 @@ impl Primitive {
+@@ -248,6 +408,7 @@ impl Primitive {
      pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.content_mask,
@@ -2354,7 +2364,7 @@ index a4116aa..6632e51 100644
              Primitive::Quad(quad) => &quad.content_mask,
              Primitive::Path(path) => &path.content_mask,
              Primitive::Underline(underline) => &underline.content_mask,
-@@ -269,6 +420,8 @@ impl Primitive {
+@@ -269,6 +430,8 @@ impl Primitive {
  struct BatchIterator<'a> {
      shadows_start: usize,
      shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
@@ -2363,7 +2373,7 @@ index a4116aa..6632e51 100644
      quads_start: usize,
      quads_iter: Peekable<slice::Iter<'a, Quad>>,
      paths_start: usize,
-@@ -294,6 +447,10 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -294,6 +457,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_iter.peek().map(|s| s.order),
                  PrimitiveKind::Shadow,
              ),
@@ -2374,7 +2384,7 @@ index a4116aa..6632e51 100644
              (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
              (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
              (
-@@ -342,6 +499,20 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -342,6 +509,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_start = shadows_end;
                  Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
              }
@@ -2395,7 +2405,7 @@ index a4116aa..6632e51 100644
              PrimitiveKind::Quad => {
                  let quads_start = self.quads_start;
                  let mut quads_end = quads_start + 1;
-@@ -476,6 +647,7 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -476,6 +657,7 @@ impl<'a> Iterator for BatchIterator<'a> {
  #[allow(missing_docs)]
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
@@ -2403,7 +2413,7 @@ index a4116aa..6632e51 100644
      Quads(Range<usize>),
      Paths(Range<usize>),
      Underlines(Range<usize>),
-@@ -500,6 +672,7 @@ impl PrimitiveBatch {
+@@ -500,6 +682,7 @@ impl PrimitiveBatch {
      pub fn label(&self) -> String {
          match self {
              Self::Shadows(range) => format!("shadows ({})", range.len()),
@@ -2411,7 +2421,7 @@ index a4116aa..6632e51 100644
              Self::Quads(range) => format!("quads ({})", range.len()),
              Self::Paths(range) => format!("paths ({})", range.len()),
              Self::Underlines(range) => format!("underlines ({})", range.len()),
-@@ -591,6 +764,25 @@ impl From<Shadow> for Primitive {
+@@ -591,6 +774,25 @@ impl From<Shadow> for Primitive {
      }
  }
  
@@ -2437,7 +2447,7 @@ index a4116aa..6632e51 100644
  /// The style of a border.
  #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
  #[repr(C)]
-@@ -771,6 +963,15 @@ pub struct PaintSurface {
+@@ -771,6 +973,15 @@ pub struct PaintSurface {
      pub content_mask: ContentMask<ScaledPixels>,
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
@@ -2453,7 +2463,7 @@ index a4116aa..6632e51 100644
  }
  
  impl From<PaintSurface> for Primitive {
-@@ -817,6 +1018,19 @@ impl Path<Pixels> {
+@@ -817,6 +1028,19 @@ impl Path<Pixels> {
          }
      }
  
@@ -2473,7 +2483,7 @@ index a4116aa..6632e51 100644
      /// Scale this path by the given factor.
      pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
          Path {
-@@ -947,3 +1161,59 @@ impl PathVertex<Pixels> {
+@@ -947,3 +1171,105 @@ impl PathVertex<Pixels> {
          }
      }
  }
@@ -2531,6 +2541,52 @@ index a4116aa..6632e51 100644
 +            scene.quads.iter().map(|q| q.order).collect::<Vec<_>>(),
 +            expected_orders
 +        );
++    }
++
++    #[cfg(target_os = "windows")]
++    #[test]
++    fn test_ghosted_surface_transforms_bounds_mask_opacity_and_radius() {
++        let nv12 = std::sync::Arc::new(crate::Nv12Frame {
++            surface: crate::Nv12Frame::new_surface(),
++            generation: 1,
++            width: 2,
++            height: 2,
++            source: crate::Nv12Source::Cpu(std::sync::Arc::new([0u8; 6])),
++            colour: crate::Nv12Colour::default(),
++        });
++        let surface = PaintSurface {
++            order: 7,
++            bounds: Bounds {
++                origin: point(ScaledPixels(100.0), ScaledPixels(200.0)),
++                size: size(ScaledPixels(400.0), ScaledPixels(200.0)),
++            },
++            content_mask: ContentMask {
++                bounds: Bounds {
++                    origin: point(ScaledPixels(80.0), ScaledPixels(160.0)),
++                    size: size(ScaledPixels(440.0), ScaledPixels(280.0)),
++                },
++            },
++            nv12,
++            opacity: 0.8,
++            corner_radius: ScaledPixels(12.0),
++        };
++        let origin = point(ScaledPixels(300.0), ScaledPixels(300.0));
++        let Primitive::Surface(ghost) =
++            Primitive::Surface(surface).ghosted(0.5, 0.9, origin)
++        else {
++            panic!("expected ghosted surface primitive");
++        };
++        assert_eq!(ghost.order, 7);
++        assert!((ghost.bounds.origin.x.0 - 120.0).abs() < 1e-4);
++        assert!((ghost.bounds.origin.y.0 - 210.0).abs() < 1e-4);
++        assert!((ghost.bounds.size.width.0 - 360.0).abs() < 1e-4);
++        assert!((ghost.bounds.size.height.0 - 180.0).abs() < 1e-4);
++        assert!((ghost.content_mask.bounds.origin.x.0 - 102.0).abs() < 1e-4);
++        assert!((ghost.content_mask.bounds.origin.y.0 - 174.0).abs() < 1e-4);
++        assert!((ghost.content_mask.bounds.size.width.0 - 396.0).abs() < 1e-4);
++        assert!((ghost.content_mask.bounds.size.height.0 - 252.0).abs() < 1e-4);
++        assert!((ghost.opacity - 0.4).abs() < 1e-6);
++        assert!((ghost.corner_radius.0 - 10.8).abs() < 1e-4);
 +    }
 +}
 diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
@@ -11190,7 +11246,7 @@ index 4cf4b6b..d1d3235 100644
          CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
          CredWriteW,
 diff --git a/crates/gpui_windows/src/shaders.hlsl b/crates/gpui_windows/src/shaders.hlsl
-index 2f9a00c..646c26b 100644
+index 2f9a00c..d1c0572 100644
 --- a/crates/gpui_windows/src/shaders.hlsl
 +++ b/crates/gpui_windows/src/shaders.hlsl
 @@ -1255,7 +1255,12 @@ PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexI
@@ -11207,7 +11263,7 @@ index 2f9a00c..646c26b 100644
      float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
  
      float4 color = sample;
-@@ -1266,3 +1271,276 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
+@@ -1266,3 +1271,277 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
      color.a *= sprite.opacity * saturate(0.5 - distance);
      return color;
  }
@@ -11368,8 +11424,9 @@ index 2f9a00c..646c26b 100644
 +    return output;
 +}
 +
-+// The most picture pixels one output pixel averages along an axis; a smaller drawing takes a grid of bilinear taps.
-+#define NV12_MAX_TAPS 12
++// The most picture pixels one output pixel averages along an axis; footprints wider than `NV12_MAX_TAPS - 1`
++// fall through to `nv12_box` (up to 4x4 bilinear taps, capping shader fetches at 32/pixel instead of 288/pixel).
++#define NV12_MAX_TAPS 4
 +
 +// The picture pixels along one axis that the footprint [low, high) (in pixels, `size` of them) covers, and their
 +// weights; when the footprint is under a pixel, the two pixels around its centre, weighted linearly. Returns how many.

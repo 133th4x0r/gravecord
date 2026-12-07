@@ -179,6 +179,10 @@ impl Worker {
     pub fn drop_every(&self, _interval: Option<u32>) {}
     pub fn force_keyframe(&self) {}
     pub fn set_local_sink(&self, _sink: Option<LocalSink>) {}
+    pub fn set_local_preview_enabled(&self, _enabled: bool) {}
+    pub fn local_bt709_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))
+    }
     pub fn take_preview(&self) -> Option<Picture> {
         None
     }

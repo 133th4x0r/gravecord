@@ -2625,7 +2625,7 @@ impl Root {
         }
 
         let is_private = me && wishlist_is_private(profile_body.as_ref(), list.as_ref());
-        let card_bg = palette.token("--user-profile-overlay-background");
+        let card_bg = palette.wishlist_tile_background("--background-surface-highest");
         let heart_bg = palette.token("--background-surface-highest");
         let shop_loaded = self.shop.wishlist_id.is_some() || !self.shop.wishlist.is_empty();
         let mut cards = Vec::with_capacity(entries.len());
@@ -2633,105 +2633,98 @@ impl Root {
             let sku = sku.clone();
             let is_owned = *is_owned;
             let preview = self.editor_wishlist_preview(&sku, 133., window, cx);
-            let wishlisted = if shop_loaded {
-                self.shop_is_wishlisted(&sku)
-            } else {
-                me
-            };
             let group_name = SharedString::from(format!("full-profile-wl-grp-{sku}"));
-            let heart_tip = if wishlisted {
-                dc_intl::t!("19b82d")
-            } else {
-                dc_intl::t!("Hcgz2S")
-            };
-            let sku_heart = sku.clone();
-            let heart_btn = self.with_tip(
-                format!("full-profile-wl-heart-tip-{sku}"),
-                super::tooltip::Tip::text(heart_tip, super::tooltip::Side::Top).after(300),
+            let heart_overlay = me.then(|| {
+                let wishlisted = if shop_loaded {
+                    self.shop_is_wishlisted(&sku)
+                } else {
+                    true
+                };
+                let heart_tip = if wishlisted {
+                    dc_intl::t!("19b82d")
+                } else {
+                    dc_intl::t!("Hcgz2S")
+                };
+                let sku_heart = sku.clone();
+                let heart_btn = self.with_tip(
+                    format!("full-profile-wl-heart-tip-{sku}"),
+                    super::tooltip::Tip::text(heart_tip, super::tooltip::Side::Top).after(300),
+                    div()
+                        .id(SharedString::from(format!("full-profile-wl-heart-{sku}")))
+                        .size(px(32.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(heart_bg)
+                        .hover(move |s| s.bg(secondary_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path(if wishlisted {
+                                    "icons/shop_heart_card.svg"
+                                } else {
+                                    "icons/shop_heart.svg"
+                                })
+                                .size(px(16.))
+                                .text_color(if wishlisted {
+                                    color("--status-danger")
+                                } else {
+                                    secondary_fg
+                                }),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.shop_wishlist_toggle(&sku_heart, cx);
+                        })),
+                    cx,
+                );
                 div()
-                    .id(SharedString::from(format!("full-profile-wl-heart-{sku}")))
-                    .size(px(32.))
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .opacity(0.)
+                    .group_hover(group_name.clone(), |s| s.opacity(1.))
+                    .child(heart_btn)
+            });
+            let show_details_cta = me || is_owned;
+            let cta_btn = show_details_cta.then(|| {
+                let sku_cta = sku.clone();
+                div()
+                    .id(SharedString::from(format!("full-profile-wl-cta-{sku}")))
+                    .absolute()
+                    .left(px(8.))
+                    .right(px(8.))
+                    .bottom(px(8.))
+                    .h(px(32.))
                     .rounded(px(8.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(heart_bg)
-                    .hover(move |s| s.bg(secondary_hover))
+                    .bg(primary_bg)
+                    .hover(move |s| s.bg(primary_hover))
+                    .active(move |s| s.bg(primary_active))
                     .cursor_pointer()
+                    .opacity(0.)
+                    .group_hover(group_name.clone(), |s| s.opacity(1.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
-                        svg()
-                            .path(if wishlisted {
-                                "icons/shop_heart_card.svg"
-                            } else {
-                                "icons/shop_heart.svg"
-                            })
-                            .size(px(16.))
-                            .text_color(if wishlisted {
-                                color("--status-danger")
-                            } else {
-                                secondary_fg
-                            }),
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(primary_fg)
+                            .child(dc_intl::t!("FdGl5A")),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.shop_wishlist_toggle(&sku_heart, cx);
-                    })),
-                cx,
-            );
-            let gift_cta = !me && !is_owned;
-            let sku_cta = sku.clone();
-            let cta_btn = div()
-                .id(SharedString::from(format!("full-profile-wl-cta-{sku}")))
-                .absolute()
-                .left(px(8.))
-                .right(px(8.))
-                .bottom(px(8.))
-                .h(px(32.))
-                .rounded(px(8.))
-                .bg(primary_bg)
-                .hover(move |s| s.bg(primary_hover))
-                .active(move |s| s.bg(primary_active))
-                .cursor_pointer()
-                .opacity(0.)
-                .group_hover(group_name.clone(), |s| s.opacity(1.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(4.))
-                .when(gift_cta, |d| {
-                    d.child(
-                        svg()
-                            .path("icons/shop_gift.svg")
-                            .size(px(14.))
-                            .flex_none()
-                            .text_color(primary_fg),
-                    )
-                })
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight(500.))
-                        .text_color(primary_fg)
-                        .child(if gift_cta {
-                            dc_intl::t!("ilhtIa")
-                        } else {
-                            dc_intl::t!("FdGl5A")
-                        }),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.full_profile = None;
-                    if gift_cta {
-                        this.shop_open_gift(&sku_cta, Some(user), cx);
-                    } else {
+                        this.full_profile = None;
                         this.shop_open_product(&sku_cta, cx);
-                    }
-                }));
+                    }))
+            });
             let sku_card = sku.clone();
             cards.push(
                 div()
@@ -2759,7 +2752,7 @@ impl Root {
                             div()
                                 .absolute()
                                 .inset_0()
-                                .group_hover(group_name.clone(), |s| s.opacity(0.))
+                                .group_hover(group_name, |s| s.opacity(0.))
                                 .flex()
                                 .flex_col()
                                 .items_center()
@@ -2790,18 +2783,15 @@ impl Root {
                                 ),
                         )
                     })
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(8.))
-                            .right(px(8.))
-                            .opacity(0.)
-                            .group_hover(group_name, |s| s.opacity(1.))
-                            .child(heart_btn),
-                    )
-                    .child(cta_btn)
+                    .children(heart_overlay)
+                    .children(cta_btn)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shop_open_product(&sku_card, cx);
+                        if show_details_cta {
+                            this.shop_open_product(&sku_card, cx);
+                        } else {
+                            this.full_profile = None;
+                            this.shop_open_wishlist_gift(&sku_card, user, cx);
+                        }
                     }))
                     .into_any_element(),
             );

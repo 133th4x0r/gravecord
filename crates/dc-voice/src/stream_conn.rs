@@ -146,6 +146,8 @@ pub(crate) struct StreamControlState {
     pub paused: bool,
     /// Whether the sender uploads previews (`audio.stream_previews`).
     pub previews: bool,
+    /// Whether the sender reads back frames for its own local preview tile.
+    pub local_preview: bool,
 }
 
 enum Capture {
@@ -309,13 +311,17 @@ impl Capture {
     fn show_locally(&self, hub: VideoHub, owner: u64) -> bool {
         match self {
             Self::Screen(worker) => {
+                let bt709 = worker.local_bt709_flag();
                 worker.set_local_sink(Some(Arc::new(move |picture| {
                     if hub.has_sink() {
                         hub.deliver(RemoteFrame {
                             user: owner,
                             source: VideoSource::Stream(owner),
                             picture,
-                            colour: dc_media::Colour::default(),
+                            colour: dc_media::Colour {
+                                bt709: bt709.load(Ordering::Acquire),
+                                ..dc_media::Colour::default()
+                            },
                         });
                     }
                 })));
@@ -336,6 +342,14 @@ impl Capture {
                 })));
                 true
             }
+        }
+    }
+    fn set_local_preview_enabled(&self, enabled: bool) {
+        match self {
+            Self::Screen(worker) => worker.set_local_preview_enabled(enabled),
+            Self::Synthetic(..) => {}
+            #[cfg(feature = "sim")]
+            Self::Sim(share) => share.source.set_local_preview_enabled(enabled),
         }
     }
     fn preview(&self) -> Option<dc_media::Picture> {
@@ -692,6 +706,7 @@ pub(crate) async fn run(
     let mut last_preview: Option<dc_media::Picture> = None;
     // Whether the capture hands its pictures to the owner's tile itself.
     let mut shown_locally = false;
+    let mut last_local_preview = controls.borrow().local_preview;
 
     // Watcher state.
     let mut receivers = Receivers::default();
@@ -1003,7 +1018,16 @@ pub(crate) async fn run(
                         let task = capture_task.take().ok_or("Capture task missing")?;
                         let started = task.await.map_err(|_| "Capture task failed")??;
                         shown_locally = started.show_locally(hub.clone(), owner);
+                        last_local_preview = controls.borrow().local_preview;
+                        started.set_local_preview_enabled(last_local_preview);
                         capture = Some(started);
+                    }
+                    if let Some(capture) = &capture {
+                        let want_local = controls.borrow().local_preview;
+                        if want_local != last_local_preview {
+                            last_local_preview = want_local;
+                            capture.set_local_preview_enabled(want_local);
+                        }
                     }
                     if let Some(capture) = &capture && let Some(reason) = capture.finished() {
                         debug!(reason, "stream capture ended");
@@ -1165,8 +1189,11 @@ pub(crate) async fn run(
                     }
                     if !shown_locally && now >= local_preview_at && let Some(capture) = &capture {
                         local_preview_at = now + LOCAL_PREVIEW_INTERVAL;
-                        if let Some(picture) = capture.preview() {
-                            if hub.has_sink() {
+                        let ctrl = *controls.borrow();
+                        if (ctrl.local_preview || ctrl.previews)
+                            && let Some(picture) = capture.preview()
+                        {
+                            if ctrl.local_preview && hub.has_sink() {
                                 hub.deliver(RemoteFrame {
                                     user: owner,
                                     source: VideoSource::Stream(owner),

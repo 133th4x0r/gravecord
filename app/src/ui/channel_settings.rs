@@ -205,6 +205,24 @@ fn channel_settings_patch_body(
     (name, body)
 }
 
+/// Localized Overview name field label: `"Category Name"` (`OCAkGP`) for categories, `"Channel Name"` (`PVbHDl`) otherwise.
+fn overview_name_label(kind: ChannelKind) -> &'static str {
+    if kind == ChannelKind::Category {
+        dc_intl::t("OCAkGP")
+    } else {
+        dc_intl::t("PVbHDl")
+    }
+}
+
+/// Localized Overview topic field label: `"Post Guidelines"` (`yR6HwZ`) for forum/media channels, `"Channel Topic"` (`X8jMDh`) otherwise.
+fn overview_topic_label(kind: ChannelKind) -> &'static str {
+    if matches!(kind, ChannelKind::Other(15 | 16)) {
+        dc_intl::t("yR6HwZ")
+    } else {
+        dc_intl::t("X8jMDh")
+    }
+}
+
 /// Module 879631 `$(seconds, false)`: "Off", "N seconds", "N minutes", "N hours", "N days".
 pub(super) fn slowmode_label(seconds: u64) -> String {
     let plural = |count: u64, unit: &str| {
@@ -685,7 +703,7 @@ impl Root {
         let name_field = div()
             .flex()
             .flex_col()
-            .child(Self::field_label("Channel Name"))
+            .child(Self::field_label(overview_name_label(kind)))
             .child(
                 div()
                     .id("channel-settings-name-box")
@@ -721,7 +739,7 @@ impl Root {
             div()
                 .flex()
                 .flex_col()
-                .child(Self::field_label("Channel Topic"))
+                .child(Self::field_label(overview_topic_label(kind)))
                 .child(
                     // `staticToolbar_hPmUPu` keeps -4px under it, which the control's 4px gap cancels.
                     div()
@@ -1720,7 +1738,10 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::{Values, channel_settings_patch_body, should_slug_channel_name, slowmode_label};
+    use super::{
+        Values, channel_settings_patch_body, overview_name_label, overview_topic_label,
+        should_slug_channel_name, slowmode_label,
+    };
     use dc_state::ChannelKind;
 
     #[test]
@@ -1779,5 +1800,15 @@ mod tests {
         let (_, forum_body) = channel_settings_patch_body(ChannelKind::Other(15), &base, 0);
         assert_eq!(forum_body["default_forum_layout"], 2);
         assert_eq!(forum_body["default_sort_order"], 1);
+    }
+
+    #[test]
+    fn overview_labels_match_category_and_forum_intl_keys() {
+        assert_eq!(overview_name_label(ChannelKind::Category), dc_intl::t("OCAkGP"));
+        assert_eq!(overview_name_label(ChannelKind::Text), dc_intl::t("PVbHDl"));
+        assert_eq!(overview_name_label(ChannelKind::Other(15)), dc_intl::t("PVbHDl"));
+        assert_eq!(overview_topic_label(ChannelKind::Other(15)), dc_intl::t("yR6HwZ"));
+        assert_eq!(overview_topic_label(ChannelKind::Other(16)), dc_intl::t("yR6HwZ"));
+        assert_eq!(overview_topic_label(ChannelKind::Text), dc_intl::t("X8jMDh"));
     }
 }

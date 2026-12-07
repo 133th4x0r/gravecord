@@ -357,6 +357,8 @@ pub(super) struct Video {
     pub(super) debug_preview: std::cell::Cell<Option<Key>>,
     /// Remote video is not decoded (`Controls::set_video_decode_paused`).
     decode_paused: bool,
+    /// Own outgoing Go Live stream local preview readback is paused (`StreamControls::set_local_preview(false)`).
+    own_preview_paused: bool,
     /// Each source's conversion buffers between conversions.
     spares: HashMap<Key, Spare>,
     /// The latest NV12 picture of each source the call view draws on the GPU (`Window::paint_nv12`), and the sequence
@@ -386,6 +388,32 @@ fn should_run_delayed_media_reclaim(
     require_no_call: bool,
 ) -> bool {
     scheduled_generation == current_generation && active_streams == 0 && (!require_no_call || !in_call)
+}
+
+/// Whether our own outgoing screen share should schedule GPU->CPU NV12 readbacks for the local preview tile.
+///
+/// Returns `false` whenever the window is minimized/occluded, the client is unfocused with pause-preview enabled,
+/// the user hid their own stream tile, or the tile already has a picture and is currently covered or not drawn —
+/// unless an overlay, zoom minimap, or RTC debug preview window needs it.
+fn should_read_own_stream_preview(
+    pause_all: bool,
+    pause_own: bool,
+    own_hidden: bool,
+    has_picture: bool,
+    covered: bool,
+    drawn_recently: bool,
+    secondary_needed: bool,
+) -> bool {
+    if pause_all {
+        return false;
+    }
+    if secondary_needed {
+        return true;
+    }
+    if pause_own || own_hidden {
+        return false;
+    }
+    !(has_picture && (covered || !drawn_recently))
 }
 
 /// A CPU-backed NV12 picture's bytes, shared with the decoded picture rather than copied.
@@ -835,9 +863,12 @@ impl Root {
             }
         }
         let active = window.is_window_active();
-        let regained = active && !self.video.last_window_active;
+        let active_changed = active != self.video.last_window_active;
         self.video.last_window_active = active;
-        if regained && self.call.is_some() && self.video.was_paused {
+        if active_changed
+            && self.call.is_some()
+            && (self.video.was_paused || self.video.own_preview_paused || self.own_stream_active())
+        {
             self.video_convert(cx);
         }
     }
@@ -851,8 +882,9 @@ impl Root {
         let frames = self.video.frames.clone();
         frames.reset_for_call();
         self.video_release(cx);
-        // A new call's engine decodes until told otherwise.
+        // A new call's engine decodes and allows local preview until told otherwise.
         self.video.decode_paused = false;
+        self.video.own_preview_paused = false;
         let Some(call) = &self.call else {
             return;
         };
@@ -878,7 +910,10 @@ impl Root {
                         root.video_release(cx);
                         return false;
                     }
-                    if root.video.frames.take_dirty() || root.video.was_paused {
+                    if root.video.frames.take_dirty()
+                        || root.video.was_paused
+                        || root.video.own_preview_paused
+                    {
                         root.video_convert(cx);
                     }
                     root.video_health_check();
@@ -1162,6 +1197,51 @@ impl Root {
             cx.notify();
         }
         self.video.held = holding;
+        // Gate outgoing screen-share GPU->CPU NV12 preview readbacks when own preview isn't visibly drawn.
+        let own_hidden = self
+            .call
+            .as_ref()
+            .is_some_and(|call| super::call_menus::own_stream_hidden(call.channel));
+        let own_preview_wanted = me.is_some_and(|id| {
+            let key = (id, VideoSource::Stream(id));
+            let has_picture =
+                self.video.nv12.contains_key(&key) || self.video.images.image(&key).is_some();
+            let covered = self.video_tile_covered(&key);
+            let drawn_recently = self
+                .video
+                .nv12_drawn
+                .borrow()
+                .get(&key)
+                .is_some_and(|at| now.saturating_duration_since(*at) < NV12_FRESH)
+                || self.video.shown.borrow().fresh(&key, now);
+            should_read_own_stream_preview(
+                pause_all,
+                pause_own,
+                own_hidden,
+                has_picture,
+                covered,
+                drawn_recently,
+                secondary_cpu(&key),
+            )
+        });
+        let next_own_paused = !own_preview_wanted;
+        if self.video.own_preview_paused != next_own_paused {
+            self.video.own_preview_paused = next_own_paused;
+            if self.own_stream_active() {
+                debug!(
+                    enabled = own_preview_wanted,
+                    pause_all,
+                    pause_own,
+                    own_hidden,
+                    "own stream local preview readback"
+                );
+            }
+        }
+        for live in self.video.streams.values() {
+            if live.last.role == Role::Send {
+                live.controls.set_local_preview(own_preview_wanted);
+            }
+        }
         let paused = |key: &Key| {
             pause_all
                 || unseen.contains(key)
@@ -1641,10 +1721,17 @@ impl Root {
         let pause = health.pause;
         let images = &self.video.images;
         let held = &self.video.held;
+        let own_preview_paused = self.video.own_preview_paused;
         health.check(
             now,
             |key| match pause {
                 _ if held.contains(key) => true,
+                _ if own_preview_paused
+                    && Some(key.0) == me
+                    && key.1 == VideoSource::Stream(key.0) =>
+                {
+                    true
+                }
                 super::video_health::Pause::None => false,
                 super::video_health::Pause::WindowOccluded => true,
                 super::video_health::Pause::OwnPreviewUnfocused => {
@@ -1816,6 +1903,19 @@ impl Root {
         self.video_forget_stream(me, cx);
         let controls = StreamControls::new();
         controls.set_previews(self.stream_previews_on());
+        let initial_local_preview = should_read_own_stream_preview(
+            !self.call_popped_out()
+                && self.overlay_video_keys().is_empty()
+                && main_window_iconic(self.video.main_hwnd),
+            client_unfocused(cx) && pause_own_preview_unfocused(),
+            super::call_menus::own_stream_hidden(channel),
+            false,
+            false,
+            true,
+            false,
+        );
+        controls.set_local_preview(initial_local_preview);
+        self.video.own_preview_paused = !initial_local_preview;
         let tracker = Tracker::new(key, Role::Send, me, session, Instant::now());
         let last = tracker.current();
         self.video.streams.insert(
@@ -3474,5 +3574,47 @@ mod camera_text_tests {
         frames.reset_for_call();
         frames.store(make(3));
         assert!(frames.latest(3, VideoSource::Stream(3)).is_some());
+    }
+
+    #[test]
+    fn own_stream_local_preview_gate_skips_readback_when_hidden_unfocused_or_unseen() {
+        use super::should_read_own_stream_preview;
+        // Focused, visible, drawn recently -> readback enabled.
+        assert!(should_read_own_stream_preview(
+            false, false, false, true, false, true, false
+        ));
+        // First frame (no picture yet) -> enabled while visible & focused so the tile populates.
+        assert!(should_read_own_stream_preview(
+            false, false, false, false, false, false, false
+        ));
+        // Window occluded/minimized -> always disabled.
+        assert!(!should_read_own_stream_preview(
+            true, false, false, true, false, true, true
+        ));
+        // Client unfocused with pause-preview enabled -> disabled unless a secondary consumer needs it.
+        assert!(!should_read_own_stream_preview(
+            false, true, false, true, false, true, false
+        ));
+        assert!(should_read_own_stream_preview(
+            false, true, false, true, false, true, true
+        ));
+        // Own stream preview toggled off -> disabled unless a secondary consumer needs it.
+        assert!(!should_read_own_stream_preview(
+            false, false, true, false, false, true, false
+        ));
+        assert!(should_read_own_stream_preview(
+            false, false, true, true, false, true, true
+        ));
+        // Tile covered by an opaque layer or not drawn lately (after first frame) -> disabled.
+        assert!(!should_read_own_stream_preview(
+            false, false, false, true, true, true, false
+        ));
+        assert!(!should_read_own_stream_preview(
+            false, false, false, true, false, false, false
+        ));
+        // Resumes immediately when drawn again or when a secondary view (overlay/minimap/debug) requests it.
+        assert!(should_read_own_stream_preview(
+            false, false, false, true, true, false, true
+        ));
     }
 }

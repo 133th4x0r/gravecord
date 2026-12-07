@@ -195,10 +195,34 @@ fn render_task(kept: &mut Vec<Kept>, task: &Task) -> Reply {
     render_task_with_budget(kept, task, WORKER_BUDGET)
 }
 
-/// The largest sticker file read (the official files are a few tens of KiB).
-const MAX_JSON: usize = 512 * 1024;
+/// The largest Lottie JSON read (stickers are a few tens of KiB; gift box animations can exceed 512 KiB).
+const MAX_JSON: usize = 2 * 1024 * 1024;
 /// The largest canvas an animation may declare.
 const MAX_DIMENSION: u32 = 1024;
+
+/// Removes Lottie merge-path shape entries (`ty == "mm"`) recursively so `rasterlottie` keeps the shapes' own fills
+/// and strokes (used for the `STANDARD_BOX` gift animations whose "Zipper" layer carries merge paths).
+pub fn strip_merge_paths(json: &[u8]) -> Option<Vec<u8>> {
+    use serde_json::Value;
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::Array(items)) = map.get_mut("it") {
+                    items.retain(|item| item["ty"] != "mm");
+                }
+                map.values_mut().for_each(strip);
+            }
+            Value::Array(list) => list.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    if json.len() > MAX_JSON {
+        return None;
+    }
+    let mut document: Value = serde_json::from_slice(json).ok()?;
+    strip(&mut document);
+    serde_json::to_vec(&document).ok()
+}
 
 /// The first frame of a Lottie file, `size` pixels on its longer side, as PNG bytes.
 pub fn first_frame_png(json: &[u8], size: u32) -> Option<Vec<u8>> {

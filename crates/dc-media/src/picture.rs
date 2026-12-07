@@ -325,6 +325,12 @@ impl Picture {
     }
 }
 
+/// Whether a frame height uses HD BT.709 colorimetry (`height >= 720`); smaller frames keep BT.601.
+#[inline]
+pub const fn is_hd_bt709(height: u32) -> bool {
+    height >= 720
+}
+
 /// What a decoded picture's samples mean, as its SPS declares it (`h264::video_signal`): the matrix and the range.
 /// The default, also for a stream that declares nothing or something else, is BT.601 limited range, what this client
 /// and WebRTC assume.

@@ -63,11 +63,45 @@ pub struct Game {
     pub application_id: Option<String>,
 }
 
-/// The encoder's target rate for the page's bitrate percent, in bits per second: `en` of module 31595, which
-/// `setClipsSource` hands the clips recorder as `bitrateKbps`: `round(6000 * clamp(percent, 10, 100) / 100)` kb/s, the
-/// same at every size and frame rate (4.5 Mb/s at the default 75 %).
+impl Game {
+    /// Stable capture identity `(pid, window)` so metadata refreshes (`name` / `application_id`) update in place
+    /// instead of stopping capture and wiping the 2-minute rolling ring buffer.
+    #[inline]
+    pub const fn identity(&self) -> (u32, u64) {
+        (self.pid, self.window)
+    }
+
+    #[inline]
+    pub const fn same_target(&self, other: &Self) -> bool {
+        let (pid, window) = self.identity();
+        let (other_pid, other_window) = other.identity();
+        pid == other_pid && window == other_window
+    }
+}
+
+/// The reference rate from the Clips quality slider (`en` of module 31595), in bits per second:
+/// `round(6000 * clamp(percent, 10, 100) / 100) * 1000`.
 pub fn target_bitrate(percent: u32) -> u32 {
     (6_000 * percent.clamp(10, 100) + 50) / 100 * 1_000
+}
+
+/// Exact Phoenix `discord_clips.exe @ 0x14018c37f` Clips bitrate formula returning `(target_kbps, max_kbps)`.
+///
+/// Scales the slider's 6 000 kb/s reference by pixel area (`(w * h)^0.62 * 0.001455`) and frame rate
+/// (`clamp((fps / 30)^0.4, 0.7, 1.3)`), clamped to `6..=15 Mb/s` base rate, with `max_kbps = 2 * target_kbps` for
+/// `PeakConstrainedVBR`.
+pub fn clips_bitrate_kbps(width: u32, height: u32, fps: f64, percent: u32) -> (u32, u32) {
+    let ref_kbps = f64::from(target_bitrate(percent) / 1_000);
+    let fps_factor = if fps > 0.0 {
+        (fps / 30.0).powf(0.4).clamp(0.7, 1.3)
+    } else {
+        0.7
+    };
+    let pixels = (u64::from(width) * u64::from(height)) as f64;
+    let base_kbps = (pixels.powf(0.62) * 0.001455 * fps_factor).clamp(6.0, 15.0) * 1000.0;
+    let target_kbps = ((ref_kbps / 6000.0) * base_kbps).round() as u32;
+    let max_kbps = target_kbps.saturating_mul(2);
+    (target_kbps, max_kbps)
 }
 
 /// The box `setClipsQualitySettings(width, height, ...)` gets for a page resolution (module 516130
@@ -124,16 +158,23 @@ pub fn settings_for(
     } else {
         30
     };
+    let (target_kbps, _max_kbps) =
+        clips_bitrate_kbps(out_width, out_height, f64::from(fps), percent);
+    let target_bps = target_kbps.saturating_mul(1_000);
     Some(Settings {
         source: SourceId::Window(window),
         width: out_width,
         height: out_height,
         fps,
-        bitrate: target_bitrate(percent),
+        bitrate: target_bps,
         cursor: false,
         audio: false,
         max_resolution: Some((out_width, out_height)),
-        overrides: dc_media::screen::Overrides::default(),
+        overrides: dc_media::screen::Overrides {
+            max_bitrate: Some(target_bps.max(screen::BITRATE_HIGH)),
+            clips_preset: true,
+            ..dc_media::screen::Overrides::default()
+        },
     })
 }
 
@@ -192,12 +233,12 @@ impl GameChangeDebounce {
             self.pending = None;
             return visible;
         };
-        if ended || candidate == running {
+        if ended || candidate.same_target(running) {
             self.pending = None;
             return visible;
         }
         match &self.pending {
-            Some((pending_game, since)) if pending_game == candidate => {
+            Some((pending_game, since)) if pending_game.same_target(candidate) => {
                 if now.saturating_duration_since(*since) >= GAME_CHANGE_GRACE {
                     self.pending = None;
                     Some(candidate)
@@ -272,7 +313,7 @@ pub fn plan(s: &Situation) -> Plan {
             stop = Some("a stream took over the clip buffer".to_owned());
         } else if !wanted {
             stop = Some("clipping off, no game or no storage location".to_owned());
-        } else if s.game != Some(*game) {
+        } else if s.game.is_none_or(|candidate| !candidate.same_target(game)) {
             stop = Some("the game changed".to_owned());
         } else if *quality != s.quality {
             stop = Some("the quality changed".to_owned());
@@ -530,17 +571,39 @@ mod tests {
     }
 
     #[test]
+    fn phoenix_bitrate_formula_matches_reference_points() {
+        assert_eq!(clips_bitrate_kbps(1920, 1080, 60.0, 75), (11_250, 22_500));
+        assert_eq!(clips_bitrate_kbps(1920, 1080, 60.0, 100), (15_000, 30_000));
+        assert_eq!(clips_bitrate_kbps(1920, 1080, 30.0, 75), (9_001, 18_002));
+        assert_eq!(clips_bitrate_kbps(1280, 720, 60.0, 75), (7_078, 14_156));
+        assert_eq!(clips_bitrate_kbps(1280, 720, 30.0, 75), (5_444, 10_888));
+        assert_eq!(clips_bitrate_kbps(2560, 1440, 60.0, 75), (11_250, 22_500));
+        assert_eq!(clips_bitrate_kbps(1920, 1080, 60.0, 10), (1_500, 3_000));
+        assert_eq!(clips_bitrate_kbps(640, 480, 0.0, 75), (4_500, 9_000));
+    }
+
+    #[test]
     fn settings_follow_the_page() {
         let big = settings_for(7, 2560, 1440, 1080, 60, 75).unwrap();
         assert_eq!((big.width, big.height, big.fps), (1920, 1080, 60));
         assert_eq!(big.source, SourceId::Window(7));
         assert!(!big.audio, "the game sound has its own capture");
+        assert_eq!(big.bitrate, 11_250_000);
+        assert_eq!(big.overrides.max_bitrate, Some(11_250_000));
+        assert!(big.overrides.clips_preset);
         assert!(big.validate().is_ok());
+
+        let max_q = settings_for(7, 1920, 1080, 1080, 60, 100).unwrap();
+        assert_eq!(max_q.bitrate, 15_000_000);
+        assert_eq!(max_q.overrides.max_bitrate, Some(15_000_000));
+        assert!(max_q.validate().is_ok());
+
         let low = settings_for(7, 2560, 1440, 720, 30, 75).unwrap();
         assert_eq!((low.width, low.height, low.fps), (1280, 720, 30));
-        // The rate follows the slider only, as official.
-        assert_eq!(low.bitrate, big.bitrate);
-        assert_eq!(big.bitrate, 4_500_000);
+        assert_eq!(low.bitrate, 5_444_000);
+        assert_eq!(low.overrides.max_bitrate, Some(screen::BITRATE_HIGH));
+        assert!(low.validate().is_ok());
+
         let quiet = settings_for(7, 2560, 1440, 720, 30, 10).unwrap();
         assert!(quiet.bitrate < low.bitrate, "the slider lowers the rate");
         assert!(quiet.validate().is_ok());
@@ -847,5 +910,59 @@ mod tests {
             }
             assert!(plan(&s).stop.is_some(), "immediate stop case {case}");
         }
+    }
+
+    #[test]
+    fn metadata_refresh_on_same_pid_and_window_preserves_recording() {
+        let initial = Game {
+            pid: 4242,
+            window: 0xDEAD_BEEF,
+            name: "GameClient".into(),
+            application_id: None,
+        };
+        let refreshed = Game {
+            pid: 4242,
+            window: 0xDEAD_BEEF,
+            name: "Game Client (Deluxe)".into(),
+            application_id: Some("9876543210".into()),
+        };
+        assert!(initial.same_target(&refreshed));
+        assert_eq!(initial.identity(), refreshed.identity());
+
+        let t0 = Instant::now();
+        let mut debounce = GameChangeDebounce::default();
+        // Returns the fresh metadata immediately without starting a pending switch timer.
+        let resolved = debounce.resolve(Some(&initial), false, Some(&refreshed), t0);
+        assert_eq!(resolved, Some(&refreshed));
+        let resolved_later = debounce.resolve(
+            Some(&initial),
+            false,
+            Some(&refreshed),
+            t0 + GAME_CHANGE_GRACE + Duration::from_secs(10),
+        );
+        assert_eq!(resolved_later, Some(&refreshed));
+
+        // `plan` must NOT report "the game changed" when `(pid, window)` matches.
+        let mut s = base(&refreshed);
+        s.running = Some((&initial, s.quality, None));
+        assert_eq!(
+            plan(&s),
+            Plan {
+                stop: None,
+                start: false,
+            }
+        );
+
+        // Changing either `pid` or `window` still counts as a different game target.
+        let diff_hwnd = Game {
+            window: 0xCAFE_BABE,
+            ..refreshed.clone()
+        };
+        let diff_pid = Game {
+            pid: 9999,
+            ..refreshed
+        };
+        assert!(!initial.same_target(&diff_hwnd));
+        assert!(!initial.same_target(&diff_pid));
     }
 }

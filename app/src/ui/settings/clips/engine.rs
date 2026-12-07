@@ -225,43 +225,63 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if self.clips.engine.game != game {
-            // A game newly added to the running list waits 30 s from its detection before its window is captured; one
-            // that was already running starts at once (module 516130). A test game does not wait.
-            let new_process = self.clips.engine.game.as_ref().map(|game| game.pid)
-                != game.as_ref().map(|game| game.pid);
-            if new_process {
-                let now = std::time::Instant::now();
-                self.clips.engine.game_since = Some(
-                    game.as_ref()
-                        .and_then(|game| self.clips.engine.detected.get(&game.pid).copied())
-                        .unwrap_or(now),
-                );
-                self.clips.engine.game_delay = if self.clips.engine.test_game {
-                    Duration::ZERO
-                } else {
-                    crate::clips_capture::NEW_GAME_DELAY
-                };
+            let same_target = match (&self.clips.engine.game, &game) {
+                (Some(prev), Some(next)) => prev.same_target(next),
+                _ => false,
+            };
+            if same_target {
+                if let Some(ref next) = game {
+                    if let Some(capture) = self.clips.engine.capture.as_mut()
+                        && capture.game.same_target(next)
+                    {
+                        capture.game.name = next.name.clone();
+                        capture.game.application_id = next.application_id.clone();
+                        dc_clips::recorder().update_source(SourceInfo {
+                            name: next.name.clone(),
+                            application_id: next.application_id.clone(),
+                        });
+                    }
+                    self.clips.engine.game = game;
+                }
+            } else {
+                // A game newly added to the running list waits 30 s from its detection before its window is captured;
+                // one that was already running starts at once (module 516130). A test game does not wait.
+                let new_process = self.clips.engine.game.as_ref().map(|game| game.pid)
+                    != game.as_ref().map(|game| game.pid);
+                if new_process {
+                    let now = std::time::Instant::now();
+                    self.clips.engine.game_since = Some(
+                        game.as_ref()
+                            .and_then(|game| self.clips.engine.detected.get(&game.pid).copied())
+                            .unwrap_or(now),
+                    );
+                    self.clips.engine.game_delay = if self.clips.engine.test_game {
+                        Duration::ZERO
+                    } else {
+                        crate::clips_capture::NEW_GAME_DELAY
+                    };
+                }
+                self.clips.engine.note(match &game {
+                    Some(game) => format!(
+                        "visible game {} pid {} window {:#x}",
+                        game.name, game.pid, game.window
+                    ),
+                    None => "visible game none".to_owned(),
+                });
+                // `CLIPS_SESSION_STOP` / `CLIPS_SESSION_START` (module 516130): the game that was running offers its
+                // clips, and a session that starts with no game before it closes the panel.
+                let previous = self.clips.engine.game.take();
+                match previous.and_then(|previous| {
+                    crate::ui::clips::clip_session_key(
+                        previous.application_id.as_deref(),
+                        &previous.name,
+                    )
+                }) {
+                    Some(id) => self.clips_session_stop(Some(id), cx),
+                    None => self.clips_session_start(cx),
+                }
+                self.clips.engine.game = game;
             }
-            self.clips.engine.note(match &game {
-                Some(game) => format!(
-                    "visible game {} pid {} window {:#x}",
-                    game.name, game.pid, game.window
-                ),
-                None => "visible game none".to_owned(),
-            });
-            // `CLIPS_SESSION_STOP` / `CLIPS_SESSION_START` (module 516130): the game that was running offers its clips,
-            // and a session that starts with no game before it closes the panel.
-            let previous = self.clips.engine.game.take();
-            match previous.and_then(|previous| {
-                crate::ui::clips::clip_session_key(
-                    previous.application_id.as_deref(),
-                    &previous.name,
-                )
-            }) {
-                Some(id) => self.clips_session_stop(Some(id), cx),
-                None => self.clips_session_start(cx),
-            }
-            self.clips.engine.game = game;
         }
         self.clips_ensure_ticking(cx);
         self.clips_sync_capture(cx);
@@ -358,6 +378,18 @@ impl Root {
             capture_stopped = true;
         }
         if let Some(capture) = engine.capture.as_mut() {
+            if let Some(latest) = game.as_ref()
+                && capture.game.same_target(latest)
+                && (capture.game.name != latest.name
+                    || capture.game.application_id != latest.application_id)
+            {
+                capture.game.name = latest.name.clone();
+                capture.game.application_id = latest.application_id.clone();
+                dc_clips::recorder().update_source(SourceInfo {
+                    name: latest.name.clone(),
+                    application_id: latest.application_id.clone(),
+                });
+            }
             capture.tick_keyframe();
         }
         if capture_stopped {
