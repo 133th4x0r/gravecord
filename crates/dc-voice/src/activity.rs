@@ -7,8 +7,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Serein's local indicator threshold, -45 dBFS. Detects sound, not speech.
-pub(crate) const LOCAL_THRESHOLD_DB: i16 = -45;
 /// Hold window for inbound remote voice packets (matches the 200 ms `hold` window plus one 20 ms frame of jitter).
 pub(crate) const REMOTE_PACKET_HOLD: Duration = Duration::from_millis(220);
 /// Maximum spacing between consecutive 20 ms `OPUS_SILENCE_PACKET` frames considered a continuous open-gate stream.
@@ -103,28 +101,25 @@ pub(crate) fn hold(energy: f32, previous: u8) -> u8 {
     }
 }
 
-/// Local microphone against a threshold in dBFS.
-pub(crate) fn hold_at(energy: f32, previous: u8, threshold: i16) -> u8 {
-    if energy.is_finite()
-        && energy > 960.0 * 10.0_f32.powf(f32::from(threshold.clamp(-80, 0)) / 10.0)
-    {
-        10
-    } else {
-        previous.saturating_sub(1)
-    }
-}
+/// Hold ticks (at 20 ms cadence) after the voice gate closes in voice-activity mode, absorbing single-tick capture
+/// jitter when alone in a call while keeping local ring onset instantaneous.
+const LOCAL_GATE_HOLD_TICKS: u8 = 2;
 
 /// This client's own speaking indicator, from the newest frame the voice gate let out this tick.
 ///
-/// Push to talk follows the gate alone, which there is the key held plus `pttReleaseDelay`: the browser engine's
-/// `setPTTActive` sets `speaking` on key down and clears it after the delay with no voice detector in that mode, and
-/// the native engine gets only `pttReleaseDelay` for it (`setInputMode`, modules 510098 and 31595). A quiet voice
-/// while the key is held still shows. Voice activity keeps the sound check over the gated frames.
+/// Official Discord lights the local speaking ring directly from the voice gate (PTT key + `pttReleaseDelay`, or
+/// VAD / manual sensitivity threshold in `gate.rs`), never a second hardcoded energy floor after the gate. Putting a
+/// second `-45 dBFS` floor here caused quiet speech, AGC ramp-up, and manual thresholds below `-45 dB` to transmit
+/// audio to remote peers while leaving the local green ring dark until the user spoke loudly.
 pub(crate) fn local_hold(latest: Option<&crate::Frame>, push_to_talk: bool, previous: u8) -> u8 {
     if push_to_talk {
         return u8::from(latest.is_some());
     }
-    hold_at(latest.map_or(0.0, energy), previous, LOCAL_THRESHOLD_DB)
+    if latest.is_some() {
+        LOCAL_GATE_HOLD_TICKS
+    } else {
+        previous.saturating_sub(1)
+    }
 }
 
 pub(crate) fn energy(frame: &crate::Frame) -> f32 {
@@ -142,23 +137,22 @@ mod tests {
         assert_eq!(hold(loud, 0), 10);
         assert_eq!(hold(quiet, 10), 9);
         assert_eq!(hold(f32::NAN, 1), 0);
-        assert_eq!(hold_at(loud, 0, LOCAL_THRESHOLD_DB), 10);
-        assert_eq!(hold_at(quiet, 3, LOCAL_THRESHOLD_DB), 2);
     }
 
     #[test]
-    fn push_to_talk_shows_speaking_for_the_whole_hold_even_when_quiet() {
-        let silent = [0.0; 960];
+    fn local_speaking_follows_voice_gate_for_both_ptt_and_vad() {
+        let quiet_speech = [0.002; 960]; // ~-54 dBFS: below old -45 dBFS floor, but voice gate opened and sent it
         let loud = [0.1; 960];
-        // Key held (the gate lets the frame out): speaking, however quiet the microphone is.
-        assert!(local_hold(Some(&silent), true, 0) > 0);
+        // Push-to-talk: open while held, ends immediately when released.
+        assert!(local_hold(Some(&quiet_speech), true, 0) > 0);
         assert!(local_hold(Some(&loud), true, 0) > 0);
-        // Key released and the release delay over: the gate lets nothing out, and the indicator ends at once.
         assert_eq!(local_hold(None, true, 10), 0);
-        // Voice activity: a silent gated frame does not light it, sound does, and it holds as before.
-        assert_eq!(local_hold(Some(&silent), false, 0), 0);
-        assert_eq!(local_hold(Some(&loud), false, 0), 10);
-        assert_eq!(local_hold(None, false, 10), 9);
+        // Voice activity: lights immediately on the very first open-gate frame (even quiet speech below -45 dBFS),
+        // holds briefly across single-tick jitter, and clears cleanly once the gate closes.
+        assert_eq!(local_hold(Some(&quiet_speech), false, 0), LOCAL_GATE_HOLD_TICKS);
+        assert_eq!(local_hold(Some(&loud), false, 0), LOCAL_GATE_HOLD_TICKS);
+        assert_eq!(local_hold(None, false, LOCAL_GATE_HOLD_TICKS), LOCAL_GATE_HOLD_TICKS - 1);
+        assert_eq!(local_hold(None, false, 1), 0);
     }
 
     #[test]

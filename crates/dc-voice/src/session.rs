@@ -149,6 +149,16 @@ pub(crate) fn close_code_is_resumable(code: u16) -> bool {
     )
 }
 
+/// 2 MiB UDP send/receive socket buffers prevent Windows' default 64 KiB AFD buffer from dropping video
+/// keyframes or starving voice packets during concurrent Go Live screen sharing and viewing.
+const UDP_SOCKET_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+
+pub(crate) fn tune_udp_socket(socket: &UdpSocket) {
+    let sock_ref = socket2::SockRef::from(socket);
+    let _ = sock_ref.set_send_buffer_size(UDP_SOCKET_BUFFER_BYTES);
+    let _ = sock_ref.set_recv_buffer_size(UDP_SOCKET_BUFFER_BYTES);
+}
+
 /// `fastUdpReconnect` (`921747.js` `_handleResuming`): rebinds and reconnects the local UDP socket
 /// after a network/route blip while keeping the existing SRTP/AEAD transport key and DAVE epoch intact.
 pub(crate) async fn rebind_udp(peer: SocketAddr) -> Option<UdpSocket> {
@@ -158,6 +168,7 @@ pub(crate) async fn rebind_udp(peer: SocketAddr) -> Option<UdpSocket> {
         "[::]:0"
     };
     let socket = UdpSocket::bind(bind_addr).await.ok()?;
+    tune_udp_socket(&socket);
     socket.connect(peer).await.ok()?;
     Some(socket)
 }
@@ -1590,7 +1601,8 @@ pub(crate) async fn run(
                     arrival_gap_max = Duration::ZERO;
                     tally_at = now + Duration::from_secs(5);
                 }
-                if now >= speakers_at {
+                let local_speaking_changed = (local_activity > 0) != last_speakers.contains(&own);
+                if local_speaking_changed || now >= speakers_at {
                     playout.speaking_users(&mut speaking_buf);
                     let mut current: BTreeSet<u64> = speaking_buf.iter().copied().collect();
                     if !controls.borrow().self_deaf {
@@ -1612,7 +1624,9 @@ pub(crate) async fn run(
                         dc_winaudio::attenuation().set_speaking(attenuating.0, attenuating.1);
                     }
                     last_speakers = current;
-                    speakers_at = now + Duration::from_millis(100);
+                    if now >= speakers_at {
+                        speakers_at = now + Duration::from_millis(100);
+                    }
                 }
                 if now >= stats_at {
                     let playout_snap = playout.stats_snapshot();
@@ -2096,6 +2110,7 @@ pub(crate) async fn run(
                                 let socket = UdpSocket::bind(if ready.ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })
                                     .await
                                     .map_err(|_| "Could not bind voice UDP socket")?;
+                                tune_udp_socket(&socket);
                                 socket
                                     .connect(peer)
                                     .await

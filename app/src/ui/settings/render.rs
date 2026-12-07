@@ -429,7 +429,7 @@ pub(super) fn plain_switch(
 }
 
 /// `plain_switch` that can be disabled (`disabled_9AraPt`: half opacity, no clicks) and hands the context on.
-pub(super) fn plain_switch_with(
+pub(in crate::ui) fn plain_switch_with(
     id: SharedString,
     on: bool,
     disabled: bool,

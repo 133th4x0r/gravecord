@@ -1877,6 +1877,13 @@ impl Root {
         Self {
             stores: {
                 let mut stores = Stores::default();
+                if !crate::storage::is_capture_run() && !cfg!(test) {
+                    stores.spotify.dispatch(
+                        "SPOTIFY_SET_PROTOCOL_REGISTERED",
+                        &serde_json::json!({"isRegistered": crate::spotify::protocol_registered()}),
+                        0,
+                    );
+                }
                 stores.drafts = dc_state::draft::DraftStore::initialize(
                     crate::storage::get(dc_state::draft::PERSIST_KEY).as_ref(),
                     None,
@@ -18702,7 +18709,9 @@ impl Render for Root {
                     {
                         bans.open = None;
                     } else if this.server_settings_dirty(cx) {
-                        // Keep settings open while unsaved changes exist (including Onboarding Edit mode).
+                        // Keep settings open while unsaved changes exist (including Onboarding Edit mode)
+                        // and shake the Save Changes notice (`568602` / `871682`).
+                        this.shake_server_settings_notice(cx);
                     } else {
                         if this
                             .server_settings
@@ -20927,7 +20936,9 @@ fn request_image_in(
     if requested.insert(key.clone()) {
         images.retries.sent(&key, &url);
         send(Request::Image { key, url });
-    } else if !images.contains_key(&key) {
+    } else if !images.contains_key(&key)
+        || (key.starts_with("lightbox:") && !images.has_bytes(&key))
+    {
         if !images.retries.is_tracked(&key) {
             images.retries.sent(&key, &url);
             send(Request::Image { key, url });
@@ -21388,6 +21399,66 @@ mod tests {
             "https://cdn.discordapp.com/attachments/1/2/a.png".to_owned(),
         );
         assert_eq!(sent.len(), 1);
+    }
+
+    #[test]
+    fn request_image_in_refetches_thinned_lightbox_key_but_keeps_thinned_chat_key() {
+        let mut images = super::image_retry::Images::default();
+        let mut requested = std::collections::HashSet::new();
+        let lb_img = std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![1; 100],
+        ));
+        let chat_img = std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![2; 100],
+        ));
+        let lb_url = "https://media.discordapp.net/attachments/1/2/a.png?width=1600&height=900";
+        let chat_url = "https://media.discordapp.net/attachments/1/2/a.png?width=400&height=225";
+        images.remember_url("lightbox:stage:att:1", lb_url);
+        images.insert_at("lightbox:stage:att:1".to_owned(), lb_img.clone(), 1_000);
+        requested.insert("lightbox:stage:att:1".to_owned());
+        images.remember_url("attachment:1", chat_url);
+        images.insert_at("attachment:1".to_owned(), chat_img.clone(), 1_000);
+        requested.insert("attachment:1".to_owned());
+
+        let hollow = std::collections::HashSet::from([lb_img.id, chat_img.id]);
+        let thinned = images.thin_drawn(&hollow, |_, _| true);
+        assert_eq!(thinned.len(), 2);
+
+        let mut sent = Vec::new();
+        super::request_image_in(
+            &mut images,
+            &mut requested,
+            |req| sent.push(req),
+            "attachment:1".to_owned(),
+            chat_url.to_owned(),
+        );
+        assert!(
+            sent.is_empty(),
+            "thinned chat stills must stay thinned during routine request_images sweeps"
+        );
+
+        super::request_image_in(
+            &mut images,
+            &mut requested,
+            |req| sent.push(req),
+            "lightbox:stage:att:1".to_owned(),
+            lb_url.to_owned(),
+        );
+        assert_eq!(
+            sent.len(),
+            1,
+            "thinned lightbox keys must re-fetch full bytes when reopened"
+        );
+
+        // Verify expired signed URL refresh helper preserves proxy host + resize params.
+        let orig = "https://media.discordapp.net/attachments/1/2/a.png?ex=66000000&is=65ff0000&hm=old&format=webp&width=1600&height=900";
+        let refreshed = "https://cdn.discordapp.com/attachments/1/2/a.png?ex=67000000&is=66ff0000&hm=new&";
+        assert_eq!(
+            crate::net::apply_refreshed_attachment_url(orig, refreshed),
+            "https://media.discordapp.net/attachments/1/2/a.png?ex=67000000&is=66ff0000&hm=new&format=webp&width=1600&height=900"
+        );
     }
 
     #[test]

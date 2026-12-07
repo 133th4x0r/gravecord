@@ -17,8 +17,13 @@ use crate::{
     rtp::{Feedback, Transport},
 };
 use dc_media::EncodedFrame;
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
+
+/// Reorder grace window before a transport-wide feedback gap counts as packet loss for rate control
+/// (matching `outbound_loss.rs`), preventing late/reordered packets at the 1 s boundary from tripping
+/// spurious loss cuts.
+const LOSS_REORDER_GRACE: Duration = Duration::from_millis(250);
 
 /// A viewer's keyframe request is honoured at most this often (libwebrtc's `EncoderRtcpFeedback`,
 /// `kMinKeyframeSendInterval` of 300 ms).
@@ -112,9 +117,10 @@ pub(crate) struct VideoSender {
     pub padding: u64,
     receiver_reports: u64,
     rembs: u64,
-    /// Unique arrivals and outstanding holes since the last loss update. A late arrival can close a hole.
+    /// Unique arrivals and outstanding holes (with first-seen timestamp) since the last loss update.
+    /// A late arrival clears its hole; holes younger than `LOSS_REORDER_GRACE` carry into the next window.
     acked: u64,
-    missing: HashSet<u64>,
+    missing: HashMap<u64, Instant>,
     next_loss_update: Instant,
     packets_sent: u64,
     bytes_sent: u64,
@@ -270,7 +276,7 @@ impl VideoSender {
             receiver_reports: 0,
             rembs: 0,
             acked: 0,
-            missing: HashSet::new(),
+            missing: HashMap::new(),
             next_loss_update: now + LOSS_UPDATE,
             packets_sent: 0,
             bytes_sent: 0,
@@ -393,11 +399,14 @@ impl VideoSender {
 
     /// `MaybeTriggerOnNetworkChanged`: the target or the detector's verdict moved; the probe controller and the
     /// application-limited budget follow.
+    ///
+    /// `update_pushback` is intentionally NOT called here: `tick_rate()` calls `network_changed()` at 50 Hz,
+    /// whereas `CongestionWindow::pushback()` decays `ratio` by 0.9x per call and must only step when real
+    /// transport feedback updates `cwnd` (not 5-10 times inside a single RTT on stale `outstanding` bytes).
     fn network_changed(&mut self, now: Instant) {
         if self.started.is_none() {
             return;
         }
-        self.update_pushback();
         let cause = LimitedCause::of(self.delay.usage());
         let target = self.rate.target;
         if self.reported_network == Some((target, cause)) {
@@ -823,7 +832,7 @@ impl VideoSender {
                     self.acked += 1;
                     self.missing.remove(&packet.seq_id);
                 } else {
-                    self.missing.insert(packet.seq_id);
+                    self.missing.entry(packet.seq_id).or_insert(now);
                 }
             }
             if !self.feedback_seen && !self.fallback {
@@ -843,6 +852,7 @@ impl VideoSender {
             self.cwnd.feedback(packets, self.rate.target, now);
             let update = self.delay.feedback(packets, now, alr_start.is_some());
             if !self.delay_enabled {
+                self.update_pushback();
                 continue;
             }
             if let Some(estimate) = update.estimate {
@@ -852,6 +862,7 @@ impl VideoSender {
                     self.rate.delay_based(estimate);
                 }
             }
+            self.update_pushback();
             self.network_changed(now);
             if update.recovered && self.probing {
                 self.probes.set_alr_start_time(alr_start);
@@ -859,15 +870,24 @@ impl VideoSender {
                 self.add_probes(&clusters, now);
             }
         }
-        let missing = self.missing.len() as u64;
-        let expected = self.acked + missing;
-        if now >= self.next_loss_update && expected > 0 {
-            // Q8 like a report block's fraction lost (`UpdatePacketsLost`).
-            let fraction = (missing * 256 / expected).min(255) as u8;
-            self.rate.observe(Some(fraction), None);
-            self.acked = 0;
-            self.missing.clear();
-            self.next_loss_update = now + LOSS_UPDATE;
+        if now >= self.next_loss_update {
+            let mut matured_missing = 0u64;
+            self.missing.retain(|_, first_seen| {
+                if now.saturating_duration_since(*first_seen) >= LOSS_REORDER_GRACE {
+                    matured_missing += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            let expected = self.acked + matured_missing;
+            if let Some(q8) = (matured_missing * 256).checked_div(expected) {
+                // Q8 like a report block's fraction lost (`UpdatePacketsLost`).
+                let fraction = q8.min(255) as u8;
+                self.rate.observe(Some(fraction), None);
+                self.acked = 0;
+                self.next_loss_update = now + LOSS_UPDATE;
+            }
         }
         let missing = self.history.request(&feedback.nacks, now);
         self.keyframes.plis += u64::from(feedback.keyframe);

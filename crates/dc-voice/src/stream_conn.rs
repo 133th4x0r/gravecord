@@ -921,7 +921,7 @@ pub(crate) async fn run(
             frame = frames.recv(), if sender.as_ref().is_some_and(|sender| sender.accepts(Instant::now())) => {
                 let Some(frame) = frame else { return Err(SCREEN_CAPTURE_ENDED) };
                 if let Some(capture) = &capture {
-                    capture.hold(frames.len() >= HOLD_AT);
+                    capture.hold(!overrides.prevent_frame_drop && frames.len() >= HOLD_AT);
                 }
                 let secure = announced && dave.media_secure() && transport.is_some() && !discovering && !controls.borrow().paused;
                 send_watch.pictures += 1;
@@ -2049,6 +2049,7 @@ pub(crate) async fn run(
                                 let socket = UdpSocket::bind(if ready.ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })
                                     .await
                                     .map_err(|_| "Could not bind stream UDP socket")?;
+                                crate::session::tune_udp_socket(&socket);
                                 socket
                                     .connect(peer)
                                     .await

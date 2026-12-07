@@ -599,9 +599,9 @@ impl Encoder {
                         self.reopened_at.map(|at| now.saturating_duration_since(at)),
                     ) {
                         None => {
-                            if force_keyframe {
-                                self.oversized_keyframe = true;
-                            }
+                            // `mf::Encoder::prepare_input` already persisted `force_next_keyframe` if
+                            // `ProcessInput` did not accept the frame, or submitted `ForceKeyFrame=1`
+                            // into the async GPU pipeline; do not re-force a second back-to-back IDR.
                             return Ok(None);
                         }
                         Some(StallStep::Reopen) => {
@@ -693,9 +693,8 @@ impl Encoder {
                     self.reopened_at.map(|at| now.saturating_duration_since(at)),
                 ) {
                     None => {
-                        if force_keyframe {
-                            self.oversized_keyframe = true;
-                        }
+                        // `mf::Encoder::prepare_input` already tracks whether `ProcessInput` accepted
+                        // the forced keyframe; do not re-force a duplicate IDR while it is in flight.
                         Ok(None)
                     }
                     Some(StallStep::Reopen) => {
