@@ -133,13 +133,13 @@ pub fn presentation(message: &Message) -> Presentation {
         | REPORT_TO_MOD_KICK_USER
         | REPORT_TO_MOD_BAN_USER
         | REPORT_TO_MOD_CLOSED_REPORT => Presentation::Nothing,
-        // `I.ER`: AutoMod's own card needs its notification embed; without one the handler returns `null`.
+        // `I.ER`: AutoMod's own card needs one of its embeds. An incident notification (`auto_moderation_notification`)
+        // and a rule alert (`auto_moderation_message`, the SEND_ALERT_MESSAGE action) each draw the app's own card
+        // (module 117096), so neither embed is drawn as an ordinary one. Without one the handler returns `null`.
         AUTO_MODERATION_ACTION => {
-            if message
-                .embeds
-                .iter()
-                .any(|embed| embed.kind == "auto_moderation_notification")
-            {
+            if message.embeds.iter().any(|embed| {
+                embed.kind == "auto_moderation_notification" || embed.kind == "auto_moderation_message"
+            }) {
                 Presentation::Normal
             } else {
                 Presentation::Nothing
@@ -1210,13 +1210,19 @@ mod tests {
     }
 
     #[test]
-    fn automod_needs_its_notification_embed() {
+    fn automod_needs_one_of_its_own_embeds() {
         let mut alert = message(AUTO_MODERATION_ACTION);
         assert_eq!(presentation(&alert), Presentation::Nothing);
         alert.embeds.push(crate::Embed {
             kind: "auto_moderation_notification".into(),
             ..crate::Embed::default()
         });
+        assert_eq!(presentation(&alert), Presentation::Normal);
+        // A rule alert (`auto_moderation_message`) draws its own card too.
+        alert.embeds = vec![crate::Embed {
+            kind: "auto_moderation_message".into(),
+            ..crate::Embed::default()
+        }];
         assert_eq!(presentation(&alert), Presentation::Normal);
     }
 

@@ -301,15 +301,15 @@ fn conjure_link(url: &str) -> bool {
     }
 }
 
-/// `renderEmbeds` in module 679636: the embeds drawn by other components (automod alerts, safety notices, voice
-/// channel cards, poll results and the others of `zx` in module 581619), gifts, shop and game pages, and Conjure links
-/// are left out of the embed list. (`nL`, profile links, is behind an experiment the pin does not enable by default;
-/// content inventory entries need the message's components.)
+/// `renderEmbeds` in module 679636: the embeds drawn by other components (AutoMod's alert cards for incident
+/// notifications and rule alerts, safety notices, voice channel cards, poll results and the others of `zx` in module
+/// 581619), gifts, shop and game pages, and Conjure links are left out of the embed list. (`nL`, profile links, is behind
+/// an experiment the pin does not enable by default; content inventory entries need the message's components.)
 pub(super) fn left_out(embed: &Embed) -> bool {
     if matches!(
         embed.kind.as_str(),
-        "auto_moderation_message"
-            | "auto_moderation_notification"
+        "auto_moderation_notification"
+            | "auto_moderation_message"
             | "age_verification_system_notification"
             | "application_news"
             | "post_preview"
@@ -457,6 +457,7 @@ mod tests {
     #[test]
     fn embeds_drawn_elsewhere_are_left_out() {
         for kind in [
+            "auto_moderation_notification",
             "auto_moderation_message",
             "poll_result",
             "voice_channel",

@@ -14538,9 +14538,9 @@ impl Root {
                 else {
                     return div().into_any_element();
                 };
-                // AutoMod's raid notification (module 117096 `iC`).
-                if automod_alert::is_raid_card(message) {
-                    let line = self.automod_raid_line(message, cx);
+                // AutoMod's alert cards (module 117096 `iC` and `6829`): incident notifications and rule alerts.
+                if automod_alert::is_alert_card(message) {
+                    let line = self.automod_alert_line(message, cx);
                     return self.system_row(message, *head, line, cx);
                 }
                 // Not in the pinned client: MessageLogger draws a deleted message's row in red

@@ -1,5 +1,6 @@
-//! AutoMod's raid notification in the safety alerts channel (module 117096 `iC` around `ix`, its `raid` card `iE`):
-//! a type 24 message whose embed is `auto_moderation_notification` with `notification_type` `raid` (or none).
+//! AutoMod's incident notifications in the safety alerts channel (module 117096 `iC` around `ix`, its card `iE`):
+//! a type 24 message whose embed is `auto_moderation_notification`, of any `notification_type` (`raid` when the
+//! field is absent, then `mention_raid`, `activity_alerts_enabled` and `interaction_blocked`).
 //!
 //! The row (cozy) is the system line shell of module 888675 (`mainContainer_q-l2Gj`) with AutoMod's 40px avatar in the
 //! gutter (`/assets/32336875baac6ac1.png`, the gif while hovered), "AutoMod" (`text-brand`, semibold), the SYSTEM tag,
@@ -18,13 +19,23 @@
 //!   then the resolved reason (`Oj` of module 233444, Mark as resolved while none), which opens "What happened?"
 //!   (module 580812).
 //!
-//! GAP: the compact layout (`compact_q-l2Gj`) and the other notification types (`mention_raid`, `activity_alerts_enabled`,
-//! `interaction_blocked`, the fallback) are not drawn here; they keep the ordinary message row.
+//! The other notification types keep the same shell: `mention_raid` ("Unusual Mention Activity Detected") says messages
+//! are being restricted, `activity_alerts_enabled` ("Activity Alerts Enabled") explains what the alerts watch, and
+//! `interaction_blocked` ("App interaction blocked in {server}") names the server. An unknown type falls back to the
+//! embed's own title and description, so no notification is drawn blank.
+//!
+//! A rule alert (`auto_moderation_message`, the SEND_ALERT_MESSAGE action) is the other type 24 card (module 117096
+//! `6829`, styles `bbJCi7`): the same row shell, but the row says "{has blocked|has flagged} a message in {channel}",
+//! then a card (`--background-base-lower`, 8px corners) with the flagged author's avatar and name, the message itself
+//! on `--message-automod-background-default` (clicking it jumps to the message), "Keyword: ..." and "Rule: ...", and a
+//! footer (`--background-base-lowest`) with Actions, Jump to Surrounding and Report Issues.
+//!
+//! GAP: the compact layout (`compact_q-l2Gj`) is not drawn here; it keeps the ordinary message row.
 
 use super::chat_notices::{Alert, AlertButton, Content, Then};
 use super::modal::Tone;
 use super::{Root, color, icon};
-use dc_state::{Id, Message, message_kinds};
+use dc_state::{Embed, Id, Message, message_kinds};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, img, prelude::*, px};
 
 const AVATAR: &str = "https://discord.com/assets/32336875baac6ac1.png";
@@ -56,9 +67,18 @@ pub(super) struct RaidFields {
 }
 
 pub(super) fn raid_fields(message: &Message) -> RaidFields {
-    let Some(embed) = message.embeds.first().filter(|embed| {
-        embed.kind == "auto_moderation_notification" || embed.kind == "auto_moderation_message"
-    }) else {
+    // The incident notification's embed leads when a message carries more than one.
+    let Some(embed) = message
+        .embeds
+        .iter()
+        .find(|embed| embed.kind == "auto_moderation_notification")
+        .or_else(|| {
+            message
+                .embeds
+                .iter()
+                .find(|embed| embed.kind == "auto_moderation_message")
+        })
+    else {
         return RaidFields::default();
     };
     let field = |name: &str| {
@@ -80,16 +100,96 @@ pub(super) fn raid_fields(message: &Message) -> RaidFields {
     }
 }
 
-/// `de` of module 233444 and the `raid` branch of `ix`: an AutoMod notification whose type is `raid` or unset.
-pub(super) fn is_raid_card(message: &Message) -> bool {
-    message.kind == message_kinds::AUTO_MODERATION_ACTION
-        && message
+/// The notification types of `ix` of module 117096 (`it`/`de` of module 233444 read `notification_type`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AlertKind {
+    Raid,
+    MentionRaid,
+    ActivityAlertsEnabled,
+    InteractionBlocked,
+    /// A type the pinned client does not know: its card falls back to the embed's own title and description.
+    Other,
+}
+
+/// The card of an AutoMod incident notification, or `None` for a type 24 message that has none.
+pub(super) fn alert_kind(message: &Message) -> Option<AlertKind> {
+    if message.kind != message_kinds::AUTO_MODERATION_ACTION
+        || !message
             .embeds
             .iter()
             .any(|embed| embed.kind == "auto_moderation_notification")
-        && raid_fields(message)
-            .notification_type
-            .is_none_or(|kind| kind == "raid")
+    {
+        return None;
+    }
+    Some(match raid_fields(message).notification_type.as_deref() {
+        None | Some("raid") => AlertKind::Raid,
+        Some("mention_raid") => AlertKind::MentionRaid,
+        Some("activity_alerts_enabled") => AlertKind::ActivityAlertsEnabled,
+        Some("interaction_blocked") => AlertKind::InteractionBlocked,
+        Some(_) => AlertKind::Other,
+    })
+}
+
+/// The `auto_moderation_message` embed of a rule alert (the SEND_ALERT_MESSAGE action), unless the message is an
+/// incident notification (those draw their own card).
+fn rule_alert(message: &Message) -> Option<&Embed> {
+    if message.kind != message_kinds::AUTO_MODERATION_ACTION
+        || message
+            .embeds
+            .iter()
+            .any(|embed| embed.kind == "auto_moderation_notification")
+    {
+        return None;
+    }
+    message
+        .embeds
+        .iter()
+        .find(|embed| embed.kind == "auto_moderation_message")
+}
+
+/// `I.ER` of `ix`: a type 24 message that draws an alert card, either an incident notification or a rule alert.
+pub(super) fn is_alert_card(message: &Message) -> bool {
+    alert_kind(message).is_some() || rule_alert(message).is_some()
+}
+
+/// The avatar of the author of a rule alert's flagged message, for the list's image requests.
+pub(super) fn rule_alert_avatar(message: &Message) -> Option<String> {
+    rule_alert(message).and_then(|embed| embed.author_icon.clone())
+}
+
+/// The fields of a rule alert (`w` of module 233444: the first embed's fields by `rawName`), as the card reads them.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct AlertFields {
+    /// `channel_id`: the channel the flagged message was posted in.
+    channel_id: Option<Id>,
+    /// `flagged_message_id`: the message the alert names.
+    flagged_message_id: Option<Id>,
+    /// `keyword`: the word that caught the message, when a keyword rule did.
+    keyword: Option<String>,
+    /// `rule_name`: the rule that caught it.
+    rule_name: Option<String>,
+    /// `decision_outcome`: `blocked` when the rule blocked the message rather than flagging it.
+    decision_outcome: Option<String>,
+}
+
+fn alert_message_fields(message: &Message) -> AlertFields {
+    let Some(embed) = rule_alert(message) else {
+        return AlertFields::default();
+    };
+    let field = |name: &str| {
+        embed
+            .fields
+            .iter()
+            .find(|field| field.name == name)
+            .map(|field| field.value.clone())
+    };
+    AlertFields {
+        channel_id: field("channel_id").and_then(|value| value.parse().ok()),
+        flagged_message_id: field("flagged_message_id").and_then(|value| value.parse().ok()),
+        keyword: field("keyword"),
+        rule_name: field("rule_name"),
+        decision_outcome: field("decision_outcome"),
+    }
 }
 
 /// `Oj` of module 233444: the footer's second button.
@@ -282,29 +382,41 @@ impl Root {
             })
     }
 
-    /// The line of `iC` for a raid card, for the system row.
-    pub(super) fn automod_raid_line(
+    /// The line of `iC` for an incident notification card, for the system row.
+    fn automod_notification_line(
         &self,
         message: &Message,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fields = raid_fields(message);
+        let kind = alert_kind(message).unwrap_or(AlertKind::Other);
+        let raid = kind == AlertKind::Raid;
         let guild = self.guild_of_channel(message.channel_id);
+        let guild_name = guild
+            .and_then(|guild| self.stores.guild(guild))
+            .map(|known| known.name.clone());
         let id = message.id;
-        let hover_key = format!("automod-avatar:{id}");
-        let animated = self.avatar_hovered(&hover_key) && !super::motion::reduced();
-        let avatar = self
-            .images
-            .get(if animated { AVATAR_ANIMATED } else { AVATAR })
-            .or_else(|| self.images.get(AVATAR))
-            .cloned();
-        let local = message.timestamp.with_timezone(&chrono::Local);
-        let time = super::header_time(local, chrono::Local::now());
-        let dm_raid = fields.raid_type.as_deref() == Some(DM_RAID);
-        let title = if dm_raid {
-            dc_intl::t("8+lHUb")
-        } else {
-            dc_intl::t("xMwcwV")
+        let dm_raid = raid && fields.raid_type.as_deref() == Some(DM_RAID);
+        let embed = message
+            .embeds
+            .iter()
+            .find(|embed| embed.kind == "auto_moderation_notification");
+        let title: String = match kind {
+            AlertKind::Raid if dm_raid => dc_intl::t("8+lHUb").to_owned(),
+            AlertKind::Raid => dc_intl::t("xMwcwV").to_owned(),
+            AlertKind::MentionRaid => dc_intl::t("C2uIXE").to_owned(),
+            AlertKind::ActivityAlertsEnabled => dc_intl::t("lVLiFp").to_owned(),
+            AlertKind::InteractionBlocked => dc_intl::format(
+                "AkqI0g",
+                &[(
+                    "guildName",
+                    guild_name.as_deref().unwrap_or_default().into(),
+                )],
+            ),
+            // An unknown type keeps the embed's own title, so it is never drawn blank.
+            AlertKind::Other => embed
+                .and_then(|embed| embed.title.clone())
+                .unwrap_or_else(|| dc_intl::t("xMwcwV").to_owned()),
         };
         let mut subheader = div().flex().flex_row().items_center().gap(px(4.));
         let small = |text: String| {
@@ -315,37 +427,53 @@ impl Root {
                 .text_color(color("--text-default"))
                 .child(text)
         };
-        if let Some(count) = fields.join_attempts {
+        let mut subheader_has = false;
+        if raid && let Some(count) = fields.join_attempts {
             subheader = subheader.child(small(dc_intl::format(
                 "4ylIiu",
                 &[("joinCount", count.into())],
             )));
+            subheader_has = true;
         }
-        if let Some(count) = fields.dms_sent {
+        if raid && let Some(count) = fields.dms_sent {
             subheader = subheader.child(small(dc_intl::format(
                 "5C8Mh3",
                 &[("dmsSent", count.into())],
             )));
+            subheader_has = true;
         }
         if let Some(at) = fields.raid_datetime {
-            subheader = subheader
-                .child(dot())
-                .child(small(from_now(at, chrono::Utc::now())));
+            if subheader_has {
+                subheader = subheader.child(dot());
+            }
+            subheader = subheader.child(small(from_now(at, chrono::Utc::now())));
         }
-        let content = fields.raid_datetime.map(|at| {
-            // `toLocaleString(currentLocale, yc)` with `yc` of module 903093: `{month: "numeric", day: "numeric",
-            // hour: "numeric", minute: "2-digit"}`, in en-US "11/19, 2:51 AM".
-            let local = at.with_timezone(&chrono::Local);
-            let date_time = local.format("%-m/%-d, %-I:%M %p").to_string();
+        let muted = |text: String| {
             div()
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .text_color(color("--text-muted"))
-                .child(dc_intl::format(
+                .child(text)
+        };
+        let content = match kind {
+            AlertKind::Raid => fields.raid_datetime.map(|at| {
+                // `toLocaleString(currentLocale, yc)` with `yc` of module 903093: `{month: "numeric", day: "numeric",
+                // hour: "numeric", minute: "2-digit"}`, in en-US "11/19, 2:51 AM".
+                let local = at.with_timezone(&chrono::Local);
+                let date_time = local.format("%-m/%-d, %-I:%M %p").to_string();
+                muted(dc_intl::format(
                     "4QIIZl",
                     &[("dateTime", date_time.as_str().into())],
                 ))
-        });
+            }),
+            // A mention raid says what the restrictions are; it has no join or DM counts.
+            AlertKind::MentionRaid => Some(muted(dc_intl::t("SWIWEV").to_owned())),
+            AlertKind::ActivityAlertsEnabled => Some(muted(dc_intl::t("QV/8u5").to_owned())),
+            AlertKind::InteractionBlocked => None,
+            AlertKind::Other => embed
+                .and_then(|embed| embed.description.clone())
+                .map(muted),
+        };
         let text_button = |key: &'static str, label: &'static str| {
             div()
                 .id(SharedString::from(format!("{key}-{id}")))
@@ -369,6 +497,7 @@ impl Root {
                 })
         });
         let footer = guild
+            .filter(|_| matches!(kind, AlertKind::Raid | AlertKind::MentionRaid))
             .filter(|guild| self.incident_actions_shown(*guild))
             .map(|guild| {
                 div()
@@ -472,6 +601,46 @@ impl Root {
                     .children(content),
             )
             .children(footer);
+        self.automod_alert_row(
+            message,
+            Some(div().child(dc_intl::t("ufawcw")).into_any_element()),
+            card.into_any_element(),
+            cx,
+        )
+    }
+
+    /// The line of `iC` for any AutoMod alert message: an incident notification, or a rule alert's flagged message.
+    pub(super) fn automod_alert_line(
+        &self,
+        message: &Message,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if rule_alert(message).is_some() {
+            self.automod_message_line(message, cx)
+        } else {
+            self.automod_notification_line(message, cx)
+        }
+    }
+
+    /// The row shell of module 888675 (`mainContainer_q-l2Gj`): AutoMod's 40px avatar in the gutter, "AutoMod", the
+    /// OFFICIAL tag, the text after it ("safety alert!" for a notification), the time, then the card.
+    fn automod_alert_row(
+        &self,
+        message: &Message,
+        trailing: Option<AnyElement>,
+        card: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = message.id;
+        let hover_key = format!("automod-avatar:{id}");
+        let animated = self.avatar_hovered(&hover_key) && !super::motion::reduced();
+        let avatar = self
+            .images
+            .get(if animated { AVATAR_ANIMATED } else { AVATAR })
+            .or_else(|| self.images.get(AVATAR))
+            .cloned();
+        let local = message.timestamp.with_timezone(&chrono::Local);
+        let time = super::header_time(local, chrono::Local::now());
         let alert_msg_id = message.id;
         let alert_channel = message.channel_id;
         let alert_guild = self.guild.unwrap_or(0);
@@ -536,12 +705,12 @@ impl Root {
                                 format!("automod-tag-{id}"),
                                 cx,
                             )))
-                            .child(
+                            .children(trailing.map(|trailing| {
                                 div()
                                     .ml(px(2.))
                                     .text_color(color("--text-strong"))
-                                    .child(dc_intl::t("ufawcw")),
-                            )
+                                    .child(trailing)
+                            }))
                             .child(
                                 div()
                                     .ml(px(8.))
@@ -556,6 +725,231 @@ impl Root {
             .into_any_element()
     }
 
+    /// A rule alert's card (module 117096 `6829`, styles `bbJCi7`/`CKGXbh`/`k0hQNw`): the author whose message AutoMod
+    /// caught, the message itself on the AutoMod background (clicking it jumps to the message), the keyword and rule
+    /// that caught it, and the moderation actions.
+    fn automod_message_line(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
+        let Some(embed) = rule_alert(message) else {
+            return div().into_any_element();
+        };
+        let fields = alert_message_fields(message);
+        let id = message.id;
+        let guild = self.guild_of_channel(message.channel_id);
+        // The alert is sent as the member whose message it names, so the card's header is the message's author. An
+        // alert sent by the system account instead names them in the embed's author.
+        let author = message.author.clone();
+        let (name, avatar_key) = if author.system {
+            match (embed.author.clone(), embed.author_icon.clone()) {
+                (Some(name), icon) => (name, icon),
+                (None, _) => (author.display_name().to_owned(), None),
+            }
+        } else {
+            (
+                self.guild_display_name_in(guild, &author),
+                Some(self.guild_avatar_source_in(&author, guild).0),
+            )
+        };
+        let avatar = avatar_key.and_then(|key| self.images.get(&key).cloned());
+        let content = embed.description.clone().unwrap_or_default();
+        let jump = fields
+            .flagged_message_id
+            .filter(|_| fields.channel_id.is_some())
+            .zip(fields.channel_id);
+        let link = |key: &'static str, label: &'static str| {
+            div()
+                .id(SharedString::from(format!("{key}-{id}")))
+                .flex_none()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight(500.))
+                .text_color(color("--brand-500"))
+                .hover(|style| style.underline())
+                .child(label)
+        };
+        let footer = guild
+            .filter(|guild| self.incident_actions_shown(*guild))
+            .map(|guild| {
+                let channel = message.channel_id;
+                let author_id = author.id;
+                let mut row = div()
+                    .px(px(16.))
+                    .py(px(4.))
+                    .bg(color("--background-base-lowest"))
+                    .rounded_b(px(8.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        div()
+                            .mr(px(8.))
+                            .flex_none()
+                            .child(icon("guild_menu_privacy", 16., "--brand-500")),
+                    )
+                    .child(
+                        div().p(px(4.)).flex().child(
+                            link("automod-alert-actions", dc_intl::t("DEoVWZ")).on_click(
+                                cx.listener(move |this, click: &gpui::ClickEvent, _, cx| {
+                                    this.open_context_menu(
+                                        super::context_menu::Target::ModerationUser {
+                                            user: author_id,
+                                            guild,
+                                            channel: Some(channel),
+                                            alert_id: Some(id),
+                                            show_transfer_ownership: true,
+                                        },
+                                        click.position(),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                    );
+                if let Some((target, flagged)) = jump {
+                    row = row.child(dot()).child(
+                        div().p(px(4.)).flex().child(
+                            link("automod-alert-surrounding", dc_intl::t("jtkj06")).on_click(
+                                cx.listener(move |this, _, _, _| {
+                                    this.jump_to_message_id(flagged, target, true, None);
+                                }),
+                            ),
+                        ),
+                    );
+                }
+                row.child(dot()).child(
+                    div().p(px(4.)).flex().child(
+                        link("automod-alert-report", dc_intl::t("94JbM3")).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_automod_feedback(guild, channel, id, cx);
+                            }),
+                        ),
+                    ),
+                )
+            });
+        let mut subheader = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_wrap()
+            .gap(px(4.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--text-muted"));
+        let mut subheader_has = false;
+        if let Some(keyword) = &fields.keyword {
+            subheader = subheader.child(dc_intl::format(
+                "SYIUTR",
+                &[("keyword", keyword.as_str().into())],
+            ));
+            subheader_has = true;
+        }
+        if let Some(rule) = &fields.rule_name {
+            if subheader_has {
+                subheader = subheader.child(dot());
+            }
+            subheader = subheader.child(dc_intl::format(
+                "ZoOyKB",
+                &[("ruleName", rule.as_str().into())],
+            ));
+        }
+        let content_box = div()
+            .rounded(px(4.))
+            .bg(color("--message-automod-background-default"))
+            .px(px(4.))
+            .py(px(1.))
+            .text_size(px(16.))
+            .line_height(px(22.))
+            .text_color(color("--text-default"))
+            .child(content);
+        let content_box = match jump {
+            Some((target, flagged)) => content_box
+                .id(SharedString::from(format!("automod-flagged-{id}")))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, _| {
+                    this.jump_to_message_id(flagged, target, true, None);
+                }))
+                .into_any_element(),
+            None => content_box.into_any_element(),
+        };
+        let card = div()
+            .mt(px(4.))
+            .mb(px(12.))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(color("--background-base-lower"))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .p(px(12.))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .flex_none()
+                            .rounded_full()
+                            .overflow_hidden()
+                            .children(avatar.map(|avatar| img(avatar).size(px(32.)))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .line_height(px(20.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-default"))
+                                    .child(name),
+                            )
+                            .child(content_box)
+                            .child(subheader),
+                    ),
+            )
+            .children(footer);
+        let sentence = self.automod_alert_sentence(&fields);
+        self.automod_alert_row(message, Some(sentence), card.into_any_element(), cx)
+    }
+
+    /// `P` of module 233444 with the alert's channel: "{...} has blocked a message in {channel}" when the decision
+    /// blocked it, "has flagged a message in {channel}" otherwise; the channel name is bold and muted. The name is
+    /// `unknown-channel` when the channel is not loaded.
+    fn automod_alert_sentence(&self, fields: &AlertFields) -> AnyElement {
+        let blocked = fields.decision_outcome.as_deref() == Some("blocked");
+        let channel = fields.channel_id.and_then(|channel| {
+            self.stores.guilds.iter().find_map(|known| {
+                known
+                    .channels
+                    .iter()
+                    .find(|known| known.id == channel)
+                    .map(|known| known.name.clone())
+            })
+        });
+        let channel = channel.unwrap_or_else(|| dc_intl::t("J90oLW").to_owned());
+        let mut row = div().flex().flex_row().items_center().flex_wrap();
+        for (text, tag) in dc_intl::format_runs(
+            if blocked { "lOIOSK" } else { "IZg0VQ" },
+            &[("channelHook", dc_intl::Arg::from(channel))],
+        ) {
+            row = row.child(
+                div()
+                    .when(tag.as_deref() == Some("channelHook"), |this| {
+                        this.font_weight(FontWeight(500.))
+                            .text_color(color("--text-muted"))
+                    })
+                    .child(text),
+            );
+        }
+        row.into_any_element()
+    }
     /// The resolved button of the card: module 580812 with its Other text box.
     pub(super) fn open_raid_resolve(
         &mut self,
@@ -628,6 +1022,101 @@ mod tests {
             dc_intl::t(RESOLUTIONS[0].1),
             "Increased activity from normal members. No action needed."
         );
+    }
+
+    fn incident(notification_type: Option<&str>) -> Message {
+        let fields = notification_type
+            .map(|kind| {
+                serde_json::json!([{"name": "notification_type", "value": kind, "inline": false}])
+            })
+            .unwrap_or_else(|| serde_json::json!([]));
+        Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "2",
+            "author": { "id": "3", "username": "AutoMod" },
+            "timestamp": "2026-12-05T14:03:00.000Z",
+            "content": "",
+            "type": 24,
+            "embeds": [{ "type": "auto_moderation_notification", "fields": fields }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn every_incident_notification_type_gets_its_card() {
+        assert_eq!(alert_kind(&incident(None)), Some(AlertKind::Raid));
+        assert_eq!(alert_kind(&incident(Some("raid"))), Some(AlertKind::Raid));
+        assert_eq!(
+            alert_kind(&incident(Some("mention_raid"))),
+            Some(AlertKind::MentionRaid)
+        );
+        assert_eq!(
+            alert_kind(&incident(Some("activity_alerts_enabled"))),
+            Some(AlertKind::ActivityAlertsEnabled)
+        );
+        assert_eq!(
+            alert_kind(&incident(Some("interaction_blocked"))),
+            Some(AlertKind::InteractionBlocked)
+        );
+        assert_eq!(
+            alert_kind(&incident(Some("something_new"))),
+            Some(AlertKind::Other)
+        );
+        assert!(is_alert_card(&incident(Some("mention_raid"))));
+    }
+
+    fn rule_alert_message(fields: serde_json::Value) -> Message {
+        Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "2",
+            "author": { "id": "3", "username": "AutoMod" },
+            "timestamp": "2026-12-05T14:03:00.000Z",
+            "content": "",
+            "type": 24,
+            "embeds": [{
+                "type": "auto_moderation_message",
+                "description": "the flagged message",
+                "author": { "name": "ada", "proxy_icon_url": "https://cdn.example/ada.png" },
+                "fields": fields,
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_rule_alert_draws_its_own_card_and_is_not_an_incident_notification() {
+        let alert = rule_alert_message(serde_json::json!([
+            { "name": "channel_id", "value": "42" },
+            { "name": "flagged_message_id", "value": "43" },
+        ]));
+        assert_eq!(alert_kind(&alert), None);
+        assert!(is_alert_card(&alert));
+        assert_eq!(
+            rule_alert_avatar(&alert).as_deref(),
+            Some("https://cdn.example/ada.png")
+        );
+        let fields = alert_message_fields(&alert);
+        assert_eq!(fields.channel_id, Some(42));
+        assert_eq!(fields.flagged_message_id, Some(43));
+        // Without the ids the card still draws; only the jump and the channel line need them.
+        let bare = rule_alert_message(serde_json::json!([]));
+        assert_eq!(alert_message_fields(&bare), AlertFields::default());
+        // A notification embed wins over a rule alert embed: that message draws the incident card.
+        let both = Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "2",
+            "author": { "id": "3", "username": "AutoMod" },
+            "timestamp": "2026-12-05T14:03:00.000Z",
+            "content": "",
+            "type": 24,
+            "embeds": [
+                { "type": "auto_moderation_message", "fields": [] },
+                { "type": "auto_moderation_notification", "fields": [] }
+            ]
+        }))
+        .unwrap();
+        assert!(rule_alert(&both).is_none());
+        assert_eq!(alert_kind(&both), Some(AlertKind::Raid));
     }
 
     #[test]
