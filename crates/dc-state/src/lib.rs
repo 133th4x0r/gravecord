@@ -5330,7 +5330,7 @@ impl Stores {
         for &guild in &pins.active_guilds {
             if let Some(list) = self.member_lists.get(&guild) {
                 let entry = guild_member_pins.entry(guild).or_default();
-                for row in &list.rows {
+                for row in list.rows.populated_values() {
                     if let member_list::Row::Member { user, .. } = row {
                         entry.insert(user.id);
                     }
@@ -5375,6 +5375,9 @@ impl Stores {
         user_pins.extend(self.members.user_ids());
 
         // 5. Prune rich guild presences, `PresenceStore::asked`, and flat `presences` status map.
+        if let Some(sync) = self.spotify.syncing_with() {
+            user_pins.insert(sync.user_id);
+        }
         report.presences_evicted =
             self.presence
                 .prune_to(budget.max_presences, &pins.active_guilds, &user_pins);

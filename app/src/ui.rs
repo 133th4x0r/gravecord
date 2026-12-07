@@ -100,6 +100,21 @@ mod context_menu;
 mod crawl_reset;
 mod create_channel;
 mod dangerous_link;
+
+/// Whether `key` is a large public JSON dataset streamed directly off the HTTP thread into a packed
+/// disk table without constructing an intermediate `serde_json::Value` AST.
+pub(crate) fn is_streaming_public_dataset(key: &str) -> bool {
+    key == dangerous_link::BAD_DOMAINS_KEY || plugin_hooks::is_streaming_public_dataset(key)
+}
+
+/// Stream-parses raw bytes of a large public dataset on a background worker thread and spills its
+/// packed lookup table to `cache_dir()`.
+pub(crate) fn ingest_public_dataset(key: &str, url: &str, bytes: &[u8]) -> bool {
+    if key == dangerous_link::BAD_DOMAINS_KEY {
+        return dangerous_link::ingest_bytes(bytes);
+    }
+    plugin_hooks::ingest_public_dataset(key, url, bytes)
+}
 mod deep_link_route;
 mod departure;
 mod destructive;
@@ -1854,6 +1869,7 @@ impl Root {
             this.refresh_autocomplete(false, cx)
         })
         .detach();
+        let persisted_full_view = voice_view::PersistedFullView::load();
         Self {
             stores: {
                 let mut stores = Stores::default();
@@ -2090,7 +2106,10 @@ impl Root {
             how_boosting_works: None,
             guild_room_selector: None,
             game_org_error_modal: None,
-            app_channels: app_channel::AppChannelState::default(),
+            app_channels: app_channel::AppChannelState {
+                full_chat_channels: persisted_full_view.app_full_chat,
+                ..app_channel::AppChannelState::default()
+            },
             join_request_reject_modal: None,
             guild_friends_modal: None,
             powerup_coachmark: None,
@@ -2156,7 +2175,11 @@ impl Root {
             view_reactions: None,
             polls: poll::PollUi::default(),
             audio_menu: None,
-            vv: voice_view::State::default(),
+            vv: {
+                let mut vv = voice_view::State::default();
+                vv.full_chat = persisted_full_view.voice_full_chat;
+                vv
+            },
             call_volume: call_volume::State::default(),
             stream_previews: stream_previews::Previews::default(),
             stream_zoom: stream_zoom::State::default(),
@@ -2364,7 +2387,7 @@ impl Root {
             upload_scroll: gpui::ScrollHandle::new(),
             composer_scroll: gpui::ScrollHandle::new(),
             thread_side: None,
-            forum_post_full_view: None,
+            forum_post_full_view: persisted_full_view.forum_post_full_view,
             header_title_clip: Rc::default(),
             composer_caret_seen: Rc::default(),
             edit_scroll: gpui::ScrollHandle::new(),
@@ -2719,12 +2742,12 @@ impl Root {
             Update::Tray(action) => self.tray_action(action, cx),
             Update::Updater => cx.notify(),
             Update::SpotifySocket { account, connected } => {
-                self.stores
-                    .spotify
-                    .set_socket_connected(&account, connected);
-                self.spotify_devices_changed(cx);
-                cx.notify();
+                self.spotify_socket_changed(&account, connected, cx);
             }
+            Update::SpotifySyncConfirmed {
+                generation,
+                drift_ms,
+            } => self.spotify_sync_confirmed(generation, drift_ms, cx),
             Update::SpotifyReply { request, reply } => self.spotify_reply(request, reply, cx),
             Update::Slowmode {
                 channel,
@@ -2900,6 +2923,9 @@ impl Root {
                     self.select(guild_id, next);
                     cx.notify();
                 }
+                if name == "SPOTIFY_ACCOUNT_ACCESS_TOKEN" {
+                    self.spotify_account_authorized(cx);
+                }
                 self.spotify_devices_changed(cx);
                 self.spotify_loading_changed();
                 if name == "READY" {
@@ -2957,7 +2983,10 @@ impl Root {
                 // The Spotify activity of the account's own presence (modules 655116, 491009 and 894768).
                 if matches!(
                     name.as_str(),
-                    "SPOTIFY_PLAYER_STATE" | "SPOTIFY_PLAYER_PLAY" | "USER_CONNECTIONS_UPDATE"
+                    "SPOTIFY_PLAYER_STATE"
+                        | "SPOTIFY_PLAYER_PLAY"
+                        | "USER_CONNECTIONS_UPDATE"
+                        | "SPOTIFY_ACCOUNT_ACCESS_TOKEN_REVOKE"
                 ) {
                     self.spotify_presence_changed(cx);
                 }
@@ -3078,6 +3107,17 @@ impl Root {
                 if name == "PRESENCE_UPDATE" {
                     self.request_presence_image_of(&data);
                     self.listen_along_presence(&data, cx);
+                }
+                if matches!(
+                    name.as_str(),
+                    "READY_SUPPLEMENTAL"
+                        | "PRESENCES_REPLACE"
+                        | "GUILD_CREATE"
+                        | "GUILD_MEMBERS_CHUNK"
+                        | "GUILD_MEMBER_LIST_UPDATE"
+                ) && self.stores.spotify.syncing_with().is_some()
+                {
+                    self.listen_along_recheck(cx);
                 }
                 if name == "MESSAGE_CREATE" {
                     self.notify_message(&data, cx);
@@ -4933,13 +4973,16 @@ impl Root {
         // (778858 `transitionToGuildSync` never routes to a server without a channel).
         let channel = channel.or_else(|| self.last_channel_of(guild));
         let same_channel = channel == self.channel;
+        let route_changed = !same_channel
+            || self.guild != Some(guild)
+            || self.shop_active()
+            || self.discover_active()
+            || self.quests_active()
+            || self.nitro_open;
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         self.better_backreading_save_current();
         if !same_channel {
             self.thread_side = None;
-            self.forum_post_full_view = None;
-            self.vv.full_chat.clear();
-            self.app_channels.full_chat_channels.clear();
             motion::arrival::clear();
             motion::reactions::clear();
         }
@@ -4980,6 +5023,9 @@ impl Root {
         }
         self.guild = Some(guild);
         self.channel = channel;
+        if route_changed {
+            self.trim_offscreen_encoded_on_route_change();
+        }
         if !same_channel {
             self.pins_loading_more = false;
             self.picker = None;
@@ -6269,7 +6315,7 @@ impl Root {
         });
         let roles = self.current_guild().map(|guild| &guild.roles);
         let first_activity = list.and_then(|list| {
-            list.rows.iter().find_map(|row| match row {
+            list.rows.populated_values().find_map(|row| match row {
                 MemberRow::Member { user, .. } if self.has_presence_line(user, self.guild) => {
                     Some(user.id)
                 }
@@ -6277,13 +6323,13 @@ impl Root {
             })
         });
         let first_nameplate = list.and_then(|list| {
-            list.rows.iter().find_map(|row| match row {
+            list.rows.populated_values().find_map(|row| match row {
                 MemberRow::Member { user, .. } if user.nameplate.is_some() => Some(user.id),
                 _ => None,
             })
         });
         let first_styled = list.and_then(|list| {
-            list.rows.iter().find_map(|row| match row {
+            list.rows.populated_values().find_map(|row| match row {
                 MemberRow::Member { user, .. } if self.name_styles(user, self.guild).is_some() => {
                     Some(user.id)
                 }
@@ -6291,14 +6337,15 @@ impl Root {
             })
         });
         let first_decoration = list.and_then(|list| {
-            list.rows.iter().find_map(|row| match row {
+            list.rows.populated_values().find_map(|row| match row {
                 MemberRow::Member { user, .. } if self.equipped_decoration(user).is_some() => {
                     Some(user.id)
                 }
                 _ => None,
             })
         });
-        let all_rows = list.map(|list| list.rows.as_slice()).unwrap_or_default();
+        let empty_rows = dc_state::member_list::SparseRows::default();
+        let all_rows = list.map_or(&empty_rows, |list| &list.rows);
         // Only the rows near the visible part are built; spacers of the exact height stand in for the rest.
         let full_heights = self.member_row_heights(list);
         let filtered_indices = self.client_side_block_member_indices(all_rows, self.guild);
@@ -9244,7 +9291,6 @@ impl Root {
                     } else {
                         let guild = this.guild;
                         if let Some(guild) = guild {
-                            this.vv.full_chat.remove(&target);
                             this.select(guild, Some(target));
                             this.request_images();
                             if this.composer_reachable() {
@@ -9427,7 +9473,6 @@ impl Root {
                                                         move |this, _, window, cx| {
                                                             cx.stop_propagation();
                                                             if let Some(guild) = this.guild {
-                                                                this.vv.full_chat.remove(&target);
                                                                 this.vv.chat_open.insert(target);
                                                                 this.select(guild, Some(target));
                                                                 if this.composer_reachable() {
@@ -9535,7 +9580,7 @@ impl Root {
             let hash = known.banner.as_deref()?;
             let key = format!("guild-banner:{}", known.id);
             if let Some(image) = self.images.get(&key) {
-                Some(image.clone())
+                Some((key, image.clone()))
             } else {
                 self.images.want(key, guild_banner_url(known.id, hash));
                 None
@@ -9831,6 +9876,16 @@ impl Root {
                 // Sits underneath the pinned 49px header and the transparent 81px scroll spacer,
                 // dimming smoothly as scrolled content rises over it.
                 let banner_img = guild_banner.clone();
+                // A GIF banner plays: its frames go through the GIF tile streamer, like every other animated
+                // picture; a still banner is drawn by the tile as it is.
+                let banner_layer = banner_img.map(|(key, image)| {
+                    let scale = self.ui_scale.get();
+                    let pixels = (
+                        (self.sidebar_width() * scale).round().max(1.) as u32,
+                        (130. * scale).round().max(1.) as u32,
+                    );
+                    self.gif_art_pixels(&key, image, pixels, 0., None, cx)
+                });
                 sidebar.child(
                     div()
                         .absolute()
@@ -9846,9 +9901,7 @@ impl Root {
                                 .w_full()
                                 .h(px(130.))
                                 .relative()
-                                .children(banner_img.map(|image| {
-                                    img(image).size_full().object_fit(gpui::ObjectFit::Cover)
-                                }))
+                                .children(banner_layer)
                                 .child(
                                     div()
                                         .absolute()
@@ -10220,11 +10273,13 @@ impl Root {
         let quest_bar = self.quest_bar(cx);
         let activity_panel = self.activity_panel(cx);
         let clips_panels = self.clips_panels(cx);
+        let listen_along_bar = self.spotify_listen_along_bar(cx);
         let music_panels = self.music_controls_panels(cx);
         let voice_panel = self.voice_panel(cx);
         let has_upper_panel = quest_bar.is_some()
             || activity_panel.is_some()
             || clips_panels.is_some()
+            || listen_along_bar.is_some()
             || !music_panels.is_empty()
             || voice_panel.is_some();
         let top_rounded = !has_upper_panel;
@@ -10852,6 +10907,7 @@ impl Root {
             .children(quest_bar)
             .children(activity_panel)
             .children(clips_panels)
+            .children(listen_along_bar)
             .children(music_panels)
             .children(voice_panel)
             .child(row)
@@ -20001,7 +20057,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             if active {
                 // Clear occlusion and restore priority class / EcoQoS synchronously before flushing
                 // held updates so the focus-restore frame never runs throttled on efficiency cores.
-                let was_occluded = memory_release::on_window_focused();
+                let was_occluded = memory_release::on_window_focused(window);
                 this.update_power_mode(cx);
                 this.flush_held_updates(cx);
                 if was_occluded {
@@ -20014,10 +20070,10 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);
                 // Once focus has settled: it may only have moved to another window of the client.
-                cx.defer_in(window, move |this, _, cx| {
+                cx.defer_in(window, move |this, window, cx| {
                     if memory_release::client_unfocused(cx) {
                         let became_unoccluded =
-                            memory_release::on_window_unfocused(this.weak.clone(), cx);
+                            memory_release::on_window_unfocused(this.weak.clone(), window, cx);
                         this.update_power_mode(cx);
                         if became_unoccluded {
                             cx.notify();
@@ -20672,7 +20728,14 @@ pub(super) fn guild_icon_url(guild_id: Id, hash: &str) -> String {
 }
 
 pub(super) fn guild_banner_url(guild_id: Id, hash: &str) -> String {
-    format!("https://cdn.discordapp.com/banners/{guild_id}/{hash}.webp?size=512")
+    // Module 486020's `getGuildBannerURL`: only an `a_` hash is a GIF, and only `animated=true` makes the CDN
+    // answer with the moving file rather than its first frame.
+    let animated = if avatar_play::is_animated(hash) {
+        "&animated=true"
+    } else {
+        ""
+    };
+    format!("https://cdn.discordapp.com/banners/{guild_id}/{hash}.webp?size=512{animated}")
 }
 
 fn request_image_in(
@@ -21082,6 +21145,18 @@ mod tests {
         assert!(!requested.contains("guild-banner:555"));
         assert!(!images.contains_key("guild-banner:555"));
         assert_eq!(images.remembered_url("guild-banner:555"), None);
+    }
+
+    #[test]
+    fn an_animated_guild_banner_asks_for_the_moving_file() {
+        assert_eq!(
+            super::guild_banner_url(555, "a_ban_v1"),
+            "https://cdn.discordapp.com/banners/555/a_ban_v1.webp?size=512&animated=true"
+        );
+        assert_eq!(
+            super::guild_banner_url(555, "ban_v1"),
+            "https://cdn.discordapp.com/banners/555/ban_v1.webp?size=512"
+        );
     }
 
     #[test]
