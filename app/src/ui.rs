@@ -9580,7 +9580,7 @@ impl Root {
             let hash = known.banner.as_deref()?;
             let key = format!("guild-banner:{}", known.id);
             if let Some(image) = self.images.get(&key) {
-                Some(image.clone())
+                Some((key, image.clone()))
             } else {
                 self.images.want(key, guild_banner_url(known.id, hash));
                 None
@@ -9876,6 +9876,16 @@ impl Root {
                 // Sits underneath the pinned 49px header and the transparent 81px scroll spacer,
                 // dimming smoothly as scrolled content rises over it.
                 let banner_img = guild_banner.clone();
+                // A GIF banner plays: its frames go through the GIF tile streamer, like every other animated
+                // picture; a still banner is drawn by the tile as it is.
+                let banner_layer = banner_img.map(|(key, image)| {
+                    let scale = self.ui_scale.get();
+                    let pixels = (
+                        (self.sidebar_width() * scale).round().max(1.) as u32,
+                        (130. * scale).round().max(1.) as u32,
+                    );
+                    self.gif_art_pixels(&key, image, pixels, 0., None, cx)
+                });
                 sidebar.child(
                     div()
                         .absolute()
@@ -9891,9 +9901,7 @@ impl Root {
                                 .w_full()
                                 .h(px(130.))
                                 .relative()
-                                .children(banner_img.map(|image| {
-                                    img(image).size_full().object_fit(gpui::ObjectFit::Cover)
-                                }))
+                                .children(banner_layer)
                                 .child(
                                     div()
                                         .absolute()
@@ -20720,7 +20728,14 @@ pub(super) fn guild_icon_url(guild_id: Id, hash: &str) -> String {
 }
 
 pub(super) fn guild_banner_url(guild_id: Id, hash: &str) -> String {
-    format!("https://cdn.discordapp.com/banners/{guild_id}/{hash}.webp?size=512")
+    // Module 486020's `getGuildBannerURL`: only an `a_` hash is a GIF, and only `animated=true` makes the CDN
+    // answer with the moving file rather than its first frame.
+    let animated = if avatar_play::is_animated(hash) {
+        "&animated=true"
+    } else {
+        ""
+    };
+    format!("https://cdn.discordapp.com/banners/{guild_id}/{hash}.webp?size=512{animated}")
 }
 
 fn request_image_in(
@@ -21130,6 +21145,18 @@ mod tests {
         assert!(!requested.contains("guild-banner:555"));
         assert!(!images.contains_key("guild-banner:555"));
         assert_eq!(images.remembered_url("guild-banner:555"), None);
+    }
+
+    #[test]
+    fn an_animated_guild_banner_asks_for_the_moving_file() {
+        assert_eq!(
+            super::guild_banner_url(555, "a_ban_v1"),
+            "https://cdn.discordapp.com/banners/555/a_ban_v1.webp?size=512&animated=true"
+        );
+        assert_eq!(
+            super::guild_banner_url(555, "ban_v1"),
+            "https://cdn.discordapp.com/banners/555/ban_v1.webp?size=512"
+        );
     }
 
     #[test]
