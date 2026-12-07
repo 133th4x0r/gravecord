@@ -20,8 +20,8 @@ use crate::spinner::{self, Clip};
 use crate::updater::launch::{Phase, Progress};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, FontWeight, IntoElement, MouseButton,
-    Render, RenderImage, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div,
-    img, prelude::*, px, rgb, rgba, size, svg,
+    Render, RenderImage, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle,
+    WindowOptions, div, img, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -153,6 +153,8 @@ impl Status {
 pub struct UpdateSplash {
     status: Status,
     bytes: Option<(u64, u64)>,
+    speed_anchor: Option<(Instant, u64)>,
+    speed_bps: Option<f64>,
     last_byte_change: Instant,
     stalled: bool,
     progress_handle: Option<Arc<Progress>>,
@@ -167,6 +169,8 @@ impl UpdateSplash {
         Self {
             status,
             bytes: None,
+            speed_anchor: None,
+            speed_bps: None,
             last_byte_change: now,
             stalled: false,
             progress_handle,
@@ -184,6 +188,26 @@ impl UpdateSplash {
         };
         let mut dirty = self.status != next_status || self.bytes != next_bytes;
         if let Some((done, _)) = next_bytes {
+            match self.speed_anchor {
+                Some((at, start_bytes)) if done >= start_bytes => {
+                    let elapsed = now.saturating_duration_since(at).as_secs_f64();
+                    if elapsed >= 0.5 && done > start_bytes {
+                        let instant = (done - start_bytes) as f64 / elapsed;
+                        self.speed_bps = Some(match self.speed_bps {
+                            Some(prev) => prev * 0.5 + instant * 0.5,
+                            None => instant,
+                        });
+                        if elapsed >= 1.0 {
+                            self.speed_anchor = Some((now, done));
+                        }
+                        dirty = true;
+                    }
+                }
+                _ => {
+                    self.speed_anchor = Some((now, done));
+                    self.speed_bps = None;
+                }
+            }
             if self.bytes.map(|(prev, _)| prev) != Some(done) {
                 self.last_byte_change = now;
                 if self.stalled {
@@ -194,9 +218,12 @@ impl UpdateSplash {
                 && now.saturating_duration_since(self.last_byte_change) >= STALL_AFTER
             {
                 self.stalled = true;
+                self.speed_bps = None;
                 dirty = true;
             }
         } else if matches!(phase, Phase::Checking) {
+            self.speed_anchor = None;
+            self.speed_bps = None;
             if !matches!(self.status, Status::Checking) {
                 self.last_byte_change = now;
                 self.stalled = false;
@@ -207,6 +234,8 @@ impl UpdateSplash {
                 dirty = true;
             }
         } else {
+            self.speed_anchor = None;
+            self.speed_bps = None;
             self.last_byte_change = now;
             if self.stalled {
                 self.stalled = false;
@@ -226,11 +255,20 @@ impl UpdateSplash {
         }
         if let Some((done, total)) = self.bytes {
             let pct = done.saturating_mul(100) / total.max(1);
-            return Some(format!(
+            let base = format!(
                 "{pct}% \u{2022} {:.1} / {:.1} MB",
                 done as f64 / 1_000_000.,
                 total as f64 / 1_000_000.,
-            ));
+            );
+            return Some(match self.speed_bps {
+                Some(bps) if bps >= 1_000_000. => {
+                    format!("{base} \u{2022} {:.1} MB/s", bps / 1_000_000.)
+                }
+                Some(bps) if bps >= 1_000. => {
+                    format!("{base} \u{2022} {:.0} KB/s", bps / 1_000.)
+                }
+                _ => base,
+            });
         }
         if matches!(self.status, Status::Installing { .. }) {
             return Some("Preparing installer\u{2026}".to_owned());
@@ -340,6 +378,7 @@ impl Render for UpdateSplash {
             let handle = self.progress_handle.clone();
             div()
                 .id("update-splash-skip")
+                .occlude()
                 .mt(px(8.))
                 .px(px(12.))
                 .py(px(4.))
@@ -368,6 +407,7 @@ impl Render for UpdateSplash {
             .items_center()
             .justify_center()
             .pb(px(10.))
+            .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(
                 div()
@@ -413,6 +453,7 @@ impl Render for UpdateSplash {
                             .children(detail.map(|text| {
                                 div()
                                     .mt(px(8.))
+                                    .w(px(260.))
                                     .font_family(SANS)
                                     .text_size(px(12.))
                                     .line_height(px(16.))
@@ -964,5 +1005,28 @@ mod run_tests {
         assert!(!open(cx, window));
         assert!(open(cx, main));
         assert_eq!(run.seen.quit_at.get(), None);
+    }
+
+    #[test]
+    fn detail_line_formats_live_download_speed() {
+        let mut splash = UpdateSplash::new(
+            Status::Downloading {
+                current: 1,
+                total: 1,
+                progress: Some(42.),
+            },
+            None,
+        );
+        splash.bytes = Some((18_900_000, 44_600_000));
+        splash.speed_bps = Some(95_000.);
+        assert_eq!(
+            splash.detail_line().as_deref(),
+            Some("42% \u{2022} 18.9 / 44.6 MB \u{2022} 95 KB/s")
+        );
+        splash.speed_bps = Some(2_400_000.);
+        assert_eq!(
+            splash.detail_line().as_deref(),
+            Some("42% \u{2022} 18.9 / 44.6 MB \u{2022} 2.4 MB/s")
+        );
     }
 }
