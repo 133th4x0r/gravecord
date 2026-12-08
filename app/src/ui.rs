@@ -9681,6 +9681,20 @@ fn guild_banner_scroll_state(scroll_y: f32) -> BannerScrollState {
     }
 }
 
+/// The `sectionDivider_ysO7Gy` under the sidebar's top rows: an 11px margin and its 1px line.
+const SECTION_DIVIDER_HEIGHT: f32 = 12.;
+
+/// Whether the sidebar draws the section divider, and the gap above its first channel row. A Boost Goal bar with no
+/// row after it ends the top rows with its own border, and the official client starts a first channel row right
+/// under that border, with neither the divider nor the 14px gap.
+fn sidebar_section_divider(boost_bar_closes_top: bool, first_row_gap: f32) -> (bool, f32) {
+    if boost_bar_closes_top && first_row_gap > 0. {
+        (false, 0.)
+    } else {
+        (true, first_row_gap)
+    }
+}
+
 impl Root {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let guild = self.current_guild();
@@ -9708,7 +9722,8 @@ impl Root {
         let safety_row = self.member_safety_row(cx);
         let game_shop_row = self.guild_game_shop_row(cx);
         let has_boosts = self.sidebar_has_boosts();
-        let mut top_content_height = if has_banner { 81. } else { 0. } + 12. + 12.;
+        let mut top_content_height =
+            if has_banner { 81. } else { 0. } + 12. + SECTION_DIVIDER_HEIGHT;
         if channel_notice.is_some() {
             top_content_height += 56.;
         }
@@ -9787,6 +9802,16 @@ impl Root {
             // A first category follows the `sectionDivider_ysO7Gy` directly: its own 16px top padding is the gap.
             0.
         };
+        let boost_bar_closes_top = boost_row.is_some()
+            && !has_events
+            && browser_row.is_none()
+            && safety_row.is_none()
+            && game_shop_row.is_none()
+            && !has_boosts;
+        let (section_divider, rows_pt) = sidebar_section_divider(boost_bar_closes_top, rows_pt);
+        if !section_divider {
+            top_content_height -= SECTION_DIVIDER_HEIGHT;
+        }
         let mut sidebar_items: Vec<(f32, f32, bool, bool)> = Vec::new();
         self.tutorial_sidebar_begin();
         let rows: Vec<AnyElement> = guild
@@ -10245,14 +10270,16 @@ impl Root {
                                                 })),
                                         )
                                     })
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .mt(px(11.))
-                                            .mx(px(16.))
-                                            .h(px(1.))
-                                            .bg(color("--background-mod-subtle")),
-                                    )
+                                    .when(section_divider, |content| {
+                                        content.child(
+                                            div()
+                                                .flex_none()
+                                                .mt(px(SECTION_DIVIDER_HEIGHT - 1.))
+                                                .mx(px(16.))
+                                                .h(px(1.))
+                                                .bg(color("--background-mod-subtle")),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id("sidebar-channel-list")
@@ -21565,6 +21592,20 @@ mod tests {
         assert_eq!(far.progress, 1.0);
         assert_eq!(far.visible_height, 0.0);
         assert_eq!(far.header_bg_alpha, 1.0);
+    }
+
+    #[test]
+    fn a_closing_boost_goal_bar_takes_the_divider_and_gap_above_a_first_channel() {
+        use super::{SECTION_DIVIDER_HEIGHT, sidebar_section_divider};
+        // Measured against the official client: Boost Goal bar top to the first channel's icon is 59px there and
+        // was 85px here, the divider (12px) and the gap (14px).
+        assert_eq!(sidebar_section_divider(true, 14.), (false, 0.));
+        assert_eq!(SECTION_DIVIDER_HEIGHT + 14., 85. - 59.);
+        // Without the bar, or with rows after it, the divider and gap stay as they were.
+        assert_eq!(sidebar_section_divider(false, 14.), (true, 14.));
+        assert_eq!(sidebar_section_divider(false, 0.), (true, 0.));
+        // A first category keeps the divider: its own 16px top padding is the gap, not measured under the bar.
+        assert_eq!(sidebar_section_divider(true, 0.), (true, 0.));
     }
 
     #[test]
