@@ -10,6 +10,7 @@ Note: These may become obsolete as upstream `main` is updated.
 - Fixed guild GIF banners not playing
 - Fixed AutoMod alert cards not rendering
 - Fixed being able to type in read-only channels
+- Fixed avatars on the member list being blurred
 
 ## Development
 

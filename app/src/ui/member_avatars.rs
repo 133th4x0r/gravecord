@@ -55,6 +55,22 @@ struct Geometry {
     hole: f32,
 }
 
+impl Geometry {
+    /// The side of the composed frame, in device pixels: the art box at this window scale.
+    fn pixels(&self, scale: f32) -> u32 {
+        ((self.art * scale).round() as u32).max(1)
+    }
+
+    /// The art box in CSS pixels whose device size is exactly `pixels`, so the frame is drawn one texel per
+    /// device pixel and the GPU never resamples it. Rounding the pixel count and still drawing into the art
+    /// box itself (as this did, with `ceil`) left the 38.4px member box drawn from a 39px frame at 100%: a
+    /// 1.5% scale resample that softened every member-list avatar, while the 48px chat and 96px profile boxes,
+    /// whole numbers of pixels at 100%, were drawn one to one and stayed crisp.
+    fn art_box(&self, scale: f32) -> f32 {
+        self.pixels(scale) as f32 / scale
+    }
+}
+
 /// Module 960076: a `STREAMING` activity whose url is a Twitch channel or a YouTube video (487887 `yz`).
 fn is_stream(activity: &serde_json::Value) -> bool {
     super::platform_presence::stream_url(activity).is_some()
@@ -1267,7 +1283,9 @@ impl Root {
             status => status,
         };
         let status = if opts.typing { Status::Typing } else { status };
-        let pixels = (geometry.art * scale).ceil() as u32;
+        let pixels = geometry.pixels(scale);
+        // The frame is drawn into a box of exactly its own device pixels (`Geometry::art_box`).
+        let art_box = geometry.art_box(scale);
         let deco_tile_key = format!(
             "deco-live:{}:{}:{}:{}:{}:{deco_sku}",
             opts.tile_scope,
@@ -1366,9 +1384,9 @@ impl Root {
                     this.parity("member-avatar-decoration")
                 })
                 .absolute()
-                .left(px(-geometry.inset))
-                .top(px(-geometry.inset))
-                .size(px(geometry.art))
+                .left(px(-(art_box - geometry.base) / 2.))
+                .top(px(-(art_box - geometry.base) / 2.))
+                .size(px(art_box))
                 .child(
                     canvas(
                         |bounds, _, _| bounds,
@@ -1382,7 +1400,7 @@ impl Root {
                             };
                             let spec = Spec {
                                 size,
-                                pixels: (geometry.art * window.scale_factor()).ceil() as u32,
+                                pixels: geometry.pixels(window.scale_factor()),
                                 status,
                                 tint,
                                 ring: speaking_ring,
@@ -1524,6 +1542,42 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The composed frame is drawn one texel per device pixel, so the GPU never resamples it. `ceil`ing the
+    /// pixel count while drawing into the art box left the 38.4px member box drawn from a 39px frame at 100%:
+    /// a 1.5% scale resample that softened every member-list avatar, while the 48px chat and 96px profile
+    /// boxes, whole numbers of pixels at 100%, were drawn one to one and stayed crisp.
+    #[test]
+    fn the_art_box_is_drawn_at_the_frames_own_device_pixels() {
+        for scale in [1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
+            for size in [
+                Size::Small24,
+                Size::Member,
+                Size::Chat,
+                Size::PanelTile,
+                Size::Profile,
+                Size::ModalCompact,
+                Size::Modal,
+            ] {
+                let geometry = size.geometry();
+                let pixels = geometry.pixels(scale);
+                let art_box = geometry.art_box(scale);
+                assert!(
+                    (art_box * scale - pixels as f32).abs() < 0.001,
+                    "{size:?} at {scale}: {art_box} css px is not {pixels} device px"
+                );
+                // The frame is composed at the art box's device size, so the avatar layer inside it is not
+                // stretched either: the file is scaled straight to the pixels it covers on screen.
+                let feather = geometry.art / pixels as f32;
+                let side = (geometry.base / feather).round();
+                assert!(
+                    (side - geometry.base * scale).abs() <= 1.,
+                    "{size:?} at {scale}: avatar layer {side}px for {}px on screen",
+                    geometry.base * scale
+                );
+            }
+        }
+    }
 
     #[test]
     fn rows_out_of_view_for_a_while_are_evicted_but_a_recent_set_stays() {
