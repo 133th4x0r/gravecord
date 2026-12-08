@@ -97,7 +97,20 @@ pub fn enable_compact_tls_fallback() -> bool {
     false
 }
 
-fn chrome_152_emulation() -> wreq::Emulation {
+/// Restores the default Chrome 152 PQ TLS profile when compact TLS fails to connect and PQ succeeds.
+pub fn disable_compact_tls_fallback() -> bool {
+    let was = COMPACT_TLS_FALLBACK.swap(false, Ordering::Relaxed);
+    if was {
+        info!("restoring default Chrome 152 TLS profile after compact TLS connect failure");
+        if let Some(path) = TLS_PROFILE_FILE.get() {
+            let _ = std::fs::remove_file(path);
+        }
+        return true;
+    }
+    false
+}
+
+pub(crate) fn chrome_152_emulation() -> wreq::Emulation {
     let mut emulation = wreq::IntoEmulation::into_emulation(
         wreq_util::Emulation::builder()
             .profile(wreq_util::Profile::Chrome152)
@@ -405,14 +418,14 @@ pub fn client() -> wreq::Client {
         Mutex::new((built, compact))
     });
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if !guard.1
-        && compact_tls_active()
-        && let Ok(fresh) = builder_for(true)
+    let want_compact = compact_tls_active();
+    if guard.1 != want_compact
+        && let Ok(fresh) = builder_for(want_compact)
             .pool_idle_timeout(SHARED_POOL_IDLE_TIMEOUT)
             .pool_max_idle_per_host(8)
             .build()
     {
-        *guard = (fresh, true);
+        *guard = (fresh, want_compact);
     }
     guard.0.clone()
 }

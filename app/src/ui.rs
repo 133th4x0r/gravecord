@@ -1775,6 +1775,8 @@ pub struct Root {
     /// Friend currently followed by FollowVoiceUser.
     followed_voice_user: Option<crate::plugins::follow_voice_user::FollowedTarget>,
     pub ready: bool,
+    /// Bounded automatic retry count per channel after `Update::MessagesFailed`.
+    messages_retry_attempts: HashMap<Id, u8>,
     hydrated_from_cache: bool,
     /// Members the start cache brought (server, user): asked for again once the gateway is up, so none stays as the
     /// last run knew it.
@@ -2442,6 +2444,7 @@ impl Root {
             copied_file_attachment: None,
             followed_voice_user: None,
             ready: false,
+            messages_retry_attempts: HashMap::new(),
             hydrated_from_cache: false,
             start_members: Vec::new(),
             start_member_list: None,
@@ -3472,6 +3475,7 @@ impl Root {
                 let hooked = self.plugins_loaded_page(channel, true, false, &page);
                 let for_open = Some(channel) == self.channel;
                 let anchor = for_open.then(|| self.scroll_anchor()).flatten();
+                self.messages_retry_attempts.remove(&channel);
                 self.stores.load_messages_since(
                     channel,
                     hooked.as_ref().unwrap_or(&page),
@@ -3502,13 +3506,18 @@ impl Root {
                 }
                 self.kb_sync_hooks();
             }
-            Update::MessagesLoaded { spec, page } => self.window_loaded(spec, page, cx),
+            Update::MessagesLoaded { spec, page } => {
+                self.messages_retry_attempts.remove(&spec.channel);
+                self.window_loaded(spec, page, cx);
+            }
             Update::MessagesFailed { channel } => {
                 self.stores.messages_failed(channel);
                 // The open channel's first page failed: the first content is as in as it will get, so the
                 // connecting screen ends (`splash_check` runs after every update).
                 if Some(channel) == self.channel {
                     self.ready = true;
+                    regions::wake_kinds(cx, &[regions::Kind::Messages]);
+                    self.schedule_messages_retry(channel, cx);
                 }
                 cx.notify();
             }
@@ -7119,6 +7128,132 @@ impl Root {
                     .map_or(44., |row| f32::from(self.estimate_row_height(row)))
             },
             |size| f32::from(size.height),
+        )
+    }
+
+    /// Schedules a bounded automatic retry (`2s`, `5s`, `12s`) when loading the currently open channel's first page
+    /// fails, so transient network/TLS hiccups recover without stranding the chat on a blank pane.
+    fn schedule_messages_retry(&mut self, channel: Id, cx: &mut Context<Self>) {
+        if cfg!(test) || crate::storage::is_capture_run() {
+            return;
+        }
+        if self
+            .stores
+            .messages
+            .get(&channel)
+            .is_some_and(|list| !list.is_empty())
+        {
+            return;
+        }
+        const DELAYS_SECS: [u64; 3] = [2, 5, 12];
+        let attempt = self.messages_retry_attempts.entry(channel).or_insert(0);
+        let Some(&delay_secs) = DELAYS_SECS.get(usize::from(*attempt)) else {
+            return;
+        };
+        *attempt = attempt.saturating_add(1);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(delay_secs))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.channel != Some(channel) {
+                    return;
+                }
+                let still_empty = this
+                    .stores
+                    .messages
+                    .get(&channel)
+                    .is_none_or(Vec::is_empty);
+                let still_failed = this
+                    .stores
+                    .windows
+                    .get(&channel)
+                    .is_some_and(|window| window.error && !window.loading_more);
+                if still_empty && still_failed {
+                    this.begin_messages_retry(channel, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn begin_messages_retry(&mut self, channel: Id, cx: &mut Context<Self>) {
+        let window = self.stores.windows.entry(channel).or_default();
+        window.error = false;
+        window.loading_more = true;
+        let _ = self.requests.send(Request::LoadMessages { channel });
+        regions::wake_kinds(cx, &[regions::Kind::Messages]);
+        cx.notify();
+    }
+
+    /// Manual "Try again" action from the message load error state.
+    pub(super) fn retry_load_messages(&mut self, channel: Id, cx: &mut Context<Self>) {
+        self.messages_retry_attempts.remove(&channel);
+        self.begin_messages_retry(channel, cx);
+    }
+
+    /// Centered load-error state with a Retry button shown when a channel's initial message page failed and no
+    /// messages are loaded, so the message pane never stays an unrecoverable blank area.
+    pub(super) fn messages_load_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let channel = self.channel?;
+        let window = self.stores.windows.get(&channel)?;
+        if !window.error || window.loading_more {
+            return None;
+        }
+        if self
+            .stores
+            .messages
+            .get(&channel)
+            .is_some_and(|list| !list.is_empty())
+        {
+            return None;
+        }
+        Some(
+            div()
+                .parity("messages-load-error")
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .px(px(24.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color("--text-default"))
+                        .child(dc_intl::t("1zUvlw")),
+                )
+                .child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "messages-load-retry-{channel}"
+                        )))
+                        .h(px(36.))
+                        .px(px(16.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(color("--control-secondary-border-default"))
+                        .bg(color("--control-secondary-background-default"))
+                        .hover(|style| style.bg(color("--control-secondary-background-hover")))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--control-secondary-text-default"))
+                        .child(dc_intl::t("hxmQ/e"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.retry_load_messages(channel, cx);
+                        })),
+                )
+                .into_any_element(),
         )
     }
 
