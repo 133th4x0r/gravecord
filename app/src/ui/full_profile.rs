@@ -1799,9 +1799,7 @@ impl Root {
                     cx,
                 );
                 let body = div()
-                    .id(SharedString::from(format!(
-                        "full-profile-status-bubble-{user}"
-                    )))
+                    .id(SharedString::from(format!("{parity}-{user}")))
                     .relative()
                     .rounded(px(16.))
                     .bg(bubble_bg)
