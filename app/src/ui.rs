@@ -18534,6 +18534,19 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                // Topmost link/download confirmation dialogs ("Leaving Discord", "Dangerous Website Ahead",
+                // "Potential Dangerous Download") sit above profiles, popouts, settings, and shop modals,
+                // so Escape must close them first before dismissing anything underneath.
+                if keys.key == "escape" && this.leaving.take().is_some() {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape" && this.graphic_dialog_escape() {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if keys.key == "escape" && this.incoming_escape(cx) {
                     cx.stop_propagation();
                     return;

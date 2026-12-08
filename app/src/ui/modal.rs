@@ -779,8 +779,9 @@ impl Root {
                     .window_control_area(gpui::WindowControlArea::Drag)
             })
             .child(super::window_controls());
-        // Above every dialog's scrim (priorities up to 4), under the motion driver.
-        Some(deferred(bar).with_priority(5).into_any_element())
+        // Above every dialog's scrim (including Leaving Discord / CAPTCHA / shop dialogs up to 120),
+        // under tooltips (200+) and the motion driver.
+        Some(deferred(bar).with_priority(125).into_any_element())
     }
 
     /// `message_LE5yVN`: a message as it appears in a confirmation, on `--background-base-low` with a 1px ring and a

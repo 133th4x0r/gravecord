@@ -510,8 +510,8 @@ impl Root {
             crate::inline::inline(pieces, px(18.))
                 .direction(crate::inline::Direction::AutoStart)
                 .on_piece_click(move |piece, _, cx| {
-                if let Some(Some((url, label))) = links.get(piece).cloned() {
-                    let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
+                if let Some(Some((url, _))) = links.get(piece).cloned() {
+                    let _ = root.update(cx, |this, cx| this.follow_untrusted_link(&url, cx));
                 }
             })
         }))
@@ -565,8 +565,8 @@ impl Root {
             .line_clamp(lines, cut)
             .direction(crate::inline::Direction::AutoStart)
             .on_piece_click(move |piece, _, cx| {
-                if let Some(Some((url, label))) = links.get(piece).cloned() {
-                    let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
+                if let Some(Some((url, _))) = links.get(piece).cloned() {
+                    let _ = root.update(cx, |this, cx| this.follow_untrusted_link(&url, cx));
                 }
             })
             .into_any_element()

@@ -1957,12 +1957,6 @@ impl Root {
                 let (account_kind, account_id) = (account.kind.clone(), account.id.clone());
                 let name: AnyElement = match account.url.clone() {
                     Some(url) => {
-                        let label = format!(
-                            "{}, {}, {}",
-                            account.platform_name,
-                            account.name,
-                            dc_intl::t!("q5jLJB")
-                        );
                         div()
                             .id(SharedString::from(format!(
                                 "full-profile-conn-name-{user}-{index}"
@@ -1987,7 +1981,7 @@ impl Root {
                                 if this.open_in_app_account(&account_kind, &account_id, cx) {
                                     return;
                                 }
-                                this.follow_link(&url, &label, cx);
+                                this.follow_untrusted_link(&url, cx);
                             }))
                             .into_any_element()
                     }
