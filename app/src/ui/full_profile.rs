@@ -1888,7 +1888,7 @@ impl Root {
 
     /// The Connections section's list (`t5` of module 927071, `container_O2KI4e` / `connectionList_O2KI4e`: a column,
     /// 16px apart): one `t2` row per connection.
-    fn full_profile_connections(
+    pub(in crate::ui) fn full_profile_connections(
         &self,
         user: Id,
         body: Option<&Value>,
