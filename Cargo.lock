@@ -2194,6 +2194,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-themes"
+version = "0.0.0"
+dependencies = [
+ "cssparser",
+ "dc-tokens",
+ "serde",
+]
+
+[[package]]
 name = "dc-tokens"
 version = "0.0.0"
 dependencies = [
@@ -3925,6 +3934,7 @@ dependencies = [
  "dc-release",
  "dc-rpc",
  "dc-state",
+ "dc-themes",
  "dc-tokens",
  "dc-voice",
  "dc-webauthn",

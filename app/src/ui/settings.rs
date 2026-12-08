@@ -54,6 +54,7 @@ mod swatches;
 mod system;
 pub(in crate::ui) mod theme_mix_tokens;
 mod theme_state;
+mod themes;
 mod voice;
 pub(in crate::ui) mod voice_camera;
 pub(super) use actions::State as ActionsState;
@@ -111,6 +112,7 @@ pub(super) enum Page {
     /// The Gravecord group (`mods.rs`): built-in plugins, not in the pinned client.
     Mods,
     Plugins,
+    Themes,
     Backup,
     /// The Gravecord group (`tester.rs`): the updater and bug reports, not in the pinned client.
     Updates,
@@ -242,6 +244,7 @@ const GRAVECORD_SECTION: (Option<&str>, &[Entry]) = (
     &[
         entry(Page::Mods, "Gravecord", "mods"),
         entry(Page::Plugins, "Plugins", "plugins"),
+        entry(Page::Themes, "Themes", "appearance"),
         entry(Page::Backup, "Backup & Restore", "backup"),
         entry(Page::Updates, "Updates", "updates"),
         entry(Page::ReportBug, "Report a Bug", "report_bug"),
@@ -2764,6 +2767,7 @@ impl Root {
                 Page::Experiments => self.experiments_page(cx),
                 Page::Mods => self.mods_page(cx),
                 Page::Plugins => unreachable!(),
+                Page::Themes => self.themes_page(cx),
                 Page::Backup => self.backup_page(cx),
                 Page::Updates => self.updates_page(cx),
                 Page::ReportBug => self.report_bug_page(cx),
