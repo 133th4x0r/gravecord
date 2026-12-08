@@ -644,7 +644,8 @@ fn desaturated(colour: Rgba, factor: f32) -> Rgba {
 pub(crate) fn color(name: &str) -> Rgba {
     // Not in the pinned client: a plugin's colour scope (MessageLogger's deleted text, `plugin_hooks/message_logger.rs`).
     let name = plugin_hooks::scoped_token(name).unwrap_or(name);
-    let colour = settings::client_theme::overlay(name)
+    let colour = crate::themes::color_override(name, theme())
+        .or_else(|| settings::client_theme::overlay(name))
         .or_else(|| plugin_hooks::client_theme::overlay(name, theme()))
         .or_else(|| settings::client_theme::high_contrast(name, theme()))
         .unwrap_or_else(|| rgba(theme().color(name)));
@@ -1774,6 +1775,8 @@ pub struct Root {
     /// Friend currently followed by FollowVoiceUser.
     followed_voice_user: Option<crate::plugins::follow_voice_user::FollowedTarget>,
     pub ready: bool,
+    /// Bounded automatic retry count per channel after `Update::MessagesFailed`.
+    messages_retry_attempts: HashMap<Id, u8>,
     hydrated_from_cache: bool,
     /// Members the start cache brought (server, user): asked for again once the gateway is up, so none stays as the
     /// last run knew it.
@@ -2441,6 +2444,7 @@ impl Root {
             copied_file_attachment: None,
             followed_voice_user: None,
             ready: false,
+            messages_retry_attempts: HashMap::new(),
             hydrated_from_cache: false,
             start_members: Vec::new(),
             start_member_list: None,
@@ -3471,6 +3475,7 @@ impl Root {
                 let hooked = self.plugins_loaded_page(channel, true, false, &page);
                 let for_open = Some(channel) == self.channel;
                 let anchor = for_open.then(|| self.scroll_anchor()).flatten();
+                self.messages_retry_attempts.remove(&channel);
                 self.stores.load_messages_since(
                     channel,
                     hooked.as_ref().unwrap_or(&page),
@@ -3501,13 +3506,18 @@ impl Root {
                 }
                 self.kb_sync_hooks();
             }
-            Update::MessagesLoaded { spec, page } => self.window_loaded(spec, page, cx),
+            Update::MessagesLoaded { spec, page } => {
+                self.messages_retry_attempts.remove(&spec.channel);
+                self.window_loaded(spec, page, cx);
+            }
             Update::MessagesFailed { channel } => {
                 self.stores.messages_failed(channel);
                 // The open channel's first page failed: the first content is as in as it will get, so the
                 // connecting screen ends (`splash_check` runs after every update).
                 if Some(channel) == self.channel {
                     self.ready = true;
+                    regions::wake_kinds(cx, &[regions::Kind::Messages]);
+                    self.schedule_messages_retry(channel, cx);
                 }
                 cx.notify();
             }
@@ -3726,6 +3736,7 @@ impl Root {
                     || self.review_db_fetched(&key, &body, cx)
                     || self.dragify_fetched(&key, &body, cx)
                     || self.font_loader_fetched(&key, &body, cx)
+                    || self.themes_fetched(&key, &body, cx)
                     || self.keyboard_navigation_fetched(&key, &body, cx)
                     || self.rich_presence_fetched(&key, &body, cx)
                     || self.shiki_fetched(&key, &body, cx)
@@ -7120,6 +7131,132 @@ impl Root {
         )
     }
 
+    /// Schedules a bounded automatic retry (`2s`, `5s`, `12s`) when loading the currently open channel's first page
+    /// fails, so transient network/TLS hiccups recover without stranding the chat on a blank pane.
+    fn schedule_messages_retry(&mut self, channel: Id, cx: &mut Context<Self>) {
+        if cfg!(test) || crate::storage::is_capture_run() {
+            return;
+        }
+        if self
+            .stores
+            .messages
+            .get(&channel)
+            .is_some_and(|list| !list.is_empty())
+        {
+            return;
+        }
+        const DELAYS_SECS: [u64; 3] = [2, 5, 12];
+        let attempt = self.messages_retry_attempts.entry(channel).or_insert(0);
+        let Some(&delay_secs) = DELAYS_SECS.get(usize::from(*attempt)) else {
+            return;
+        };
+        *attempt = attempt.saturating_add(1);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(delay_secs))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.channel != Some(channel) {
+                    return;
+                }
+                let still_empty = this
+                    .stores
+                    .messages
+                    .get(&channel)
+                    .is_none_or(Vec::is_empty);
+                let still_failed = this
+                    .stores
+                    .windows
+                    .get(&channel)
+                    .is_some_and(|window| window.error && !window.loading_more);
+                if still_empty && still_failed {
+                    this.begin_messages_retry(channel, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn begin_messages_retry(&mut self, channel: Id, cx: &mut Context<Self>) {
+        let window = self.stores.windows.entry(channel).or_default();
+        window.error = false;
+        window.loading_more = true;
+        let _ = self.requests.send(Request::LoadMessages { channel });
+        regions::wake_kinds(cx, &[regions::Kind::Messages]);
+        cx.notify();
+    }
+
+    /// Manual "Try again" action from the message load error state.
+    pub(super) fn retry_load_messages(&mut self, channel: Id, cx: &mut Context<Self>) {
+        self.messages_retry_attempts.remove(&channel);
+        self.begin_messages_retry(channel, cx);
+    }
+
+    /// Centered load-error state with a Retry button shown when a channel's initial message page failed and no
+    /// messages are loaded, so the message pane never stays an unrecoverable blank area.
+    pub(super) fn messages_load_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let channel = self.channel?;
+        let window = self.stores.windows.get(&channel)?;
+        if !window.error || window.loading_more {
+            return None;
+        }
+        if self
+            .stores
+            .messages
+            .get(&channel)
+            .is_some_and(|list| !list.is_empty())
+        {
+            return None;
+        }
+        Some(
+            div()
+                .parity("messages-load-error")
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .px(px(24.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color("--text-default"))
+                        .child(dc_intl::t("1zUvlw")),
+                )
+                .child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "messages-load-retry-{channel}"
+                        )))
+                        .h(px(36.))
+                        .px(px(16.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(color("--control-secondary-border-default"))
+                        .bg(color("--control-secondary-background-default"))
+                        .hover(|style| style.bg(color("--control-secondary-background-hover")))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--control-secondary-text-default"))
+                        .child(dc_intl::t("hxmQ/e"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.retry_load_messages(channel, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn rebuild_rows(&mut self) {
         let epoch = self.row_height_epoch();
         if self.row_heights_epoch != Some(epoch) {
@@ -9734,6 +9871,20 @@ fn guild_banner_scroll_state(scroll_y: f32) -> BannerScrollState {
     }
 }
 
+/// The `sectionDivider_ysO7Gy` under the sidebar's top rows: an 11px margin and its 1px line.
+const SECTION_DIVIDER_HEIGHT: f32 = 12.;
+
+/// Whether the sidebar draws the section divider, and the gap above its first channel row. A Boost Goal bar with no
+/// row after it ends the top rows with its own border, and the official client starts a first channel row right
+/// under that border, with neither the divider nor the 14px gap.
+fn sidebar_section_divider(boost_bar_closes_top: bool, first_row_gap: f32) -> (bool, f32) {
+    if boost_bar_closes_top && first_row_gap > 0. {
+        (false, 0.)
+    } else {
+        (true, first_row_gap)
+    }
+}
+
 impl Root {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let guild = self.current_guild();
@@ -9761,7 +9912,8 @@ impl Root {
         let safety_row = self.member_safety_row(cx);
         let game_shop_row = self.guild_game_shop_row(cx);
         let has_boosts = self.sidebar_has_boosts();
-        let mut top_content_height = if has_banner { 81. } else { 0. } + 12. + 12.;
+        let mut top_content_height =
+            if has_banner { 81. } else { 0. } + 12. + SECTION_DIVIDER_HEIGHT;
         if channel_notice.is_some() {
             top_content_height += 56.;
         }
@@ -9840,6 +9992,16 @@ impl Root {
             // A first category follows the `sectionDivider_ysO7Gy` directly: its own 16px top padding is the gap.
             0.
         };
+        let boost_bar_closes_top = boost_row.is_some()
+            && !has_events
+            && browser_row.is_none()
+            && safety_row.is_none()
+            && game_shop_row.is_none()
+            && !has_boosts;
+        let (section_divider, rows_pt) = sidebar_section_divider(boost_bar_closes_top, rows_pt);
+        if !section_divider {
+            top_content_height -= SECTION_DIVIDER_HEIGHT;
+        }
         let mut sidebar_items: Vec<(f32, f32, bool, bool)> = Vec::new();
         self.tutorial_sidebar_begin();
         let rows: Vec<AnyElement> = guild
@@ -10306,14 +10468,16 @@ impl Root {
                                                 })),
                                         )
                                     })
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .mt(px(11.))
-                                            .mx(px(16.))
-                                            .h(px(1.))
-                                            .bg(color("--background-mod-subtle")),
-                                    )
+                                    .when(section_divider, |content| {
+                                        content.child(
+                                            div()
+                                                .flex_none()
+                                                .mt(px(SECTION_DIVIDER_HEIGHT - 1.))
+                                                .mx(px(16.))
+                                                .h(px(1.))
+                                                .bg(color("--background-mod-subtle")),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id("sidebar-channel-list")
@@ -17784,6 +17948,7 @@ impl Render for Root {
         // Not in the pinned client: VoiceStats follows its own switch (`plugin_hooks/voice_stats.rs`).
         self.voice_stats_observe(cx);
         self.font_loader_ensure_registered(window);
+        self.themes_sync_runtime(window, cx);
         self.shiki_ensure_custom_theme();
         self.rich_presence_ensure_poller(cx);
         dc_gateway::set_json_encoding(equi_tweaks_json_gateway());
@@ -18004,6 +18169,7 @@ impl Render for Root {
                     settings::client_theme::active().map(|swatch| swatch.name),
                     settings::client_theme::previewing(),
                     settings::client_theme::generation(),
+                    crate::themes::generation(),
                     self.pref_index(settings::prefs::TIME_FORMAT, 0),
                     dc_intl::generation(),
                     self.combined_sidebar_width().to_bits(),
@@ -19135,7 +19301,9 @@ impl Render for Root {
             .flex()
             .flex_col()
             .font_family(
-                plugin_hooks::font_loader::active_ui_font().unwrap_or_else(|| SANS.to_owned()),
+                crate::themes::active_ui_font(theme())
+                    .or_else(plugin_hooks::font_loader::active_ui_font)
+                    .unwrap_or_else(|| SANS.to_owned()),
             )
             // The locale's `--font-primary` after gg sans (`crate::intl`).
             .map(|mut root| {
@@ -19146,7 +19314,7 @@ impl Render for Root {
             .text_size(px(16.))
             .line_height(px(22.))
             .text_color(color("--text-default"))
-            .bg(if settings::client_theme::active().is_some() {
+            .bg(if settings::client_theme::active().is_some() || crate::themes::has_backdrop() {
                 gpui::rgba(0)
             } else {
                 color("--background-base-lowest")
@@ -21663,6 +21831,20 @@ mod tests {
         assert_eq!(far.progress, 1.0);
         assert_eq!(far.visible_height, 0.0);
         assert_eq!(far.header_bg_alpha, 1.0);
+    }
+
+    #[test]
+    fn a_closing_boost_goal_bar_takes_the_divider_and_gap_above_a_first_channel() {
+        use super::{SECTION_DIVIDER_HEIGHT, sidebar_section_divider};
+        // Measured against the official client: Boost Goal bar top to the first channel's icon is 59px there and
+        // was 85px here, the divider (12px) and the gap (14px).
+        assert_eq!(sidebar_section_divider(true, 14.), (false, 0.));
+        assert_eq!(SECTION_DIVIDER_HEIGHT + 14., 85. - 59.);
+        // Without the bar, or with rows after it, the divider and gap stay as they were.
+        assert_eq!(sidebar_section_divider(false, 14.), (true, 14.));
+        assert_eq!(sidebar_section_divider(false, 0.), (true, 0.));
+        // A first category keeps the divider: its own 16px top padding is the gap, not measured under the bar.
+        assert_eq!(sidebar_section_divider(true, 0.), (true, 0.));
     }
 
     #[test]

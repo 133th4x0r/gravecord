@@ -54,6 +54,7 @@ mod start_trace;
 mod storage;
 mod system_events;
 mod text_buffer;
+mod themes;
 mod tray;
 mod ui;
 mod updater;
@@ -698,6 +699,7 @@ fn run() -> Result<()> {
         && let Some(dir) = storage::data_dir()
     {
         dc_http::chromium::keep_tls_profile_in(dir.join("tls_profile.json"));
+        themes::init();
     }
     if let Some(error) = instance_error {
         tracing::warn!(%error, "single-instance claim unavailable");
