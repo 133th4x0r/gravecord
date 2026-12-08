@@ -20,5 +20,5 @@ git -C vendor/zed checkout b5cd310b3b54dfc659fcc06453e6358843dfe216
 git -C vendor/zed apply ../../patches/gpui.patch
 ```
 
-Debug build: `cargo build -p gravecord`
+Debug build: `cargo build -p gravecord`  
 Release build: `cargo build --release -p gravecord`
