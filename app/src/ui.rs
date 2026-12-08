@@ -1883,6 +1883,7 @@ impl Root {
         })
         .detach();
         let persisted_full_view = voice_view::PersistedFullView::load();
+        let (self_mute, self_deaf) = local_audio::load_self_voice();
         Self {
             stores: {
                 let mut stores = Stores::default();
@@ -2402,8 +2403,8 @@ impl Root {
             modifier_record_tap: None,
             raw_modifiers: settings::RawModifierTrack::default(),
             ptt_down: false,
-            self_mute: false,
-            self_deaf: false,
+            self_mute,
+            self_deaf,
             vad: vad_permission::VadState::default(),
             speaking: HashSet::new(),
             texts: HashMap::new(),
