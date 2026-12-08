@@ -483,7 +483,11 @@ fn restore_target_window(window: &mut gpui::Window, main: bool) {
 /// so we can fetch and apply them automatically once the gateway comes online.
 static CORE_FONTS_MISSING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-static CORE_FONTS_RETRYING: std::sync::atomic::AtomicBool =
+static DEFERRED_FONTS_REGISTERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static FONT_LOAD_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static FONT_LOAD_QUEUED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static CORE_FONT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
@@ -496,6 +500,9 @@ pub(crate) fn join_fonts(fonts: &RefCell<Option<std::thread::JoinHandle<Result<(
     match task.join() {
         Ok(Ok(())) => {
             CORE_FONTS_MISSING.store(false, std::sync::atomic::Ordering::Release);
+            if cfg!(feature = "capture") {
+                DEFERRED_FONTS_REGISTERED.store(true, std::sync::atomic::Ordering::Release);
+            }
         }
         Ok(Err(error)) => {
             tracing::warn!(%error, "gg sans unavailable at launch; falling back to system font until online");
@@ -508,36 +515,95 @@ pub(crate) fn join_fonts(fonts: &RefCell<Option<std::thread::JoinHandle<Result<(
     }
 }
 
-/// Retries loading core `gg sans` fonts in the background after an offline startup once connectivity returns.
-pub(crate) fn retry_missing_core_fonts(cx: &mut App) {
+fn fetch_font_paths(handle: Option<&tokio::runtime::Handle>, core: bool) -> Option<Vec<PathBuf>> {
+    let client = dc_http::Client::new(Token::new(""), Identity::new()).ok()?;
+    let fut = async {
+        if core {
+            fonts::load_core_paths(&client).await
+        } else {
+            fonts::load_deferred_paths(&client).await
+        }
+    };
+    if let Some(handle) = handle {
+        handle.block_on(fut).ok()
+    } else {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        rt.block_on(fut).ok()
+    }
+}
+
+/// Loads deferred faces (and any missing core upright faces first) in the background, ensuring
+/// italic `gg sans` faces are never registered before the core upright weights.
+fn spawn_background_font_load(cx: &mut App, handle: Option<tokio::runtime::Handle>) {
     use std::sync::atomic::Ordering;
-    if !CORE_FONTS_MISSING.load(Ordering::Acquire)
-        || CORE_FONTS_RETRYING.swap(true, Ordering::AcqRel)
-    {
+    let core_missing = CORE_FONTS_MISSING.load(Ordering::Acquire);
+    let deferred_registered = DEFERRED_FONTS_REGISTERED.load(Ordering::Acquire);
+    if !core_missing && deferred_registered {
+        return;
+    }
+    if FONT_LOAD_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        FONT_LOAD_QUEUED.store(true, Ordering::Release);
         return;
     }
     let text_system = cx.text_system().clone();
+    let retry_handle = handle.clone();
     cx.spawn(async move |cx| {
-        let loaded = cx
+        let batch = cx
             .background_executor()
             .spawn(async move {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .ok()?;
-                let client = dc_http::Client::new(Token::new(""), Identity::new()).ok()?;
-                rt.block_on(fonts::load_core_paths(&client)).ok()
+                fonts::resolve_background_font_batch(
+                    core_missing,
+                    deferred_registered,
+                    || {
+                        fonts::load_cached_core_paths()
+                            .or_else(|| fetch_font_paths(handle.as_ref(), true))
+                    },
+                    || {
+                        fonts::load_cached_deferred_paths()
+                            .or_else(|| fetch_font_paths(handle.as_ref(), false))
+                    },
+                )
             })
             .await;
-        if let Some(paths) = loaded
-            && text_system.add_font_files(paths).is_ok()
-        {
-            CORE_FONTS_MISSING.store(false, Ordering::Release);
-            cx.update(|cx| cx.refresh_windows());
+        if let Some(batch) = batch {
+            match text_system.add_font_files(batch.paths) {
+                Ok(()) => {
+                    if batch.includes_core {
+                        CORE_FONTS_MISSING.store(false, Ordering::Release);
+                    }
+                    if batch.includes_deferred {
+                        DEFERRED_FONTS_REGISTERED.store(true, Ordering::Release);
+                    }
+                    cx.update(|cx| cx.refresh_windows());
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "background display fonts could not be registered");
+                }
+            }
         }
-        CORE_FONTS_RETRYING.store(false, Ordering::Release);
+        FONT_LOAD_IN_FLIGHT.store(false, Ordering::Release);
+        if FONT_LOAD_QUEUED.swap(false, Ordering::AcqRel)
+            && (CORE_FONTS_MISSING.load(Ordering::Acquire)
+                || !DEFERRED_FONTS_REGISTERED.load(Ordering::Acquire))
+        {
+            cx.update(|cx| spawn_background_font_load(cx, retry_handle));
+        }
     })
     .detach();
+}
+
+/// Retries loading missing `gg sans` fonts in the background after an offline/slow startup once connectivity returns.
+pub(crate) fn retry_missing_core_fonts(cx: &mut App) {
+    use std::sync::atomic::Ordering;
+    if !CORE_FONTS_MISSING.load(Ordering::Acquire)
+        && DEFERRED_FONTS_REGISTERED.load(Ordering::Acquire)
+    {
+        return;
+    }
+    spawn_background_font_load(cx, None);
 }
 
 fn main() -> std::process::ExitCode {
@@ -840,7 +906,6 @@ fn run() -> Result<()> {
             let main_session = kept_session.clone();
             let open_main = move |cx: &mut App| {
                 let session = main_session.borrow_mut().take();
-                let deferred_text_system = cx.text_system().clone();
                 let deferred_handle = handle.clone();
                 // Where the window was when it closed, when kept; else 1280 by 720, centred.
                 let min_size = size(px(940.), px(500.));
@@ -912,35 +977,12 @@ fn run() -> Result<()> {
                 perf::mark(&perf::WINDOW_MS);
                 #[cfg(feature = "capture")]
                 perf::checkpoint("window");
-                // Register secondary faces (italic, 800, mono, display) off the startup critical path and re-shape windows.
+                // Register secondary faces (italic, 800, mono, display) off the startup critical path and re-shape windows,
+                // ensuring core upright faces are always registered first if startup timed out or was offline.
                 #[cfg(not(feature = "capture"))]
-                cx.spawn(async move |cx| {
-                    let deferred = cx
-                        .background_executor()
-                        .spawn(async move {
-                            fonts::load_cached_deferred_paths().or_else(|| {
-                                let font_client =
-                                    dc_http::Client::new(Token::new(""), Identity::new()).ok()?;
-                                deferred_handle
-                                    .block_on(fonts::load_deferred_paths(&font_client))
-                                    .ok()
-                            })
-                        })
-                        .await;
-                    if let Some(paths) = deferred {
-                        match deferred_text_system.add_font_files(paths) {
-                            Ok(()) => {
-                                cx.update(|cx| cx.refresh_windows());
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "deferred display fonts could not be registered");
-                            }
-                        }
-                    }
-                })
-                .detach();
+                spawn_background_font_load(cx, Some(deferred_handle));
                 #[cfg(feature = "capture")]
-                let _ = (deferred_text_system, deferred_handle);
+                let _ = deferred_handle;
                 // Run-key refresh runs off the startup critical path.
                 let _ = std::thread::Builder::new()
                     .name("post-start".to_owned())
