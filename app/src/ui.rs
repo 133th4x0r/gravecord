@@ -20269,7 +20269,7 @@ impl Render for Root {
             .children(self.remediation_modal(cx))
             .children(self.report_modal(cx))
             .children(self.custom_reminder_modal(cx))
-            .children(self.interaction_modal(cx))
+            .children(self.interaction_modal(window, cx))
             .children(self.interaction_iframe_modal(window, cx))
             .children(self.status_popout_layer(window, cx))
             .children(self.custom_status_modal(cx))
