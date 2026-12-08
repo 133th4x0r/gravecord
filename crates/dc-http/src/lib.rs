@@ -282,6 +282,7 @@ struct PoolSlot {
     client: wreq::Client,
     generation: u64,
     compact_tls: bool,
+    doh: bool,
     warm: bool,
     warming: bool,
     warm_notify: Arc<tokio::sync::Notify>,
@@ -299,6 +300,7 @@ impl PoolSlot {
             client,
             generation: 0,
             compact_tls,
+            doh: chromium::doh_fallback_active(),
             warm: false,
             warming: false,
             warm_notify: Arc::new(tokio::sync::Notify::new()),
@@ -310,9 +312,10 @@ impl PoolSlot {
         }
     }
 
-    fn replace_client(&mut self, fresh: wreq::Client, compact_tls: bool, warm_now: bool) {
+    fn replace_client(&mut self, fresh: wreq::Client, compact_tls: bool, doh: bool, warm_now: bool) {
         self.client = fresh;
         self.compact_tls = compact_tls;
+        self.doh = doh;
         self.generation = self.generation.saturating_add(1);
         self.warm = warm_now;
         self.warming = false;
@@ -327,10 +330,11 @@ impl PoolSlot {
         profile: PoolProfile,
     ) -> (wreq::Client, u64, bool, bool) {
         let want_compact = chromium::compact_tls_active();
-        if want_compact != self.compact_tls
-            && let Ok(fresh) = build_pool(identity, profile, want_compact)
+        let want_doh = chromium::doh_fallback_active();
+        if (want_compact != self.compact_tls || want_doh != self.doh)
+            && let Ok(fresh) = build_pool_with_dns(identity, profile, want_compact, want_doh)
         {
-            self.replace_client(fresh, want_compact, false);
+            self.replace_client(fresh, want_compact, want_doh, false);
         }
         (
             self.client.clone(),
@@ -386,7 +390,7 @@ impl PoolSlot {
 
     fn adopt_if_gen(&mut self, expected_gen: u64, fresh: wreq::Client, compact_tls: bool) -> bool {
         if self.generation == expected_gen {
-            self.replace_client(fresh, compact_tls, true);
+            self.replace_client(fresh, compact_tls, chromium::doh_fallback_active(), true);
             true
         } else {
             false
@@ -403,8 +407,9 @@ impl PoolSlot {
         }
         self.last_reset = Some(now);
         let compact = chromium::compact_tls_active();
-        if let Ok(fresh) = build_pool(identity, profile, compact) {
-            self.replace_client(fresh, compact, false);
+        let doh = chromium::doh_fallback_active();
+        if let Ok(fresh) = build_pool_with_dns(identity, profile, compact, doh) {
+            self.replace_client(fresh, compact, doh, false);
             return true;
         }
         false
@@ -603,7 +608,16 @@ pub fn locale() -> Option<String> {
 /// sleep, a changed network) is found by its pings and dropped, so the next requests open a new one instead of waiting
 /// on it. The connect timeout covers the TCP connect and the TLS handshake.
 fn build_pool(identity: &Identity, profile: PoolProfile, compact: bool) -> Result<wreq::Client, Error> {
-    pool_builder_with(identity, profile, compact)
+    build_pool_with_dns(identity, profile, compact, chromium::doh_fallback_active())
+}
+
+fn build_pool_with_dns(
+    identity: &Identity,
+    profile: PoolProfile,
+    compact: bool,
+    force_doh: bool,
+) -> Result<wreq::Client, Error> {
+    pool_builder_with_dns(identity, profile, compact, force_doh)
         .map(|builder| builder.build())?
         .map_err(Into::into)
 }
@@ -611,16 +625,22 @@ fn build_pool(identity: &Identity, profile: PoolProfile, compact: bool) -> Resul
 /// [`build_pool`] with its own retry policy, for the requests that must go out once ([`spends_money`]).
 fn pool_with(identity: &Identity, retry: wreq::retry::Policy) -> Result<wreq::Client, Error> {
     Ok(
-        pool_builder_with(identity, API_POOL, chromium::compact_tls_active())?
-            .retry(retry)
-            .build()?,
+        pool_builder_with_dns(
+            identity,
+            API_POOL,
+            chromium::compact_tls_active(),
+            chromium::doh_fallback_active(),
+        )?
+        .retry(retry)
+        .build()?,
     )
 }
 
-fn pool_builder_with(
+fn pool_builder_with_dns(
     identity: &Identity,
     profile: PoolProfile,
     compact: bool,
+    force_doh: bool,
 ) -> Result<wreq::ClientBuilder, Error> {
     let mut emulation = if compact {
         chromium::emulation_compact()
@@ -637,7 +657,9 @@ fn pool_builder_with(
         .tcp_nodelay(true)
         .pool_idle_timeout(profile.idle_timeout)
         .pool_max_idle_per_host(profile.max_idle_per_host);
-    if compact {
+    if force_doh {
+        builder = builder.dns_resolver(chromium::doh_dns_resolver());
+    } else if compact || chromium::doh_fallback_active() {
         builder = builder.dns_resolver(chromium::compact_dns_resolver());
     }
     Ok(builder)
@@ -1169,16 +1191,30 @@ impl Client {
         }
     }
 
-    fn failover_candidates(&self, primary_alt: bool, primary_compact: bool, is_https: bool) -> Vec<(bool, bool)> {
-        let mut out = Vec::with_capacity(3);
+    fn failover_candidates(
+        &self,
+        primary_alt: bool,
+        primary_compact: bool,
+        is_https: bool,
+    ) -> Vec<(bool, bool, bool)> {
+        let mut out = Vec::with_capacity(6);
+        let doh_active = chromium::doh_fallback_active();
+        if is_https && !doh_active {
+            // Try direct-IP DoH (1.1.1.1 / 8.8.8.8) first so ISP IPv4/IPv6 DNS poisoning recovers immediately.
+            out.push((primary_alt, primary_compact, true));
+            if self.has_alt_api_origin() {
+                out.push((!primary_alt, primary_compact, true));
+                out.push((!primary_alt, !primary_compact, true));
+            }
+        }
         if self.has_alt_api_origin() {
-            out.push((!primary_alt, primary_compact));
+            out.push((!primary_alt, primary_compact, doh_active));
             if is_https {
-                out.push((!primary_alt, !primary_compact));
+                out.push((!primary_alt, !primary_compact, doh_active));
             }
         }
         if is_https && primary_compact {
-            out.push((primary_alt, false));
+            out.push((primary_alt, false, doh_active));
         }
         out
     }
@@ -1188,13 +1224,17 @@ impl Client {
         fresh: wreq::Client,
         alt: bool,
         compact: bool,
+        used_doh: bool,
         primary_compact: bool,
         is_https: bool,
     ) {
         self.api_pool
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .replace_client(fresh, compact, true);
+            .replace_client(fresh, compact, used_doh, true);
+        if is_https && used_doh {
+            chromium::enable_doh_fallback();
+        }
         if is_https && compact != primary_compact {
             if compact {
                 chromium::enable_compact_tls_fallback();
@@ -1212,12 +1252,14 @@ impl Client {
         primary_compact: bool,
         is_https: bool,
     ) -> Option<Result<Value, Error>> {
-        for (alt, compact) in self.failover_candidates(primary_alt, primary_compact, is_https) {
-            let Ok(fresh) = build_pool(&self.identity, API_POOL, compact) else {
+        for (alt, compact, use_doh) in
+            self.failover_candidates(primary_alt, primary_compact, is_https)
+        {
+            let Ok(fresh) = build_pool_with_dns(&self.identity, API_POOL, compact, use_doh) else {
                 continue;
             };
             debug!(
-                "GET {} failing over to {} (compact_tls={compact})",
+                "GET {} failing over to {} (compact_tls={compact}, doh={use_doh})",
                 log_path(route),
                 self.api_base_for(alt)
             );
@@ -1226,12 +1268,26 @@ impl Client {
                 .await
             {
                 Ok(value) => {
-                    self.adopt_failover_pool(fresh, alt, compact, primary_compact, is_https);
+                    self.adopt_failover_pool(
+                        fresh,
+                        alt,
+                        compact,
+                        use_doh,
+                        primary_compact,
+                        is_https,
+                    );
                     return Some(Ok(value));
                 }
                 Err(err) if !is_connect_or_timeout_transport(&err) => {
                     if is_http_reply_error(&err) {
-                        self.adopt_failover_pool(fresh, alt, compact, primary_compact, is_https);
+                        self.adopt_failover_pool(
+                            fresh,
+                            alt,
+                            compact,
+                            use_doh,
+                            primary_compact,
+                            is_https,
+                        );
                     }
                     return Some(Err(err));
                 }
@@ -1494,12 +1550,14 @@ impl Client {
         captcha: Option<&CaptchaHeaders>,
         super_properties: Option<&str>,
     ) -> Option<Result<wreq::Response, Error>> {
-        for (alt, compact) in self.failover_candidates(primary_alt, primary_compact, is_https) {
-            let Ok(fresh) = build_pool(&self.identity, API_POOL, compact) else {
+        for (alt, compact, use_doh) in
+            self.failover_candidates(primary_alt, primary_compact, is_https)
+        {
+            let Ok(fresh) = build_pool_with_dns(&self.identity, API_POOL, compact, use_doh) else {
                 continue;
             };
             debug!(
-                "{method} {} failing over to {} (compact_tls={compact})",
+                "{method} {} failing over to {} (compact_tls={compact}, doh={use_doh})",
                 log_path(route),
                 self.api_base_for(alt)
             );
@@ -1517,7 +1575,14 @@ impl Client {
                 .await
             {
                 Ok(response) => {
-                    self.adopt_failover_pool(fresh, alt, compact, primary_compact, is_https);
+                    self.adopt_failover_pool(
+                        fresh,
+                        alt,
+                        compact,
+                        use_doh,
+                        primary_compact,
+                        is_https,
+                    );
                     return Some(Ok(response));
                 }
                 Err(err) if !is_connect_or_timeout_transport(&err) => {
