@@ -57,6 +57,8 @@ All three must pass. Clippy warnings are errors.
 
 ## Conventions
 
+- **When the fork conflicts with upstream, upstream wins.** If a fork fix and `upstream/main` disagree, keep the
+  upstream code and drop the fork's change.
 - **Rust only in the product.** Node and Python belong in `tools/` and nowhere else.
 - **The official client is the reference, not a starting point for improvement.** Screens are measured against
   captures of a pinned official build; if gravecord differs, gravecord is wrong. Stores, actions, routes and strings
