@@ -7432,6 +7432,57 @@ impl Root {
             .find(|known| known.id == channel)
     }
 
+    /// Whether the open channel takes no messages from this account: a server channel whose Send Messages is denied,
+    /// or a thread whose parent channel denies Send Messages in Threads. The composer then reads as read-only (it
+    /// names the missing permission instead of the channel and takes no input) and sending refuses whatever asks.
+    fn channel_read_only(&self) -> bool {
+        self.read_only_in_channel(self.channel)
+    }
+
+    /// Whether `channel` takes no messages from this account (see [`Self::channel_read_only`]). A private channel
+    /// always takes them.
+    fn read_only_in_channel(&self, channel: Option<Id>) -> bool {
+        let Some(guild) = channel.and_then(|channel| self.stores.guild_of_channel(channel)) else {
+            return false;
+        };
+        let (Some(channel), Some(me)) = (channel, self.stores.me()) else {
+            return false;
+        };
+        if let Some(known) = guild.channels.iter().find(|known| known.id == channel) {
+            return !dc_state::permissions::can_in_channel(
+                guild,
+                known,
+                me,
+                dc_state::permissions::SEND_MESSAGES,
+            );
+        }
+        // A thread holds its parent channel's overwrites, and takes messages with Send Messages in Threads
+        // (module 818348).
+        guild
+            .threads
+            .iter()
+            .find(|thread| thread.id == channel)
+            .is_some_and(|thread| {
+                !guild
+                    .channels
+                    .iter()
+                    .find(|known| known.id == thread.parent_id)
+                    .is_some_and(|parent| {
+                        dc_state::permissions::can_in_channel(
+                            guild,
+                            parent,
+                            me,
+                            dc_state::permissions::SEND_MESSAGES_IN_THREADS,
+                        )
+                    })
+            })
+    }
+
+    /// Whether `thread` takes no messages from this account; the panel's own composer reads it too.
+    fn thread_read_only(&self, thread: &dc_state::Thread) -> bool {
+        self.read_only_in_channel(Some(thread.id))
+    }
+
     fn selectable_timestamp(&self, id: Id, label: String, size: f32, line: f32) -> Inline {
         let span = Span {
             text: label,
@@ -7953,7 +8004,9 @@ impl Root {
     }
 
     fn send(&mut self, content: String) {
-        if self.screening_pending() {
+        // A read-only channel takes nothing, however the send was started (the field takes no input, yet a plugin, a
+        // staged file or a command may still ask).
+        if self.screening_pending() || self.channel_read_only() {
             return;
         }
         if let Some(ch) = self.channel {
@@ -16176,10 +16229,16 @@ impl Root {
     }
 
     fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // A read-only channel names the missing permission in place of the channel (module 989161's
+        // `textAreaPlaceholder`: "You do not have permission to send messages in this channel.", `IYKTTc`), and the
+        // field takes no input.
+        let read_only = self.channel_read_only();
         // A thread's composer quotes its name: Message "name".
         // Module 480870: "Message {channel}" (`8lzR/R`, a DM's `4c+CAx`) with the channel's name as module 47167
         // writes it (`#name`, `@name`, `"thread"`).
-        let placeholder = if self.current_thread().is_some() {
+        let placeholder = if read_only {
+            dc_intl::t("IYKTTc").to_owned()
+        } else if self.current_thread().is_some() {
             dc_intl::t!("8lzR/R", channel = format!("\"{}\"", self.channel_title()))
         } else {
             // A voice or stage channel's chat names it without the hash (docked or full view).
@@ -16201,8 +16260,10 @@ impl Root {
                 dc_intl::t!("8lzR/R", channel = channel)
             }
         };
-        self.composer
-            .update(cx, |composer, _| composer.set_placeholder(placeholder));
+        self.composer.update(cx, |composer, cx| {
+            composer.set_placeholder(placeholder);
+            composer.set_read_only(read_only, cx);
+        });
         let ping = self.reply_ping;
         let reply_bar = self.replying.as_ref().map(|message| {
             let own = self
@@ -16810,8 +16871,10 @@ impl Root {
         let send_button = self
             .pref_on("enable_send_button_outside_experiment", false)
             .then(|| {
-                let empty =
-                    self.composer.read(cx).text().is_empty() && self.pending_files.is_empty();
+                // A read-only channel's button never sends: the composer takes no text.
+                let empty = read_only
+                    || (self.composer.read(cx).text().is_empty()
+                        && self.pending_files.is_empty());
                 let light = matches!(theme(), Theme::Light);
                 div()
                     .flex()
@@ -16908,7 +16971,11 @@ impl Root {
                             .items_start()
                             .pl(px(11.))
                             .pr(px(12.))
-                            .cursor(gpui::CursorStyle::IBeam)
+                            .cursor(if read_only {
+                                gpui::CursorStyle::Arrow
+                            } else {
+                                gpui::CursorStyle::IBeam
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -16962,7 +17029,11 @@ impl Root {
                                     .track_scroll(&self.composer_scroll)
                                     // The padding above and under the text belongs to the text area: a press there
                                     // focuses it like one on the text.
-                                    .cursor(gpui::CursorStyle::IBeam)
+                                    .cursor(if read_only {
+                                        gpui::CursorStyle::Arrow
+                                    } else {
+                                        gpui::CursorStyle::IBeam
+                                    })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, event: &MouseDownEvent, window, cx| {

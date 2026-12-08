@@ -437,6 +437,27 @@ impl Root {
         )
         .size_full();
         let composer = side.composer.clone();
+        // A thread this account cannot post in reads as read-only too: the field names the missing permission
+        // (module 989161's `textAreaPlaceholder`, `IYKTTc`) and takes no input.
+        let known = self
+            .current_guild()
+            .and_then(|guild| guild.threads.iter().find(|known| known.id == thread))
+            .cloned();
+        let read_only = known
+            .as_ref()
+            .is_some_and(|known| self.thread_read_only(known));
+        let placeholder = if read_only {
+            dc_intl::t("IYKTTc").to_owned()
+        } else {
+            dc_intl::format(
+                "4c+CAx",
+                &[("channel", format!("\u{201c}{name}\u{201d}").into())],
+            )
+        };
+        composer.update(cx, |editor, cx| {
+            editor.set_placeholder(placeholder);
+            editor.set_read_only(read_only, cx);
+        });
         let tool = |id: &'static str, name: &'static str| {
             gpui::div()
                 .id(id)
@@ -697,7 +718,11 @@ impl Root {
                     .items_start()
                     .pl(px(11.))
                     .pr(px(12.))
-                    .cursor(gpui::CursorStyle::IBeam)
+                    .cursor(if read_only {
+                        gpui::CursorStyle::Arrow
+                    } else {
+                        gpui::CursorStyle::IBeam
+                    })
                     .child(
                         gpui::div()
                             .id("thread-side-attach")

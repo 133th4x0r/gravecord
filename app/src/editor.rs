@@ -444,6 +444,8 @@ pub struct Editor {
     masked: bool,
     /// A form field: Enter reports `Submit` with no text and leaves the field as it is.
     keeps_text: bool,
+    /// Shows its text and placeholder but takes no input: the composer of a channel this account may not post in.
+    read_only: bool,
     /// Underlines misspelled words (the composer).
     spell: Option<Spell>,
     /// Styles the typed markdown while the preview setting is on (the composer).
@@ -501,6 +503,7 @@ impl Editor {
             reports_all_edits: false,
             masked: false,
             keeps_text: false,
+            read_only: false,
             align_end: false,
             spell: None,
             markdown: false,
@@ -609,6 +612,21 @@ impl Editor {
             self.buffer.set_caret(anchor);
             self.buffer.select_to(head);
         }
+    }
+
+    /// A read-only field draws its text and its placeholder but takes nothing: no key, no press, no input method. The
+    /// composer of a channel this account cannot send messages in reads that way.
+    pub fn set_read_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.read_only == on {
+            return;
+        }
+        self.read_only = on;
+        if on {
+            self.buffer.commit_composition();
+            self.drag.end();
+            self.vertical = None;
+        }
+        cx.notify();
     }
 
     /// The field styles typed markdown as the message will read while "Preview emoji, mentions, and markdown syntax
@@ -987,6 +1005,9 @@ impl Editor {
 
     /// Enter. An empty field still submits, because the composer may have files to send; listeners decide.
     pub fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         self.vertical = None;
         if self.keeps_text {
             cx.emit(EditorEvent::Submit(String::new()));
@@ -1051,6 +1072,11 @@ impl Editor {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A read-only field takes no key; the app's own shortcuts still see it.
+        if self.read_only {
+            cx.propagate();
+            return;
+        }
         let stroke = &event.keystroke;
         let (control, shift) = (stroke.modifiers.control, stroke.modifiers.shift);
         // While the input method composes, it owns these keys.
@@ -1235,6 +1261,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.vertical = None;
         window.prevent_default();
         cx.stop_propagation();
@@ -1350,6 +1379,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.vertical = None;
         let range = range.map(|range| self.buffer.range_from_utf16(&range));
         self.buffer.replace(range, text);
@@ -1369,6 +1401,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.vertical = None;
         let range = range.map(|range| self.buffer.range_from_utf16(&range));
         let caret = selection.map(|inner| TextBuffer::utf16_range_in(text, &inner));
@@ -1434,7 +1469,11 @@ impl Render for Editor {
             .id("editor")
             .w_full()
             .track_focus(&self.focus)
-            .cursor(CursorStyle::IBeam)
+            .cursor(if self.read_only {
+                CursorStyle::Arrow
+            } else {
+                CursorStyle::IBeam
+            })
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(
@@ -1876,6 +1915,7 @@ impl Element for EditorElement {
             marks,
             align_end,
             vertical,
+            read_only,
         ) = {
             let editor = self.editor.read(cx);
             (
@@ -1897,6 +1937,7 @@ impl Element for EditorElement {
                 editor.spell_marks(editor.focus.is_focused(window)),
                 editor.align_end,
                 editor.vertical,
+                editor.read_only,
             )
         };
         let signature = self.editor.read(cx).blink_signature();
@@ -1941,7 +1982,8 @@ impl Element for EditorElement {
             laid.line_height = px(style.line_height);
         }
         drag::paint_listeners(&self.editor, window, cx);
-        let focused = focus.is_focused(window);
+        // A read-only field draws no caret, though it may hold the focus.
+        let focused = focus.is_focused(window) && !read_only;
         let active = window.is_window_active();
         let caret_shown = {
             let mut state = laid.borrow_mut();
