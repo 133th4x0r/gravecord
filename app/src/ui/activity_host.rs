@@ -1590,6 +1590,31 @@ pub(crate) fn pip_activity_title<'a>(
 }
 
 impl Root {
+    /// Whether an embedded Activity WebView stage is actively focused in the main view (voice call stage or
+    /// non-minimized text-channel stage). Ephemeral sidebar hover popouts (`VoiceUserPopout`) stay closed while this
+    /// is true so hovering over call participants in the sidebar does not occlude and hide the live Activity window.
+    pub(super) fn activity_stage_focused(&self) -> bool {
+        let Some(running) = self.activities.running.as_ref() else {
+            return false;
+        };
+        if running.url.is_none() || self.activities.pip_hidden {
+            return false;
+        }
+        let in_running_call = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.channel == running.channel);
+        let in_voice_stage = in_running_call
+            && (self.vv.fullscreen
+                || (self.channel == Some(running.channel)
+                    && self.voice_view_open()
+                    && !self.call_popped_out()));
+        let in_text_stage = !in_running_call
+            && self.channel == Some(running.channel)
+            && !self.activities.text_stage_minimized;
+        in_voice_stage || in_text_stage
+    }
+
     /// Renders the inline Activity stage panel when an activity is running in the currently viewed text/DM channel.
     pub(super) fn text_activity_stage(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let running = self.activities.running.as_ref()?;
