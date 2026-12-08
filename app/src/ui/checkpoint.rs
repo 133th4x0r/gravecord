@@ -899,6 +899,72 @@ fn animated_number(target: u64, progress: f32) -> String {
     format_number(shown)
 }
 
+fn checkpoint_emoji_key(e: &EmojiStatEntry) -> String {
+    if let Some(eid) = e.id.as_deref() {
+        format!("cp-emoji:{eid}")
+    } else {
+        format!("emoji:{}", e.name)
+    }
+}
+
+fn checkpoint_emoji_url(e: &EmojiStatEntry) -> Option<String> {
+    if let Some(eid) = e.id.as_deref() {
+        if e.animated {
+            Some(format!(
+                "https://cdn.discordapp.com/emojis/{eid}.webp?size=256&animated=true"
+            ))
+        } else {
+            Some(format!(
+                "https://cdn.discordapp.com/emojis/{eid}.webp?size=256&quality=lossless"
+            ))
+        }
+    } else {
+        let file = dc_tokens::emoji_file(&e.name).or_else(|| {
+            dc_tokens::emoji_by_name(&e.name).and_then(|em| dc_tokens::emoji_file(em.surrogates))
+        })?;
+        Some(format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN))
+    }
+}
+
+fn checkpoint_game_cover_url(g: &GameStatEntry) -> Option<String> {
+    if g.id.is_empty() {
+        return None;
+    }
+    if let Some(cover) = g.cover_hash.as_deref().filter(|s| !s.is_empty()) {
+        // Official `103254.js` `r6`: `getApplicationIconURL({id, icon: coverImageHash, size: 300, keepAspectRatio: true})`
+        Some(format!(
+            "https://cdn.discordapp.com/app-icons/{}/{cover}.webp?size=300&keep_aspect_ratio=true",
+            g.id
+        ))
+    } else {
+        g.icon_hash.as_deref().filter(|s| !s.is_empty()).map(|ic| {
+            format!(
+                "https://cdn.discordapp.com/app-icons/{}/{ic}.webp?size=256&keep_aspect_ratio=true",
+                g.id
+            )
+        })
+    }
+}
+
+fn checkpoint_user_avatar_url(id: &str, avatar: Option<&str>) -> Option<String> {
+    if id.is_empty() {
+        return None;
+    }
+    if let Some(av) = avatar.filter(|s| !s.is_empty()) {
+        Some(format!(
+            "https://cdn.discordapp.com/avatars/{id}/{av}.webp?size=160"
+        ))
+    } else {
+        let idx = id
+            .parse::<u64>()
+            .map(|uid| (uid >> 22) % 6)
+            .unwrap_or(0);
+        Some(format!(
+            "https://cdn.discordapp.com/embed/avatars/{idx}.png"
+        ))
+    }
+}
+
 impl Root {
     /// Server-driven Checkpoint 2026 feature gate (`2026-09-build-a-bear` == variant 1).
     pub(crate) fn checkpoint_main_enabled(&self) -> bool {
@@ -960,9 +1026,18 @@ impl Root {
             }
         }
         for g in cp.stats.guilds.iter().take(4) {
-            if let Some(icon_hash) = g.icon.as_deref()
-                && !g.id.is_empty()
-            {
+            if g.id.is_empty() {
+                continue;
+            }
+            let icon_hash = g.icon.as_deref().filter(|s| !s.is_empty()).or_else(|| {
+                let gid = g.id.parse::<dc_state::Id>().ok()?;
+                self.stores
+                    .guilds
+                    .iter()
+                    .find(|guild| guild.id == gid)
+                    .and_then(|guild| guild.icon.as_deref())
+            });
+            if let Some(icon_hash) = icon_hash {
                 wanted.push((
                     format!("cp-guild:{}", g.id),
                     format!(
@@ -973,63 +1048,38 @@ impl Root {
             }
         }
         for e in cp.stats.emojis.iter().take(5) {
-            if let Some(eid) = e.id.as_deref() {
-                let ext = if e.animated { "gif" } else { "webp" };
-                wanted.push((
-                    format!("cp-emoji:{eid}"),
-                    format!("https://cdn.discordapp.com/emojis/{eid}.{ext}?size=256"),
-                ));
+            if let Some(url) = checkpoint_emoji_url(e) {
+                wanted.push((checkpoint_emoji_key(e), url));
             }
         }
         for g in cp.stats.games.iter().take(5) {
-            if !g.id.is_empty() {
-                if let Some(cover) = g.cover_hash.as_deref() {
-                    wanted.push((
-                        format!("cp-game:{}", g.id),
-                        format!(
-                            "https://cdn.discordapp.com/app-assets/{}/{cover}.webp?size=300",
-                            g.id
-                        ),
-                    ));
-                } else if let Some(ic) = g.icon_hash.as_deref() {
-                    wanted.push((
-                        format!("cp-game:{}", g.id),
-                        format!(
-                            "https://cdn.discordapp.com/app-icons/{}/{ic}.webp?size=256",
-                            g.id
-                        ),
-                    ));
-                }
+            if let Some(url) = checkpoint_game_cover_url(g) {
+                wanted.push((format!("cp-game:{}", g.id), url));
             }
         }
-        if let Some(sk) = cp.stats.sidekick.as_ref()
-            && let Some(av) = sk.user.avatar.as_deref()
-            && !sk.user.id.is_empty()
-        {
-            wanted.push((
-                format!("cp-user:{}", sk.user.id),
-                format!(
-                    "https://cdn.discordapp.com/avatars/{}/{av}.webp?size=160",
-                    sk.user.id
-                ),
-            ));
+        let mut people: Vec<(&str, Option<&str>)> = Vec::new();
+        if let Some(sk) = cp.stats.sidekick.as_ref() {
+            people.push((sk.user.id.as_str(), sk.user.avatar.as_deref()));
         }
         for u in cp.stats.squad.iter().take(4) {
-            if let Some(av) = u.avatar.as_deref()
-                && !u.id.is_empty()
-            {
-                wanted.push((
-                    format!("cp-user:{}", u.id),
-                    format!(
-                        "https://cdn.discordapp.com/avatars/{}/{av}.webp?size=160",
-                        u.id
-                    ),
-                ));
+            people.push((u.id.as_str(), u.avatar.as_deref()));
+        }
+        for (uid_str, av) in people {
+            let resolved_av = av.filter(|s| !s.is_empty()).or_else(|| {
+                let uid = uid_str.parse::<dc_state::Id>().ok()?;
+                self.stores
+                    .users
+                    .get(&uid)
+                    .and_then(|u| u.avatar.as_deref())
+            });
+            if let Some(url) = checkpoint_user_avatar_url(uid_str, resolved_av) {
+                wanted.push((format!("cp-user:{uid_str}"), url));
             }
         }
+        let _ = cx;
         for (k, url) in wanted {
             if self.images.get(&k).is_none() {
-                self.want_image(k, url, cx);
+                self.request_image(k, url);
             }
         }
     }
@@ -1775,9 +1825,9 @@ impl Root {
             let mut col = div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(6.));
             for (kind, val) in stat_rows {
                 let ic = match kind {
-                    "voice" => "voice_mic",
-                    "messages" => "channel_text",
-                    "server" => "discover_compass",
+                    "voice" => "mic",
+                    "messages" => "chat_bubble",
+                    "server" => "fam_servers",
                     _ => "bot_game_controller",
                 };
                 col = col.child(
@@ -2131,7 +2181,7 @@ impl Root {
                 CheckpointSlide::Home => self.render_cp_home(state, cx),
                 CheckpointSlide::VoiceStats => self.render_cp_big_stat_reveal(
                     state,
-                    "voice_mic",
+                    "mic",
                     cp_str("3/T12E"),
                     if state.stats.has_personal {
                         animated_number(state.stats.voice_minutes, state.count_progress())
@@ -2155,7 +2205,7 @@ impl Root {
                 ),
                 CheckpointSlide::VoiceFace => self.render_cp_lab_slide(
                     state,
-                    "voice_mic",
+                    "mic",
                     cp_str("3/T12E"),
                     format_number(state.stats.voice_minutes),
                     top_percent(state.stats.voice_percentile),
@@ -2164,7 +2214,7 @@ impl Root {
                 ),
                 CheckpointSlide::MessagesStats => self.render_cp_big_stat_reveal(
                     state,
-                    "channel_text",
+                    "chat_bubble",
                     dc_intl::t("OIgYlQ"),
                     animated_number(
                         if state.stats.has_personal {
@@ -2187,7 +2237,7 @@ impl Root {
                 ),
                 CheckpointSlide::MessagesOutfit => self.render_cp_lab_slide(
                     state,
-                    "channel_text",
+                    "chat_bubble",
                     dc_intl::t("OIgYlQ"),
                     format_number(state.stats.messages_sent),
                     top_percent(state.stats.messages_percentile),
@@ -2200,7 +2250,7 @@ impl Root {
                     let top_guild = state.stats.guilds.first();
                     self.render_cp_lab_slide(
                         state,
-                        "discover_compass",
+                        "fam_servers",
                         cp_str("M+a+t1"),
                         format_number(top_guild.map(|g| g.days_interacted).unwrap_or(0)),
                         top_guild.and_then(|g| top_percent(g.days_percentile)),
@@ -2231,7 +2281,7 @@ impl Root {
                 CheckpointSlide::GameTimeStats => self.render_cp_gametime_reveal(state),
                 CheckpointSlide::GameTimeAura => self.render_cp_lab_slide(
                     state,
-                    "bot_game_controller",
+                    "field_calendar",
                     cp_str("4N5p4D"),
                     format_number(state.stats.days_played),
                     top_percent(state.stats.days_played_percentile),
@@ -2638,10 +2688,17 @@ impl Root {
                     .gap(px(10.))
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight(800.))
-                            .text_color(rgba(CYAN_PRIMARY))
-                            .child(cp_str("8hclXY").to_uppercase()),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon("fam_servers", 18., "--white"))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight(800.))
+                                    .text_color(rgba(CYAN_PRIMARY))
+                                    .child(cp_str("8hclXY").to_uppercase()),
+                            ),
                     )
                     .child(
                         div()
@@ -2779,7 +2836,7 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(icon("discover_compass", 18., "--white"))
+                            .child(icon("fam_servers", 18., "--white"))
                             .child(
                                 div()
                                     .text_size(px(13.))
@@ -2896,9 +2953,7 @@ impl Root {
             .active_emoji_idx
             .min(emojis.len().saturating_sub(1));
         let active_emoji = emojis.get(active_idx).copied();
-        let active_pic = active_emoji
-            .and_then(|e| e.id.as_deref())
-            .and_then(|id| self.images.get(&format!("cp-emoji:{id}")).cloned());
+        let active_pic = active_emoji.and_then(|e| self.images.get(&checkpoint_emoji_key(e)).cloned());
         let top_pct = top_percent(state.stats.emojis_percentile);
         let float_y = state.float_offset_y();
 
@@ -3003,10 +3058,7 @@ impl Root {
                         col.child(div().mt(px(6.)).flex().items_center().gap(px(10.)).children(
                             emojis.into_iter().enumerate().map(|(i, e)| {
                                 let sel = i == active_idx;
-                                let pic = e
-                                    .id
-                                    .as_deref()
-                                    .and_then(|id| self.images.get(&format!("cp-emoji:{id}")).cloned());
+                                let pic = self.images.get(&checkpoint_emoji_key(e)).cloned();
                                 div()
                                     .id(SharedString::from(format!("cp-emoji-btn-{i}")))
                                     .relative()
@@ -3197,16 +3249,23 @@ impl Root {
                     .gap(px(12.))
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight(800.))
-                            .text_color(rgba(CHECKPOINT_WHITE))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon("field_calendar", 18., "--white"))
                             .child(
-                                if state.stats.has_personal {
-                                    cp_str("4N5p4D")
-                                } else {
-                                    cp_str("dx4+NI")
-                                }
-                                .to_uppercase(),
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight(800.))
+                                    .text_color(rgba(CHECKPOINT_WHITE))
+                                    .child(
+                                        if state.stats.has_personal {
+                                            cp_str("4N5p4D")
+                                        } else {
+                                            cp_str("dx4+NI")
+                                        }
+                                        .to_uppercase(),
+                                    ),
                             ),
                     )
                     .child(
@@ -3586,10 +3645,17 @@ impl Root {
             .gap(px(14.))
             .child(
                 div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight(800.))
-                    .text_color(rgba(CYAN_PRIMARY))
-                    .child(cp_str("OSo1fB").to_uppercase()),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("friends_header", 18., "--white"))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight(800.))
+                            .text_color(rgba(CYAN_PRIMARY))
+                            .child(cp_str("OSo1fB").to_uppercase()),
+                    ),
             )
             .child(
                 div()
@@ -3649,6 +3715,7 @@ impl Root {
             })
             .when_some(sk, |col, sidekick| {
                 let sk_uid = sk_id.clone();
+                let sk_pic = self.images.get(&format!("cp-user:{sk_uid}")).cloned();
                 col.child(
                     div()
                         .mt(px(8.))
@@ -3657,6 +3724,15 @@ impl Root {
                         .text_color(rgba(CYAN_PRIMARY))
                         .child(cp_str("X4EiRH").to_uppercase()),
                 )
+                .when_some(sk_pic, |c, p| {
+                    c.child(
+                        img(p)
+                            .size(px(72.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgba(CYAN_PRIMARY)),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(32.))
@@ -3907,25 +3983,62 @@ impl Root {
                             .child(cp_str("ASrTAc")),
                     )
                     .child(if state.stats.has_personal {
+                        let top_emoji_pic = state
+                            .stats
+                            .emojis
+                            .first()
+                            .and_then(|e| self.images.get(&checkpoint_emoji_key(e)).cloned());
+                        let top_game_pic = state
+                            .stats
+                            .games
+                            .first()
+                            .and_then(|g| self.images.get(&format!("cp-game:{}", g.id)).cloned());
+                        let top_guild_pic = state
+                            .stats
+                            .guilds
+                            .first()
+                            .and_then(|g| self.images.get(&format!("cp-guild:{}", g.id)).cloned());
                         div()
                             .flex()
                             .flex_wrap()
                             .gap(px(10.))
                             .child(summary_stat_tile(
+                                "chat_bubble",
+                                None,
                                 dc_intl::t("OIgYlQ"),
                                 format_number(state.stats.messages_sent),
                             ))
                             .child(summary_stat_tile(
+                                "mic",
+                                None,
                                 cp_str("3/T12E"),
                                 format_duration_short(state.stats.voice_minutes),
                             ))
                             .child(summary_stat_tile(
+                                "msg_react",
+                                top_emoji_pic,
                                 cp_str("ZTDCIv"),
                                 format_number(state.stats.emojis_sent),
                             ))
                             .child(summary_stat_tile(
+                                "bot_game_controller",
+                                top_game_pic,
                                 cp_str("HM2fjf"),
                                 format_number(state.stats.games_played),
+                            ))
+                            .when_some(state.stats.guilds.first(), |row, g| {
+                                row.child(summary_stat_tile(
+                                    "fam_servers",
+                                    top_guild_pic,
+                                    dc_intl::t("7hB4kg"),
+                                    g.name.clone(),
+                                ))
+                            })
+                            .child(summary_stat_tile(
+                                "field_calendar",
+                                None,
+                                cp_str("4N5p4D"),
+                                format_number(state.stats.days_played),
                             ))
                             .into_any_element()
                     } else {
@@ -4178,7 +4291,12 @@ impl Root {
     }
 }
 
-fn summary_stat_tile(label: &str, value: String) -> AnyElement {
+fn summary_stat_tile(
+    fallback_svg: &str,
+    pic: Option<std::sync::Arc<gpui::Image>>,
+    label: &str,
+    value: String,
+) -> AnyElement {
     div()
         .w(px(164.))
         .p(px(12.))
@@ -4191,10 +4309,28 @@ fn summary_stat_tile(label: &str, value: String) -> AnyElement {
         .gap(px(4.))
         .child(
             div()
-                .text_size(px(22.))
-                .font_weight(FontWeight(800.))
-                .text_color(rgba(0x0b0e14ff))
-                .child(value),
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(if let Some(p) = pic {
+                    img(p)
+                        .size(px(22.))
+                        .rounded(px(4.))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                } else {
+                    icon(fallback_svg, 18., "--black").into_any_element()
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(20.))
+                        .font_weight(FontWeight(800.))
+                        .text_color(rgba(0x0b0e14ff))
+                        .truncate()
+                        .child(value),
+                ),
         )
         .child(
             div()
@@ -4283,5 +4419,55 @@ mod tests {
         assert_eq!(top_percent(parsed.voice_percentile), Some(16));
         assert_eq!(top_percent(parsed.emojis_percentile), None);
         assert_eq!(parsed.guilds[0].name, "Test");
+    }
+
+    #[test]
+    fn checkpoint_svg_icons_exist_and_cdn_urls_match_official() {
+        let icons_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+        for name in [
+            "checkpoint",
+            "modal_close",
+            "clips_back",
+            "clips_share",
+            "mic",
+            "chat_bubble",
+            "fam_servers",
+            "msg_react",
+            "bot_game_controller",
+            "field_calendar",
+            "friends_header",
+            "nitro_wheel",
+            "vm_voice_x",
+            "vm_voice_low",
+            "sound_speaker",
+        ] {
+            let path = icons_dir.join(format!("{name}.svg"));
+            assert!(path.exists(), "missing checkpoint SVG icon: {}", path.display());
+        }
+
+        let game = GameStatEntry {
+            id: "1124351960078897173".to_owned(),
+            name: "Example".to_owned(),
+            icon_hash: Some("iconhash".to_owned()),
+            cover_hash: Some("856dae14568a28ff044e1672fd4c81f3".to_owned()),
+            sessions: 9,
+        };
+        assert_eq!(
+            checkpoint_game_cover_url(&game).as_deref(),
+            Some(
+                "https://cdn.discordapp.com/app-icons/1124351960078897173/856dae14568a28ff044e1672fd4c81f3.webp?size=300&keep_aspect_ratio=true"
+            )
+        );
+
+        let unicode_emoji = EmojiStatEntry {
+            id: None,
+            name: "🔥".to_owned(),
+            animated: false,
+        };
+        let url = checkpoint_emoji_url(&unicode_emoji).expect("unicode emoji resolves to twemoji");
+        assert!(url.contains("/assets/") && url.ends_with(".svg"), "{url}");
+
+        let default_av = checkpoint_user_avatar_url("123456789", None).expect("default avatar");
+        assert!(default_av.starts_with("https://cdn.discordapp.com/embed/avatars/"));
     }
 }
