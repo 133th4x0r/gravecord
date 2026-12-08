@@ -1616,7 +1616,7 @@ impl Root {
                 .relative()
                 .size_full()
                 .child(self.anchor_probe("activity-stage"))
-                .child(self.web_frames.probe(STAGE_ANCHOR.to_owned(), None))
+                .child(self.web_frames.probe_stage(STAGE_ANCHOR.to_owned()))
                 .into_any_element()
         } else {
             div()
@@ -1731,7 +1731,7 @@ impl Root {
                 .size_full()
                 .child(self.anchor_probe("activity-stage"))
                 // Where the page's view sits, tested for layers drawn over it (`web_frames.rs`).
-                .child(self.web_frames.probe(STAGE_ANCHOR.to_owned(), None))
+                .child(self.web_frames.probe_stage(STAGE_ANCHOR.to_owned()))
                 .into_any_element(),
             VoiceAppSurfaceState::AwaitingLaunch | VoiceAppSurfaceState::Loading => div()
                 .size_full()
