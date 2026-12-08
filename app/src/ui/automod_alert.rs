@@ -173,13 +173,15 @@ struct AlertFields {
 }
 
 fn alert_message_fields(message: &Message) -> AlertFields {
-    let Some(embed) = rule_alert(message) else {
-        return AlertFields::default();
-    };
+    // The rule alert's own embed leads; a message that carries the fields on another embed still fills the card.
+    let embeds: Vec<&Embed> = rule_alert(message)
+        .into_iter()
+        .chain(message.embeds.iter())
+        .collect();
     let field = |name: &str| {
-        embed
-            .fields
+        embeds
             .iter()
+            .flat_map(|embed| embed.fields.iter())
             .find(|field| field.name == name)
             .map(|field| field.value.clone())
     };
@@ -751,10 +753,11 @@ impl Root {
         };
         let avatar = avatar_key.and_then(|key| self.images.get(&key).cloned());
         let content = embed.description.clone().unwrap_or_default();
+        // `Jump to Surrounding` needs the flagged message; the channel is the embed's, or the alert's own when the
+        // embed names none (the sentence still says `unknown-channel`, as the official client does).
         let jump = fields
             .flagged_message_id
-            .filter(|_| fields.channel_id.is_some())
-            .zip(fields.channel_id);
+            .map(|flagged| (fields.channel_id.unwrap_or(message.channel_id), flagged));
         let link = |key: &'static str, label: &'static str| {
             div()
                 .id(SharedString::from(format!("{key}-{id}")))
@@ -764,6 +767,7 @@ impl Root {
                 .line_height(px(16.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--brand-500"))
+                .underline()
                 .hover(|style| style.underline())
                 .child(label)
         };
@@ -774,7 +778,7 @@ impl Root {
                 let author_id = author.id;
                 let mut row = div()
                     .px(px(16.))
-                    .py(px(4.))
+                    .py(px(6.))
                     .bg(color("--background-base-lowest"))
                     .rounded_b(px(8.))
                     .flex()
@@ -782,12 +786,11 @@ impl Root {
                     .items_center()
                     .child(
                         div()
-                            .mr(px(8.))
                             .flex_none()
                             .child(icon("guild_menu_privacy", 16., "--brand-500")),
                     )
                     .child(
-                        div().p(px(4.)).flex().child(
+                        div().py(px(4.)).flex().child(
                             link("automod-alert-actions", dc_intl::t("DEoVWZ")).on_click(
                                 cx.listener(move |this, click: &gpui::ClickEvent, _, cx| {
                                     this.open_context_menu(
@@ -807,7 +810,7 @@ impl Root {
                     );
                 if let Some((target, flagged)) = jump {
                     row = row.child(dot()).child(
-                        div().p(px(4.)).flex().child(
+                        div().py(px(4.)).flex().child(
                             link("automod-alert-surrounding", dc_intl::t("jtkj06")).on_click(
                                 cx.listener(move |this, _, _, _| {
                                     this.jump_to_message_id(flagged, target, true, None);
@@ -817,7 +820,7 @@ impl Root {
                     );
                 }
                 row.child(dot()).child(
-                    div().p(px(4.)).flex().child(
+                    div().py(px(4.)).flex().child(
                         link("automod-alert-report", dc_intl::t("94JbM3")).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.open_automod_feedback(guild, channel, id, cx);
@@ -942,8 +945,8 @@ impl Root {
             row = row.child(
                 div()
                     .when(tag.as_deref() == Some("channelHook"), |this| {
-                        this.font_weight(FontWeight(500.))
-                            .text_color(color("--text-muted"))
+                        this.font_weight(FontWeight(600.))
+                            .text_color(color("--text-strong"))
                     })
                     .child(text),
             );
@@ -1101,6 +1104,28 @@ mod tests {
         // Without the ids the card still draws; only the jump and the channel line need them.
         let bare = rule_alert_message(serde_json::json!([]));
         assert_eq!(alert_message_fields(&bare), AlertFields::default());
+        // Fields carried by another embed of the same message still fill the card.
+        let split = Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "2",
+            "author": { "id": "3", "username": "AutoMod" },
+            "timestamp": "2026-12-05T14:03:00.000Z",
+            "content": "",
+            "type": 24,
+            "embeds": [
+                { "type": "auto_moderation_message", "fields": [] },
+                {
+                    "type": "rich",
+                    "fields": [
+                        { "name": "channel_id", "value": "42" },
+                        { "name": "flagged_message_id", "value": "43" }
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(alert_message_fields(&split).channel_id, Some(42));
+        assert_eq!(alert_message_fields(&split).flagged_message_id, Some(43));
         // A notification embed wins over a rule alert embed: that message draws the incident card.
         let both = Message::from_value(&serde_json::json!({
             "id": "1",
