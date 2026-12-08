@@ -1200,6 +1200,10 @@ impl Root {
                         .into_iter()
                         .map(|card| div().mt(px(12.)).child(card)),
                     )
+                    .children(
+                        self.checkpoint_status_menu_card(cx)
+                            .map(|card| div().mt(px(12.)).child(card)),
+                    )
                     .child(div().mt(px(12.)).child(first))
                     .child(div().mt(px(12.)).child(second)),
             )

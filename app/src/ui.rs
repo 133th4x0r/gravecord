@@ -82,6 +82,7 @@ mod channel_status;
 mod chat_notices;
 mod chat_skeleton;
 mod checkpoint;
+mod checkpoint_data;
 mod clips;
 mod code_copy;
 mod command_feedback;
@@ -1314,8 +1315,10 @@ pub struct Root {
     conjure_workspace: Option<conjure_workspace::ConjureWorkspaceState>,
     /// Server-driven Nitro Announcement Modal Variant 1 (module 962263).
     premium_announcement_modal: Option<premium_announcement_modal::PremiumAnnouncementModalState>,
-    /// Checkpoint 2026 full-screen interactive overlay (module 925433).
+    /// Checkpoint 2026 full-screen interactive overlay (module 925433 / 103254).
     checkpoint_2026: Option<checkpoint::CheckpointState>,
+    /// Avatar relaunch coachmark (`BUILD_A_BEAR_RELAUNCH_COACHMARK = 913`) shown after closing Checkpoint.
+    checkpoint_relaunch_coachmark: bool,
     /// Game Server Created / Updated celebratory success modal (module 978084).
     game_server_success_modal: Option<shop::game_server_success::GameServerSuccessModal>,
     /// Stream Privacy Code modal (module 773262, DAVE MLS stream epoch authenticator).
@@ -2133,6 +2136,7 @@ impl Root {
             conjure_workspace: None,
             premium_announcement_modal: None,
             checkpoint_2026: None,
+            checkpoint_relaunch_coachmark: false,
             game_server_success_modal: None,
             stream_privacy_code_modal: None,
             quest_bar_bounty: None,
@@ -3043,6 +3047,9 @@ impl Root {
                 ) {
                     self.call_timer_observe(cx);
                 }
+                if matches!(name.as_str(), "READY" | "STATE_UPDATE") {
+                    self.prefetch_checkpoint_coachmark(cx);
+                }
                 self.official_messages.dispatch(&name, &data);
                 self.birthday_dispatch(&name, &data);
                 self.tutorial_tips.dispatch(&name, &data);
@@ -3848,6 +3855,9 @@ impl Root {
                     return;
                 }
                 if self.handle_game_gift_redeem_response(&key, &body, cx) {
+                    return;
+                }
+                if self.handle_checkpoint_response(&key, &body, cx) {
                     return;
                 }
                 if key == billing_address::BILLING_INVOICE_KEY {
@@ -9114,6 +9124,7 @@ impl Root {
                 .children(self.server_search_button(cx))
                 .children(self.ghosted_rail_indicator(cx))
                 .children(self.favorites_tile(cx))
+                .children(self.checkpoint_rail_tile(cx))
                 .children(self.unread_dm_rail(cx))
                 .child(
                     div()
@@ -20344,6 +20355,8 @@ impl Render for Root {
             .children(self.powerup_coachmark_layer(cx))
             .children(self.safety_flows_modal_layer(cx))
             .children(self.conjure_workspace_layer(cx))
+            .children(self.checkpoint_coachmark_layer(cx))
+            .children(self.checkpoint_relaunch_coachmark_layer(cx))
             .children(self.checkpoint_2026_layer(cx))
             .children(self.game_server_success_modal_layer(cx))
             .children(self.spotify_premium_layer(cx))
