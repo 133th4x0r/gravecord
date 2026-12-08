@@ -82,6 +82,7 @@ mod channel_status;
 mod chat_notices;
 mod chat_skeleton;
 mod checkpoint;
+mod checkpoint_data;
 mod clips;
 mod code_copy;
 mod command_feedback;
@@ -976,6 +977,9 @@ pub struct Root {
     guild_guide_scroll: gpui::ScrollHandle,
     rail_scroll: gpui::ScrollHandle,
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
+    /// Channel id to scroll into view in the left channel list on the next sidebar render (e.g. clicking the active
+    /// voice channel name in the bottom-left Voice Connected panel).
+    pending_sidebar_scroll_channel: std::cell::Cell<Option<Id>>,
     dm_scroll: sidebar_scroll::SidebarScrollbar,
     /// The full-window Server Boost page (`boost_page.rs`).
     boost_page: Option<boost_page::BoostPage>,
@@ -1314,8 +1318,10 @@ pub struct Root {
     conjure_workspace: Option<conjure_workspace::ConjureWorkspaceState>,
     /// Server-driven Nitro Announcement Modal Variant 1 (module 962263).
     premium_announcement_modal: Option<premium_announcement_modal::PremiumAnnouncementModalState>,
-    /// Checkpoint 2026 full-screen interactive overlay (module 925433).
+    /// Checkpoint 2026 full-screen interactive overlay (module 925433 / 103254).
     checkpoint_2026: Option<checkpoint::CheckpointState>,
+    /// Avatar relaunch coachmark (`BUILD_A_BEAR_RELAUNCH_COACHMARK = 913`) shown after closing Checkpoint.
+    checkpoint_relaunch_coachmark: bool,
     /// Game Server Created / Updated celebratory success modal (module 978084).
     game_server_success_modal: Option<shop::game_server_success::GameServerSuccessModal>,
     /// Stream Privacy Code modal (module 773262, DAVE MLS stream epoch authenticator).
@@ -1877,6 +1883,7 @@ impl Root {
         })
         .detach();
         let persisted_full_view = voice_view::PersistedFullView::load();
+        let (self_mute, self_deaf) = local_audio::load_self_voice();
         Self {
             stores: {
                 let mut stores = Stores::default();
@@ -1927,6 +1934,7 @@ impl Root {
             guild_guide_scroll: gpui::ScrollHandle::new(),
             rail_scroll: gpui::ScrollHandle::new(),
             sidebar_scroll: Default::default(),
+            pending_sidebar_scroll_channel: std::cell::Cell::new(None),
             dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
             boost_page: None,
             boost_apply: None,
@@ -2133,6 +2141,7 @@ impl Root {
             conjure_workspace: None,
             premium_announcement_modal: None,
             checkpoint_2026: None,
+            checkpoint_relaunch_coachmark: false,
             game_server_success_modal: None,
             stream_privacy_code_modal: None,
             quest_bar_bounty: None,
@@ -2394,8 +2403,8 @@ impl Root {
             modifier_record_tap: None,
             raw_modifiers: settings::RawModifierTrack::default(),
             ptt_down: false,
-            self_mute: false,
-            self_deaf: false,
+            self_mute,
+            self_deaf,
             vad: vad_permission::VadState::default(),
             speaking: HashSet::new(),
             texts: HashMap::new(),
@@ -3042,6 +3051,9 @@ impl Root {
                     "VOICE_STATE_UPDATE" | "PASSIVE_UPDATE_V1" | "READY" | "GUILD_CREATE"
                 ) {
                     self.call_timer_observe(cx);
+                }
+                if matches!(name.as_str(), "READY" | "STATE_UPDATE") {
+                    self.prefetch_checkpoint_coachmark(cx);
                 }
                 self.official_messages.dispatch(&name, &data);
                 self.birthday_dispatch(&name, &data);
@@ -3848,6 +3860,9 @@ impl Root {
                     return;
                 }
                 if self.handle_game_gift_redeem_response(&key, &body, cx) {
+                    return;
+                }
+                if self.handle_checkpoint_response(&key, &body, cx) {
                     return;
                 }
                 if key == billing_address::BILLING_INVOICE_KEY {
@@ -9167,6 +9182,7 @@ impl Root {
                 .children(self.server_search_button(cx))
                 .children(self.ghosted_rail_indicator(cx))
                 .children(self.favorites_tile(cx))
+                .children(self.checkpoint_rail_tile(cx))
                 .children(self.unread_dm_rail(cx))
                 .child(
                     div()
@@ -10003,6 +10019,8 @@ impl Root {
             top_content_height -= SECTION_DIVIDER_HEIGHT;
         }
         let mut sidebar_items: Vec<(f32, f32, bool, bool)> = Vec::new();
+        let pending_scroll = self.pending_sidebar_scroll_channel.get();
+        let mut pending_scroll_span: Option<(f32, f32)> = None;
         self.tutorial_sidebar_begin();
         let rows: Vec<AnyElement> = guild
             .map(|guild| {
@@ -10093,6 +10111,9 @@ impl Root {
                         if unread || mentions > 0 {
                             sidebar_items.push((y, y + h, unread, mentions > 0));
                         }
+                        if pending_scroll == Some(row.id) {
+                            pending_scroll_span = Some((y, y + h));
+                        }
                         y += h;
                     }
                     if row.kind == ChannelKind::Text || row.is_forum() {
@@ -10156,6 +10177,23 @@ impl Root {
             .unwrap_or_default();
         let view_h = f32::from(self.sidebar_scroll.handle.bounds().size.height);
         let max_scroll = f32::from(self.sidebar_scroll.handle.max_offset().y);
+        if view_h > 1. {
+            if let Some((row_top, row_bottom)) = pending_scroll_span {
+                self.pending_sidebar_scroll_channel.set(None);
+                if let Some(target_y) = voice_panel::sidebar_channel_scroll_target(
+                    row_top,
+                    row_bottom,
+                    raw_scroll_y,
+                    view_h,
+                ) {
+                    self.sidebar_scroll
+                        .handle
+                        .set_offset(gpui::point(px(0.), px(-target_y)));
+                }
+            } else if pending_scroll.is_some() {
+                self.pending_sidebar_scroll_channel.set(None);
+            }
+        }
         let (top_bar, bottom_bar) = if view_h > 1. && max_scroll > 0.5 {
             let scroll_y = raw_scroll_y.clamp(0., max_scroll);
             let mut top_mentions = false;
@@ -18613,6 +18651,19 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                // Topmost link/download confirmation dialogs ("Leaving Discord", "Dangerous Website Ahead",
+                // "Potential Dangerous Download") sit above profiles, popouts, settings, and shop modals,
+                // so Escape must close them first before dismissing anything underneath.
+                if keys.key == "escape" && this.leaving.take().is_some() {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape" && this.graphic_dialog_escape() {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if keys.key == "escape" && this.incoming_escape(cx) {
                     cx.stop_propagation();
                     return;
@@ -20324,7 +20375,7 @@ impl Render for Root {
             .children(self.remediation_modal(cx))
             .children(self.report_modal(cx))
             .children(self.custom_reminder_modal(cx))
-            .children(self.interaction_modal(cx))
+            .children(self.interaction_modal(window, cx))
             .children(self.interaction_iframe_modal(window, cx))
             .children(self.status_popout_layer(window, cx))
             .children(self.custom_status_modal(cx))
@@ -20410,6 +20461,8 @@ impl Render for Root {
             .children(self.powerup_coachmark_layer(cx))
             .children(self.safety_flows_modal_layer(cx))
             .children(self.conjure_workspace_layer(cx))
+            .children(self.checkpoint_coachmark_layer(cx))
+            .children(self.checkpoint_relaunch_coachmark_layer(cx))
             .children(self.checkpoint_2026_layer(cx))
             .children(self.game_server_success_modal_layer(cx))
             .children(self.spotify_premium_layer(cx))

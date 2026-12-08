@@ -635,7 +635,7 @@ impl Cache {
     }
 }
 
-fn wall_now_ms() -> f64 {
+pub(super) fn wall_now_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0., |time| time.as_secs_f64() * 1000.)
