@@ -4642,14 +4642,22 @@ impl Root {
                 }
                 // Search results: their authors' avatars, attachments, embeds, and custom emojis.
                 if key == search::RESULTS_KEY {
-                    let messages: Vec<Message> =
+                    let raw_messages: Vec<serde_json::Value> =
                         search::results_body(&self.fetched[&key])["messages"]
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .filter_map(|group| group.as_array().and_then(|group| group.first()))
-                            .filter_map(Message::from_value)
+                            .filter_map(|group| {
+                                group.as_array().and_then(|group| group.first()).cloned()
+                            })
                             .collect();
+                    for raw in &raw_messages {
+                        self.stores.merge_message_users(raw);
+                    }
+                    let messages: Vec<Message> = raw_messages
+                        .iter()
+                        .filter_map(Message::from_value)
+                        .collect();
                     self.prefetch_pin_assets(&messages);
                 }
                 // Who reacted: their avatars.
@@ -4676,6 +4684,9 @@ impl Root {
                             .map(|entry| entry["message"].clone())
                             .collect()
                     });
+                    for message in &list {
+                        self.stores.merge_message_users(message);
+                    }
                     let authors: Vec<User> = list
                         .iter()
                         .filter_map(|message| User::from_value(&message["author"]))

@@ -3333,6 +3333,7 @@ impl Stores {
                 }
             }
             "MESSAGE_CREATE" => {
+                self.merge_message_users(data);
                 if let Some(message) = Message::from_value(data) {
                     let me = self.current_user.as_ref().map(|user| user.id);
                     let mention = unread::message_mention(self, data, chrono::Utc::now());
@@ -4484,6 +4485,9 @@ impl Stores {
         self.saved.clear();
         for entry in body["results"].as_array().into_iter().flatten() {
             self.save(&entry["save_data"]);
+            if entry["message"].is_object() {
+                self.merge_message_users(&entry["message"]);
+            }
         }
         for entry in body["bookmark_ids"].as_array().into_iter().flatten() {
             let pair = id(&entry["channel_id"])
@@ -4820,6 +4824,7 @@ impl Stores {
 
     /// MESSAGE_UPDATE may be partial, so only what it carries changes.
     fn update_message(&mut self, data: &Value) {
+        self.merge_message_users(data);
         let (Some(channel), Some(message)) = (id(&data["channel_id"]), id(&data["id"])) else {
             return;
         };
@@ -4934,6 +4939,57 @@ impl Stores {
             existing.enrich_from_value(value);
         } else if let Some(user) = User::from_value(value) {
             self.users.insert(user_id, user);
+        }
+    }
+
+    /// Caches users referenced by a message payload into `UserStore` (module `287809` `P`),
+    /// skipping the current user (`L`) and optimistic `SENDING` messages.
+    pub fn merge_message_users(&mut self, value: &Value) {
+        if !value.is_object() || value["state"].as_str() == Some("SENDING") {
+            return;
+        }
+        let me = self.current_user.as_ref().map(|user| user.id);
+        let mut merge_other = |u: &Value| {
+            if u.is_object() && id(&u["id"]).is_some_and(|uid| Some(uid) != me) {
+                self.merge_embedded_user(u);
+            }
+        };
+        merge_other(&value["author"]);
+        for mention in value["mentions"].as_array().into_iter().flatten() {
+            merge_other(mention);
+        }
+        merge_other(&value["interaction"]["user"]);
+        merge_other(&value["interaction_metadata"]["user"]);
+        merge_other(&value["actor"]);
+        if let Some(users) = value["resolved"]["users"].as_object() {
+            for u in users.values() {
+                merge_other(u);
+            }
+        }
+        for attachment in value["attachments"].as_array().into_iter().flatten() {
+            for participant in attachment["clip_participants"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                merge_other(participant);
+            }
+        }
+        for snapshot in value["message_snapshots"].as_array().into_iter().flatten() {
+            merge_other(&snapshot["moderator_report"]["reported_member"]["user"]);
+            merge_other(&snapshot["moderator_report"]["reporting_member"]["user"]);
+            if let Some(users) = snapshot["message"]["resolved"]["users"].as_object() {
+                for u in users.values() {
+                    merge_other(u);
+                }
+            }
+        }
+        if value["referenced_message"].is_object() {
+            let ref_msg = &value["referenced_message"];
+            merge_other(&ref_msg["author"]);
+            for mention in ref_msg["mentions"].as_array().into_iter().flatten() {
+                merge_other(mention);
+            }
         }
     }
 
@@ -5167,6 +5223,7 @@ impl Stores {
             .map(|guild| guild.id);
         let mut fetched = Vec::new();
         for value in page.as_array().into_iter().flatten() {
+            self.merge_message_users(value);
             let Some(mut message) = Message::from_value(value) else {
                 continue;
             };
@@ -8893,6 +8950,124 @@ mod tests {
                 .get(&777)
                 .and_then(|u| u.display_name_styles.as_ref())
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn loaded_and_received_messages_cache_departed_authors_in_user_store() {
+        let mut stores = Stores::default();
+        stores.current_user = Some(User {
+            id: 1,
+            username: "me".to_owned(),
+            global_name: Some("Me".to_owned()),
+            ..User::default()
+        });
+        stores.users.insert(
+            1,
+            User {
+                id: 1,
+                username: "me".to_owned(),
+                global_name: Some("Me".to_owned()),
+                ..User::default()
+            },
+        );
+        // Simulate a guild welcome/logs channel where a user joined and later left the server:
+        // the message carries `author` (no `member`) and `type: 7` (USER_JOIN).
+        stores.load_messages(
+            500,
+            &json!([
+                {
+                    "id": "9001",
+                    "channel_id": "500",
+                    "type": 7,
+                    "content": "",
+                    "author": {
+                        "id": "424242",
+                        "username": "sleezythugg",
+                        "global_name": "maja",
+                        "avatar": "abc123"
+                    },
+                    "mentions": [
+                        {
+                            "id": "434343",
+                            "username": "mentioned_former_member",
+                            "global_name": "Mentioned"
+                        }
+                    ],
+                    "referenced_message": {
+                        "id": "9000",
+                        "author": {
+                            "id": "444444",
+                            "username": "replied_former_member"
+                        }
+                    }
+                },
+                {
+                    "id": "9002",
+                    "channel_id": "500",
+                    "type": 0,
+                    "state": "SENDING",
+                    "content": "optimistic",
+                    "author": {
+                        "id": "454545",
+                        "username": "should_not_cache"
+                    }
+                },
+                {
+                    "id": "9003",
+                    "channel_id": "500",
+                    "type": 0,
+                    "content": "mine",
+                    "author": {
+                        "id": "1",
+                        "username": "stale_me"
+                    }
+                }
+            ]),
+        );
+
+        let maja = stores
+            .users
+            .get(&424242)
+            .expect("departed join-message author must be cached in UserStore");
+        assert_eq!(maja.username, "sleezythugg");
+        assert_eq!(maja.global_name.as_deref(), Some("maja"));
+        assert_eq!(maja.avatar.as_deref(), Some("abc123"));
+        assert_eq!(
+            stores.users.get(&434343).map(|u| u.username.as_str()),
+            Some("mentioned_former_member")
+        );
+        assert_eq!(
+            stores.users.get(&444444).map(|u| u.username.as_str()),
+            Some("replied_former_member")
+        );
+        assert!(
+            !stores.users.contains_key(&454545),
+            "SENDING messages must not populate UserStore"
+        );
+        assert_eq!(
+            stores.users.get(&1).map(|u| u.username.as_str()),
+            Some("me"),
+            "current_user must not be overwritten by message payloads"
+        );
+
+        // MESSAGE_CREATE and MESSAGE_UPDATE also cache message authors without clobbering existing data.
+        stores.dispatch(
+            "MESSAGE_CREATE",
+            &json!({
+                "id": "9004",
+                "channel_id": "500",
+                "content": "hi",
+                "author": {
+                    "id": "464646",
+                    "username": "live_author",
+                    "global_name": "Live"
+                }
+            }),
+        );
+        assert_eq!(
+            stores.users.get(&464646).map(|u| u.display_name()),
+            Some("Live")
         );
     }
 }
