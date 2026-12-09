@@ -36,8 +36,9 @@ pub(super) struct Layout {
 
 /// The sidebar `clipForm` is 340 wide.
 pub(super) const SIDEBAR: f32 = 340.;
-/// Header 16 + 24 + 6 + 16 (title `heading-lg` line, gap, meta row).
-pub(super) const HEADER: f32 = 62.;
+/// Header (`header_wRblFq`, `titleBlockWithBack_wRblFq`): 16 padding, then the taller of the 40 px Back button and the
+/// title block (8 padding, the 24 px `heading-lg` line, the `space-8` gap, the 16 px meta row).
+pub(super) const HEADER: f32 = 16. + 8. + 24. + 8. + 16.;
 /// Timeline card: 46 header, 16 padding, 24 ruler, 32 waveform, 56 strip, 16 padding, 1 px borders.
 pub(super) const CARD: f32 = 46. + 16. + 24. + super::waveform::HEIGHT + 56. + 16. + 2.;
 pub(super) const STRIP_HEIGHT: f32 = 56.;

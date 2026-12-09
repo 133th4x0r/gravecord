@@ -556,6 +556,8 @@ struct AvatarPrepKey {
     full_profile_user: Option<Id>,
     editor_open: bool,
     status_open: bool,
+    /// The open clip editor (its generation): its avatars join the prepared set.
+    clips_editor: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -18049,6 +18051,7 @@ impl Render for Root {
             full_profile_user: self.full_profile.as_ref().map(|profile| profile.user),
             editor_open: self.profile_editor.is_some(),
             status_open: self.status_popout.is_some(),
+            clips_editor: self.clips_editor_generation(),
         };
         if changed(&mut self.prepared.avatars, avatars) {
             self.prepare_member_avatars(window, cx);
