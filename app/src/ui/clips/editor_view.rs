@@ -1318,7 +1318,7 @@ mod tests {
     fn the_header_holds_the_back_button_and_the_title_block() {
         // 16 padding, then the title block (8 + 24 + 8 + 16) is taller than the 40 px `md` button.
         assert_eq!(HEADER, 72.);
-        assert!(HEADER - 16. >= 40.);
+        const { assert!(HEADER - 16. >= 40.) };
     }
 
     #[test]
