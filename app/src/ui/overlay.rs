@@ -862,6 +862,7 @@ impl Root {
         let since = self.overlay.crashed.map(|at| self.overlay_now() - at);
         if since.is_none_or(|since| since >= CRASH_NOTICE_MS) {
             self.overlay.crashed = None;
+            super::memory_release::set_overlay_window(None);
             self.overlay.window = None;
             self.overlay.hwnd = None;
             self.overlay.capture_excluded = None;
@@ -1122,6 +1123,7 @@ impl Root {
             tracing::info!("overlay switched off: the foreground watcher stopped");
         }
         if let Some(handle) = self.overlay.window.take() {
+            super::memory_release::set_overlay_window(None);
             self.overlay.hwnd = None;
             self.overlay.capture_excluded = None;
             self.overlay.shown = None;
@@ -1166,6 +1168,17 @@ impl Root {
         tracing::info!("overlay: excluded from captures={wanted}");
     }
 
+    /// Runs a change to the overlay window (placement, styles, visibility, focus) once the current update is over.
+    /// Windows answers these calls with messages sent straight to the window (`WM_SIZE`, `WM_MOVE`, `WM_ACTIVATE`,
+    /// mouse moves), and gpui drops the ones that arrive while the app is borrowed: a resize lost there leaves the
+    /// window laid out, and drawn, at the size it had before. A spawned task runs from the event loop, outside any
+    /// update (`cx.defer` would not: it runs while the effects of the same update are flushed), and tasks run in the
+    /// order they were spawned, so a show followed by a hide still ends hidden.
+    #[cfg(windows)]
+    fn overlay_window_op(cx: &mut Context<Self>, op: impl FnOnce() + 'static) {
+        cx.spawn(async move |_, _| op()).detach();
+    }
+
     /// Brings the window in line with the decision: opened, placed and styled, or hidden (and locked again).
     pub(super) fn overlay_sync(&mut self, cx: &mut Context<Self>) {
         if !gate() || self.overlay.failed {
@@ -1197,16 +1210,18 @@ impl Root {
                 self.overlay.through = None;
                 #[cfg(windows)]
                 if let Some(hwnd) = self.overlay.hwnd {
-                    dc_overlay::platform::style(hwnd, locked);
-                    if !dc_overlay::platform::place_checked(hwnd, rect) {
-                        tracing::warn!(
-                            "overlay: the window does not cover the game after three placements"
-                        );
-                    }
-                    let frame = dc_overlay::platform::frame_of_window(hwnd);
-                    if frame != (0, 0, 0, 0) {
-                        tracing::warn!("overlay: the window still has a frame {frame:?}");
-                    }
+                    Self::overlay_window_op(cx, move || {
+                        dc_overlay::platform::style(hwnd, locked);
+                        if !dc_overlay::platform::place_checked(hwnd, rect) {
+                            tracing::warn!(
+                                "overlay: the window does not cover the game after three placements"
+                            );
+                        }
+                        let frame = dc_overlay::platform::frame_of_window(hwnd);
+                        if frame != (0, 0, 0, 0) {
+                            tracing::warn!("overlay: the window still has a frame {frame:?}");
+                        }
+                    });
                 }
                 tracing::info!(
                     "overlay shown {}x{} at {},{} locked={locked} first={first}",
@@ -1238,7 +1253,7 @@ impl Root {
                     self.overlay.video_keys.borrow_mut().clear();
                     #[cfg(windows)]
                     if let Some(hwnd) = self.overlay.hwnd {
-                        dc_overlay::platform::hide(hwnd);
+                        Self::overlay_window_op(cx, move || dc_overlay::platform::hide(hwnd));
                     }
                     tracing::info!("overlay hidden: {}", self.overlay_hidden_reason());
                     self.overlay_schedule_tick(cx);
@@ -1357,6 +1372,9 @@ impl Root {
                 root.overlay.opening = false;
                 match opened {
                     Ok(handle) => {
+                        super::memory_release::set_overlay_window(Some(
+                            handle.window_id().as_u64(),
+                        ));
                         root.overlay.window = Some(handle);
                         root.overlay.hwnd = hwnd;
                         root.overlay.capture_excluded = None;
@@ -1405,7 +1423,7 @@ impl Root {
                 self.overlay.hwnd
             };
             if let Some(hwnd) = to {
-                dc_overlay::platform::focus(hwnd);
+                Self::overlay_window_op(cx, move || dc_overlay::platform::focus(hwnd));
             }
         }
     }
@@ -1510,7 +1528,7 @@ impl Root {
                         tracing::info!("overlay: the window was moved off the game, placed again");
                         self.overlay.shown = None;
                     } else {
-                        dc_overlay::platform::raise(hwnd);
+                        Self::overlay_window_op(cx, move || dc_overlay::platform::raise(hwnd));
                     }
                 }
             }
@@ -4025,6 +4043,27 @@ impl Root {
                         })
                         .ok()
                 });
+                // The window's size as gpui lays it out (device pixels), against its client area on screen.
+                let viewport = self.overlay.window.and_then(|handle| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            let size = window.viewport_size();
+                            let scale = window.scale_factor();
+                            (
+                                (f32::from(size.width) * scale).round() as i32,
+                                (f32::from(size.height) * scale).round() as i32,
+                            )
+                        })
+                        .ok()
+                });
+                #[cfg(windows)]
+                let client = self
+                    .overlay
+                    .hwnd
+                    .and_then(dc_overlay::platform::client_rect_of)
+                    .map(|rect| (rect.width, rect.height));
+                #[cfg(not(windows))]
+                let client: Option<(i32, i32)> = None;
                 let main_id = super::memory_release::main_window_id();
                 let main = cx
                     .windows()
@@ -4041,14 +4080,22 @@ impl Root {
                             .ok()
                     });
                 let health = gpui_platform::render_health();
+                #[cfg(windows)]
+                let cpu = (crate::perf::cpu_ms(), crate::perf::thread_cpu_ms());
+                #[cfg(not(windows))]
+                let cpu = (0u64, 0u64);
                 format!(
-                    "overlay probe: renders={renders} drawn_speaking={drawn:?} speaking={speaking:?} window={window:?}                      shown={} locked={} animating={} main={main:?} draws={} presented={} failed={}",
+                    "overlay probe: renders={renders} drawn_speaking={drawn:?} speaking={speaking:?} window={window:?} \
+                     shown={} locked={} animating={} main={main:?} draws={} presented={} failed={} \
+                     viewport={viewport:?} client={client:?} cpu_ms={} ui_cpu_ms={}",
                     self.overlay.shown.is_some(),
                     self.overlay.locked,
                     self.overlay.animating,
                     health.draws,
                     health.frames_presented,
                     health.draw_failures,
+                    cpu.0,
+                    cpu.1,
                 )
             }
             ["away"] => {
@@ -4999,5 +5046,146 @@ mod tests {
             target(&queue, false, None),
             Some((reply, 7, 9, notify::Status::Focused))
         );
+    }
+}
+
+/// The overlay's window for real: a capture build over the made-up game on the hidden desktop.
+#[cfg(all(test, windows))]
+mod window_tests {
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Duration;
+
+    /// Renders of the overlay a still call may cost in 30 seconds: nothing changes, so nothing needs drawing.
+    const IDLE_RENDERS: u64 = 15;
+
+    /// One `overlay probe` line of the harness log.
+    #[derive(Debug)]
+    struct Probe {
+        renders: u64,
+        /// The window's size as gpui lays it out, in device pixels.
+        viewport: Option<(i32, i32)>,
+        /// The window's client area on screen.
+        client: Option<(i32, i32)>,
+    }
+
+    fn pair(line: &str, key: &str) -> Option<(i32, i32)> {
+        let rest = line.split(&format!("{key}=Some((")).nth(1)?;
+        let (inner, _) = rest.split_once("))")?;
+        let (width, height) = inner.split_once(", ")?;
+        Some((width.trim().parse().ok()?, height.trim().parse().ok()?))
+    }
+
+    fn probes(log: &str) -> Vec<Probe> {
+        log.lines()
+            .filter(|line| line.contains("overlay probe:"))
+            .map(|line| Probe {
+                renders: line
+                    .split("renders=")
+                    .nth(1)
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|count| count.parse().ok())
+                    .unwrap_or(0),
+                viewport: pair(line, "viewport"),
+                client: pair(line, "client"),
+            })
+            .collect()
+    }
+
+    fn wait_for_exit(pid: u32, limit: Duration) {
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        };
+        // SAFETY: a handle to a process this test started, closed after the wait.
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+                return;
+            };
+            WaitForSingleObject(handle, limit.as_millis() as u32);
+            let _ = CloseHandle(handle);
+        }
+    }
+
+    #[test]
+    fn a_probe_line_is_read_back() {
+        let line = "overlay probe: renders=80 drawn_speaking=[1, 2] speaking=[] window=Some((Some(47079), false)) \
+                    shown=true locked=true animating=false main=Some((Some(200), false)) draws=339 presented=339 \
+                    failed=0 viewport=Some((1904, 1015)) client=Some((1920, 1080)) cpu_ms=3500 ui_cpu_ms=2421";
+        let read = probes(line);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].renders, 80);
+        assert_eq!(read[0].viewport, Some((1904, 1015)));
+        assert_eq!(read[0].client, Some((1920, 1080)));
+    }
+
+    /// The window is placed over the game when it is shown, when the game changes resolution and when it is unlocked
+    /// and locked again; each time gpui must lay it out at the size it has on screen. Then a still call with three
+    /// speaking rows is left alone for 30 seconds and must cost next to no renders.
+    #[test]
+    #[ignore = "runs a capture build on the hidden desktop: GRAVECORD_OVERLAY_TEST_EXE (the app), \
+                GRAVECORD_HEADLESS_EXE (xtask), and GRAVECORD_REPLAY with GRAVECORD_REPLAY_ACCOUNT for the session"]
+    fn the_overlay_lays_out_at_its_window_size_and_stays_still() {
+        let exe = std::env::var("GRAVECORD_OVERLAY_TEST_EXE").unwrap();
+        let headless = std::env::var("GRAVECORD_HEADLESS_EXE").unwrap();
+        let dir = std::env::temp_dir().join(format!("gravecord-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("overlay.png");
+        let script = "wait 4000; overlay demo; wait 2000; overlay rows speak speak speak+mute; wait 3000; \
+                      overlay probe; overlay demo 1920 1080; wait 2000; overlay probe; overlay toggle; wait 1500; \
+                      overlay toggle; wait 3000; overlay probe; wait 30000; overlay probe";
+        let output = Command::new(headless)
+            .arg("headless")
+            .arg(&exe)
+            .arg("--capture")
+            .arg(&png)
+            .arg("300")
+            .arg("--script")
+            .arg(script)
+            .env("GRAVECORD_INERT", "1")
+            .env("GRAVECORD_NO_SETTINGS_WRITE", "1")
+            .env("GRAVECORD_LOG_FILE", dir.join("app.log"))
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+            .output()
+            .unwrap();
+        let started = String::from_utf8_lossy(&output.stdout);
+        let pid: u32 = started
+            .split("pid ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|pid| pid.parse().ok())
+            .unwrap_or_else(|| panic!("not started: {started}"));
+        wait_for_exit(pid, Duration::from_secs(240));
+        let log = std::fs::read_to_string(png.with_extension("log")).unwrap();
+        let app_log = std::fs::read_to_string(dir.join("app.log")).unwrap_or_default();
+        let probes = probes(&log);
+        assert_eq!(probes.len(), 4, "{log}");
+        for (step, probe) in ["shown", "resized", "unlocked and locked", "left alone"]
+            .iter()
+            .zip(&probes)
+        {
+            assert!(probe.client.is_some(), "after {step}: no window: {probe:?}");
+            assert_eq!(
+                probe.viewport, probe.client,
+                "after {step}: laid out at {:?} in a window of {:?}",
+                probe.viewport, probe.client
+            );
+        }
+        let dropped: Vec<&str> = app_log
+            .lines()
+            .filter(|line| {
+                line.contains("RefCell already borrowed")
+                    && ["handling resize", "handling move", "dispatching input"]
+                        .iter()
+                        .any(|what| line.contains(what))
+            })
+            .collect();
+        assert!(dropped.is_empty(), "window events dropped: {dropped:#?}");
+        let idle = probes[3].renders.saturating_sub(probes[2].renders);
+        assert!(
+            idle <= IDLE_RENDERS,
+            "{idle} renders in 30 s of a still call (at most {IDLE_RENDERS})"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
