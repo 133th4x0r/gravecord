@@ -1822,11 +1822,21 @@ impl Root {
         // `beforeunload` (module 84046): quitting saves the open channel's text at once.
         cx.on_app_quit(|this, cx| {
             this.flush_draft(cx);
-            async {}
+            this.flush_audio_sync();
+            crate::storage::flush();
+            let requests = this.requests.clone();
+            let executor = cx.background_executor().clone();
+            async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                while requests.settings_writes_pending() && std::time::Instant::now() < deadline {
+                    executor.timer(std::time::Duration::from_millis(25)).await;
+                }
+            }
         })
         .detach();
         cx.on_release(|this, cx| {
             this.flush_draft(cx);
+            this.flush_audio_sync();
             this.release_nameplates(cx);
             this.release_member_avatars(cx);
             this.release_inline_videos(cx);
@@ -3062,8 +3072,9 @@ impl Root {
                 self.channel_info_check();
                 // Another session changed the status or the custom status: the account's own presence follows.
                 if name == "USER_SETTINGS_PROTO_UPDATE" {
-                    // Another session's change (`nC(!0)`); the answer to our own write (`wasSaved`) is ours already.
-                    if data["wasSaved"] != true {
+                    // Another session's change (`nC(!0)`); the answer to our own write (`wasSaved`) is ours already,
+                    // and partial updates without field 16 (`audio_context_settings`) must not prune local volumes.
+                    if local_audio::proto_update_should_sync_audio(&data) {
                         self.account_audio_changed(true);
                     }
                     self.keep_settings_for_start();
@@ -3564,16 +3575,17 @@ impl Root {
             Update::SettingsWritten(answer) => {
                 // The last write was answered: what the server holds now, the changes of other sessions that were
                 // left out in between included. Merged, since everything this app wrote is in it already.
-                if let Some(proto) = answer
-                    && !self.requests.settings_writes_pending()
-                {
-                    self.apply_update(
-                        Update::Dispatch {
-                            name: "USER_SETTINGS_PROTO_UPDATE".to_owned(),
-                            data: serde_json::json!({"settings": {"type": 1, "proto": proto}, "partial": true, "wasSaved": true}),
-                        },
-                        cx,
-                    );
+                if !self.requests.settings_writes_pending() {
+                    self.audio_writes_settled();
+                    if let Some(proto) = answer {
+                        self.apply_update(
+                            Update::Dispatch {
+                                name: "USER_SETTINGS_PROTO_UPDATE".to_owned(),
+                                data: serde_json::json!({"settings": {"type": 1, "proto": proto}, "partial": true, "wasSaved": true}),
+                            },
+                            cx,
+                        );
+                    }
                 }
             }
             Update::Fetched { key, body } => {
@@ -10776,11 +10788,12 @@ impl Root {
         // Module 993382 draws `useMicrophoneLottie(muted ? "unmute" : "mute")` and
         // `useDeafenLottie(deafened ? "undeafen" : "deafen")` (348858), the hover events on the button.
         let ptt_indicator = self.call.is_some() && self.kb_push_to_talk();
-        let self_speaking = self
-            .stores
-            .current_user
-            .as_ref()
-            .is_some_and(|me| self.speaking.contains(&me.id));
+        let self_speaking = !self.engine_mute()
+            && self
+                .stores
+                .current_user
+                .as_ref()
+                .is_some_and(|me| self.speaking.contains(&me.id));
         let toggle = |anim: lottie_icon::Anim,
                       state: &'static str,
                       muted: bool,
