@@ -170,6 +170,7 @@ pub fn settings_for(
         cursor: false,
         audio: false,
         max_resolution: Some((out_width, out_height)),
+        codec: dc_media::VideoCodec::H264,
         overrides: dc_media::screen::Overrides {
             max_bitrate: Some(target_bps.max(screen::BITRATE_HIGH)),
             clips_preset: true,

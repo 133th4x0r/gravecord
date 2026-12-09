@@ -20,7 +20,7 @@ use crate::{
         OutboundStats, OutboundVideoStats, RtcStatsSnapshot, RtcStatsStore, TransportStats,
     },
     rtp::{self, MAX_PACKET, Mode, Transport},
-    signal::{self, CLOSE_DISCONNECTED, Context, DaveAt, Ids, MAX_SIGNAL},
+    signal::{self, CLOSE_DISCONNECTED, CodecTable, Context, DaveAt, Ids, MAX_SIGNAL, VideoCodec},
     video::{
         RemoteFrame, VideoHub, VideoSource,
         receive::{self, Decoders, Receivers},
@@ -861,7 +861,12 @@ pub(crate) async fn run(
 
     // Video: what arrives from the others, and our camera.
     let hub = shared.hub.clone();
-    let mut receivers = Receivers::default();
+    let mut codecs = CodecTable::build(
+        dc_media::video_capabilities(),
+        signal::disabled_encode_codecs(),
+        false,
+    );
+    let mut receivers = Receivers::with_codecs(codecs.clone());
     let mut decoders = Decoders::new(hub.clone(), |_| VideoSource::Camera);
     let mut wants_video = false;
     let mut wants_video_at = Instant::now();
@@ -1328,6 +1333,24 @@ pub(crate) async fn run(
                 if secure {
                     // Repairs that expired since the last packet; arrivals are handed over as they come.
                     video_tally[2] += receive::hand_over(&mut receivers, &mut decoders, &mut dave, now);
+                    let unsupported = decoders.take_unsupported();
+                    if !unsupported.is_empty() {
+                        let mut changed = false;
+                        for failed in unsupported {
+                            if codecs.disable_decode(failed) {
+                                changed = true;
+                            }
+                        }
+                        if changed && ws.is_some() && transport.is_some() && !resuming {
+                            text_or_resume(
+                                &mut ws,
+                                &mut reconnect,
+                                true,
+                                signal::session_update(&codecs),
+                            )
+                            .await?;
+                        }
+                    }
                     if let (Some(crypto), Some(socket)) = (transport.as_mut(), udp.as_ref()) {
                         for (header, body) in receivers.feedback(ssrc, now) {
                             // Feedback is best effort: a failed send is only a lost datagram.
@@ -1410,6 +1433,13 @@ pub(crate) async fn run(
                 }
                 if camera.is_some() && !video_announced && ws.is_some() && transport.is_some() && !discovering && !resuming {
                     let mut sender = VideoSender::new(video_ssrc, rtx_ssrc, CAMERA_MIN_BITRATE, CALL_START_BITRATE, CAMERA_MAX_BITRATE);
+                    if let Some(h264) = codecs.entry_for(VideoCodec::H264) {
+                        sender.set_codec(
+                            VideoCodec::H264,
+                            h264.payload_type,
+                            h264.rtx_payload_type,
+                        );
+                    }
                     sender.set_framerate(camera::FPS);
                     sender.set_keyframe_interval(keyframe_interval);
                     sender.set_round_trip(
@@ -1701,8 +1731,8 @@ pub(crate) async fn run(
                         inbound.entry(src.user).or_default().video = Some(InboundVideoStats {
                             ssrc: src.ssrc,
                             rtx_ssrc: src.rtx_ssrc,
-                            codec: "H264",
-                            payload_type: rtp::H264_PAYLOAD_TYPE,
+                            codec: src.codec.wire_name(),
+                            payload_type: src.payload_type,
                             width: dec.as_ref().map_or(0, |d| d.width),
                             height: dec.as_ref().map_or(0, |d| d.height),
                             bytes_received: src.bytes_received,
@@ -1758,7 +1788,9 @@ pub(crate) async fn run(
                         ssrc: vs.video_ssrc,
                         rtx_ssrc: vs.rtx_ssrc,
                         codec: "H264",
-                        payload_type: rtp::H264_PAYLOAD_TYPE,
+                        payload_type: video_sender
+                            .as_ref()
+                            .map_or(rtp::H264_PAYLOAD_TYPE, VideoSender::payload_type),
                         bitrate_target: avail_bitrate,
                         bitrate_actual: est.as_ref().map_or(0, |e| e.encoder_rate),
                         bytes_sent: vs.bytes_sent,
@@ -1851,7 +1883,7 @@ pub(crate) async fn run(
                     routing_time_ms = Some(elapsed_ms);
                     log_ws_stage_ok("call", "udp_discovery", &diag_host, diag_port, elapsed_ms, None);
                     let mode = mode.ok_or("Missing voice encryption mode")?;
-                    text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::select_protocol(address, port, mode, &credentials.rtc_connection_id)).await?;
+                    text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::select_protocol(address, port, mode, &credentials.rtc_connection_id, &codecs)).await?;
                     emit(&events, Event::ProtocolSelected);
                     discovering = false;
                     continue;
@@ -2142,7 +2174,11 @@ pub(crate) async fn run(
                                     return Ok(refuse(&mut ws, close::DAVE_DOWNGRADE_REFUSED, DaveAt::Init.as_str()).await);
                                 }
                                 let key = signal::session_description(data, mode)?;
-                                transport = Some(Transport::new(mode, &key));
+                                transport = Some(Transport::with_codecs(
+                                    mode,
+                                    &key,
+                                    codecs.payload_types(),
+                                ));
                                 secured_at = Some(Instant::now());
                                 last_healthy_at = Instant::now();
                                 log_ws_stage_ok(

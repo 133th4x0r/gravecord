@@ -81,7 +81,10 @@ pub mod rtc_stats;
 mod rtp;
 mod session;
 mod signal;
-pub use signal::set_h264_encode_disabled;
+pub use signal::{
+    DisabledCodecs, VideoCodec, disabled_encode_codecs, set_disabled_encode_codecs,
+    set_h264_encode_disabled,
+};
 #[cfg(test)]
 mod capture_lab;
 #[cfg(test)]

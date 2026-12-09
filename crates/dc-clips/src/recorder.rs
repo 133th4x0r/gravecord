@@ -600,6 +600,7 @@ mod tests {
             data: vec![0, 0, 0, 1, 0x41, 1],
             keyframe: false,
             timestamp: 0,
+            codec: dc_media::VideoCodec::H264,
         });
         assert_eq!(recorder.snapshot().err(), Some(SnapshotError::NotReady));
         tap.finish();
@@ -620,6 +621,7 @@ mod tests {
             data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
             keyframe: true,
             timestamp: 0,
+            codec: dc_media::VideoCodec::H264,
         });
         tap.push_audio(Track::Application, &vec![0.1; 1920 * 3]);
         let (video, application, _) = recorder.held();
@@ -631,6 +633,7 @@ mod tests {
             data: vec![0, 0, 0, 1, 0x65, 1],
             keyframe: true,
             timestamp: 9,
+            codec: dc_media::VideoCodec::H264,
         });
         assert_eq!(recorder.held(), (0, 0, 0));
     }
@@ -646,6 +649,7 @@ mod tests {
                     data: vec![0, 0, 0, 1, if i == 0 { 0x65 } else { 0x41 }, i as u8],
                     keyframe: i == 0,
                     timestamp: i * 3_000,
+                    codec: dc_media::VideoCodec::H264,
                 },
                 u64::from(i) * 33,
             );
@@ -679,6 +683,7 @@ mod tests {
                 data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
                 keyframe: true,
                 timestamp: 0,
+                codec: dc_media::VideoCodec::H264,
             },
             2_000,
         );
@@ -708,6 +713,7 @@ mod tests {
                 data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
                 keyframe: true,
                 timestamp: 0,
+                codec: dc_media::VideoCodec::H264,
             },
             1_000,
         );

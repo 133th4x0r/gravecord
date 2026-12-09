@@ -5135,6 +5135,7 @@ mod tests {
         let tex_b = make_bgra_texture(&device, w, h, &bgra_b);
 
         let cfg = crate::encode::Config {
+            codec: crate::VideoCodec::H264,
             width: w,
             height: h,
             fps: 60,
@@ -5308,6 +5309,7 @@ mod tests {
         let box_tex = make_bgra_texture(&device, 480, 360, &box_bgra);
         let mut lb_pipeline = GpuNv12Pipeline::new(&device, &context, 640, 360).expect("lb pipe");
         let lb_cfg = crate::encode::Config {
+            codec: crate::VideoCodec::H264,
             width: 640,
             height: 360,
             fps: 30,
@@ -5619,6 +5621,7 @@ mod tests {
                 .expect("shared GpuNv12Pipeline");
 
         let cfg = crate::encode::Config {
+            codec: crate::VideoCodec::H264,
             width: w,
             height: h,
             fps: 60,
