@@ -328,6 +328,10 @@ pub(crate) mod test_server {
         BreaksOnce {
             held: usize,
         },
+        /// As [`Put::BreaksOnce`], but the first PUT of the bytes gets no answer: the connection is closed.
+        DropsOnce {
+            held: usize,
+        },
         Never,
     }
 
@@ -432,12 +436,14 @@ pub(crate) mod test_server {
                         match put {
                             Put::Ok => (200, String::new()),
                             Put::Refused => (403, String::new()),
-                            Put::BreaksOnce { held } => {
+                            Put::BreaksOnce { held } | Put::DropsOnce { held } => {
                                 if asks_position {
                                     extra = format!("range: bytes=0-{}\r\n", held - 1);
                                     (308, String::new())
                                 } else if broke.swap(true, Ordering::SeqCst) {
                                     (200, String::new())
+                                } else if matches!(put, Put::DropsOnce { .. }) {
+                                    return;
                                 } else {
                                     (503, String::new())
                                 }
@@ -701,6 +707,33 @@ mod tests {
             ]
         );
         assert_eq!(*steps.lock().unwrap().last().unwrap(), (4_096, 4_096));
+        server.abort();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_upload_whose_connection_closes_unanswered_is_resumed() {
+        let (origin, seen, server) = serve(200, Put::DropsOnce { held: 2_048 }).await;
+        let path = fixture("dropped.png", &[9; 4_096]);
+        let entries = upload_files(
+            &client(&origin),
+            77,
+            &[upload(path.clone(), "image.png", None)],
+            Arc::new(|_, _, _| {}),
+            Arc::new(Notify::new()),
+        )
+        .await
+        .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let puts: Vec<_> = seen
+            .iter()
+            .filter(|request| request.method == "PUT")
+            .collect();
+        assert_eq!(puts.len(), 3);
+        assert!(puts[1].head.contains("content-range: bytes */*"));
+        assert!(puts[2].head.contains("content-range: bytes 2048-4095/4096"));
+        assert_eq!(puts[2].body, vec![9; 2_048]);
+        assert_eq!(entries.len(), 1);
         server.abort();
         let _ = std::fs::remove_file(path);
     }

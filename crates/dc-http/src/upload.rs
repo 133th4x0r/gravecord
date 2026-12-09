@@ -57,6 +57,20 @@ fn resume_from(range: &str) -> Option<u64> {
     last.parse::<u64>().ok().map(|last| last + 1)
 }
 
+/// `startOrResumeUpload` takes only 200 and 201 as the end of the upload; any other answer (a 308 says bytes are
+/// still missing) fails the attempt.
+fn finished(url: &str, status: u16) -> Result<(), Error> {
+    if matches!(status, 200 | 201) {
+        return Ok(());
+    }
+    Err(Error::Status {
+        route: url.to_owned(),
+        status: reqwest::StatusCode::from_u16(status)
+            .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+        body: serde_json::Value::Null,
+    })
+}
+
 struct ProgressBody {
     data: Bytes,
     sent: usize,
@@ -139,11 +153,12 @@ impl Client {
                 if let Some(range) = &range {
                     request = request.header("content-range", range);
                 }
-                request
+                let answer = request
                     .body(wreq::Body::wrap(body))
                     .send()
                     .await?
                     .error_for_status()?;
+                finished(url, answer.status().as_u16())?;
             }
             Http::Plain(http) => {
                 let mut request = http
@@ -152,11 +167,12 @@ impl Client {
                 if let Some(range) = &range {
                     request = request.header("content-range", range);
                 }
-                request
+                let answer = request
                     .body(reqwest::Body::wrap(body))
                     .send()
                     .await?
                     .error_for_status()?;
+                finished(url, answer.status().as_u16())?;
             }
         }
         (finish_report)(total, total);
