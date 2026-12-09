@@ -17548,7 +17548,7 @@ fn role_tint(color: u32, alpha: f32) -> Hsla {
 }
 
 /// A rounded box behind inline text: mentions, stamps and spoilers.
-fn pill(padding: f32, radius: f32, background: &str) -> BoxStyle {
+pub(crate) fn pill(padding: f32, radius: f32, background: &str) -> BoxStyle {
     BoxStyle {
         picture: None,
         icon: None,
@@ -17632,7 +17632,7 @@ fn reaction_row_padding() -> (f32, f32) {
     (container_top + top, below.max(0.))
 }
 
-fn inline_code_box() -> BoxStyle {
+pub(crate) fn inline_code_box() -> BoxStyle {
     BoxStyle {
         picture: None,
         icon: None,
@@ -17644,6 +17644,7 @@ fn inline_code_box() -> BoxStyle {
         radius: px(4.),
         text_line_height: px(18.),
         text_top: px(2.),
+        wrap: true,
         ..BoxStyle::default()
     }
 }
