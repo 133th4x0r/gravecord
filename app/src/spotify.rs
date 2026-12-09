@@ -93,6 +93,15 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// The Listen Along generation a sync play or seek belongs to.
+    fn sync_generation(&self) -> Option<u64> {
+        match self {
+            Self::SyncPlay(plan) => Some(plan.generation),
+            Self::SyncSeek(plan) => Some(plan.generation),
+            _ => None,
+        }
+    }
+
     fn account(&self) -> &str {
         match self {
             Self::Play(plan) | Self::SyncPlay(plan) => &plan.account_id,
@@ -185,6 +194,18 @@ fn reply_from_failure(reason: FailureReason) -> Reply {
 
 fn reply(updates: &mpsc::UnboundedSender<Update>, request: u64, reply: Reply) {
     let _ = updates.send(Update::SpotifyReply { request, reply });
+}
+
+/// A background Listen Along command (request 0) failed: only its own generation may change the session.
+fn sync_failed(
+    updates: &mpsc::UnboundedSender<Update>,
+    request: u64,
+    generation: u64,
+    reason: FailureReason,
+) {
+    if request == 0 && generation != 0 {
+        let _ = updates.send(Update::SpotifySyncFailed { generation, reason });
+    }
 }
 
 fn sync_confirmed(
@@ -659,11 +680,15 @@ async fn run(
                 continue;
             }
             Command::Perform { request, operation } => {
+                let generation = operation.sync_generation();
                 if let Some(session) = sessions.get(operation.account())
                     && !session.task.0.is_finished()
                     && session.commands.send((request, operation)).is_ok()
                 {
                     continue;
+                }
+                if let Some(generation) = generation {
+                    sync_failed(&updates, request, generation, FailureReason::Transport);
                 }
                 reply(&updates, request, Reply::Failed(FailureReason::Transport));
                 continue;
@@ -1321,7 +1346,10 @@ async fn perform(
                                         json!({"accountId": account}),
                                     );
                                 }
-                                Err(reason) => reply(&updates, request, reply_from_failure(reason)),
+                                Err(reason) => {
+                                    sync_failed(&updates, request, plan.generation, reason);
+                                    reply(&updates, request, reply_from_failure(reason));
+                                }
                             }
                         })));
                     }
@@ -1352,7 +1380,10 @@ async fn perform(
                                         json!({"accountId": account}),
                                     );
                                 }
-                                Err(reason) => reply(&updates, request, reply_from_failure(reason)),
+                                Err(reason) => {
+                                    sync_failed(&updates, request, plan.generation, reason);
+                                    reply(&updates, request, reply_from_failure(reason));
+                                }
                             }
                         })));
                     }
@@ -2263,6 +2294,83 @@ mod tests {
         let _ = worker.await;
         let (r1, r2) = server.await.unwrap();
         assert!(r1.contains("trackA") && r2.contains("trackB"));
+    }
+
+    async fn next_update(rx: &mut mpsc::UnboundedReceiver<Update>) -> Option<Update> {
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    #[tokio::test]
+    async fn only_failed_background_sync_commands_report_their_generation() {
+        let (discord_base, _broker) =
+            http_stub(vec![(200, r#"{"access_token":"tok"}"#.into())]).await;
+        // A pause of a player that already stopped is refused; then a sync seek fails.
+        let (api_base, _api) = http_stub(vec![
+            (403, r#"{"error":{"status":403,"reason":"UNKNOWN"}}"#.into()),
+            (500, String::new()),
+        ])
+        .await;
+        let api = loopback_spotify(discord_base, api_base, "ws://127.0.0.1:1/".into());
+        let (updates, mut rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (obs_tx, obs_rx) = watch::channel(None);
+        let worker = tokio::spawn(perform(
+            api,
+            updates,
+            "spot".into(),
+            cmd_rx,
+            LastContext::default(),
+            obs_tx,
+            obs_rx,
+            LatencyMap::default(),
+        ));
+        cmd_tx
+            .send((
+                0,
+                Operation::SyncPause {
+                    account: "spot".into(),
+                    device: Some("pc".into()),
+                },
+            ))
+            .unwrap();
+        assert!(matches!(
+            next_update(&mut rx).await,
+            Some(Update::SpotifyReply {
+                request: 0,
+                reply: Reply::Failed(FailureReason::Status(403))
+            })
+        ));
+        cmd_tx
+            .send((
+                0,
+                Operation::SyncSeek(SeekPlan {
+                    account_id: "spot".into(),
+                    device_id: "pc".into(),
+                    track_id: "track".into(),
+                    position_ms: 1_000,
+                    host_start_ms: 0,
+                    host_end_ms: None,
+                    host_ahead_bias_ms: 0,
+                    generation: 7,
+                }),
+            ))
+            .unwrap();
+        assert!(matches!(
+            next_update(&mut rx).await,
+            Some(Update::SpotifySyncFailed {
+                generation: 7,
+                reason: FailureReason::Status(500)
+            })
+        ));
+        assert!(matches!(
+            next_update(&mut rx).await,
+            Some(Update::SpotifyReply { request: 0, .. })
+        ));
+        drop(cmd_tx);
+        let _ = worker.await;
     }
 
     #[tokio::test]
