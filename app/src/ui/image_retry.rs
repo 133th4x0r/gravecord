@@ -1093,6 +1093,12 @@ fn is_jpeg(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xff, 0xd8])
 }
 
+/// Whether `bytes` is surely a picture cut short, not one `complete` cannot judge: a JPEG whose segments parse and end
+/// before its end marker. Such a body is never taken as whole, however often it comes back the same.
+pub(crate) fn surely_cut(bytes: &[u8]) -> bool {
+    is_jpeg(bytes) && jpeg_reaches_end(bytes) == Some(false)
+}
+
 /// Walks a JPEG's segments from SOI: `Some(true)` when its EOI is reached, `Some(false)` when the data ends before it
 /// (a body cut short, which the decoder would still turn into a picture whose lower part is missing), `None` when the
 /// segments do not parse. Segments are skipped by their declared length, so the EOI of an Exif thumbnail is not taken
@@ -1487,7 +1493,11 @@ mod tests {
         // A phone's file with a video appended after the picture's EOI is whole.
         let appended = [main.as_slice(), &[0x42; 300]].concat();
         assert!(complete(&appended));
-        assert!(is_jpeg(&main));
+        // A cut is known for sure only where the segments parse.
+        assert!(surely_cut(&main[..main.len() / 2]));
+        assert!(!surely_cut(&main));
+        assert!(!surely_cut(b"\xff\xd8 not segments"));
+        assert!(!surely_cut(&encoded(image::ImageFormat::Png)[..40]));
     }
 
     #[test]

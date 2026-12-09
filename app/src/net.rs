@@ -1006,7 +1006,8 @@ fn injected_image_failure(key: &str) -> bool {
 }
 /// A body that failed the end-marker check (`image_retry::complete`) and came back the same length on the next try
 /// is the whole file after all (a valid picture with an unusual trailer): it is accepted, so a check that is wrong
-/// about one file can only cost one download, never a picture that is fetched for ever and never drawn.
+/// about one file can only cost one download, never a picture that is fetched for ever and never drawn. A body the
+/// check knows is cut (`image_retry::surely_cut`) never gets here.
 fn same_length_again(url: &str, length: usize) -> bool {
     let Ok(mut seen) = CUT_LENGTHS.lock() else {
         return true;
@@ -1081,7 +1082,8 @@ async fn download_image(
     if crate::ui::image_retry::complete(&fetched) {
         forget_cut_length(url);
         Ok(fetched)
-    } else if same_length_again(url, fetched.len()) {
+    } else if !crate::ui::image_retry::surely_cut(&fetched) && same_length_again(url, fetched.len())
+    {
         Ok(fetched)
     } else {
         Err((format!("body cut short at {} bytes", fetched.len()), 0))
@@ -7086,9 +7088,9 @@ async fn song_spotlight_http(
 #[cfg(test)]
 mod tests {
     /// A picture host that misbehaves the way a very bad connection does, then recovers: by `phase`, it announces the
-    /// whole picture and drops the connection half-way, twice sends part of it as a body that ends with the connection
-    /// (no length announced, so only the picture's own end marker tells), drops the connection before answering,
-    /// answers 503, and finally sends the picture.
+    /// whole picture and drops the connection half-way, twice sends the same half of it as a body that ends with the
+    /// connection (no length announced, so only the picture's own segments tell), drops the connection before
+    /// answering, answers 503, and finally sends the picture. A JPEG cut short still decodes, as its top part.
     #[test]
     fn a_picture_cut_short_or_refused_is_a_failure_and_arrives_whole_once_the_host_recovers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7122,10 +7124,8 @@ mod tests {
                                 Ok(read) => seen.extend_from_slice(&buffer[..read]),
                             }
                         }
-                        let step = phase.load(Ordering::SeqCst);
-                        // Each cut falls somewhere else, as on a real connection.
-                        let half = &picture[..picture.len() / 2 + step * 97];
-                        match step {
+                        let half = &picture[..picture.len() / 2];
+                        match phase.load(Ordering::SeqCst) {
                             0 => {
                                 let head = format!(
                                     "HTTP/1.1 200 OK\r\ncontent-type: image/jpeg\r\ncontent-length: {}\r\n\r\n",
@@ -7187,9 +7187,9 @@ mod tests {
                     answer
                 }
             };
-            // Cut short with its length announced, cut short where the body ends with the connection, dropped, refused:
-            // all failures worth asking again, and never a body.
-            for expected in ["cut short", "cut short", "cut short elsewhere", "dropped", "refused"] {
+            // Cut short with its length announced, cut short where the body ends with the connection (the same cut a
+            // second time too), dropped, refused: all failures worth asking again, and never a body.
+            for expected in ["cut short", "cut short", "the same cut again", "dropped", "refused"] {
                 let answer = fetch(url.clone()).await;
                 let failure = answer.as_ref().map(Vec::len).expect_err(expected);
                 assert_eq!(

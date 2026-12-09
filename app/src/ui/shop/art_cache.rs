@@ -535,15 +535,15 @@ mod tests {
         .unwrap();
         let cut = &whole[..whole.len() / 2];
 
-        // A body cut short is not kept.
-        assert!(!write_to(&dir, url, None, cut));
-        assert!(!path.exists());
-        assert!(read_from(&dir, url, None).is_none());
-
         // A copy cut short by an earlier build is discarded when read, so the picture is fetched again.
         std::fs::write(&path, cut).unwrap();
         assert!(read_from(&dir, url, None).is_none());
         assert!(!path.exists(), "a cut copy must be removed from disk");
+
+        // A body cut short is not kept.
+        assert!(!write_to(&dir, url, None, cut));
+        assert!(!path.exists());
+        assert!(read_from(&dir, url, None).is_none());
 
         // A whole one is kept and read back as it was written.
         assert!(write_to(&dir, url, None, &whole));
