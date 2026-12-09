@@ -1,5 +1,6 @@
 //! What the editor draws (stylesheets YPRx7I, wUYaqe, RHyl8o, wRblFq, 6t5fy-, XKaV_y, hNFXXu, NVxEwq, AH5XKr; modules
 //! 423699 the timeline, 701266 and 657766 the panes).
+use super::super::member_avatars::{AvatarOptions, HIDDEN_STATUS, Size as AvatarSize};
 use super::super::{Root, color, icon};
 use super::editor::{
     CARD, Drag, Editor, HEADER, Layout, SIDEBAR, STRIP_HEIGHT, layout, thumb_cells,
@@ -9,10 +10,9 @@ use super::waveform;
 use super::widgets::{self, Size};
 use crate::parity::Parity;
 use gpui::{
-    AnyElement, Context, FontWeight, Image, ObjectFit, PathBuilder, SharedString, Window, canvas,
+    AnyElement, Context, FontWeight, ObjectFit, PathBuilder, Rgba, SharedString, Window, canvas,
     div, img, point, prelude::*, px,
 };
-use std::sync::Arc;
 
 /// `Today at 3:04 PM`, `Yesterday at 3:04 PM`, else `11/9/2026 3:04 PM` (module 5377 `mk`).
 pub(super) fn when(
@@ -22,13 +22,43 @@ pub(super) fn when(
     super::super::timestamps::calendar_time(created, now, false)
 }
 
+/// The avatar sizes of the editor (module 778712): the header stack, the audio rows and the speaking overlay.
+#[derive(Clone, Copy)]
+enum Face {
+    Stack16,
+    Row20,
+    Speaking24,
+}
+
+impl Face {
+    fn size(self) -> AvatarSize {
+        match self {
+            Face::Stack16 => AvatarSize::Small16,
+            Face::Row20 => AvatarSize::Small20,
+            Face::Speaking24 => AvatarSize::Small24,
+        }
+    }
+
+    fn side(self) -> f32 {
+        match self {
+            Face::Stack16 => 16.,
+            Face::Row20 => 20.,
+            Face::Speaking24 => 24.,
+        }
+    }
+}
+
+/// `avatar_NbMTpy` (module 661248, mask `38fe464a6fea7d0e.svg`): every avatar of a stack but the last loses a circle of
+/// 13/24 of its side around (29/24, 1/2), so a ring of the surface shows round the next one. Drawn as that circle in
+/// the surface colour over the avatar and under the next. Returns the circle's left, top and diameter.
+fn stack_cut(side: f32) -> (f32, f32, f32) {
+    let radius = side * 13. / 24.;
+    (side * 29. / 24. - radius, side / 2. - radius, radius * 2.)
+}
+
 impl Root {
-    /// Resolves display name and cached avatar for a Discord user ID string, scheduling a CDN fetch if needed.
-    fn clips_user_info(
-        &self,
-        uid_str: &str,
-        cx: &mut Context<Self>,
-    ) -> (String, Option<Arc<Image>>) {
+    /// A clip participant: the user record when the client knows the id, and the name shown for it.
+    fn clips_user(&self, uid_str: &str) -> (String, Option<&dc_state::User>) {
         let Ok(uid) = uid_str.parse::<u64>() else {
             return (uid_str.to_owned(), None);
         };
@@ -46,15 +76,97 @@ impl Root {
             .filter(|s| !s.is_empty())
             .unwrap_or(&user.username)
             .to_owned();
-        let (key, url) = super::super::avatar_source(user);
-        let avatar = self.images.get(&key).cloned();
-        if avatar.is_none() && !url.is_empty() {
-            let root = self.weak.clone();
-            cx.defer(move |cx| {
-                let _ = root.update(cx, |root, _| root.request_image(key, url));
-            });
+        (name, Some(user))
+    }
+
+    /// A participant's avatar through the shared avatar (module 97808 `eu` with only `src` and `size`: no status, no
+    /// decoration). An id the client does not know shows its initial on a round `--background-mod-strong` disk.
+    fn clips_avatar(
+        &self,
+        uid_str: &str,
+        face: Face,
+        guild: Option<dc_state::Id>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (name, user) = self.clips_user(uid_str);
+        match user {
+            Some(user) => self
+                .decorated_avatar_custom(
+                    user,
+                    AvatarOptions {
+                        guild,
+                        status: HIDDEN_STATUS,
+                        size: face.size(),
+                        probe: false,
+                        hovered: false,
+                        only_animate_decoration_on_hover: true,
+                        typing: false,
+                        avatar_override: None,
+                        decoration_override: Some(None),
+                        speaking_ring: None,
+                        tile_scope: "clips",
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            None => div()
+                .flex_none()
+                .size(px(face.side()))
+                .rounded_full()
+                .bg(color("--background-mod-strong"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(face.side() / 2.))
+                .font_weight(FontWeight(600.))
+                .text_color(color("--text-default"))
+                .child(name.chars().take(1).collect::<String>().to_uppercase())
+                .into_any_element(),
         }
-        (name, avatar)
+    }
+
+    /// Module 342952 `A` at `SIZE_16` with `maxUsers: 10` (the editor header's last meta item): avatars 3 px over each
+    /// other (`size16_NbMTpy`), each with the name in a tooltip.
+    fn clips_avatar_stack(&self, users: &[String], cx: &mut Context<Self>) -> AnyElement {
+        let face = Face::Stack16;
+        let side = face.side();
+        let shown = users.len().min(10);
+        let (cut_left, cut_top, cut_side) = stack_cut(side);
+        let surface = color("--background-base-lowest");
+        div()
+            .parity("clips-editor-avatars")
+            .flex()
+            .items_center()
+            .children(users.iter().take(shown).enumerate().map(|(index, uid)| {
+                let (name, _) = self.clips_user(uid);
+                let avatar = self.clips_avatar(uid, face, None, cx);
+                let last = index + 1 == shown;
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(px(side))
+                    .child(self.with_tip(
+                        SharedString::from(format!("clips-editor-avatar-{index}")),
+                        super::super::tooltip::Tip::body(
+                            super::super::tooltip::Body::Text(name.into()),
+                            super::super::tooltip::Side::Top,
+                        ),
+                        div().size(px(side)).child(avatar),
+                        cx,
+                    ))
+                    .when(!last, |this| {
+                        this.mr(px(-3.)).child(
+                            div()
+                                .absolute()
+                                .left(px(cut_left))
+                                .top(px(cut_top))
+                                .size(px(cut_side))
+                                .rounded_full()
+                                .bg(surface),
+                        )
+                    })
+            }))
+            .into_any_element()
     }
 
     /// The editor's two panes at the modal's size.
@@ -97,54 +209,48 @@ impl Root {
         let date = created
             .map(|created| when(created, chrono::Local::now()))
             .unwrap_or_default();
-        let meta_item = |text: String| {
+        // `metaItem_wRblFq`: a flex row 4 px apart; every item after the first starts with a `--text-muted` "·" whose
+        // `margin-inline-end` is `calc(space-4 - 1px)`. `metaLabel_wRblFq` is `body-xs/normal` in `--text-subtle`.
+        let meta_item = |first: bool| {
             div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(4.))
                 .text_size(px(12.))
                 .line_height(px(16.))
-                .font_weight(FontWeight(500.))
-                .text_color(color("--text-muted"))
-                .child(text)
+                .font_weight(FontWeight(400.))
+                .when(!first, |item| {
+                    item.child(
+                        div()
+                            .mr(px(3.))
+                            .text_color(color("--text-muted"))
+                            .child("\u{b7}"),
+                    )
+                })
         };
-        let mut participant_stack = div().flex().items_center().ml(px(4.));
-        for (idx, uid_str) in meta.users.iter().take(10).enumerate() {
-            let (name, avatar) = self.clips_user_info(uid_str, cx);
-            let initial: String = name.chars().take(1).collect::<String>().to_uppercase();
-            participant_stack = participant_stack.child(
-                div()
-                    .flex_none()
-                    .size(px(16.))
-                    .when(idx > 0, |d| d.ml(px(-4.)))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(color("--background-base-lowest"))
-                    .bg(color("--background-mod-strong"))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(match avatar {
-                        Some(av) => img(av)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .into_any_element(),
-                        None => div()
-                            .text_size(px(9.))
-                            .font_weight(FontWeight(600.))
-                            .text_color(color("--text-default"))
-                            .child(initial)
-                            .into_any_element(),
-                    }),
-            );
-        }
-        let header = div()
-            .parity("clips-editor-header")
-            .flex_none()
-            .h(px(HEADER))
-            .px(px(16.))
-            .pt(px(16.))
+        let meta_label = |text: String| div().text_color(color("--text-subtle")).child(text);
+        // `es` of module 423699: the Back button (657766 always passes `onBack`), then `titleBlock` with
+        // `titleBlockWithBack`.
+        let back = self.with_tip(
+            "clips-editor-back-tip",
+            super::super::tooltip::Tip::text(
+                dc_intl::t("13/7kX"),
+                super::super::tooltip::Side::Bottom,
+            ),
+            widgets::icon_button("clips-editor-back", "arrow_large_left", Size::Md, false)
+                .parity("clips-editor-back")
+                .aria_label(SharedString::from(dc_intl::t("13/7kX")))
+                .on_click(cx.listener(|this, _, _, cx| this.clips_editor_back(cx))),
+            cx,
+        );
+        let title_block = div()
+            .flex_1()
+            .min_w_0()
+            .pt(px(8.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(8.))
             .child(
                 div()
                     .h(px(24.))
@@ -178,14 +284,31 @@ impl Root {
                     ),
             )
             .child(
+                // `metaRow_wRblFq`: wrapping, 6 px apart.
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .min_w_0()
                     .gap(px(6.))
-                    .child(meta_item(meta.application_name.clone()))
-                    .child(meta_item(date))
-                    .when(!meta.users.is_empty(), |row| row.child(participant_stack)),
+                    .child(meta_item(true).child(meta_label(meta.application_name.clone())))
+                    .child(meta_item(false).child(meta_label(date)))
+                    .when(!meta.users.is_empty(), |row| {
+                        row.child(meta_item(false).child(self.clips_avatar_stack(&meta.users, cx)))
+                    }),
             );
+        // `header_wRblFq`: a row from the top, 16 apart, 16 padding above and at the sides.
+        let header = div()
+            .parity("clips-editor-header")
+            .flex_none()
+            .h(px(HEADER))
+            .px(px(16.))
+            .pt(px(16.))
+            .flex()
+            .items_start()
+            .gap(px(16.))
+            .child(back)
+            .child(title_block);
         let (video_w, video_h) = layout.video;
         // Show the cached clip thumbnail immediately as a poster frame while frame 0 decodes, eliminating black flicker.
         let shown_frame = editor
@@ -209,39 +332,19 @@ impl Root {
             .items_start()
             .justify_center()
             .gap(px(8.));
+        let clip_guild = meta
+            .guild_id
+            .as_deref()
+            .and_then(|id| id.parse::<dc_state::Id>().ok());
         for uid_str in &active_speakers {
-            let (name, avatar) = self.clips_user_info(uid_str, cx);
-            let initial: String = name.chars().take(1).collect::<String>().to_uppercase();
+            let (name, _) = self.clips_user(uid_str);
+            // `speakingIndicator_Gk-Dl6`: the `SIZE_24` avatar (`getAvatarURL(guildId, 24)`) 4 px before the name.
             speaking_overlay = speaking_overlay.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(24.))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(color("--status-positive"))
-                            .bg(color("--background-mod-strong"))
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(match avatar {
-                                Some(av) => img(av)
-                                    .size_full()
-                                    .object_fit(ObjectFit::Cover)
-                                    .into_any_element(),
-                                None => div()
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
-                                    .child(initial)
-                                    .into_any_element(),
-                            }),
-                    )
+                    .gap(px(4.))
+                    .child(self.clips_avatar(uid_str, Face::Speaking24, clip_guild, cx))
                     .child(
                         div()
                             .h(px(24.))
@@ -487,6 +590,7 @@ impl Root {
                         .into_any_element()
                 }))
         });
+        // `timelineCropOverlay_wUYaqe`: `--black-500` at 0.7 over the whole 8 px rounded timeline, border included.
         let dim = |left: f32, width: f32| {
             div()
                 .absolute()
@@ -512,70 +616,14 @@ impl Root {
                     let y0 = f32::from(bounds.origin.y);
                     let x1 = x0 + f32::from(bounds.size.width);
                     let y1 = y0 + f32::from(bounds.size.height);
-                    // Approximate quarter-circle fillet with 4 short segments for crisp GPUI fill.
-                    let steps = 6usize;
-                    if is_left {
-                        // Top-left concave fillet
-                        let mut top = PathBuilder::fill();
-                        top.move_to(point(px(x0), px(y0)));
-                        top.line_to(point(px(x0 + r), px(y0)));
-                        for s in 1..=steps {
-                            let a = std::f32::consts::FRAC_PI_2 * (s as f32 / steps as f32);
-                            top.line_to(point(
-                                px(x0 + r - r * a.sin()),
-                                px(y0 + r - r * a.cos()),
-                            ));
-                        }
-                        top.close();
-                        if let Ok(p) = top.build() {
-                            window.paint_path(p, brand);
-                        }
-                        // Bottom-left concave fillet
-                        let mut bot = PathBuilder::fill();
-                        bot.move_to(point(px(x0), px(y1)));
-                        bot.line_to(point(px(x0), px(y1 - r)));
-                        for s in 1..=steps {
-                            let a = std::f32::consts::FRAC_PI_2 * (s as f32 / steps as f32);
-                            bot.line_to(point(
-                                px(x0 + r - r * a.cos()),
-                                px(y1 - r + r * a.sin()),
-                            ));
-                        }
-                        bot.close();
-                        if let Ok(p) = bot.build() {
-                            window.paint_path(p, brand);
-                        }
+                    // `dragHandleCorner*`: 8 x 56 SVGs, a quarter-circle fillet of 8 at the top and bottom.
+                    let corners = if is_left {
+                        [(x0, y0, 1., 1.), (x0, y1, 1., -1.)]
                     } else {
-                        // Top-right concave fillet
-                        let mut top = PathBuilder::fill();
-                        top.move_to(point(px(x1), px(y0)));
-                        top.line_to(point(px(x1), px(y0 + r)));
-                        for s in 1..=steps {
-                            let a = std::f32::consts::FRAC_PI_2 * (s as f32 / steps as f32);
-                            top.line_to(point(
-                                px(x1 - r + r * a.cos()),
-                                px(y0 + r - r * a.sin()),
-                            ));
-                        }
-                        top.close();
-                        if let Ok(p) = top.build() {
-                            window.paint_path(p, brand);
-                        }
-                        // Bottom-right concave fillet
-                        let mut bot = PathBuilder::fill();
-                        bot.move_to(point(px(x1), px(y1)));
-                        bot.line_to(point(px(x1 - r), px(y1)));
-                        for s in 1..=steps {
-                            let a = std::f32::consts::FRAC_PI_2 * (s as f32 / steps as f32);
-                            bot.line_to(point(
-                                px(x1 - r + r * a.sin()),
-                                px(y1 - r + r * a.cos()),
-                            ));
-                        }
-                        bot.close();
-                        if let Ok(p) = bot.build() {
-                            window.paint_path(p, brand);
-                        }
+                        [(x1, y0, -1., 1.), (x1, y1, -1., -1.)]
+                    };
+                    for (cx, cy, sx, sy) in corners {
+                        paint_corner_cut(window, (cx, cy), (sx, sy), r, brand);
                     }
                 },
             )
@@ -586,16 +634,18 @@ impl Root {
             .w(px(8.))
             .h(px(STRIP_HEIGHT))
         };
+        // `dragHandle*`: 16 wide, from the box's outer top to its outer bottom. Their own 8 px corners are clipped by
+        // the `dragBox` (`border-radius: 12px; overflow: hidden`), so the outer corners read as 12 px.
         let handle = |id: &'static str, is_start: bool, which: Drag| {
             div()
                 .id(id)
                 .absolute()
                 .top_0()
                 .when(is_start, |d| {
-                    d.left_0().rounded_tl(px(8.)).rounded_bl(px(8.))
+                    d.left_0().rounded_tl(px(12.)).rounded_bl(px(12.))
                 })
                 .when(!is_start, |d| {
-                    d.right_0().rounded_tr(px(8.)).rounded_br(px(8.))
+                    d.right_0().rounded_tr(px(12.)).rounded_br(px(12.))
                 })
                 .w(px(16.))
                 .h_full()
@@ -620,21 +670,69 @@ impl Root {
                     }),
                 )
         };
+        // `dragBox_wUYaqe`: 4 px `--brand-500` borders above and below, 4 px past the strip. The borders run between
+        // the handles, which carry the rounded corners.
         let drag_box = div()
+            .parity("clips-editor-drag-box")
             .absolute()
             .top(px(-4.))
             .left(px(box_left))
             .w(px(box_w))
             .h(px(STRIP_HEIGHT + 8.))
-            .rounded(px(12.))
             .overflow_hidden()
-            .child(div().absolute().top_0().left_0().right_0().h(px(4.)).bg(brand))
-            .child(div().absolute().bottom_0().left_0().right_0().h(px(4.)).bg(brand))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(16.))
+                    .right(px(16.))
+                    .h(px(4.))
+                    .bg(brand),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(16.))
+                    .right(px(16.))
+                    .h(px(4.))
+                    .bg(brand),
+            )
             .child(corner_fillet(true))
             .child(corner_fillet(false))
             .child(handle("clips-handle-start", true, Drag::Start))
             .child(handle("clips-handle-end", false, Drag::End));
 
+        // `timelineBackground_wUYaqe` is a canvas with an 8 px radius and a 1 px `--border-subtle` border: the thumbnails
+        // are clipped to its inner 7 px curve. gpui clips children to rectangles, so each corner outside a curve is
+        // painted over in what lies beneath it: `--background-base-lowest` (the editor pane) under the strip's
+        // `--background-mod-subtle` inside the border, then the border itself, then the crop overlay, which is clipped
+        // to the outer 8 px curve the same way.
+        let surface = color("--background-base-lowest");
+        let strip_bg = color("--background-mod-subtle");
+        let corner_cuts = |inset: f32, radius: f32, layers: Vec<Rgba>| {
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| {
+                    let x0 = f32::from(bounds.origin.x) + inset;
+                    let y0 = f32::from(bounds.origin.y) + inset;
+                    let x1 = f32::from(bounds.origin.x + bounds.size.width) - inset;
+                    let y1 = f32::from(bounds.origin.y + bounds.size.height) - inset;
+                    for fill in &layers {
+                        for (corner, sign) in [
+                            ((x0, y0), (1., 1.)),
+                            ((x1, y0), (-1., 1.)),
+                            ((x0, y1), (1., -1.)),
+                            ((x1, y1), (-1., -1.)),
+                        ] {
+                            paint_corner_cut(window, corner, sign, radius, *fill);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+        };
         let bounds_cell = editor.strip.clone();
         let strip = div()
             .id("clips-strip")
@@ -644,7 +742,7 @@ impl Root {
             .w(px(strip_w))
             .h(px(STRIP_HEIGHT))
             .rounded(px(8.))
-            .bg(color("--background-mod-subtle"))
+            .bg(strip_bg)
             .when(dragging, |d| d.cursor_grabbing())
             .when(!dragging, |d| d.cursor_pointer())
             .on_mouse_down(
@@ -659,15 +757,25 @@ impl Root {
             .child(
                 div()
                     .absolute()
-                    .inset_0()
+                    .top(px(1.))
+                    .left(px(1.))
+                    .right(px(1.))
+                    .bottom(px(1.))
                     .overflow_hidden()
+                    .child(div().absolute().inset_0().flex().children(cells)),
+            )
+            .child(corner_cuts(1., 7., vec![surface, strip_bg]))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(color("--border-subtle"))
-                    .child(div().absolute().inset_0().flex().children(cells))
-                    .child(dim(0., left))
-                    .child(dim(right, strip_w - right)),
+                    .border_color(color("--border-subtle")),
             )
+            .child(dim(0., left))
+            .child(dim(right, strip_w - right))
+            .child(corner_cuts(0., 8., vec![surface]))
             .child(drag_box)
             .child(
                 canvas(
@@ -856,9 +964,14 @@ impl Root {
                             .on_click(cx.listener(|this, _, _, cx| this.clips_toggle_menu(cx))),
                     ),
             )
+            // Module 701266: the X is `onExit ?? onClose`, and the gallery passes `onExit` (its own `onClose`), so it
+            // closes the whole modal; Escape and Back are the ways to the grid.
             .child(
-                widgets::icon_button("clips-close", "clips_close", Size::Sm, false)
-                    .on_click(cx.listener(|this, _, _, cx| this.clips_editor_closed(cx))),
+                widgets::icon_button("clips-close", "clips_close", Size::Sm, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.clips_editor_exit(super::EditorExit::Exit, cx)
+                    }),
+                ),
             );
         let label = |text: &'static str| {
             div()
@@ -1063,8 +1176,7 @@ impl Root {
                         .bg(color("--border-subtle")),
                 );
                 for uid_str in voice_users {
-                    let (name, avatar) = self.clips_user_info(&uid_str, cx);
-                    let initial: String = name.chars().take(1).collect::<String>().to_uppercase();
+                    let (name, _) = self.clips_user(&uid_str);
                     let user_on = !editor.edit.muted_users.contains(&uid_str);
                     let effective_on = on && user_on;
                     let toggle_uid = uid_str.clone();
@@ -1077,26 +1189,9 @@ impl Root {
                             .when(!on, |d| d.opacity(0.45))
                             .child(
                                 div()
+                                    .parity("clips-audio-user-avatar")
                                     .flex_none()
-                                    .size(px(20.))
-                                    .rounded_full()
-                                    .bg(color("--background-mod-strong"))
-                                    .overflow_hidden()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(match avatar {
-                                        Some(av) => img(av)
-                                            .size_full()
-                                            .object_fit(ObjectFit::Cover)
-                                            .into_any_element(),
-                                        None => div()
-                                            .text_size(px(10.))
-                                            .font_weight(FontWeight(600.))
-                                            .text_color(color("--text-default"))
-                                            .child(initial)
-                                            .into_any_element(),
-                                    }),
+                                    .child(self.clips_avatar(&uid_str, Face::Row20, None, cx)),
                             )
                             .child(
                                 div()
@@ -1177,10 +1272,54 @@ impl Root {
     }
 }
 
+/// Paints the part of a square of `radius` at `corner` that lies outside the quarter circle bulging toward
+/// `corner + sign * radius` (the SVG fillets' cubic, `C3.58172 0 0 3.58172 0 8`).
+fn paint_corner_cut(
+    window: &mut Window,
+    corner: (f32, f32),
+    sign: (f32, f32),
+    radius: f32,
+    fill: Rgba,
+) {
+    let (cx, cy) = corner;
+    let (sx, sy) = sign;
+    let near = radius * (1. - 0.552_284_8);
+    let mut cut = PathBuilder::fill();
+    cut.move_to(point(px(cx + sx * radius), px(cy)));
+    cut.cubic_bezier_to(
+        point(px(cx), px(cy + sy * radius)),
+        point(px(cx + sx * near), px(cy)),
+        point(px(cx), px(cy + sy * near)),
+    );
+    cut.line_to(point(px(cx), px(cy)));
+    cut.close();
+    if let Ok(path) = cut.build() {
+        window.paint_path(path, fill);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn the_stack_cut_is_the_mask_circle() {
+        // 24 px: the circle of 13 around (29, 12), as the voice card's stack draws it.
+        assert_eq!(stack_cut(24.), (16., -1., 26.));
+        // 16 px (`size16_NbMTpy`): 13/24 and 29/24 of 16.
+        let (left, top, side) = stack_cut(16.);
+        assert!((left - 32. / 3.).abs() < 1e-4);
+        assert!((top + 2. / 3.).abs() < 1e-4);
+        assert!((side - 52. / 3.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_header_holds_the_back_button_and_the_title_block() {
+        // 16 padding, then the title block (8 + 24 + 8 + 16) is taller than the 40 px `md` button.
+        assert_eq!(HEADER, 72.);
+        assert!(HEADER - 16. >= 40.);
+    }
 
     #[test]
     fn dates_read_today_yesterday_or_in_full() {

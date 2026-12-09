@@ -12,6 +12,8 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Size {
+    Small16,
+    Small20,
     Small24,
     Member,
     Chat,
@@ -23,8 +25,11 @@ pub(super) enum Size {
 
 impl Size {
     fn geometry(self) -> Geometry {
-        // Module 778712 size table (`SIZE_24`, `SIZE_32`, `SIZE_40`, `SIZE_72`, `SIZE_80`, `SIZE_96`, `SIZE_120`).
+        // Module 778712 size table (`SIZE_16`, `SIZE_20`, `SIZE_24`, `SIZE_32`, `SIZE_40`, `SIZE_72`, `SIZE_80`, `SIZE_96`,
+        // `SIZE_120`).
         let (base, status, stroke, offset) = match self {
+            Self::Small16 => (16., 6., 2., 0.),
+            Self::Small20 => (20., 6., 2., 0.),
             Self::Small24 => (24., 8., 3., 0.),
             Self::Member => (32., 10., 3., 0.),
             Self::Chat => (40., 12., 4., 0.),
@@ -983,6 +988,8 @@ impl Root {
                 members.push((user.id, self.equipped_decoration(user).cloned()));
             }
         }
+        // The clip editor's avatars (header stack, audio rows, speaking overlay) stay composed while it is open.
+        users.extend(self.clips_avatar_keys());
         if let Some(open) = &self.full_profile {
             users.insert((open.user, Size::Modal));
             if let Some(user) = self.stores.users.get(&open.user) {
@@ -1737,6 +1744,17 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_small_sizes_follow_the_size_table() {
+        // Module 778712: `SIZE_16` and `SIZE_20` have a 6 px status, a 2 px stroke and no offset.
+        for (size, base) in [(Size::Small16, 16.), (Size::Small20, 20.)] {
+            let g = size.geometry();
+            assert_eq!((g.base, g.status, g.offset), (base, 6., 0.));
+            assert_eq!(g.hole, 3. + 2.);
+            assert_eq!(g.center, base - 3.);
+        }
+    }
 
     #[test]
     fn rows_out_of_view_for_a_while_are_evicted_but_a_recent_set_stays() {

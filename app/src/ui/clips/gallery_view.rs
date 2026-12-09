@@ -29,6 +29,17 @@ impl Root {
     pub(in crate::ui) fn clips_open_gallery(&mut self, facet: Facet, cx: &mut Context<Self>) {
         self.clips_close_menus();
         self.clips_close_editor(cx);
+        let gallery = self.clips_new_gallery(facet);
+        self.clips.engine.ui.modal = Some(Modal {
+            editor: None,
+            direct: false,
+            gallery: Some(gallery),
+        });
+        cx.notify();
+    }
+
+    /// A gallery on `facet`, with the rail's game names and icons asked for.
+    pub(super) fn clips_new_gallery(&mut self, facet: Facet) -> State {
         let game_ids: Vec<String> = gallery::games(&self.clips.engine.clips)
             .into_iter()
             .map(|game| game.id)
@@ -37,15 +48,10 @@ impl Root {
         for id in &game_ids {
             self.overlay_request_game_icon(id);
         }
-        self.clips.engine.ui.modal = Some(Modal {
-            editor: None,
-            direct: false,
-            gallery: Some(State::new(facet)),
-        });
-        cx.notify();
+        State::new(facet)
     }
 
-    fn clips_gallery_mut(&mut self) -> Option<&mut State> {
+    pub(super) fn clips_gallery_mut(&mut self) -> Option<&mut State> {
         self.clips
             .engine
             .ui
@@ -104,19 +110,28 @@ impl Root {
             Some(state) => {
                 let list = gallery::visible(&self.clips.engine.clips, &state.facet);
                 let ids: Vec<&str> = list.iter().map(|clip| clip.meta.id.as_str()).collect();
+                let editing = self
+                    .clips
+                    .engine
+                    .ui
+                    .modal
+                    .as_ref()
+                    .is_some_and(|modal| modal.editor.is_some());
                 format!(
-                    "grid: facet {:?} clips {} {:?} menu {}",
+                    "grid: facet {:?} clips {} {:?} menu {} scroll {} editor {}",
                     state.facet,
                     list.len(),
                     ids,
-                    state.menu.is_some()
+                    state.menu.is_some(),
+                    -f32::from(state.scroll.offset().y),
+                    editing
                 )
             }
             None => "grid: closed".to_owned(),
         }
     }
 
-    fn clips_view_state(&self) -> Option<&State> {
+    pub(super) fn clips_view_state(&self) -> Option<&State> {
         self.clips
             .engine
             .ui
