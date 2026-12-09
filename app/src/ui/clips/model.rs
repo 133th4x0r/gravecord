@@ -357,19 +357,184 @@ pub(super) fn active_speakers_at(
     active
 }
 
-/// Builds the official Discord `ClipUploadMeta` (`title`, `application_id`, `clip_created_at`,
-/// `clip_participant_ids`, `clip_events_timeline`) for sharing a clip (module `762555.lz`).
+/// `ME.VOICE` of module 731854: the speaking flag the clip timeline counts as talking.
+const SPEAKING_VOICE: u64 = 1;
+
+/// The shared range on the absolute clock (`oZ` of module 762555): the edit's start and end, kept inside the clip,
+/// placed before the decision's timestamp, which marks the clip's end. A clip without one has no timeline.
+fn shared_window(meta: &ClipMetadata, start_ms: u64, end_ms: u64) -> Option<(i64, i64)> {
+    let decided = meta
+        .decision
+        .as_ref()
+        .and_then(|decision| decision.get("timestamp"))
+        .and_then(Value::as_i64)?;
+    let length = meta.length as i64;
+    let start = (start_ms as i64).clamp(0, length);
+    let end = (end_ms as i64).clamp(start, length);
+    let base = decided - length;
+    Some((base + start, base + end))
+}
+
+fn signal_user_id(signal: &Value) -> Option<String> {
+    match signal.get("userId")? {
+        Value::String(id) => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// `clip_events_timeline` (`lz` and `Kb` of module 762555 in the live build, which drops muted speakers and no
+/// longer gates game events behind an experiment): who is talking when the shared range starts, each change
+/// of that within it, the game events and the laughs and shouts, in the API's shape and relative to the range's
+/// start. The clip's own decision and other signals are not events; muted speakers and, with voice audio off,
+/// speaking and emotions are left out. At most 1000 entries; none at all is no field.
+fn clip_events_timeline(
+    meta: &ClipMetadata,
+    start_ms: u64,
+    end_ms: u64,
+    voice_audio: bool,
+    muted_users: &BTreeSet<String>,
+) -> Option<Vec<Value>> {
+    let (absolute_start, absolute_end) = shared_window(meta, start_ms, end_ms)?;
+    let audio_events = meta.audio_events.as_deref().unwrap_or_default();
+    if meta.timeline.is_empty() && audio_events.is_empty() {
+        return None;
+    }
+    let mut events: Vec<(i64, Value)> = Vec::new();
+    if voice_audio {
+        let mut speaking: Vec<(i64, String, u64)> = meta
+            .timeline
+            .iter()
+            .filter_map(|entry| {
+                let signal = entry.get("signal")?;
+                if signal.get("type").and_then(Value::as_str) != Some("speaking") {
+                    return None;
+                }
+                let user = signal_user_id(signal)?;
+                if muted_users.contains(&user) {
+                    return None;
+                }
+                let at = entry.get("timestamp").and_then(Value::as_i64)?;
+                let flags = signal
+                    .get("speakingFlags")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                Some((at, user, flags))
+            })
+            .collect();
+        speaking.sort_by_key(|(at, _, _)| *at);
+        // Insertion-ordered like the official `Map`.
+        let mut state: Vec<(String, bool)> = Vec::new();
+        fn set(state: &mut Vec<(String, bool)>, user: &str, talking: bool) {
+            match state.iter_mut().find(|(known, _)| known == user) {
+                Some(entry) => entry.1 = talking,
+                None => state.push((user.to_owned(), talking)),
+            }
+        }
+        let mut rest = speaking.iter().peekable();
+        while let Some((_, user, flags)) = rest.next_if(|(at, _, _)| *at < absolute_start) {
+            set(&mut state, user, flags & SPEAKING_VOICE == SPEAKING_VOICE);
+        }
+        for (user, talking) in &state {
+            if *talking {
+                events.push((
+                    0,
+                    json!({"timestamp_ms": 0, "speaking": {"user_id": user, "speaking_flags": SPEAKING_VOICE}}),
+                ));
+            }
+        }
+        for (at, user, flags) in rest.take_while(|(at, _, _)| *at <= absolute_end) {
+            let talking = flags & SPEAKING_VOICE == SPEAKING_VOICE;
+            let was = state
+                .iter()
+                .find(|(known, _)| known == user)
+                .is_some_and(|(_, talking)| *talking);
+            if was == talking {
+                continue;
+            }
+            set(&mut state, user, talking);
+            let offset = at - absolute_start;
+            events.push((
+                offset,
+                json!({"timestamp_ms": offset, "speaking": {"user_id": user, "speaking_flags": flags}}),
+            ));
+        }
+    }
+    for entry in &meta.timeline {
+        let Some(signal) = entry.get("signal") else {
+            continue;
+        };
+        if signal.get("type").and_then(Value::as_str) != Some("game_event") {
+            continue;
+        }
+        let Some(at) = entry.get("timestamp").and_then(Value::as_i64) else {
+            continue;
+        };
+        if at < absolute_start || at > absolute_end {
+            continue;
+        }
+        let kind = match signal.get("eventType").and_then(Value::as_str) {
+            Some("kill") => 1,
+            Some("multikill") => 2,
+            Some("death") => 3,
+            _ => 0,
+        };
+        let mut game = json!({"type": kind});
+        if let Some(name) = signal.get("eventName").filter(|name| !name.is_null()) {
+            game["event_name"] = name.clone();
+        }
+        let offset = at - absolute_start;
+        events.push((offset, json!({"timestamp_ms": offset, "game": game})));
+    }
+    if voice_audio {
+        for event in audio_events {
+            let Some(peak) = event
+                .get("peakMs")
+                .or_else(|| event.get("timestamp"))
+                .and_then(Value::as_i64)
+            else {
+                continue;
+            };
+            if peak < absolute_start || peak > absolute_end {
+                continue;
+            }
+            let kind = if event.get("type").and_then(Value::as_str) == Some("laughter") {
+                1
+            } else {
+                2
+            };
+            let offset = peak - absolute_start;
+            events.push((
+                offset,
+                json!({"timestamp_ms": offset, "emotion": {"type": kind}}),
+            ));
+        }
+    }
+    events.sort_by_key(|(offset, _)| *offset);
+    let events: Vec<Value> = events
+        .into_iter()
+        .take(1000)
+        .map(|(_, event)| event)
+        .collect();
+    (!events.is_empty()).then_some(events)
+}
+
+/// `Date.prototype.toISOString` of a time in milliseconds.
+fn iso_time(ms: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|time| time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+}
+
+/// The clip fields of a shared clip's attachment (module 762555 as modules 122924 and 292348 call it): its own name
+/// (an unnamed clip sends none), the game, when it was made, who was in it, the remote id, the events of the shared
+/// range and the synced clock's time of the range's end (`Ae`).
 pub(super) fn build_clip_upload_meta(
     meta: &ClipMetadata,
-    title: &str,
     start_ms: u64,
     end_ms: u64,
     voice_audio: bool,
     muted_users: &BTreeSet<String>,
 ) -> crate::net::ClipUploadMeta {
-    let created_at_iso = chrono::DateTime::from_timestamp_millis(meta.created_at as i64)
-        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-        .unwrap_or_default();
     let participant_ids: Vec<String> = meta
         .users
         .iter()
@@ -377,43 +542,18 @@ pub(super) fn build_clip_upload_meta(
         .take(100)
         .cloned()
         .collect();
-    let clip_end_ms = meta
-        .decision
-        .as_ref()
-        .and_then(|d| d.get("timestamp"))
-        .and_then(Value::as_u64)
-        .unwrap_or(meta.created_at);
-    let clip_start_ms = clip_end_ms.saturating_sub(meta.length);
-    let win_start = clip_start_ms.saturating_add(start_ms);
-    let win_end = clip_start_ms.saturating_add(end_ms.max(start_ms));
-    let mut events_timeline = Vec::new();
-    for entry in &meta.timeline {
-        let Some(ts) = entry.get("timestamp").and_then(Value::as_u64) else {
-            continue;
-        };
-        if ts < win_start || ts > win_end {
-            continue;
-        }
-        let signal = entry.get("signal");
-        let sig_type = signal.and_then(|s| s.get("type")).and_then(Value::as_str);
-        if sig_type == Some("speaking") {
-            if !voice_audio {
-                continue;
-            }
-            if let Some(uid) = signal.and_then(|s| s.get("userId")).and_then(Value::as_str)
-                && muted_users.contains(uid)
-            {
-                continue;
-            }
-        }
-        events_timeline.push(entry.clone());
-    }
+    let sync_timestamp_iso = meta.sync_timestamp.and_then(|synced| {
+        let end = end_ms.min(meta.length) as i64;
+        iso_time(synced as i64 - (meta.length as i64 - end))
+    });
     crate::net::ClipUploadMeta {
-        title: (!title.is_empty()).then(|| title.to_owned()),
+        title: meta.name.clone().filter(|name| !name.is_empty()),
         application_id: meta.application_id.clone(),
-        created_at_iso: (!created_at_iso.is_empty()).then_some(created_at_iso),
+        created_at_iso: iso_time(meta.created_at as i64),
         participant_ids,
-        events_timeline: (!events_timeline.is_empty()).then_some(events_timeline),
+        remote_clip_id: meta.remote_clip_id.clone(),
+        events_timeline: clip_events_timeline(meta, start_ms, end_ms, voice_audio, muted_users),
+        sync_timestamp_iso,
     }
 }
 
@@ -705,7 +845,8 @@ mod tests {
         );
         assert!(active_speakers_at(&m, 3.0, false, &edit.muted_users).is_empty());
 
-        let upload = build_clip_upload_meta(&m, "Clutch", 0, 10_000, true, &edit.muted_users);
+        m.name = Some("Clutch".into());
+        let upload = build_clip_upload_meta(&m, 0, 10_000, true, &edit.muted_users);
         assert_eq!(upload.title.as_deref(), Some("Clutch"));
         assert_eq!(upload.participant_ids, vec!["111"]);
         assert_eq!(upload.events_timeline.as_ref().map(Vec::len), Some(2));
@@ -722,5 +863,181 @@ mod tests {
         ]);
         let markers = audio_event_markers(&m, 100.0);
         assert_eq!(markers, vec![(10.0, "Shouting"), (50.0, "LOL")]);
+    }
+
+    /// What the API takes in `clip_events_timeline`: `timestamp_ms` and exactly one of `speaking`, `game` and
+    /// `emotion`, each with its own fields and nothing else.
+    fn api_timeline_entry(entry: &Value) -> bool {
+        let Some(object) = entry.as_object() else {
+            return false;
+        };
+        let keys_are = |value: &Value, keys: &[&str]| {
+            value
+                .as_object()
+                .is_some_and(|inner| inner.keys().all(|key| keys.contains(&key.as_str())))
+        };
+        object.len() == 2
+            && object.get("timestamp_ms").is_some_and(Value::is_u64)
+            && match (
+                object.get("speaking"),
+                object.get("game"),
+                object.get("emotion"),
+            ) {
+                (Some(speaking), None, None) => {
+                    keys_are(speaking, &["user_id", "speaking_flags"])
+                        && speaking["user_id"].is_string()
+                        && speaking["speaking_flags"].is_u64()
+                }
+                (None, Some(game), None) => {
+                    keys_are(game, &["type", "event_name"]) && game["type"].is_u64()
+                }
+                (None, None, Some(emotion)) => {
+                    keys_are(emotion, &["type"]) && emotion["type"].is_u64()
+                }
+                _ => false,
+            }
+    }
+
+    /// A manual clip as the recorder saves it: its timeline holds only its own decision.
+    fn manual_clip() -> ClipMetadata {
+        let mut m = ClipMetadata::new_manual(
+            "id".into(),
+            1_700_000_000_000,
+            String::new(),
+            vec!["1001".into()],
+        );
+        m.length = 30_000;
+        let decision = json!({"signal": {"type": "manual"}, "timestamp": 1_700_000_000_000_u64});
+        m.timeline = vec![decision.clone()];
+        m.decision = Some(decision);
+        m
+    }
+
+    #[test]
+    fn a_manual_clip_shares_no_events_and_no_title_of_its_own() {
+        let m = manual_clip();
+        let (edit, _) = Edit::of(&m, 30.);
+        let upload = build_clip_upload_meta(&m, 0, 30_000, edit.voice_audio, &edit.muted_users);
+        assert_eq!(
+            upload,
+            crate::net::ClipUploadMeta {
+                title: None,
+                application_id: None,
+                created_at_iso: Some("2023-11-14T22:13:20.000Z".to_owned()),
+                participant_ids: vec!["1001".to_owned()],
+                remote_clip_id: None,
+                events_timeline: None,
+                sync_timestamp_iso: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn sharing_a_manual_clip_sends_only_fields_the_api_takes() {
+        use crate::upload_flow::test_server::{Put, client, fixture, serve};
+        let m = manual_clip();
+        let (edit, _) = Edit::of(&m, 30.);
+        let clip = build_clip_upload_meta(&m, 0, 30_000, edit.voice_audio, &edit.muted_users);
+        let (origin, seen, server) = serve(200, Put::Ok).await;
+        let path = fixture("manual-clip.mp4", &[7; 1_024]);
+        let file = crate::net::Upload {
+            path: path.clone(),
+            name: "Clip from Nov 14, 10_13 PM.mp4".to_owned(),
+            description: None,
+            is_clip: true,
+            clip: Some(clip),
+        };
+        let entries = crate::upload_flow::upload_files(
+            &client(&origin),
+            77,
+            &[file],
+            std::sync::Arc::new(|_, _, _| {}),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        )
+        .await
+        .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let asked: Value = serde_json::from_slice(&seen[0].body).unwrap();
+        assert_eq!(
+            asked,
+            json!({"files": [{
+                "filename": "Clip from Nov 14, 10_13 PM.mp4",
+                "file_size": 1_024,
+                "id": "1",
+                "is_clip": true,
+                "clip_created_at": "2023-11-14T22:13:20.000Z",
+                "clip_participant_ids": ["1001"],
+            }]})
+        );
+        assert_eq!(
+            entries,
+            vec![json!({
+                "id": "0",
+                "filename": "Clip from Nov 14, 10_13 PM.mp4",
+                "uploaded_filename": "up/abc/notes.txt",
+                "is_clip": true,
+                "clip_created_at": "2023-11-14T22:13:20.000Z",
+                "clip_participant_ids": ["1001"],
+            })]
+        );
+        server.abort();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_shared_timeline_is_in_the_api_shape_and_relative_to_the_trim() {
+        let mut m = meta();
+        m.name = Some("Ace round".into());
+        m.length = 10_000;
+        m.sync_timestamp = Some(20_500);
+        m.users = vec!["111".into(), "222".into(), "333".into()];
+        let speaking = |at: u64, user: &str, flags: u64| {
+            let signal = json!({"type": "speaking", "userId": user, "speakingFlags": flags});
+            json!({"timestamp": at, "signal": signal})
+        };
+        let decision = json!({"signal": {"type": "manual"}, "timestamp": 20_000});
+        m.decision = Some(decision.clone());
+        m.timeline = vec![
+            speaking(11_000, "111", 1),
+            speaking(11_500, "333", 1),
+            speaking(13_000, "222", 1),
+            speaking(13_500, "222", 1),
+            json!({"timestamp": 14_000, "signal": {"type": "game_event", "eventType": "kill", "eventName": "Ace"}}),
+            speaking(15_000, "111", 0),
+            speaking(19_000, "222", 0),
+            decision,
+        ];
+        m.audio_events = Some(vec![
+            json!({"type": "laughter", "timestamp": 16_000, "offsetMs": 6_000}),
+            json!({"type": "shouting", "timestamp": 19_500, "offsetMs": 9_500}),
+        ]);
+        let muted: BTreeSet<String> = ["333".to_owned()].into();
+        let upload = build_clip_upload_meta(&m, 2_000, 8_000, true, &muted);
+        let timeline = upload.events_timeline.clone().unwrap();
+        assert_eq!(
+            Value::Array(timeline.clone()),
+            json!([
+                {"timestamp_ms": 0, "speaking": {"user_id": "111", "speaking_flags": 1}},
+                {"timestamp_ms": 1_000, "speaking": {"user_id": "222", "speaking_flags": 1}},
+                {"timestamp_ms": 2_000, "game": {"type": 1, "event_name": "Ace"}},
+                {"timestamp_ms": 3_000, "speaking": {"user_id": "111", "speaking_flags": 0}},
+                {"timestamp_ms": 4_000, "emotion": {"type": 1}},
+            ])
+        );
+        assert!(timeline.iter().all(api_timeline_entry));
+        assert_eq!(upload.title.as_deref(), Some("Ace round"));
+        assert_eq!(upload.participant_ids, vec!["111", "222"]);
+        assert_eq!(
+            upload.sync_timestamp_iso.as_deref(),
+            Some("1970-01-01T00:00:18.500Z")
+        );
+
+        let quiet = build_clip_upload_meta(&m, 2_000, 8_000, false, &muted);
+        assert_eq!(
+            quiet.events_timeline,
+            Some(vec![
+                json!({"timestamp_ms": 2_000, "game": {"type": 1, "event_name": "Ace"}})
+            ])
+        );
     }
 }

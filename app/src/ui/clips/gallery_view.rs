@@ -997,7 +997,6 @@ impl Root {
         let end_ms = (edit.crop.end * 1000.).round() as u64;
         let clip_meta = super::model::build_clip_upload_meta(
             &meta,
-            &title,
             start_ms,
             end_ms,
             edit.voice_audio,
