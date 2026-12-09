@@ -498,8 +498,9 @@ pub struct SpotifyStore {
     last_snapshot: Option<PlayerSnapshot>,
     /// `Y` of module 655116: the account whose player state cleared it, and when the listen-along ends.
     stop_at: Option<(String, i64)>,
-    /// `j` of module 655116: when the listen-along ends unless the host's activity comes back.
-    host_gone_at: Option<i64>,
+    /// `j` of module 655116: the host it waits for, and when the listen-along ends unless their activity comes
+    /// back. It only ends a session that still listens to that host (`r.userId === e`).
+    host_gone_at: Option<(Id, i64)>,
 }
 
 impl SpotifyStore {
@@ -891,7 +892,11 @@ impl SpotifyStore {
 
     /// When `j` ends the listen-along: the host's activity has been gone for five minutes.
     pub fn host_gone_ms(&self) -> Option<i64> {
-        self.host_gone_at
+        let (host, at) = self.host_gone_at?;
+        self.syncing
+            .as_ref()
+            .is_some_and(|sync| sync.user_id == host)
+            .then_some(at)
     }
 
     /// `W` fired: the track should have ended and no new state came, so the player is cleared (`Z`). True when it
@@ -921,7 +926,7 @@ impl SpotifyStore {
 
     /// `j` fired: the host did not come back, so the listen-along stops (`f.A()`, `es`).
     pub fn expire_host_gone(&mut self, now_ms: i64) -> Option<StopAction> {
-        if self.host_gone_at.is_none_or(|at| now_ms < at) {
+        if self.host_gone_ms().is_none_or(|at| now_ms < at) {
             return None;
         }
         self.end_sync()
@@ -1208,7 +1213,10 @@ impl SpotifyStore {
             return SyncStep::Nothing;
         }
         let Some(activity) = activity else {
-            self.host_gone_at = Some(now_ms.saturating_add(LISTEN_ALONG_GRACE_MS as i64));
+            self.host_gone_at = Some((
+                sync.user_id,
+                now_ms.saturating_add(LISTEN_ALONG_GRACE_MS as i64),
+            ));
             return SyncStep::HostGone;
         };
         self.host_gone_at = None;
@@ -1986,6 +1994,79 @@ mod tests {
         assert_eq!(store.host_gone_ms(), None);
         assert_eq!(store.expire_host_gone(400_000), None);
         assert!(store.syncing_with().is_some());
+    }
+
+    /// The five-minute timer of one host never ends a listen-along that moved to another host.
+    #[test]
+    fn the_host_gone_timer_of_a_previous_host_does_not_end_the_next_session() {
+        let mut store = playable();
+        store.start_sync(2, &activity(), 20_000).unwrap();
+        store.presence_step(&host_presence(json!([])), 30_000);
+        assert_eq!(store.host_gone_ms(), Some(330_000));
+        let mut other = activity();
+        other["party"]["id"] = json!("spotify:3");
+        store.start_sync(3, &other, 40_000).unwrap();
+        assert_eq!(store.host_gone_ms(), None);
+        assert_eq!(store.expire_host_gone(330_000), None);
+        assert_eq!(store.syncing_with().unwrap().user_id, 3);
+    }
+
+    /// The reported session: the host's track ends on the listener (stopped at 0), the host's activity goes away
+    /// in the friend scope while an older guild scope still has the finished track, then the host plays the next
+    /// track. The listener follows it at the host's position; leaving pauses it and leaves nothing.
+    #[test]
+    fn listen_along_follows_the_host_across_a_track_end_and_resets_on_leave() {
+        let guilt = json!({"type":2,"name":"Spotify","details":"Guilt Trip","state":"Kanye West",
+            "sync_id":"guilt","party":{"id":"spotify:2"},"metadata":{"type":"track"},
+            "timestamps":{"start":10_000,"end":253_000}});
+        let lift = json!({"type":2,"name":"Spotify","details":"Lift Yourself","state":"Kanye West",
+            "sync_id":"lift","party":{"id":"spotify:2"},"metadata":{"type":"track"},
+            "timestamps":{"start":259_000,"end":406_000}});
+        let friend = |activities: Value| json!({"user":{"id":"2"},"status":"online","activities":activities});
+        let mut presences = PresenceStore::default();
+        presences.dispatch(
+            "PRESENCE_UPDATE",
+            &json!({"guild_id":"50","user":{"id":"2"},"status":"online","activities":[guilt.clone()]}),
+        );
+        presences.dispatch("PRESENCE_UPDATE", &friend(json!([guilt.clone()])));
+        let mut store = playable();
+        let play = store
+            .start_sync_with_metadata(2, &guilt, &guilt["metadata"], None, 20_000)
+            .unwrap();
+        assert_eq!(play.position_ms, 10_000);
+        let frame = |playing: bool, track: &str, position: i64| {
+            json!({"accountId":"a","isPlaying":playing,"track":{"id":track,"duration":243_000},
+                "position":position,"repeat":false,"device":{"id":"pc","type":"Computer","is_active":true}})
+        };
+        store.dispatch(
+            "SPOTIFY_PLAYER_STATE",
+            &frame(true, "guilt", 230_000),
+            240_000,
+        );
+        assert_eq!(store.listen_along_stop_ms(), None);
+        store.dispatch("SPOTIFY_PLAYER_STATE", &frame(false, "guilt", 0), 253_100);
+        assert_eq!(store.listen_along_stop_ms(), None);
+        presences.dispatch("PRESENCE_UPDATE", &friend(json!([])));
+        assert_eq!(
+            store.evaluate_host_presence(&presences, 254_000),
+            SyncStep::HostGone
+        );
+        presences.dispatch("PRESENCE_UPDATE", &friend(json!([lift.clone()])));
+        match store.evaluate_host_presence(&presences, 261_000) {
+            SyncStep::Replay(play) => {
+                assert_eq!((play.track_id.as_str(), play.position_ms), ("lift", 2_000));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(store.host_gone_ms(), None);
+        store.dispatch("SPOTIFY_PLAYER_STATE", &frame(true, "lift", 2_100), 261_300);
+        assert_eq!(store.listen_along_stop_ms(), None);
+        assert_eq!(store.stop_sync().as_deref(), Some("a"));
+        assert!(store.syncing_with().is_none());
+        assert_eq!(
+            store.evaluate_host_presence(&presences, 262_000),
+            SyncStep::Nothing
+        );
     }
 
     /// `Y` of module 655116 restarts on every offending frame of any account: paused mid-track, no device, or
