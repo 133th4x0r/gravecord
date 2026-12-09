@@ -107,8 +107,9 @@ pub enum Ask {
     QuestStartTimer { nonce: String, quest_id: String },
     /// `GET_QUEST` (module 596339 `LX`).
     GetQuest { nonce: String },
-    /// Initial state push after subscribing to `QUEST_ENROLLMENT_STATUS_UPDATE` (module 596339).
-    QuestEnrollmentSubscribe { quest_id: String },
+    /// `SUBSCRIBE` to `QUEST_ENROLLMENT_STATUS_UPDATE` (module 596339 `yk`): the host checks the quest belongs to the
+    /// activity, then answers with [`Bridge::quest_subscribed`] or an error.
+    QuestEnrollmentSubscribe { nonce: String, quest_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +136,8 @@ pub struct Bridge {
     pip: bool,
     scopes: BTreeSet<String>,
     subscriptions: BTreeSet<String>,
+    /// The `quest_id` arguments of the `QUEST_ENROLLMENT_STATUS_UPDATE` subscriptions.
+    quest_subscriptions: BTreeSet<String>,
 }
 
 fn error(cmd: &str, nonce: &str, code: u32, message: &str) -> Value {
@@ -899,6 +902,27 @@ impl Bridge {
                         "Not authenticated or invalid scope",
                     ));
                 }
+                if evt == "QUEST_ENROLLMENT_STATUS_UPDATE" {
+                    let Some(quest_id) = args["quest_id"].as_str().filter(|s| !s.is_empty()) else {
+                        return post(error(
+                            cmd,
+                            nonce,
+                            code::INVALID_PAYLOAD,
+                            "quest_id is required",
+                        ));
+                    };
+                    if cmd == "SUBSCRIBE" {
+                        return vec![Action::Ask(Ask::QuestEnrollmentSubscribe {
+                            nonce: nonce.to_owned(),
+                            quest_id: quest_id.to_owned(),
+                        })];
+                    }
+                    self.quest_subscriptions.remove(quest_id);
+                    if self.quest_subscriptions.is_empty() {
+                        self.subscriptions.remove(evt);
+                    }
+                    return post(reply(cmd, nonce, json!({"evt": evt})));
+                }
                 let mut out = vec![Action::Post(reply(cmd, nonce, json!({"evt": evt})))];
                 if cmd == "SUBSCRIBE" {
                     self.subscriptions.insert(evt.to_owned());
@@ -919,15 +943,6 @@ impl Bridge {
                         }
                         "CURRENT_USER_UPDATE" => {
                             out.push(Action::Post(dispatch(evt, ctx.user.clone())))
-                        }
-                        "QUEST_ENROLLMENT_STATUS_UPDATE" => {
-                            if let Some(quest_id) =
-                                args["quest_id"].as_str().filter(|s| !s.is_empty())
-                            {
-                                out.push(Action::Ask(Ask::QuestEnrollmentSubscribe {
-                                    quest_id: quest_id.to_owned(),
-                                }));
-                            }
                         }
                         _ => {}
                     }
@@ -1012,9 +1027,21 @@ impl Bridge {
         }
     }
 
-    /// Pushes `QUEST_ENROLLMENT_STATUS_UPDATE` to a page that subscribed to it (module 596339).
-    pub fn quest_enrollment_status(&self, payload: Value) -> Vec<Action> {
-        if self.subscriptions.contains("QUEST_ENROLLMENT_STATUS_UPDATE") {
+    /// The host found the quest of a `QUEST_ENROLLMENT_STATUS_UPDATE` subscription: the subscription is answered, then
+    /// the current status is pushed (module 596339 replies `{evt}` and dispatches the first payload right after).
+    pub fn quest_subscribed(&mut self, nonce: &str, quest_id: &str, payload: Value) -> Vec<Action> {
+        let evt = "QUEST_ENROLLMENT_STATUS_UPDATE";
+        self.subscriptions.insert(evt.to_owned());
+        self.quest_subscriptions.insert(quest_id.to_owned());
+        vec![
+            Action::Post(reply("SUBSCRIBE", nonce, json!({"evt": evt}))),
+            Action::Post(dispatch(evt, payload)),
+        ]
+    }
+
+    /// Pushes `QUEST_ENROLLMENT_STATUS_UPDATE` to a page subscribed to that quest (module 596339).
+    pub fn quest_enrollment_status(&self, quest_id: &str, payload: Value) -> Vec<Action> {
+        if self.quest_subscriptions.contains(quest_id) {
             vec![Action::Post(dispatch(
                 "QUEST_ENROLLMENT_STATUS_UPDATE",
                 payload,
@@ -1842,34 +1869,75 @@ mod tests {
             })]
         );
 
-        // Subscribing to QUEST_ENROLLMENT_STATUS_UPDATE replies and asks host for initial state.
-        let sub = bridge.handle(
-            &ctx.origin,
-            &json!([FRAME, {
-                "cmd": "SUBSCRIBE",
-                "evt": "QUEST_ENROLLMENT_STATUS_UPDATE",
-                "args": {"quest_id": "q1"},
-                "nonce": "s1",
-            }]),
-            &ctx,
-        );
-        assert_eq!(sub.len(), 2);
+        // Subscribing to QUEST_ENROLLMENT_STATUS_UPDATE waits for the host: nothing is answered until it checks
+        // the quest (module 596339 `yk` throws "Quest not found" for a quest of another application).
+        let subscribe = |bridge: &mut Bridge, quest_id: Value| {
+            bridge.handle(
+                &ctx.origin,
+                &json!([FRAME, {
+                    "cmd": "SUBSCRIBE",
+                    "evt": "QUEST_ENROLLMENT_STATUS_UPDATE",
+                    "args": {"quest_id": quest_id},
+                    "nonce": "s1",
+                }]),
+                &ctx,
+            )
+        };
+        let missing = subscribe(&mut bridge, Value::Null);
+        assert_eq!(post_of(&missing)[1]["evt"], "ERROR");
+        let sub = subscribe(&mut bridge, json!("q1"));
         assert_eq!(
-            sub[1],
-            Action::Ask(Ask::QuestEnrollmentSubscribe {
+            sub,
+            vec![Action::Ask(Ask::QuestEnrollmentSubscribe {
+                nonce: "s1".to_owned(),
                 quest_id: "q1".to_owned(),
-            })
+            })]
         );
-        let pushed = bridge.quest_enrollment_status(json!({
+        let payload = json!({
             "quest_id": "q1",
             "is_enrolled": true,
             "enrolled_at": "2026-12-09T00:00:00Z",
-        }));
-        assert_eq!(pushed.len(), 1);
-        let Action::Post(msg) = &pushed[0] else {
+        });
+        // Before the host confirms, no push reaches the page.
+        assert!(
+            bridge
+                .quest_enrollment_status("q1", payload.clone())
+                .is_empty()
+        );
+        let confirmed = bridge.quest_subscribed("s1", "q1", payload.clone());
+        assert_eq!(confirmed.len(), 2);
+        let (Action::Post(ack), Action::Post(first)) = (&confirmed[0], &confirmed[1]) else {
             panic!()
         };
-        assert_eq!(msg[1]["evt"], "QUEST_ENROLLMENT_STATUS_UPDATE");
-        assert_eq!(msg[1]["data"]["is_enrolled"], true);
+        assert_eq!(ack[1]["cmd"], "SUBSCRIBE");
+        assert_eq!(ack[1]["nonce"], "s1");
+        assert_eq!(ack[1]["data"]["evt"], "QUEST_ENROLLMENT_STATUS_UPDATE");
+        assert_eq!(first[1]["evt"], "QUEST_ENROLLMENT_STATUS_UPDATE");
+        assert_eq!(first[1]["data"]["is_enrolled"], true);
+        // Later pushes only reach the subscribed quest.
+        assert_eq!(
+            bridge.quest_enrollment_status("q1", payload.clone()).len(),
+            1
+        );
+        assert!(
+            bridge
+                .quest_enrollment_status("q2", payload.clone())
+                .is_empty()
+        );
+        let unsub = bridge.handle(
+            &ctx.origin,
+            &json!([FRAME, {
+                "cmd": "UNSUBSCRIBE",
+                "evt": "QUEST_ENROLLMENT_STATUS_UPDATE",
+                "args": {"quest_id": "q1"},
+                "nonce": "u1",
+            }]),
+            &ctx,
+        );
+        assert_eq!(
+            post_of(&unsub)[1]["data"]["evt"],
+            "QUEST_ENROLLMENT_STATUS_UPDATE"
+        );
+        assert!(bridge.quest_enrollment_status("q1", payload).is_empty());
     }
 }

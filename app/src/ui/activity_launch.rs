@@ -137,6 +137,8 @@ pub(crate) struct Activities {
     pub(super) stage_seen: bool,
     /// The whole seconds the panel last showed, so a tick repaints it.
     pub(super) shown_seconds: Option<u64>,
+    /// A one-second repaint of the stage's quest progress is pending.
+    pub(super) quest_refresh_armed: std::cell::Cell<bool>,
     /// The page is in the picture-in-picture window (the call view's stage is not on screen).
     pub(super) pip: bool,
     /// Module 677793: whether the floating Activity PiP audio is muted.
@@ -277,6 +279,38 @@ pub(crate) fn activity_url(instance: &Instance, ticket: Option<&str>, frame_id: 
         activity_origin(&instance.application_id),
         query.join("&")
     )
+}
+
+/// The `src` of a contextless Main Frame (Quest activities): the query of module 921575 for a `MAIN` surface
+/// (`surface` 0 of module 991690, `sd` of module 165610), then `frame_id`, `platform` and `discord_shim` added by the
+/// frame's iframe (module 358415). A frame has no instance, location or launch of its own: module 921575 names the
+/// instance `example-cl-instance` for every frame.
+pub(crate) fn main_frame_url(app: &str, ticket: Option<&str>, frame_id: &str) -> String {
+    let mut query: Vec<(&str, String)> = vec![
+        ("instance_id", "example-cl-instance".to_owned()),
+        ("platform", "desktop".to_owned()),
+    ];
+    if let Some(ticket) = ticket {
+        query.push(("discord_proxy_ticket", ticket.to_owned()));
+    }
+    query.extend([
+        ("theme", "darker".to_owned()),
+        ("ui_density", "cozy".to_owned()),
+        ("message_display_compact", "false".to_owned()),
+        ("font_scale", "100".to_owned()),
+        ("reduced_motion", "false".to_owned()),
+        ("high_contrast", "false".to_owned()),
+        ("forced_colors", "false".to_owned()),
+        ("underline_links", "false".to_owned()),
+        ("surface", "0".to_owned()),
+        ("frame_id", frame_id.to_owned()),
+        ("discord_shim", "1".to_owned()),
+    ]);
+    let query: Vec<String> = query
+        .into_iter()
+        .map(|(name, value)| format!("{name}={}", percent_encode(&value)))
+        .collect();
+    format!("{}/?{}", activity_origin(app), query.join("&"))
 }
 
 /// The body of `POST /interactions` that runs a `PRIMARY_ENTRY_POINT` command (545152 / 870801).
@@ -711,11 +745,15 @@ impl Root {
                     .as_mut()
                     .filter(|running| running.application_id == app)
                 {
-                    running.url = Some(activity_url(
-                        &running.instance,
-                        ticket.as_deref(),
-                        &running.frame_id,
-                    ));
+                    running.url = Some(if running.channel == 0 && running.location_id.is_empty() {
+                        main_frame_url(
+                            &running.application_id,
+                            ticket.as_deref(),
+                            &running.frame_id,
+                        )
+                    } else {
+                        activity_url(&running.instance, ticket.as_deref(), &running.frame_id)
+                    });
                     running.ticket = ticket;
                 }
                 cx.notify();
