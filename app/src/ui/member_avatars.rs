@@ -1,4 +1,4 @@
-//! Avatar artwork with the source's transparent SVG masks and size table (97808/778712).
+﻿//! Avatar artwork with the source's transparent SVG masks and size table (97808/778712).
 use super::{Root, color, gif_tiles};
 use crate::parity::Parity;
 use dc_state::{Id, User, collectibles::AvatarDecoration};
@@ -45,6 +45,7 @@ impl Size {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Geometry {
     base: f32,
     art: f32,
@@ -53,6 +54,35 @@ struct Geometry {
     offset: f32,
     center: f32,
     hole: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct CanvasGrid {
+    base_px: u32,
+    pad_px: u32,
+    canvas_px: u32,
+    offset_logical: f32,
+    size_logical: f32,
+}
+
+impl Geometry {
+    /// Pixel-aligned canvas enclosing the avatar and its 1.2x decoration overhang at `scale`.
+    /// Snapping the avatar to exact device pixels (`base_px`) and padding each side by an integer
+    /// pixel count (`pad_px >= inset * scale`) keeps both CPU composition and GPU painting 1:1
+    /// with screen pixels, avoiding double-bilinear blur on fractional sizes like 32px (`38.4px` art).
+    fn canvas_grid(&self, scale: f32) -> CanvasGrid {
+        let scale = scale.max(0.5);
+        let base_px = (self.base * scale).round().max(1.) as u32;
+        let pad_px = (self.inset * scale).ceil() as u32;
+        let canvas_px = base_px + 2 * pad_px;
+        CanvasGrid {
+            base_px,
+            pad_px,
+            canvas_px,
+            offset_logical: -(pad_px as f32) / scale,
+            size_logical: canvas_px as f32 / scale,
+        }
+    }
 }
 
 /// Module 960076: a `STREAMING` activity whose url is a Twitch channel or a YouTube video (487887 `yz`).
@@ -122,9 +152,31 @@ pub(super) struct SpeakingRing {
 struct Spec {
     size: Size,
     pixels: u32,
+    /// Integer device-pixel padding around the avatar inside the `pixels x pixels` canvas.
+    /// When `Some(pad)`, the avatar occupies `[pad .. pixels - pad]` 1:1 without bilinear shift.
+    pad_pixels: Option<u32>,
     status: Status,
     tint: [u8; 4],
     ring: Option<SpeakingRing>,
+}
+
+impl Spec {
+    fn from_grid(
+        size: Size,
+        grid: CanvasGrid,
+        status: Status,
+        tint: [u8; 4],
+        ring: Option<SpeakingRing>,
+    ) -> Self {
+        Self {
+            size,
+            pixels: grid.canvas_px,
+            pad_pixels: Some(grid.pad_px),
+            status,
+            tint,
+            ring,
+        }
+    }
 }
 
 /// Rows painted in the last `IDLE_AFTER` stay cached, and so do the `KEEP_RECENT` most recently painted ones, so
@@ -369,11 +421,22 @@ fn compose_with_hover(
     hover_dim: bool,
 ) -> RgbaImage {
     let geometry = spec.size.geometry();
-    let feather = geometry.art / spec.pixels as f32;
+    let (feather, side, art_px) = match spec.pad_pixels {
+        Some(pad) => {
+            let base_px = spec.pixels.saturating_sub(2 * pad).max(1);
+            let feather = geometry.base / base_px as f32;
+            let art_px = (geometry.art / feather).round().max(1.) as u32;
+            (feather, base_px, art_px)
+        }
+        None => {
+            let feather = geometry.art / spec.pixels as f32;
+            let side = (geometry.base / feather).round().max(1.) as u32;
+            (feather, side, spec.pixels)
+        }
+    };
     // The file is scaled to the pixels the avatar covers first, with a sharp filter, so the composition samples it
     // one to one: bilinear sampling straight from an 80px file into 64 pixels blurred it, and into fewer skipped
     // its pixels.
-    let side = (geometry.base / feather).round().max(1.) as u32;
     let scaled;
     let avatar = if avatar.dimensions() == (side, side) {
         avatar
@@ -384,27 +447,40 @@ fn compose_with_hover(
     };
     let deco_scaled;
     let decoration = match decoration {
-        Some(art) if art.dimensions() != (spec.pixels, spec.pixels) => {
-            deco_scaled = image::imageops::resize(
-                art,
-                spec.pixels,
-                spec.pixels,
-                FilterType::CatmullRom,
-            );
+        Some(art) if art.dimensions() != (art_px, art_px) => {
+            deco_scaled = image::imageops::resize(art, art_px, art_px, FilterType::CatmullRom);
             Some(&deco_scaled)
         }
         other => other,
     };
-    RgbaImage::from_fn(spec.pixels, spec.pixels, |x, y| {
-        let x = (x as f32 + 0.5) * feather;
-        let y = (y as f32 + 0.5) * feather;
-        let ax = x - geometry.inset;
-        let ay = y - geometry.inset;
+    RgbaImage::from_fn(spec.pixels, spec.pixels, |px_x, px_y| {
+        let (ax, ay, dx, dy, avatar_pixel) = match spec.pad_pixels {
+            Some(pad) => {
+                let ax = (px_x as f32 - pad as f32 + 0.5) * feather;
+                let ay = (px_y as f32 - pad as f32 + 0.5) * feather;
+                let pixel = (px_x >= pad
+                    && px_x < pad + side
+                    && px_y >= pad
+                    && px_y < pad + side)
+                    .then(|| *avatar.get_pixel(px_x - pad, px_y - pad));
+                (ax, ay, ax + geometry.inset, ay + geometry.inset, pixel)
+            }
+            None => {
+                let x = (px_x as f32 + 0.5) * feather;
+                let y = (px_y as f32 + 0.5) * feather;
+                let ax = x - geometry.inset;
+                let ay = y - geometry.inset;
+                let pixel = image::imageops::sample_bilinear(
+                    avatar,
+                    ax / geometry.base,
+                    ay / geometry.base,
+                );
+                (ax, ay, x, y, pixel)
+            }
+        };
         let cutout = 1. - status_cutout(ax, ay, spec, false, feather);
         let mut output = [0.; 4];
-        if let Some(pixel) =
-            image::imageops::sample_bilinear(avatar, ax / geometry.base, ay / geometry.base)
-        {
+        if let Some(pixel) = avatar_pixel {
             over(
                 &mut output,
                 pixel,
@@ -450,9 +526,14 @@ fn compose_with_hover(
                 ) * cutout,
             );
         }
-        if let Some(pixel) = decoration.and_then(|art| {
-            image::imageops::sample_bilinear(art, x / geometry.art, y / geometry.art)
-        }) {
+        if dx >= 0.
+            && dy >= 0.
+            && dx <= geometry.art
+            && dy <= geometry.art
+            && let Some(pixel) = decoration.and_then(|art| {
+                image::imageops::sample_bilinear(art, dx / geometry.art, dy / geometry.art)
+            })
+        {
             over(
                 &mut output,
                 pixel,
@@ -1339,19 +1420,20 @@ impl Root {
             status => status,
         };
         let status = if opts.typing { Status::Typing } else { status };
-        let pixels = (geometry.art * scale).ceil() as u32;
+        let grid = geometry.canvas_grid(scale);
+        let deco_pixels = (geometry.art * scale).ceil() as u32;
         let deco_tile_key = format!(
             "deco-live:{}:{}:{}:{}:{}:{deco_sku}",
             opts.tile_scope,
             user_id,
             geometry.base as u32,
             status.cutout_tag(),
-            pixels
+            deco_pixels
         );
         let deco_anim_ready = anim_deco.as_ref().is_some_and(|img| {
             self.gif_tiles
                 .borrow()
-                .has_frame_for(&deco_tile_key, img, (pixels, pixels), true)
+                .has_frame_for(&deco_tile_key, img, (deco_pixels, deco_pixels), true)
         });
         let base_decoration = if deco_anim_ready {
             None
@@ -1365,7 +1447,8 @@ impl Root {
         });
         let spec_for_deco = Spec {
             size: opts.size,
-            pixels,
+            pixels: deco_pixels,
+            pad_pixels: None,
             status,
             tint,
             ring: None,
@@ -1380,14 +1463,16 @@ impl Root {
             Some(
                 div()
                     .absolute()
-                    .inset_0()
+                    .left(px(-geometry.inset))
+                    .top(px(-geometry.inset))
+                    .size(px(geometry.art))
                     // Keep alpha > 0 before frame 0 arrives so GPUI canvas visibility probing runs at once.
                     .opacity(if deco_anim_ready { 1. } else { 0.004 })
                     .child(self.media_tile_weak(
                         &deco_tile_key,
                         anim_img,
                         gif_tiles::TileLook {
-                            pixels: (pixels, pixels),
+                            pixels: (deco_pixels, deco_pixels),
                             radius: 0.,
                             cover: true,
                             post,
@@ -1404,13 +1489,7 @@ impl Root {
         // ring, decoration) before it is drawn.
         let mut make_animation = |hover_dim: bool| {
             live.clone().map(|(key, image)| {
-                let spec = Spec {
-                    size: opts.size,
-                    pixels,
-                    status,
-                    tint,
-                    ring: speaking_ring,
-                };
+                let spec = Spec::from_grid(opts.size, grid, status, tint, speaking_ring);
                 let post_decoration = base_decoration.clone();
                 let decoded: Arc<std::sync::OnceLock<Option<RgbaImage>>> = Arc::default();
                 let post: gif_tiles::Post = Arc::new(move |frame| {
@@ -1422,7 +1501,7 @@ impl Root {
                     });
                     compose_with_hover(&frame, art.as_ref(), spec, hover_dim)
                 });
-                let side = (geometry.base * scale).round() as u32;
+                let side = grid.base_px;
                 let key = format!(
                     "{key}:{}:{}:{}:{baked_sku}:{}:{ring_tag}:{}",
                     geometry.base as u32,
@@ -1456,13 +1535,8 @@ impl Root {
                         let Some(avatar) = &avatar else {
                             return;
                         };
-                        let spec = Spec {
-                            size,
-                            pixels: (geometry.art * window.scale_factor()).ceil() as u32,
-                            status,
-                            tint,
-                            ring: speaking_ring,
-                        };
+                        let paint_grid = geometry.canvas_grid(window.scale_factor());
+                        let spec = Spec::from_grid(size, paint_grid, status, tint, speaking_ring);
                         if let Some((image, retired)) = cache.borrow_mut().frame(
                             user_id,
                             avatar,
@@ -1494,60 +1568,60 @@ impl Root {
                 .group_hover(group, |style| style.opacity(1.))
                 .child(content)
         });
-        div().relative().size(px(geometry.base)).flex_none().child(
-            div()
-                .when(opts.probe && has_any_deco, |this| {
-                    this.parity("member-avatar-decoration")
-                })
-                .absolute()
-                .left(px(-geometry.inset))
-                .top(px(-geometry.inset))
-                .size(px(geometry.art))
-                .child(
-                    canvas(
-                        |bounds, _, _| bounds,
-                        move |bounds, _, window, cx| {
-                            let visible = bounds.intersect(&window.content_mask().bounds);
-                            if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
-                                return;
-                            }
-                            let Some(avatar) = &avatar else {
-                                return;
-                            };
-                            let spec = Spec {
-                                size,
-                                pixels: (geometry.art * window.scale_factor()).ceil() as u32,
-                                status,
-                                tint,
-                                ring: speaking_ring,
-                            };
-                            if let Some((image, retired)) = cache.borrow_mut().frame(
-                                user_id,
-                                avatar,
-                                base_decoration.as_deref(),
-                                spec,
-                                false,
-                            ) {
-                                if let Some(retired) = retired {
-                                    cx.drop_image(retired, Some(window));
+        div()
+            .relative()
+            .size(px(geometry.base))
+            .flex_none()
+            .child(
+                div()
+                    .when(opts.probe && has_any_deco, |this| {
+                        this.parity("member-avatar-decoration")
+                    })
+                    .absolute()
+                    .left(px(grid.offset_logical))
+                    .top(px(grid.offset_logical))
+                    .size(px(grid.size_logical))
+                    .child(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, cx| {
+                                let visible = bounds.intersect(&window.content_mask().bounds);
+                                if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
+                                    return;
                                 }
-                                let _ = window.paint_image(
-                                    bounds,
-                                    bounds,
-                                    Corners::all(px(0.)),
-                                    image,
-                                    0,
+                                let Some(avatar) = &avatar else {
+                                    return;
+                                };
+                                let paint_grid = geometry.canvas_grid(window.scale_factor());
+                                let spec =
+                                    Spec::from_grid(size, paint_grid, status, tint, speaking_ring);
+                                if let Some((image, retired)) = cache.borrow_mut().frame(
+                                    user_id,
+                                    avatar,
+                                    base_decoration.as_deref(),
+                                    spec,
                                     false,
-                                );
-                            }
-                        },
+                                ) {
+                                    if let Some(retired) = retired {
+                                        cx.drop_image(retired, Some(window));
+                                    }
+                                    let _ = window.paint_image(
+                                        bounds,
+                                        bounds,
+                                        Corners::all(px(0.)),
+                                        image,
+                                        0,
+                                        false,
+                                    );
+                                }
+                            },
+                        )
+                        .size_full(),
                     )
-                    .size_full(),
-                )
-                .children(animation)
-                .children(hover_layer)
-                .children(deco_animation_layer),
-        )
+                    .children(animation)
+                    .children(hover_layer),
+            )
+            .children(deco_animation_layer)
     }
 }
 
@@ -1610,6 +1684,7 @@ impl Cache {
         let spec = Spec {
             size,
             pixels: 8,
+            pad_pixels: None,
             status: Status::Online,
             tint: [69, 163, 102, 255],
             ring: None,
@@ -1691,6 +1766,7 @@ mod tests {
         let spec = Spec {
             size: Size::Member,
             pixels: 1,
+            pad_pixels: None,
             status: Status::Online,
             tint: [0; 4],
             ring: None,
@@ -1790,6 +1866,7 @@ mod tests {
                 Spec {
                     size,
                     pixels: px_side,
+                    pad_pixels: None,
                     status,
                     tint: [255, 0, 0, 255],
                     ring: None,
@@ -1804,6 +1881,7 @@ mod tests {
             Spec {
                 size: Size::Chat,
                 pixels: 48,
+                pad_pixels: None,
                 status: Status::Hidden,
                 tint: [0; 4],
                 ring: None,
@@ -1829,6 +1907,7 @@ mod tests {
                 Spec {
                     size: Size::Chat,
                     pixels: 48,
+                    pad_pixels: None,
                     status: Status::Hidden,
                     tint: [0; 4],
                     ring: None,
@@ -1844,6 +1923,7 @@ mod tests {
                 Spec {
                     size: Size::Chat,
                     pixels: 48,
+                    pad_pixels: None,
                     status: Status::Dnd,
                     tint: [255, 0, 0, 255],
                     ring: None,
@@ -1869,6 +1949,7 @@ mod tests {
             Spec {
                 size: Size::Member,
                 pixels: 39,
+                pad_pixels: None,
                 status: Status::Dnd,
                 tint: [220, 40, 40, 255],
                 ring: None,
@@ -1904,6 +1985,7 @@ mod tests {
             let spec = Spec {
                 size,
                 pixels: (g.art * 10.).round() as u32,
+                pad_pixels: None,
                 status: Status::Mobile,
                 tint: [0, 0, 255, 255],
                 ring: None,
@@ -1925,6 +2007,7 @@ mod tests {
         let spec = Spec {
             size: Size::Member,
             pixels: 384,
+            pad_pixels: None,
             status: Status::Mobile,
             tint: [0, 0, 255, 255],
             ring: None,
@@ -1940,6 +2023,7 @@ mod tests {
         let spec = Spec {
             size: Size::Member,
             pixels: 384,
+            pad_pixels: None,
             status: Status::Dnd,
             tint: [0, 0, 255, 255],
             ring: None,
@@ -1993,6 +2077,7 @@ mod tests {
             Spec {
                 size: Size::Member,
                 pixels: 384,
+                pad_pixels: None,
                 status: Status::Dnd,
                 tint: [0xda, 0x3e, 0x44, 0xff],
                 ring: None,
@@ -2013,6 +2098,7 @@ mod tests {
         let spec = Spec {
             size: Size::Member,
             pixels: 77,
+            pad_pixels: None,
             status: Status::Online,
             tint: [1, 2, 3, 255],
             ring: None,
@@ -2044,6 +2130,7 @@ mod tests {
                 Spec {
                     size: Size::Profile,
                     pixels: 192,
+                    pad_pixels: None,
                     ..spec
                 },
                 false,
@@ -2069,6 +2156,7 @@ mod tests {
             Spec {
                 size: Size::Profile,
                 pixels: 960,
+                pad_pixels: None,
                 status: Status::Online,
                 tint: [0, 255, 0, 255],
                 ring: None,
@@ -2093,6 +2181,7 @@ mod tests {
             Spec {
                 size: Size::Modal,
                 pixels: 1440,
+                pad_pixels: None,
                 status: Status::Online,
                 tint: [0, 255, 0, 255],
                 ring: None,
@@ -2113,6 +2202,7 @@ mod tests {
             Spec {
                 size: Size::Member,
                 pixels: 384,
+                pad_pixels: None,
                 status: Status::Dnd,
                 tint: [240, 50, 50, 255],
                 ring: Some(SpeakingRing {
@@ -2145,6 +2235,7 @@ mod tests {
         let spec = Spec {
             size: Size::Profile,
             pixels: 96,
+            pad_pixels: None,
             status: Status::Online,
             tint: [69, 163, 102, 255],
             ring: None,
@@ -2163,5 +2254,60 @@ mod tests {
 
         // Status indicator center (inset 8 + center 68 = 76): remains full online green (undimmed).
         assert_eq!(dimmed.get_pixel(76, 76).0, [69, 163, 102, 255]);
+    }
+
+    #[test]
+    fn member_avatar_canvas_grid_keeps_1x_pixels_sharp_one_to_one() {
+        for size in [
+            Size::Small24,
+            Size::Member,
+            Size::Chat,
+            Size::PanelTile,
+            Size::Profile,
+            Size::ModalCompact,
+            Size::Modal,
+        ] {
+            let g = size.geometry();
+            for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                let grid = g.canvas_grid(scale);
+                assert!((grid.size_logical * scale - grid.canvas_px as f32).abs() < 1e-4);
+                assert!((grid.offset_logical * scale + grid.pad_px as f32).abs() < 1e-4);
+                assert!(grid.pad_px as f32 + 1e-4 >= g.inset * scale);
+                assert_eq!(grid.canvas_px, grid.base_px + 2 * grid.pad_px);
+            }
+        }
+
+        // At 100% DPI, a 32x32 checkerboard avatar must copy 1:1 into the 40x40 pixel-aligned canvas
+        // without the double-bilinear blur caused by a 38.4px fractional canvas at (-3.2, -3.2).
+        let grid = Size::Member.geometry().canvas_grid(1.0);
+        assert_eq!((grid.base_px, grid.pad_px, grid.canvas_px), (32, 4, 40));
+        let avatar = RgbaImage::from_fn(32, 32, |x, y| {
+            if (x + y) % 2 == 0 {
+                Rgba([255, 255, 255, 255])
+            } else {
+                Rgba([20, 20, 20, 255])
+            }
+        });
+        let spec = Spec::from_grid(
+            Size::Member,
+            grid,
+            Status::Online,
+            [69, 163, 102, 255],
+            None,
+        );
+        let rendered = compose(&avatar, None, spec);
+        assert_eq!(rendered.dimensions(), (40, 40));
+        for y in 8..20 {
+            for x in 8..20 {
+                let expected = *avatar.get_pixel(x, y);
+                assert_eq!(
+                    *rendered.get_pixel(x + grid.pad_px, y + grid.pad_px),
+                    expected,
+                    "pixel ({x}, {y}) must stay sharp 1:1"
+                );
+            }
+        }
+        // Status dot center at (27, 27) in avatar coords -> (31, 31) in canvas coords.
+        assert_eq!(rendered.get_pixel(31, 31).0, [69, 163, 102, 255]);
     }
 }
