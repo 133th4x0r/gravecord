@@ -4846,13 +4846,16 @@ impl Root {
             }
             Update::Image { key, bytes } => {
                 if let Some(existing) = self.images.existing_if_identical(&key, &bytes) {
-                    self.image_arrived(&key);
+                    let network_back = self.image_arrived(&key);
                     self.start_picture_arrived(&key, &existing);
+                    if network_back {
+                        cx.notify();
+                    }
                     return;
                 }
                 let previous_thin_id = self.images.peek_thin_id(&key);
                 let format = image_format(&key, &bytes);
-                self.image_arrived(&key);
+                let network_back = self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
                 // A picture kept without its bytes gets them back: a refill that waited for them is decoded.
                 image_cache::adopt_bytes(&image, cx);
@@ -4870,6 +4873,11 @@ impl Root {
                 let picker_only = crate::net::is_picker_image(&key);
                 let shop = key.starts_with("shop:img:") && self.shop_active();
                 self.images.insert(key, image);
+                if network_back {
+                    // Pictures resting after the failures go out again as the views draw them.
+                    cx.notify();
+                    return;
+                }
                 if picker_only {
                     regions::wake_main(cx);
                     return;
@@ -5808,11 +5816,11 @@ impl Root {
     }
 
     /// A picture arrived. When pictures were failing before it, the network works again: the ones resting after
-    /// transient failures go out at their next draw.
-    fn image_arrived(&mut self, key: &str) {
-        if self.images.retries.arrived(key) {
-            self.images.retries.online(image_retry::now_ms());
-        }
+    /// transient failures go out at their next draw, and true says every view must be drawn again for that draw to
+    /// come (a picture that arrived for one region alone redraws only that region).
+    fn image_arrived(&mut self, key: &str) -> bool {
+        self.images.retries.arrived(key)
+            && !self.images.retries.online(image_retry::now_ms()).is_empty()
     }
 
     /// Drains any on-demand image wants or resting/evicted misses recorded while building views.
@@ -21727,6 +21735,94 @@ mod tests {
             "https://cdn.discordapp.com/attachments/1/2/a.png".to_owned(),
         );
         assert_eq!(sent.len(), 1);
+    }
+
+    /// A unicode emoji asked for while the network fails is drawn as the system font's glyph, then as Discord's picture
+    /// once the network works again: transport failures back off and rest, a refusal answered in the middle of them
+    /// (a portal, a middlebox, the other origin) rests no longer than they do, and the picture replaces the glyph.
+    #[test]
+    fn an_emoji_that_failed_in_a_bad_network_becomes_its_picture_once_it_works() {
+        use super::image_retry::{Demand, Failure, MAX_RETRIES};
+        let mut images = super::image_retry::Images::default();
+        let mut requested = std::collections::HashSet::new();
+        let key = "emoji:\u{1f614}".to_owned();
+        let url = "https://discordapp.com/assets/1f614.svg".to_owned();
+        let mut sent: Vec<String> = Vec::new();
+        let flush = |images: &mut super::image_retry::Images,
+                     requested: &mut std::collections::HashSet<String>,
+                     sent: &mut Vec<String>| {
+            for (key, url) in images.take_wants() {
+                super::request_image_in(
+                    images,
+                    requested,
+                    |req| {
+                        if let super::Request::Image { key, .. } = req {
+                            sent.push(key);
+                        }
+                    },
+                    key,
+                    url,
+                );
+            }
+        };
+
+        // The first draw shows the glyph and asks for the picture.
+        assert!(super::resolve_inline_emoji(&images, key.clone(), url.clone()).is_none());
+        flush(&mut images, &mut requested, &mut sent);
+        assert_eq!(sent, vec![key.clone()]);
+
+        // Connections drop: each failure backs off, then a middlebox answers 403, and the picture rests. (Draws ask on
+        // the real clock, so the failures happen now.)
+        let now = super::image_retry::now_ms();
+        for _ in 0..MAX_RETRIES {
+            assert!(
+                images
+                    .retries
+                    .failed(&key, Failure::Transient, now, 0.)
+                    .is_some()
+            );
+            assert!(images.retries.resend(&key).is_some());
+        }
+        assert!(
+            images
+                .retries
+                .failed(&key, Failure::of_status(403), now, 0.)
+                .is_none()
+        );
+        // Every draw meanwhile keeps the glyph and sends nothing more.
+        for _ in 0..3 {
+            assert!(super::resolve_inline_emoji(&images, key.clone(), url.clone()).is_none());
+            flush(&mut images, &mut requested, &mut sent);
+        }
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(
+            images.retries.demand(&key, None, now + 1),
+            Demand::Later(_)
+        ));
+
+        // The gateway connects again: the next draw asks at once, well before the rest would be over.
+        let back = super::image_retry::now_ms() + 1;
+        images.retries.online(back);
+        assert!(super::resolve_inline_emoji(&images, key.clone(), url.clone()).is_none());
+        for miss in images.take_misses() {
+            if let Demand::Send(_) = images.retries.demand(&miss, None, back) {
+                sent.push(miss);
+            }
+        }
+        flush(&mut images, &mut requested, &mut sent);
+        assert_eq!(sent, vec![key.clone(), key.clone()]);
+
+        // The picture arrives and replaces the glyph.
+        let picture = std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Svg,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
+        ));
+        images.retries.arrived(&key);
+        images.insert(key.clone(), picture.clone());
+        let drawn = super::resolve_inline_emoji(&images, key.clone(), url.clone());
+        assert!(drawn.is_some_and(|drawn| drawn.id == picture.id));
+        flush(&mut images, &mut requested, &mut sent);
+        assert_eq!(sent.len(), 2);
     }
 
     #[test]

@@ -121,6 +121,12 @@ fn read_from(dir: &std::path::Path, url: &str, box_: Option<(f32, f32, f32)>) ->
     let bytes = std::fs::read(&path)
         .ok()
         .filter(|bytes| !bytes.is_empty())?;
+    // A copy cut short (written from a body that dropped mid-transfer by a build without the completeness check) would
+    // be drawn as the top of the picture on every start: it goes, and the picture is fetched again.
+    if !crate::ui::image_retry::complete(&bytes) {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
     // Self-heal pre-fix `shop-art` entries where `/animated` APNG/WebP bytes were flattened into a static PNG.
     if canonical_url(url).ends_with("/animated") && !crate::ui::gif_tiles::animated(&bytes) {
         let _ = std::fs::remove_file(&path);
@@ -162,19 +168,28 @@ fn write_in(
     bytes: &[u8],
 ) {
     let Some(dir) = dir_for(folder) else { return };
-    let name = file_name(url, box_);
-    let temporary = temp_path(&dir, &name);
-    if std::fs::write(&temporary, bytes).is_ok() {
-        if std::fs::rename(&temporary, dir.join(name)).is_err() {
-            let _ = std::fs::remove_file(&temporary);
-            prune_once(&dir, prune);
-        } else {
-            finish_write(&dir, prune, bytes.len() as u64);
-        }
+    if write_to(&dir, url, box_, bytes) {
+        finish_write(&dir, prune, bytes.len() as u64);
     } else {
-        let _ = std::fs::remove_file(&temporary);
         prune_once(&dir, prune);
     }
+}
+
+/// Writes the copy of `url` into `dir` through a temporary file, so a failed write never leaves half a picture. Only a
+/// whole picture is kept: one cut short would be drawn from disk on every start.
+fn write_to(dir: &std::path::Path, url: &str, box_: Option<(f32, f32, f32)>, bytes: &[u8]) -> bool {
+    if !crate::ui::image_retry::complete(bytes) {
+        return false;
+    }
+    let name = file_name(url, box_);
+    let temporary = temp_path(dir, &name);
+    if std::fs::write(&temporary, bytes).is_ok()
+        && std::fs::rename(&temporary, dir.join(name)).is_ok()
+    {
+        return true;
+    }
+    let _ = std::fs::remove_file(&temporary);
+    false
 }
 
 pub(crate) fn read(url: &str, box_: Option<(f32, f32, f32)>) -> Option<Cached> {
@@ -488,9 +503,51 @@ mod tests {
         apng.extend_from_slice(&8u32.to_be_bytes());
         apng.extend_from_slice(b"acTL");
         apng.extend_from_slice(&[0u8; 12]);
+        apng.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
         std::fs::write(&path, &apng).unwrap();
         let hit = read_from(&dir, url, None).expect("animated APNG should be returned");
         assert_eq!(hit.bytes, apng);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_cut_short_is_never_written_and_one_already_on_disk_is_discarded() {
+        let dir = std::env::temp_dir().join(format!(
+            "gravecord-art-cache-cut-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = "https://cdn.discordapp.com/avatars/1/abc.webp?size=80";
+        let path = dir.join(file_name(url, None));
+        let mut whole = Vec::new();
+        image::RgbaImage::from_fn(64, 64, |x, y| {
+            image::Rgba([x as u8 * 3, y as u8 * 3, 9, 255])
+        })
+        .write_to(
+            &mut std::io::Cursor::new(&mut whole),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let cut = &whole[..whole.len() / 2];
+
+        // A body cut short is not kept.
+        assert!(!write_to(&dir, url, None, cut));
+        assert!(!path.exists());
+        assert!(read_from(&dir, url, None).is_none());
+
+        // A copy cut short by an earlier build is discarded when read, so the picture is fetched again.
+        std::fs::write(&path, cut).unwrap();
+        assert!(read_from(&dir, url, None).is_none());
+        assert!(!path.exists(), "a cut copy must be removed from disk");
+
+        // A whole one is kept and read back as it was written.
+        assert!(write_to(&dir, url, None, &whole));
+        assert_eq!(read_from(&dir, url, None).map(|hit| hit.bytes), Some(whole));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
