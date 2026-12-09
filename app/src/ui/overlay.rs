@@ -137,6 +137,10 @@ impl Render for OverlayView {
                     return None;
                 }
                 root.overlay.scale = window.scale_factor();
+                #[cfg(feature = "capture")]
+                {
+                    root.overlay.probe.0 += 1;
+                }
                 root.overlay_capture_apply();
                 let built = guarded(|| root.overlay_body(width, height, window, cx));
                 // The pictures this frame drew without having them are asked for here: the main window may not be
@@ -459,6 +463,10 @@ pub(super) struct Overlay {
     pub(super) toast_hovered: Option<u64>,
     /// The inline reply box of the toast it belongs to; it lives while its footer is drawn.
     pub(super) reply: Option<(u64, Entity<crate::editor::Editor>)>,
+    /// Capture runs only: how many times the overlay window built its content, and who its voice widget last drew
+    /// as speaking.
+    #[cfg(feature = "capture")]
+    pub(super) probe: (u64, Vec<u64>),
 }
 
 impl Default for Overlay {
@@ -525,6 +533,8 @@ impl Default for Overlay {
             toast_hovered: None,
             reply: None,
             video_keys: RefCell::new(Vec::new()),
+            #[cfg(feature = "capture")]
+            probe: (0, Vec::new()),
         }
     }
 }
@@ -3500,6 +3510,14 @@ impl Root {
     ) -> AnyElement {
         let settings = self.overlay_settings();
         let rows = self.overlay_call_rows();
+        #[cfg(feature = "capture")]
+        {
+            self.overlay.probe.1 = rows
+                .iter()
+                .filter(|row| row.speaking)
+                .map(|row| row.id)
+                .collect();
+        }
         let in_channel = self.call.is_some() || self.overlay.demo_rows.is_some();
         let drawn = voice::widget_shown(!rows.is_empty(), in_channel, locked, widget.pinned);
         if drawn {
@@ -3906,6 +3924,34 @@ impl Root {
                 cx.notify();
                 format!("overlay rows: {count}")
             }
+            // `overlay avatar <png>`: every made-up row of `overlay rows` shows the picture as its avatar.
+            ["avatar", path] => {
+                let Ok(bytes) = std::fs::read(path) else {
+                    return format!("overlay avatar: cannot read {path}");
+                };
+                let image =
+                    std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
+                let count = self.overlay.demo_rows.as_mut().map_or(0, |rows| {
+                    for row in rows.iter_mut() {
+                        row.avatar = Some(image.clone());
+                    }
+                    rows.len()
+                });
+                cx.notify();
+                format!("overlay avatar: {count} rows")
+            }
+            // `overlay avatar-size large|small`: the voice widget's Avatar Size setting.
+            ["avatar-size", value @ ("large" | "small")] => {
+                let mut settings = self.overlay_settings();
+                settings.avatar_size_mode = if *value == "large" {
+                    AvatarSize::Large
+                } else {
+                    AvatarSize::Small
+                };
+                self.set_overlay_settings(&settings);
+                cx.notify();
+                format!("overlay avatar-size: {value}")
+            }
             // `overlay icon <png>`: the demo game gets application 1 and the picture as its welcome icon.
             ["icon", path] => {
                 let Ok(bytes) = std::fs::read(path) else {
@@ -3924,6 +3970,86 @@ impl Root {
                 }
                 cx.notify();
                 "overlay icon: application 1".to_owned()
+            }
+            // `overlay voice <user> on|off`: a speaking change of the call's connection, sent through the app's update
+            // channel as the voice connection sends it.
+            #[cfg(feature = "capture")]
+            ["voice", user, value @ ("on" | "off")] => {
+                let Some(generation) = self.call.as_ref().map(|call| call.generation) else {
+                    return "overlay voice: no call".to_owned();
+                };
+                // `others`: everyone in the call but this account.
+                let users: Vec<u64> = match (*user, self.call.as_ref()) {
+                    ("others", Some(call)) => {
+                        let me = self.stores.current_user.as_ref().map(|user| user.id);
+                        self.stores
+                            .voice_members(call.guild, call.channel)
+                            .iter()
+                            .map(|state| state.user_id)
+                            .filter(|id| Some(*id) != me)
+                            .collect()
+                    }
+                    _ => user.parse::<u64>().into_iter().collect(),
+                };
+                for user_id in &users {
+                    let _ = self.updates.send(crate::net::Update::Voice(
+                        generation,
+                        dc_voice::Event::SpeakingChanged {
+                            user_id: *user_id,
+                            speaking: *value == "on",
+                        },
+                    ));
+                }
+                format!("overlay voice: {users:?} {value}")
+            }
+            // `overlay occlude on|off`: the main window covered by the game, as the occlusion poll finds it.
+            #[cfg(feature = "capture")]
+            ["occlude", value @ ("on" | "off")] => {
+                super::memory_release::harness_occlude(*value == "on", cx);
+                self.update_power_mode(cx);
+                format!("overlay occlude: {value}")
+            }
+            // `overlay probe`: what the overlay window drew last, against the app's state now.
+            #[cfg(feature = "capture")]
+            ["probe"] => {
+                let (renders, drawn) = self.overlay.probe.clone();
+                let mut speaking: Vec<u64> = self.speaking.iter().copied().collect();
+                speaking.sort_unstable();
+                let window = self.overlay.window.and_then(|handle| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            (
+                                window.last_draw_at().map(|at| at.elapsed().as_millis()),
+                                window.has_pending_frame(),
+                            )
+                        })
+                        .ok()
+                });
+                let main_id = super::memory_release::main_window_id();
+                let main = cx
+                    .windows()
+                    .into_iter()
+                    .find(|handle| handle.window_id().as_u64() == main_id)
+                    .and_then(|handle| {
+                        handle
+                            .update(cx, |_, window, _| {
+                                (
+                                    window.last_draw_at().map(|at| at.elapsed().as_millis()),
+                                    window.has_pending_frame(),
+                                )
+                            })
+                            .ok()
+                    });
+                let health = gpui_platform::render_health();
+                format!(
+                    "overlay probe: renders={renders} drawn_speaking={drawn:?} speaking={speaking:?} window={window:?}                      shown={} locked={} animating={} main={main:?} draws={} presented={} failed={}",
+                    self.overlay.shown.is_some(),
+                    self.overlay.locked,
+                    self.overlay.animating,
+                    health.draws,
+                    health.frames_presented,
+                    health.draw_failures,
+                )
             }
             ["away"] => {
                 self.overlay_focus_changed(None, cx);

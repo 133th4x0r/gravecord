@@ -515,6 +515,28 @@ fn apply_occlusion_transition(root: &Entity<Root>, occluded: bool, cx: &mut App)
     });
 }
 
+/// Capture runs only: the id of the main window `watch_window` registered.
+#[cfg(feature = "capture")]
+pub(crate) fn main_window_id() -> u64 {
+    MAIN_WINDOW_ID.get()
+}
+
+/// Capture runs only: the main window counts as completely covered by another application's window (or not), as the
+/// occlusion poll decides outside a harness run, which leaves a capture run's window alone.
+#[cfg(feature = "capture")]
+pub(crate) fn harness_occlude(occluded: bool, cx: &mut App) {
+    stop_occlusion_poll();
+    OCCLUDED.set(occluded);
+    super::motion::set_window_visible(effective_shown());
+    let main_id = MAIN_WINDOW_ID.get();
+    for handle in cx.windows() {
+        if handle.window_id().as_u64() == main_id {
+            let _ = handle.update(cx, |_, window, _| window.set_occluded(occluded));
+            break;
+        }
+    }
+}
+
 /// Clears occlusion state and cancels any background poll when the main window regains focus.
 /// Returns `true` if the window was previously occluded so the caller can trigger a resume redraw.
 pub(crate) fn on_window_focused(window: &Window) -> bool {
