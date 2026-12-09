@@ -895,6 +895,7 @@ fn run(
         if encoder.is_none() {
             // Opened at the rate asked for now, not the top: the first keyframe is sized for it.
             let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
+            #[cfg_attr(not(windows), allow(unused_mut))]
             let mut try_open = |codec: VideoCodec| -> Result<(Encoder, bool)> {
                 let cfg = Config { codec, ..base_config };
                 #[cfg(windows)]
