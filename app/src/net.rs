@@ -2752,6 +2752,15 @@ async fn send_voice(
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ClipUploadMeta {
+    pub title: Option<String>,
+    pub application_id: Option<String>,
+    pub created_at_iso: Option<String>,
+    pub participant_ids: Vec<String>,
+    pub events_timeline: Option<Vec<Value>>,
+}
+
 /// A file to upload with a message: where it is, the name it goes by (the composer's Modify and spoiler actions rename
 /// it) and its alt text.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -2762,6 +2771,8 @@ pub(crate) struct Upload {
     pub description: Option<String>,
     /// True for Discord Clips uploads (`is_clip: true` in attachment reservation).
     pub is_clip: bool,
+    /// Optional Discord Clips attachment metadata (`292348.OW`).
+    pub clip: Option<ClipUploadMeta>,
 }
 
 pub(crate) struct RejectedDraft {
@@ -2789,6 +2800,18 @@ pub(crate) fn attachment_entry(
     uploaded: &str,
     description: Option<&str>,
 ) -> Value {
+    attachment_entry_with_clip(index, filename, uploaded, description, false, None)
+}
+
+/// One entry of the message's `attachments` (`OW` in module 292348) with optional Discord Clips metadata.
+pub(crate) fn attachment_entry_with_clip(
+    index: usize,
+    filename: &str,
+    uploaded: &str,
+    description: Option<&str>,
+    is_clip: bool,
+    clip: Option<&ClipUploadMeta>,
+) -> Value {
     let mut entry = json!({
         "id": index.to_string(),
         "filename": filename,
@@ -2797,15 +2820,69 @@ pub(crate) fn attachment_entry(
     if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
         entry["description"] = json!(description);
     }
+    if is_clip || clip.is_some() {
+        entry["is_clip"] = json!(true);
+    }
+    if let Some(meta) = clip {
+        if let Some(title) = meta.title.as_deref().filter(|text| !text.trim().is_empty()) {
+            entry["title"] = json!(title);
+        }
+        if let Some(app_id) = meta
+            .application_id
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            entry["application_id"] = json!(app_id);
+        }
+        if let Some(created) = meta
+            .created_at_iso
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            entry["clip_created_at"] = json!(created);
+        }
+        if !meta.participant_ids.is_empty() {
+            let ids: Vec<&str> = meta
+                .participant_ids
+                .iter()
+                .take(100)
+                .map(String::as_str)
+                .collect();
+            entry["clip_participant_ids"] = json!(ids);
+        }
+        if let Some(timeline) = meta
+            .events_timeline
+            .as_ref()
+            .filter(|events| !events.is_empty())
+        {
+            entry["clip_events_timeline"] = json!(timeline);
+        }
+    }
     entry
 }
 
-/// A fresh nonce: the snowflake of now, as the client stamps outgoing messages and interactions.
+/// A fresh, strictly monotonic snowflake nonce (`195880.fromTimestampWithSequence`), so rapid multi-recipient
+/// forwards and batch clip shares in the same millisecond never collide on `nonce`.
 pub(crate) fn nonce() -> String {
+    static LAST_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64);
-    pin::nonce_at(now)
+    let base = now.saturating_sub(pin::SNOWFLAKE_EPOCH_MS) << 22;
+    let next = LAST_NONCE
+        .fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |prev| Some(if base > prev { base } else { prev.saturating_add(1) }),
+        )
+        .map_or(base, |prev| {
+            if base > prev {
+                base
+            } else {
+                prev.saturating_add(1)
+            }
+        });
+    next.to_string()
 }
 
 pub(crate) fn send_body(
@@ -2813,15 +2890,12 @@ pub(crate) fn send_body(
     content: &str,
     reply: Option<(Option<u64>, u64, bool)>,
 ) -> Value {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64);
     // A leading `@silent` is sent as the SUPPRESS_NOTIFICATIONS flag (module 339200's silentPrefix, 677413).
     let (silent, content) = dc_state::split_silent_prefix(content);
     let mut body = json!({
         "mobile_network_type": "unknown",
         "content": content,
-        "nonce": pin::nonce_at(now),
+        "nonce": nonce(),
         "tts": false,
     });
     if let Some((guild, message, ping)) = reply {
@@ -6470,6 +6544,7 @@ async fn add_attachments(
             name: String::new(),
             description: None,
             is_clip: false,
+            clip: None,
         })
         .collect();
     if uploads.is_empty() {
@@ -7473,6 +7548,44 @@ Connection: close
         assert_eq!(plain["content"], "@silently");
         assert_eq!(plain["flags"], 0);
     }
+
+    #[test]
+    fn rapid_nonces_are_strictly_increasing_and_unique() {
+        let mut prev = 0u64;
+        for _ in 0..32 {
+            let n: u64 = super::nonce().parse().expect("numeric snowflake nonce");
+            assert!(n > prev, "nonces must never collide within the same ms");
+            prev = n;
+        }
+    }
+
+    #[test]
+    fn clip_attachment_entry_carries_official_clip_fields() {
+        let meta = super::ClipUploadMeta {
+            title: Some("Clutch".to_owned()),
+            application_id: Some("123456".to_owned()),
+            created_at_iso: Some("2026-12-09T14:00:00Z".to_owned()),
+            participant_ids: vec!["111".to_owned(), "222".to_owned()],
+            events_timeline: Some(vec![serde_json::json!({
+                "timestamp_ms": 0,
+                "speaking": {"user_id": "111", "speaking_flags": 1}
+            })]),
+        };
+        let entry = super::attachment_entry_with_clip(
+            0,
+            "Clutch.mp4",
+            "abc/Clutch.mp4",
+            None,
+            true,
+            Some(&meta),
+        );
+        assert_eq!(entry["is_clip"], true);
+        assert_eq!(entry["title"], "Clutch");
+        assert_eq!(entry["application_id"], "123456");
+        assert_eq!(entry["clip_created_at"], "2026-12-09T14:00:00Z");
+        assert_eq!(entry["clip_participant_ids"], serde_json::json!(["111", "222"]));
+        assert_eq!(entry["clip_events_timeline"].as_array().unwrap().len(), 1);
+    }
 }
 
 /// The preview upload's body: `{thumbnail: "data:image/jpeg;base64,..."}`.
@@ -7572,6 +7685,7 @@ mod preview_tests {
             name: "SPOILER_cat.png".to_owned(),
             description: Some("a cat".to_owned()),
             is_clip: false,
+            clip: None,
         };
         assert_eq!(upload.filename(), "SPOILER_cat.png");
         let plain = Upload {
@@ -7579,6 +7693,7 @@ mod preview_tests {
             name: String::new(),
             description: None,
             is_clip: false,
+            clip: None,
         };
         assert_eq!(plain.filename(), "cat.png");
         let entry = attachment_entry(0, &upload.filename(), "up/1", upload.description.as_deref());

@@ -7,7 +7,7 @@
 //! (the signed address refused the bytes, the connection broke) or that the cancel button stopped leaves nothing
 //! behind: the placeholder row goes and the composer stays empty (design/golden/windows/upload/after-failure).
 
-use crate::net::{Upload, attachment_entry};
+use crate::net::{Upload, attachment_entry_with_clip};
 use crate::send_policy::Failure;
 use dc_http::Client;
 use serde_json::{Value, json};
@@ -114,7 +114,14 @@ async fn run(
         let bytes = std::fs::read(&file.path).map_err(|_| End::Failed(Failure::default()))?;
         let filename = file.filename();
         batch_total = batch_total.saturating_add(bytes.len() as u64);
-        prepared.push((index, filename, bytes, file.description.clone(), file.is_clip));
+        prepared.push((
+            index,
+            filename,
+            bytes,
+            file.description.clone(),
+            file.is_clip || file.clip.is_some(),
+            file.clip.clone(),
+        ));
     }
 
     // Reserve slots and upload all files in parallel (`Promise.all`, module 358579 / 433777),
@@ -128,7 +135,7 @@ async fn run(
 
     let futures = prepared
         .into_iter()
-        .map(|(index, filename, bytes, description, is_clip)| {
+        .map(|(index, filename, bytes, description, is_clip, clip_meta)| {
             let sent_per_file = sent_per_file.clone();
             let last_report = last_report.clone();
             let report = report.clone();
@@ -172,11 +179,13 @@ async fn run(
                     )
                     .await
                     .map_err(|error| End::Failed(failure_of(&error)))?;
-                Ok::<Value, End>(attachment_entry(
+                Ok::<Value, End>(attachment_entry_with_clip(
                     index,
                     &filename,
                     uploaded,
                     description.as_deref(),
+                    is_clip,
+                    clip_meta.as_ref(),
                 ))
             }
         });
@@ -323,6 +332,7 @@ mod tests {
             name: name.to_owned(),
             description: description.map(str::to_owned),
             is_clip: false,
+            clip: None,
         }
     }
 

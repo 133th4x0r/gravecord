@@ -847,7 +847,15 @@ pub(crate) async fn run(
     let mut remote_speaking = activity::RemoteSpeaking::default();
     let mut speakers_at = Instant::now();
     let mut speaking_buf: Vec<u64> = Vec::with_capacity(crate::dave::MAX_PARTICIPANTS);
+    struct ClearClipsSpeakingOnDrop;
+    impl Drop for ClearClipsSpeakingOnDrop {
+        fn drop(&mut self) {
+            dc_clips::recorder().clear_speaking();
+        }
+    }
+    let _clear_clips_speaking = ClearClipsSpeakingOnDrop;
     let mut last_speakers = BTreeSet::new();
+    let mut consented_clips = BTreeSet::new();
     let mut clients = BTreeSet::new();
     let mut stats_at = Instant::now() + Duration::from_millis(250);
     let mut fps_at = Instant::now() + Duration::from_secs(1);
@@ -1294,27 +1302,16 @@ pub(crate) async fn run(
                     hub.clear_stream_audio();
                 }
                 was_playout_active = playout_active;
-                // Combined voice track for the clip buffer (off when no live stream tap is attached): local mic plus consented remote speakers.
-                let remote_clips = if playout_active {
-                    playout.pop_clips_20ms()
+                // Per-user voice tracks for the clip buffer (`{userId}:voice`): local mic plus each consented remote speaker.
+                for local in &sent_voice {
+                    dc_clips::recorder().push_user_voice(own, local);
+                }
+                if playout_active {
+                    while let Some((user_id, remote)) = playout.pop_user_clips_20ms() {
+                        dc_clips::recorder().push_user_voice(user_id, &remote);
+                    }
                 } else {
                     playout.clear_clips_tap();
-                    None
-                };
-                match (sent_voice.first().copied(), remote_clips) {
-                    (Some(mut mixed), Some(remote)) => {
-                        for (sample, r) in mixed.iter_mut().zip(remote.iter()) {
-                            *sample = (*sample + *r).clamp(-1.0, 1.0);
-                        }
-                        dc_clips::recorder().push_voice(&mixed);
-                    }
-                    (Some(local), None) => dc_clips::recorder().push_voice(&local),
-                    (None, Some(remote)) => dc_clips::recorder().push_voice(&remote),
-                    (None, None) => {}
-                }
-                // A tick that carried more than one frame: the rest of the microphone goes in too.
-                for local in sent_voice.iter().skip(1) {
-                    dc_clips::recorder().push_voice(local);
                 }
                 // Video never gates audio: every step here fails alone.
                 secure = enabled && dave.media_secure();
@@ -1642,9 +1639,13 @@ pub(crate) async fn run(
                         current.insert(own);
                     }
                     for user in last_speakers.difference(&current) {
+                        dc_clips::recorder().push_speaking(*user, false);
                         emit(&events, Event::SpeakingChanged { user_id: *user, speaking: false });
                     }
                     for user in current.difference(&last_speakers) {
+                        if *user == own || consented_clips.contains(user) {
+                            dc_clips::recorder().push_speaking(*user, true);
+                        }
                         emit(&events, Event::SpeakingChanged { user_id: *user, speaking: true });
                     }
                     // Global attenuation follows who speaks: this client, and anyone else.
@@ -2231,7 +2232,14 @@ pub(crate) async fn run(
                                 if let (Ok(user_id), Some(flags)) =
                                     (signal::id(data, "user_id"), data["flags"].as_u64())
                                 {
-                                    playout.set_user_clips(user_id, (flags & 2) != 0);
+                                    let allow = (flags & 2) != 0;
+                                    if allow {
+                                        consented_clips.insert(user_id);
+                                    } else {
+                                        consented_clips.remove(&user_id);
+                                        dc_clips::recorder().push_speaking(user_id, false);
+                                    }
+                                    playout.set_user_clips(user_id, allow);
                                     emit(&events, Event::Flags { user_id, flags });
                                 }
                             }
@@ -2257,6 +2265,8 @@ pub(crate) async fn run(
                                 let user = signal::id(data, "user_id")?;
                                 playout.remove(user);
                                 remote_speaking.remove(user);
+                                consented_clips.remove(&user);
+                                dc_clips::recorder().push_speaking(user, false);
                                 playout.set_user_clips(user, false);
                                 receivers.remove(user);
                                 decoders.remove(user);

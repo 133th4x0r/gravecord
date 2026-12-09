@@ -196,6 +196,24 @@ pub fn exclusive_fullscreen(window: u64) -> bool {
     }
 }
 
+/// Whether `window` is currently minimized (iconic), in which case WGC naturally pauses delivering frames
+/// until the user restores it.
+#[cfg(windows)]
+fn is_window_minimized(window: u64) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    if window == TEST_WINDOW {
+        return false;
+    }
+    // SAFETY: `IsIconic` safely returns FALSE for invalid or closed handles.
+    unsafe { IsIconic(HWND(window as usize as _)).as_bool() }
+}
+
+#[cfg(not(windows))]
+fn is_window_minimized(_window: u64) -> bool {
+    false
+}
+
 /// How long after a game is first detected its window capture starts: `handleClipsInitOnGamesChange` of module
 /// 516130 fires the clips init `setTimeout(..., 3e4)` after a `RUNNING_GAMES_CHANGE` that added the visible game, and
 /// at once for a game that was already running.
@@ -490,8 +508,8 @@ impl GameCapture {
         false
     }
 
-    /// Why the capture has ended, when it has: the game's window went away, or a stream took the buffer over (its
-    /// sender feeds the same clips, so this capture steps aside).
+    /// Why the capture has ended, when it has: the game's window went away, stalled on a frozen frame,
+    /// or a stream took the buffer over (its sender feeds the same clips, so this capture steps aside).
     pub fn ended(&self) -> Option<String> {
         if !self.tap.is_live() {
             return Some("a stream took over the clip buffer".to_owned());
@@ -502,6 +520,13 @@ impl GameCapture {
                     .error()
                     .unwrap_or_else(|| "the capture ended".to_owned()),
             ),
+            Source::Window(worker)
+                if worker.captured() > 0
+                    && worker.stale_for() >= Duration::from_secs(20)
+                    && !is_window_minimized(self.game.window) =>
+            {
+                Some("the game capture stalled on a still frame; restarting".to_owned())
+            }
             Source::Test(test) if test.finished() => Some("the test source ended".to_owned()),
             _ => None,
         }

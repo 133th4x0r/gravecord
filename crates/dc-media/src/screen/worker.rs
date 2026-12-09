@@ -83,6 +83,8 @@ struct State {
     drop_every: AtomicU32,
     /// System audio capture (`AudioCapture`) failed to start while video capture kept running.
     soundshare_failed: AtomicBool,
+    /// Milliseconds since `origin` when the last fresh frame arrived from the capturer.
+    last_fresh_ms: AtomicU64,
     origin: Instant,
 }
 
@@ -139,6 +141,7 @@ impl Worker {
             held: AtomicBool::new(false),
             drop_every: AtomicU32::new(0),
             soundshare_failed: AtomicBool::new(false),
+            last_fresh_ms: AtomicU64::new(0),
             origin: Instant::now(),
         });
         let (started_send, started) = mpsc::sync_channel::<Result<()>>(1);
@@ -321,6 +324,13 @@ impl Worker {
     /// Frames the capture API delivered that the pacing gate accepted.
     pub fn captured(&self) -> u64 {
         self.state.captured.load(Ordering::Acquire)
+    }
+
+    /// How long has elapsed since the capturer delivered a fresh frame.
+    pub fn stale_for(&self) -> Duration {
+        let now_ms = self.state.origin.elapsed().as_millis() as u64;
+        let last_ms = self.state.last_fresh_ms.load(Ordering::Acquire);
+        Duration::from_millis(now_ms.saturating_sub(last_ms))
     }
 
     /// Frames tonemapped from an HDR capture source.
@@ -759,6 +769,10 @@ fn run(
             Some(frame) => {
                 keyframe_wait = None;
                 last_fresh = Instant::now();
+                state.last_fresh_ms.store(
+                    state.origin.elapsed().as_millis() as u64,
+                    Ordering::Release,
+                );
                 stale_taken = 0;
                 last_frame = Some(frame);
                 if !window.fresh(state.drop_every.load(Ordering::Acquire)) {
@@ -1584,6 +1598,14 @@ pub(super) fn thumbnail(
     max_width: u32,
     max_height: u32,
 ) -> Result<Picture> {
+    // Minimized or cloaked windows produce no WGC frames until restored; fail immediately instead of stalling the
+    // picker's sequential thumbnail loop for 3 seconds per minimized application.
+    #[cfg(windows)]
+    if let super::SourceId::Window(hwnd) = source
+        && super::enumerate::is_window_minimized_or_cloaked(hwnd)
+    {
+        return Err(Error::unavailable("minimized window has no live preview"));
+    }
     let (send, receive) = mpsc::sync_channel::<Frame>(1);
     let cancel = AtomicBool::new(false);
     let captured = Arc::new(AtomicBool::new(false));

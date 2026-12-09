@@ -3188,9 +3188,21 @@ impl Capture {
         // lists no request. Asking here shows the system prompt once.
         request_access(cancel)?;
         let item = create_item(source)?;
-        let size = item.Size().map_err(|e| refusal(&e))?;
+        let mut size = item.Size().map_err(|e| refusal(&e))?;
         if size.Width <= 0 || size.Height <= 0 {
-            return Err(Error::unavailable("the selected source has no size"));
+            if let SourceId::Window(handle) = source {
+                let hwnd = HWND(handle as usize as _);
+                // Exclusive-fullscreen games auto-minimize on Alt-Tab and can report 0x0 until restored.
+                // Seed the frame pool with the window's restored placement (or a safe fallback) so WGC starts
+                // cleanly and resizes automatically once the user switches back into the window.
+                let (w, h) = super::enumerate::normal_placement_size(hwnd).unwrap_or((1280, 720));
+                size = SizeInt32 {
+                    Width: w as i32,
+                    Height: h as i32,
+                };
+            } else {
+                return Err(Error::unavailable("the selected source has no size"));
+            }
         }
         let (device, context) = create_device()?;
         let dxgi: IDXGIDevice = device.cast().map_err(|e| failed("dxgi device", &e))?;
@@ -3801,8 +3813,10 @@ impl Capture {
                     .is_ok()
                 {
                     reader.last_size = size;
+                    true
+                } else {
+                    self.window.is_none() && self.is_source_alive()
                 }
-                true
             }
         }
     }

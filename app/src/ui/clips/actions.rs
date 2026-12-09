@@ -101,7 +101,7 @@ pub(super) fn export_trimmed(
     source: &Path,
     start_ms: u64,
     end_ms: u64,
-    keep: &[&str],
+    edit: &super::model::Edit,
     folder: &Path,
     stem: &str,
 ) -> std::io::Result<Exported> {
@@ -114,7 +114,13 @@ pub(super) fn export_trimmed(
             "the range holds no picture",
         )
     })?;
-    part.keep_audio(keep);
+    let keep: Vec<String> = part
+        .audio
+        .iter()
+        .map(|track| track.name.clone())
+        .filter(|name| edit.keeps_track(name))
+        .collect();
+    part.keep_audio(&keep);
     part.fold_audio_to_single_stereo();
     let (_, length_ms) = part.video_starts_ms();
     std::fs::create_dir_all(folder)?;
@@ -270,14 +276,17 @@ impl Root {
         let mut meta = editor.clip.meta.clone();
         meta.name = editor.edit.name.clone();
         let title = super::model::title(&meta);
+        let start_ms = (editor.edit.crop.start * 1000.).round() as u64;
+        let end_ms = (editor.edit.crop.end * 1000.).round() as u64;
         let job = ShareClip {
             source: editor.clip.filepath.clone(),
-            start_ms: (editor.edit.crop.start * 1000.).round() as u64,
-            end_ms: (editor.edit.crop.end * 1000.).round() as u64,
-            keep: editor.edit.kept_tracks(),
+            start_ms,
+            end_ms,
+            edit: editor.edit.clone(),
             stem: file_stem(&title),
             title,
             thumbnail: None,
+            clip_meta: None,
         };
         self.clips_export_job(job, cx);
     }
@@ -288,7 +297,7 @@ impl Root {
             source,
             start_ms,
             end_ms,
-            keep,
+            edit,
             stem,
             ..
         } = job;
@@ -300,7 +309,7 @@ impl Root {
             let result = cx
                 .background_executor()
                 .spawn(
-                    async move { export_trimmed(&source, start_ms, end_ms, &keep, &folder, &stem) },
+                    async move { export_trimmed(&source, start_ms, end_ms, &edit, &folder, &stem) },
                 )
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -463,11 +472,12 @@ pub(in crate::ui) struct ShareClip {
     pub source: PathBuf,
     pub start_ms: u64,
     pub end_ms: u64,
-    pub keep: Vec<&'static str>,
+    pub edit: super::model::Edit,
     /// The file name without its extension, and the title shown in the preview.
     pub stem: String,
     pub title: String,
     pub thumbnail: Option<std::sync::Arc<gpui::RenderImage>>,
+    pub clip_meta: Option<crate::net::ClipUploadMeta>,
 }
 
 /// Where a shared clip is written before it is uploaded.
@@ -484,11 +494,21 @@ impl Root {
         let mut meta = editor.clip.meta.clone();
         meta.name = editor.edit.name.clone();
         let title = super::model::title(&meta);
+        let start_ms = (editor.edit.crop.start * 1000.).round() as u64;
+        let end_ms = (editor.edit.crop.end * 1000.).round() as u64;
+        let clip_meta = super::model::build_clip_upload_meta(
+            &meta,
+            &title,
+            start_ms,
+            end_ms,
+            editor.edit.voice_audio,
+            &editor.edit.muted_users,
+        );
         let share = ShareClip {
             source: editor.clip.filepath.clone(),
-            start_ms: (editor.edit.crop.start * 1000.).round() as u64,
-            end_ms: (editor.edit.crop.end * 1000.).round() as u64,
-            keep: editor.edit.kept_tracks(),
+            start_ms,
+            end_ms,
+            edit: editor.edit.clone(),
             stem: file_stem(&title),
             title,
             thumbnail: self
@@ -500,6 +520,7 @@ impl Root {
                 .get(&editor.clip.meta.id)
                 .cloned()
                 .flatten(),
+            clip_meta: Some(clip_meta),
         };
         self.share_clips_dispatch(vec![share], None, None, window, cx);
     }
@@ -544,6 +565,9 @@ impl Root {
         reply: Option<(Option<dc_state::Id>, dc_state::Id, bool)>,
         cx: &mut Context<Self>,
     ) {
+        // Detach any open editor BEFORE closing the modal so its metadata save runs sequentially AFTER
+        // `export_trimmed` finishes reading the source file (prevents Windows rename-over-open-file failures).
+        let pending_meta = self.clips_detach_editor_for_share(cx);
         let placeholders: Vec<crate::net::Upload> = shares
             .iter()
             .map(|share| crate::net::Upload {
@@ -551,6 +575,7 @@ impl Root {
                 name: format!("{}.mp4", share.stem),
                 description: None,
                 is_clip: true,
+                clip: share.clip_meta.clone(),
             })
             .collect();
         let pending_ids: Vec<dc_state::Id> = channels
@@ -561,7 +586,7 @@ impl Root {
             .collect();
         let folder = share_folder();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let (result, updated_meta) = cx
                 .background_executor()
                 .spawn(async move {
                     // Earlier shares leave their files behind once uploaded; a day is long enough.
@@ -579,43 +604,59 @@ impl Root {
                         }
                     }
                     let mut exported = Vec::with_capacity(shares.len());
-                    for ShareClip {
-                        source,
-                        start_ms,
-                        end_ms,
-                        keep,
-                        stem,
-                        ..
-                    } in shares
-                    {
-                        exported.push(export_trimmed(
-                            &source, start_ms, end_ms, &keep, &folder, &stem,
-                        )?);
-                    }
-                    Ok::<Vec<Exported>, std::io::Error>(exported)
+                    let export_res: Result<(), std::io::Error> = (|| {
+                        for ShareClip {
+                            source,
+                            start_ms,
+                            end_ms,
+                            edit,
+                            stem,
+                            clip_meta,
+                            ..
+                        } in shares
+                        {
+                            let done = export_trimmed(
+                                &source, start_ms, end_ms, &edit, &folder, &stem,
+                            )?;
+                            exported.push((done, stem, clip_meta));
+                        }
+                        Ok(())
+                    })();
+                    let updated_meta = pending_meta.and_then(|(path, build)| {
+                        let meta = build();
+                        dc_clips::mp4::replace_metadata(&path, meta.to_json().as_bytes())
+                            .ok()
+                            .map(|()| meta)
+                    });
+                    (export_res.map(|()| exported), updated_meta)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(meta) = updated_meta {
+                    let id = meta.id.clone();
+                    if let Some(clip) = this.clips.engine.clips.get_mut(&id) {
+                        clip.meta = meta;
+                    }
+                    if let Some(Some(old)) = this.clips.engine.ui.pictures.borrow_mut().remove(&id)
+                    {
+                        cx.drop_image(old, None);
+                    }
+                    this.clips.engine.ui.thumb_fallback.borrow_mut().forget(&id);
+                }
                 match result {
                     Ok(done_list) => {
-                        if let Some(first) = done_list.first() {
+                        if let Some((first, _, _)) = done_list.first() {
                             this.clips.engine.ui.last_export =
                                 format!("shared {}", first.path.display());
                         }
                         let uploads: Vec<crate::net::Upload> = done_list
                             .into_iter()
-                            .map(|done| {
-                                let name = done
-                                    .path
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
-                                crate::net::Upload {
-                                    path: done.path,
-                                    name,
-                                    description: None,
-                                    is_clip: true,
-                                }
+                            .map(|(done, stem, clip)| crate::net::Upload {
+                                path: done.path,
+                                name: format!("{stem}.mp4"),
+                                description: None,
+                                is_clip: true,
+                                clip,
                             })
                             .collect();
                         if pending_ids.is_empty() {
@@ -732,10 +773,11 @@ impl Root {
     /// 2. Voice checkbox (`IxZyA+` "Use my voice in others' Clips", subtext `t23RLK`).
     /// 3. `"Clips Settings"` (`J1hsY2`) with gear icon opening User Settings > Clips.
     fn render_clips_capture_mode_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_nitro = self.stores.account.premium_type == Some(2);
         let (enabled, auto) = self.clips.clips_capture_mode();
         let mode: u8 = if !enabled {
             0
-        } else if !auto {
+        } else if !(auto && has_nitro) {
             1
         } else {
             2
@@ -748,14 +790,17 @@ impl Root {
                          title: &'static str,
                          sub: Option<String>,
                          selected: bool,
+                         nitro_gated: bool,
                          next_enabled: bool,
                          next_auto: bool| {
+            let locked = nitro_gated && !has_nitro;
             div()
                 .id(id)
                 .px(px(8.))
                 .py(px(8.))
                 .rounded(px(4.))
                 .cursor_pointer()
+                .when(locked, |d| d.opacity(0.72))
                 .hover(|s| s.bg(color("--interactive-background-hover")))
                 .flex()
                 .items_start()
@@ -770,11 +815,39 @@ impl Root {
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(14.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-strong"))
-                                .child(title),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .line_height(px(18.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--text-strong"))
+                                        .child(title),
+                                )
+                                .when(nitro_gated, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(100.))
+                                            .bg(color("--background-mod-subtle"))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(3.))
+                                            .child(icon("clips_nitro", 12., "--text-brand"))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .line_height(px(12.))
+                                                    .font_weight(FontWeight(600.))
+                                                    .text_color(color("--text-brand"))
+                                                    .child("Nitro"),
+                                            ),
+                                    )
+                                }),
                         )
                         .when_some(sub, |col, text| {
                             col.child(
@@ -811,6 +884,11 @@ impl Root {
                         }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if nitro_gated && this.stores.account.premium_type != Some(2) {
+                        this.show_app_toast("Auto Clips requires Discord Nitro", cx);
+                        cx.notify();
+                        return;
+                    }
                     this.clips.set_clips_capture_mode(next_enabled, next_auto);
                     this.clips_sync_engine();
                     this.sync_clips_hook();
@@ -851,12 +929,14 @@ impl Root {
                 mode == 0,
                 false,
                 false,
+                false,
             ))
             .child(radio_row(
                 "clips-capture-mode-manual",
                 dc_intl::t("bBlUzK"),
                 Some(manual_sub),
                 mode == 1,
+                false,
                 true,
                 false,
             ))
@@ -865,6 +945,7 @@ impl Root {
                 dc_intl::t("4gzBi+"),
                 Some(auto_sub),
                 mode == 2,
+                true,
                 true,
                 true,
             ))

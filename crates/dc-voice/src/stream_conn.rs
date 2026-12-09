@@ -436,16 +436,17 @@ fn start_capture(
     initial_bitrate: Option<u32>,
     frames: mpsc::Sender<EncodedFrame>,
     audio: mpsc::Sender<AudioChunk>,
-    clips: dc_clips::Tap,
+    clips: Option<dc_clips::Tap>,
     dropped: Arc<AtomicBool>,
 ) -> Result<Capture, &'static str> {
-    // The clip buffer sees every H.264 picture and every chunk of audio the capture makes, before the loop does: it is
-    // a second consumer of the stream's own encode (plan section 1.2). It does nothing while clipping is off, and skips
-    // HEVC/AV1 frames until dc-clips supports non-avc1 muxing.
+    // Only H.264 streams attach to `dc_clips::recorder()`. HEVC/AV1 streams leave the clip buffer
+    // untouched so standalone H.264 game clip capture keeps recording without interruption.
     let video_tap = clips.clone();
     let video = move |frame: EncodedFrame| {
-        if frame.codec == dc_media::VideoCodec::H264 {
-            video_tap.push_video(&frame);
+        if frame.codec == dc_media::VideoCodec::H264
+            && let Some(tap) = video_tap.as_ref()
+        {
+            tap.push_video(&frame);
         }
         if frames.try_send(frame).is_err() {
             dropped.store(true, Ordering::Release);
@@ -453,7 +454,9 @@ fn start_capture(
     };
     let audio_tap = clips.clone();
     let sound = move |chunk: AudioChunk| {
-        audio_tap.push_audio(dc_clips::Track::Application, &chunk.samples);
+        if let Some(tap) = audio_tap.as_ref() {
+            tap.push_audio(dc_clips::Track::Application, &chunk.samples);
+        }
         let _ = audio.try_send(chunk);
     };
     match source {
@@ -494,7 +497,9 @@ fn start_capture(
             fps,
             bitrate,
         } => {
-            test_tone(clips);
+            if let Some(tap) = clips {
+                test_tone(tap);
+            }
             Synthetic::start(width, height, fps, bitrate, video)
                 .map(|source| Capture::Synthetic(source, width, height))
                 .map_err(|_| "Test source could not start")
@@ -1175,8 +1180,9 @@ pub(crate) async fn run(
                         let (frames, audio, dropped) = (frame_send.clone(), audio_send.clone(), dropped.clone());
                         let initial_bitrate = pending_capture_bitrate.take();
                         let initial_codec = active_outbound_codec;
-                        let tap = dc_clips::recorder().attach();
-                        _clip_guard = Some(dc_clips::TapGuard(tap.clone()));
+                        let tap = (initial_codec == VideoCodec::H264)
+                            .then(|| dc_clips::recorder().attach_stream());
+                        _clip_guard = tap.clone().map(dc_clips::TapGuard);
                         #[cfg(feature = "sim")]
                         let simulated = crate::sim::active().then(|| crate::sim::plan(&join.session_id));
                         capture_task = Some(tokio::task::spawn_blocking(move || {
@@ -2199,6 +2205,9 @@ pub(crate) async fn run(
                                                 "stream outbound video codec selected by server"
                                             );
                                             active_outbound_codec = selected;
+                                            if selected != VideoCodec::H264 {
+                                                _clip_guard = None;
+                                            }
                                             if let Some(sender) = sender.as_mut() {
                                                 sender.set_codec(
                                                     selected,
@@ -2265,6 +2274,9 @@ pub(crate) async fn run(
                                                 "stream outbound video codec updated by server"
                                             );
                                             active_outbound_codec = selected;
+                                            if selected != VideoCodec::H264 {
+                                                _clip_guard = None;
+                                            }
                                             if let Some(sender) = sender.as_mut() {
                                                 sender.set_codec(
                                                     selected,

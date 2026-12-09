@@ -184,6 +184,24 @@ impl State {
         waiting
     }
 
+    fn id_of_nonce_in_channel(&self, channel: Id, nonce: &str) -> Option<Id> {
+        if let Some((id, flying_nonce)) = &self.in_flight
+            && flying_nonce == nonce
+            && self.sends.get(id).is_some_and(|s| s.channel == channel)
+        {
+            return Some(*id);
+        }
+        if let Some(&id) = self.nonce_ids.get(nonce)
+            && self.sends.get(&id).is_some_and(|s| s.channel == channel)
+        {
+            return Some(id);
+        }
+        self.sends
+            .iter()
+            .find(|(_, send)| send.channel == channel && send.nonce == nonce)
+            .map(|(id, _)| *id)
+    }
+
     fn id_of_nonce(&self, nonce: &str) -> Option<Id> {
         if let Some((id, flying_nonce)) = &self.in_flight
             && flying_nonce == nonce
@@ -677,7 +695,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.forward_send_ended(nonce, matches!(outcome, Outcome::Sent(_)), cx);
-        let resolved = self.send_ui.id_of_nonce(nonce).or_else(|| id_of(nonce));
+        let resolved = self
+            .send_ui
+            .id_of_nonce_in_channel(channel, nonce)
+            .or_else(|| self.send_ui.id_of_nonce(nonce))
+            .or_else(|| id_of(nonce));
         self.send_ui.ended_for(resolved, nonce);
         let Some(id) = resolved else {
             self.send_pump();
@@ -988,10 +1010,10 @@ impl Root {
         let Some(nonce) = json_str(&data["nonce"]) else {
             return false;
         };
-        let (Some(id), Some(channel)) = (
-            self.send_ui.id_of_nonce(nonce.as_ref()),
-            json_id(&data["channel_id"]),
-        ) else {
+        let Some(channel) = json_id(&data["channel_id"]) else {
+            return false;
+        };
+        let Some(id) = self.send_ui.id_of_nonce_in_channel(channel, nonce.as_ref()) else {
             return false;
         };
         let mine = self

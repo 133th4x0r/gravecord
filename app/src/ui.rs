@@ -8163,6 +8163,15 @@ impl Root {
         };
         if !self.translate_intercept_outgoing(&content, cx) {
             self.send(content);
+            if let Some(popout) = self.content_warning.as_ref() {
+                let held = popout.pending_content.clone();
+                self.composer.update(cx, |editor, _| {
+                    if editor.text().is_empty() && !held.is_empty() {
+                        editor.set_text(&held);
+                    }
+                });
+                cx.notify();
+            }
         }
     }
 
@@ -18413,6 +18422,22 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                if this.content_warning.is_some() && !event.is_held {
+                    let plain = !keys.modifiers.shift
+                        && !keys.modifiers.control
+                        && !keys.modifiers.alt
+                        && !keys.modifiers.platform;
+                    if keys.key == "enter" && plain {
+                        this.confirm_content_warning(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if keys.key == "escape" {
+                        this.cancel_content_warning(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if this.inline_search_key(keys, window, cx) {
                     cx.stop_propagation();
                     return;
@@ -19105,7 +19130,13 @@ impl Render for Root {
                     return;
                 }
                 if event.keystroke.key == "escape" && this.vv.menu.take().is_some() {
+                    this.vv.quality_open = false;
                     cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape" && this.panel.popout.is_some() {
+                    this.close_panel_popout(cx);
                     cx.stop_propagation();
                     return;
                 }

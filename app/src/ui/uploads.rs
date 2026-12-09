@@ -281,6 +281,7 @@ impl Pending {
             name,
             description: self.description,
             is_clip: false,
+            clip: None,
         }
     }
 }
