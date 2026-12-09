@@ -1466,6 +1466,8 @@ pub(super) struct SubRow {
     pub caret: bool,
     /// A check box row (`MenuCheckboxItem`) without a role dot: a forum tag of Edit Tags.
     pub checkbox: bool,
+    /// Render a horizontal separator immediately below this row in the submenu.
+    pub divider_after: bool,
     /// Leading emoji on a forum tag row (`leftIcon`, module 565846).
     pub emoji_id: Option<Id>,
     pub emoji_name: Option<String>,
@@ -9507,6 +9509,26 @@ impl Root {
                     _ => INHERIT,
                 };
                 let mut rows = Vec::new();
+                if let Target::Channel(id)
+                | Target::ModReportChannel(id)
+                | Target::OverlayModReportChannel(id)
+                | Target::OverlayVoiceChannel(id)
+                | Target::OverlayChannel(id) = target
+                    && let Some((guild, parent)) = self.forum_like_channel_info(id)
+                {
+                    let enabled = self
+                        .stores
+                        .guild_settings
+                        .new_forum_threads_created(guild, id, parent);
+                    rows.push(SubRow {
+                        label: dc_intl::t("Rkgjph").to_owned(),
+                        on: enabled,
+                        checkbox: true,
+                        divider_after: true,
+                        ..SubRow::default()
+                    });
+                }
+                let radio_start = rows.len();
                 if channel {
                     // What "Use Category Default" would give: the category's level, else the server's.
                     let inherited = match target {
@@ -9528,7 +9550,7 @@ impl Root {
                         .iter()
                         .map(|(value, label)| plain(dc_intl::tr(label), current == *value)),
                 );
-                for row in &mut rows {
+                for row in &mut rows[radio_start..] {
                     row.radio = true;
                 }
                 rows
@@ -9586,6 +9608,18 @@ impl Root {
             },
             _ => Vec::new(),
         }
+    }
+
+    /// `(guild_id, parent_id)` when `channel` is a forum or media channel (`isForumLikeChannel`, module 288104).
+    fn forum_like_channel_info(&self, channel: Id) -> Option<(Id, Option<Id>)> {
+        let guild = self.guild_of_channel(channel)?;
+        let found = self
+            .stores
+            .guild(guild)?
+            .channels
+            .iter()
+            .find(|known| known.id == channel)?;
+        found.kind.is_forum_like().then_some((guild, found.parent_id))
     }
 
     /// The level a channel gets from "Use Category Default": its category's own, else the server's.
@@ -10024,10 +10058,28 @@ impl Root {
                             | Target::OverlayVoiceChannel(_)
                             | Target::OverlayChannel(_)
                     );
-                    let value = if channel && index == 0 {
+                    let forum_info = channel
+                        .then(|| self.forum_like_channel_info(id))
+                        .flatten();
+                    if let Some((guild, parent)) = forum_info
+                        && index == 0
+                    {
+                        let enabled = self
+                            .stores
+                            .guild_settings
+                            .new_forum_threads_created(guild, id, parent);
+                        let flags = dc_state::guild_settings::GuildSettingsStore::set_new_forum_threads_flags(
+                            self.stores.guild_settings.channel(guild, id).flags,
+                            !enabled,
+                        );
+                        self.patch_channel_override(guild, id, json!({"flags": flags}));
+                        return;
+                    }
+                    let level_index = index - usize::from(forum_info.is_some());
+                    let value = if channel && level_index == 0 {
                         INHERIT
                     } else {
-                        LEVELS[index - usize::from(channel)].0
+                        LEVELS[level_index - usize::from(channel)].0
                     };
                     if let Some(guild) = self.guild_of_channel(id) {
                         self.patch_channel_override(
@@ -10179,7 +10231,7 @@ impl Root {
             let rows: Vec<(AnyElement, f32)> = labels
                 .into_iter()
                 .enumerate()
-                .map(|(index, sub)| {
+                .flat_map(|(index, sub)| {
                     let SubRow {
                         label,
                         on,
@@ -10190,10 +10242,22 @@ impl Root {
                         radio,
                         caret,
                         checkbox,
+                        divider_after,
                         emoji_id,
                         emoji_name,
                         ..
                     } = sub;
+                    let separator = || {
+                        (
+                            div()
+                                .my(px(8.))
+                                .h(px(1.))
+                                .flex_none()
+                                .bg(color("--border-subtle"))
+                                .into_any_element(),
+                            17.,
+                        )
+                    };
                     // A role's row, or a forum tag's (Edit Tags): the check box at the end.
                     let role = dot.is_some() || checkbox;
                     if radio || caret {
@@ -10294,7 +10358,11 @@ impl Root {
                                 this.close_context_menu(cx);
                             }));
                         }
-                        return (item.into_any_element(), height);
+                        let mut out = vec![(item.into_any_element(), height)];
+                        if divider_after {
+                            out.push(separator());
+                        }
+                        return out;
                     }
                     let height = if role { 36. } else { 34. };
                     let leading = match dot {
@@ -10413,7 +10481,11 @@ impl Root {
                             this.close_context_menu(cx);
                         }));
                     }
-                    (item.into_any_element(), height)
+                    let mut out = vec![(item.into_any_element(), height)];
+                    if divider_after {
+                        out.push(separator());
+                    }
+                    out
                 })
                 .collect();
             // 14px medium labels with 16px of padding either side and the 1px border (invite-sub: 212 for 179 of text).

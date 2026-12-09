@@ -465,6 +465,11 @@ impl ChannelKind {
         self == Self::Other(GUILD_APP_CHANNEL_TYPE)
     }
 
+    /// `isForumLikeChannel` (module 95701): `GUILD_FORUM` (15) or `GUILD_MEDIA` (16).
+    pub fn is_forum_like(self) -> bool {
+        matches!(self, Self::Other(15 | 16))
+    }
+
     /// The channel's `type`.
     pub fn as_u64(self) -> u64 {
         match self {
@@ -2909,6 +2914,8 @@ pub struct Stores {
     channel_access_seq: u64,
     /// Last access sequence recorded per channel id.
     channel_access: HashMap<Id, u64>,
+    /// Deleted message ids already accounted for in thread `message_count` (`f` in module 456874).
+    deleted_thread_messages: HashSet<Id>,
 }
 
 impl Stores {
@@ -2950,6 +2957,7 @@ impl Stores {
             self.content_inventory.connection_open();
             // `CONNECTION_OPEN` empties the scheduled-message list.
             self.scheduled_messages.reset();
+            self.deleted_thread_messages.clear();
         }
         self.members.dispatch(name, data);
         self.stickers.dispatch(name, data);
@@ -3353,15 +3361,30 @@ impl Stores {
                     if let Some(list) = self.typing.get_mut(&message.channel_id) {
                         list.retain(|(user, _)| *user != message.author.id);
                     }
+                    self.bump_thread_message_count(&message);
                     self.receive_message(message);
                 }
             }
             "THREAD_CREATE" | "THREAD_UPDATE" => {
-                if let (Some(guild), Some(thread)) =
+                if let (Some(guild), Some(mut thread)) =
                     (id(&data["guild_id"]), Thread::from_value(data))
                 {
                     self.note_thread_latest(&thread);
                     if let Some(guild) = self.guilds.iter_mut().find(|known| known.id == guild) {
+                        if let Some(prev) =
+                            guild.threads.iter().find(|known| known.id == thread.id)
+                        {
+                            if data.get("message_count").and_then(Value::as_u64).is_none() {
+                                thread.message_count = prev.message_count;
+                            }
+                            if data
+                                .get("total_message_sent")
+                                .and_then(Value::as_u64)
+                                .is_none()
+                            {
+                                thread.total_message_sent = prev.total_message_sent;
+                            }
+                        }
                         guild.threads.retain(|known| known.id != thread.id);
                         if !thread.archived {
                             guild.threads.push(thread);
@@ -5139,6 +5162,64 @@ impl Stores {
             });
     }
 
+    /// `ThreadMessageStore` (module 456874) on `MESSAGE_CREATE`: bump an active thread's
+    /// `message_count` (capped at 100,000), `total_message_sent`, and `last_message_id`,
+    /// ignoring thread starter messages (type 21) and forum post starter messages (`id == thread.id`).
+    fn bump_thread_message_count(&mut self, message: &Message) {
+        // `A.lAJ.THREAD_STARTER_MESSAGE` = 21.
+        if message.kind == 21 {
+            return;
+        }
+        let Some(guild) = self
+            .guilds
+            .iter_mut()
+            .find(|guild| guild.threads.iter().any(|t| t.id == message.channel_id))
+        else {
+            return;
+        };
+        let Some(thread) = guild
+            .threads
+            .iter_mut()
+            .find(|t| t.id == message.channel_id)
+        else {
+            return;
+        };
+        let is_forum_post = guild
+            .channels
+            .iter()
+            .find(|c| c.id == thread.parent_id)
+            .is_some_and(|c| c.kind.is_forum_like());
+        if is_forum_post && message.id == thread.id {
+            return;
+        }
+        thread.message_count = (thread.message_count + 1).min(100_000);
+        thread.total_message_sent = thread.total_message_sent.saturating_add(1);
+        thread.last_message_id = Some(
+            thread
+                .last_message_id
+                .map_or(message.id, |prev| prev.max(message.id)),
+        );
+    }
+
+    /// `ThreadMessageStore` (module 456874) on `MESSAGE_DELETE` / `MESSAGE_DELETE_BULK`:
+    /// decrement an active thread's `message_count` for each non-starter deleted message once.
+    fn decrement_thread_message_count(&mut self, channel: Id, ids: &[Id]) {
+        let Some(thread) = self
+            .guilds
+            .iter_mut()
+            .find_map(|guild| guild.threads.iter_mut().find(|t| t.id == channel))
+        else {
+            return;
+        };
+        let mut removed = 0u64;
+        for &message_id in ids {
+            if message_id != channel && self.deleted_thread_messages.insert(message_id) {
+                removed += 1;
+            }
+        }
+        thread.message_count = thread.message_count.saturating_sub(removed);
+    }
+
     /// `MESSAGE_CREATE` (module 596344): a message goes through `receiveMessage`, so a window that is detached from
     /// the newest message does not take it.
     pub fn receive_message(&mut self, message: Message) {
@@ -5547,6 +5628,7 @@ impl Stores {
         if ids.is_empty() {
             return;
         }
+        self.decrement_thread_message_count(channel, ids);
         let joined = self
             .guild_of_channel(channel)
             .map_or(0, Guild::joined_snowflake);
@@ -9071,5 +9153,137 @@ mod tests {
             stores.users.get(&464646).map(|u| u.display_name()),
             Some("Live")
         );
+    }
+
+    #[test]
+    fn thread_message_count_tracks_creates_and_deletes() {
+        let mut stores = Stores::default();
+        stores.dispatch(
+            "GUILD_CREATE",
+            &json!({
+                "id": "1",
+                "name": "g",
+                "channels": [
+                    {"id": "10", "type": 0, "name": "general"},
+                    {"id": "20", "type": 15, "name": "forum"}
+                ],
+                "threads": [
+                    {
+                        "id": "100",
+                        "parent_id": "10",
+                        "type": 11,
+                        "name": "text-thread",
+                        "message_count": 0,
+                        "total_message_sent": 0,
+                        "thread_metadata": {"archived": false}
+                    },
+                    {
+                        "id": "200",
+                        "parent_id": "20",
+                        "type": 11,
+                        "name": "forum-post",
+                        "message_count": 0,
+                        "total_message_sent": 0,
+                        "thread_metadata": {"archived": false}
+                    }
+                ]
+            }),
+        );
+
+        let msg = |id: &str, channel: &str, kind: u64| {
+            json!({
+                "id": id,
+                "channel_id": channel,
+                "type": kind,
+                "content": "hi",
+                "timestamp": "2026-12-09T18:00:00.000000+00:00",
+                "author": {"id": "42", "username": "u", "discriminator": "0"}
+            })
+        };
+
+        // Thread starter message (type 21) does not increment count.
+        stores.dispatch("MESSAGE_CREATE", &msg("101", "100", 21));
+        assert_eq!(stores.guild(1).unwrap().threads[0].message_count, 0);
+
+        // Forum post starter message (id == thread.id) does not increment count.
+        stores.dispatch("MESSAGE_CREATE", &msg("200", "200", 0));
+        assert_eq!(stores.guild(1).unwrap().threads[1].message_count, 0);
+
+        // Regular messages in both threads increment count, total_message_sent, and last_message_id.
+        stores.dispatch("MESSAGE_CREATE", &msg("102", "100", 0));
+        stores.dispatch("MESSAGE_CREATE", &msg("103", "100", 0));
+        stores.dispatch("MESSAGE_CREATE", &msg("201", "200", 0));
+        stores.dispatch("MESSAGE_CREATE", &msg("202", "200", 0));
+        stores.dispatch("MESSAGE_CREATE", &msg("203", "200", 0));
+
+        let t1 = stores
+            .guild(1)
+            .unwrap()
+            .threads
+            .iter()
+            .find(|t| t.id == 100)
+            .unwrap();
+        assert_eq!(t1.message_count, 2);
+        assert_eq!(t1.total_message_sent, 2);
+        assert_eq!(t1.last_message_id, Some(103));
+
+        let t2 = stores
+            .guild(1)
+            .unwrap()
+            .threads
+            .iter()
+            .find(|t| t.id == 200)
+            .unwrap();
+        assert_eq!(t2.message_count, 3);
+        assert_eq!(t2.total_message_sent, 3);
+        assert_eq!(t2.last_message_id, Some(203));
+
+        // Partial THREAD_UPDATE without message_count preserves live count.
+        stores.dispatch(
+            "THREAD_UPDATE",
+            &json!({
+                "id": "200",
+                "guild_id": "1",
+                "parent_id": "20",
+                "type": 11,
+                "name": "forum-post-renamed",
+                "thread_metadata": {"archived": false}
+            }),
+        );
+        let t2 = stores
+            .guild(1)
+            .unwrap()
+            .threads
+            .iter()
+            .find(|t| t.id == 200)
+            .unwrap();
+        assert_eq!(t2.message_count, 3);
+
+        // Deleting a message decrements once (deduped) and deleting the forum starter id is ignored.
+        stores.dispatch("MESSAGE_DELETE", &json!({"channel_id": "200", "id": "201"}));
+        stores.dispatch("MESSAGE_DELETE", &json!({"channel_id": "200", "id": "201"}));
+        stores.dispatch("MESSAGE_DELETE", &json!({"channel_id": "200", "id": "200"}));
+        let t2 = stores
+            .guild(1)
+            .unwrap()
+            .threads
+            .iter()
+            .find(|t| t.id == 200)
+            .unwrap();
+        assert_eq!(t2.message_count, 2);
+
+        // Bulk delete decrements only unique non-starter ids.
+        stores.dispatch(
+            "MESSAGE_DELETE_BULK",
+            &json!({"channel_id": "200", "ids": ["201", "202", "203"]}),
+        );
+        let t2 = stores
+            .guild(1)
+            .unwrap()
+            .threads
+            .iter()
+            .find(|t| t.id == 200)
+            .unwrap();
+        assert_eq!(t2.message_count, 0);
     }
 }
