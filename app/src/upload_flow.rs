@@ -12,6 +12,7 @@ use crate::send_policy::Failure;
 use dc_http::Client;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -104,52 +105,83 @@ async fn run(
     files: &[Upload],
     report: Report,
 ) -> Result<Vec<Value>, End> {
-    let mut attachments = Vec::new();
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut prepared = Vec::with_capacity(files.len());
+    let mut batch_total: u64 = 0;
     for (index, file) in files.iter().enumerate() {
         let bytes = std::fs::read(&file.path).map_err(|_| End::Failed(Failure::default()))?;
         let filename = file.filename();
-        let request = json!({"files": [{
-            "filename": filename,
-            "file_size": bytes.len(),
-            "id": (index + 1).to_string(),
-            "is_clip": false,
-        }]});
-        let granted = client
-            .post(&format!("/channels/{channel}/attachments"), &request)
-            .await
-            .map_err(|error| End::Failed(failure_of(&error)))?;
-        let slot = &granted["attachments"][0];
-        let (Some(url), Some(uploaded)) = (
-            slot["upload_url"].as_str(),
-            slot["upload_filename"].as_str(),
-        ) else {
-            return Err(End::Failed(Failure::default()));
-        };
-        let last = Mutex::new(None::<Instant>);
-        let report = report.clone();
-        client
-            .put_upload_with_progress(
-                url,
-                bytes,
-                Arc::new(move |sent, total| {
-                    let mut last = last.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let due = last.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY);
-                    if due || sent == total {
-                        *last = Some(Instant::now());
-                        report(index, sent, total);
-                    }
-                }),
-            )
-            .await
-            .map_err(|error| End::Failed(failure_of(&error)))?;
-        attachments.push(attachment_entry(
-            index,
-            &filename,
-            uploaded,
-            file.description.as_deref(),
-        ));
+        batch_total = batch_total.saturating_add(bytes.len() as u64);
+        prepared.push((index, filename, bytes, file.description.clone(), file.is_clip));
     }
-    Ok(attachments)
+
+    // Reserve slots and upload all files in parallel (`Promise.all`, module 358579 / 433777),
+    // reporting aggregate bytes across the whole batch throttled to 50 ms (`48325`).
+    let sent_per_file: Arc<Vec<AtomicU64>> = Arc::new(
+        (0..prepared.len())
+            .map(|_| AtomicU64::new(0))
+            .collect(),
+    );
+    let last_report = Arc::new(Mutex::new(None::<Instant>));
+
+    let futures = prepared
+        .into_iter()
+        .map(|(index, filename, bytes, description, is_clip)| {
+            let sent_per_file = sent_per_file.clone();
+            let last_report = last_report.clone();
+            let report = report.clone();
+            async move {
+                let request = json!({"files": [{
+                    "filename": filename,
+                    "file_size": bytes.len(),
+                    "id": (index + 1).to_string(),
+                    "is_clip": is_clip,
+                }]});
+                let granted = client
+                    .post(&format!("/channels/{channel}/attachments"), &request)
+                    .await
+                    .map_err(|error| End::Failed(failure_of(&error)))?;
+                let slot = &granted["attachments"][0];
+                let (Some(url), Some(uploaded)) = (
+                    slot["upload_url"].as_str(),
+                    slot["upload_filename"].as_str(),
+                ) else {
+                    return Err(End::Failed(Failure::default()));
+                };
+                client
+                    .put_upload_with_progress(
+                        url,
+                        bytes,
+                        Arc::new(move |sent, _file_total| {
+                            sent_per_file[index].store(sent, Ordering::Relaxed);
+                            let aggregate: u64 = sent_per_file
+                                .iter()
+                                .map(|cell| cell.load(Ordering::Relaxed))
+                                .sum();
+                            let mut last = last_report
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let due = last.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY);
+                            if due || aggregate >= batch_total {
+                                *last = Some(Instant::now());
+                                report(0, aggregate.min(batch_total), batch_total);
+                            }
+                        }),
+                    )
+                    .await
+                    .map_err(|error| End::Failed(failure_of(&error)))?;
+                Ok::<Value, End>(attachment_entry(
+                    index,
+                    &filename,
+                    uploaded,
+                    description.as_deref(),
+                ))
+            }
+        });
+
+    futures_util::future::try_join_all(futures).await
 }
 
 #[cfg(test)]
@@ -290,6 +322,7 @@ mod tests {
             path,
             name: name.to_owned(),
             description: description.map(str::to_owned),
+            is_clip: false,
         }
     }
 

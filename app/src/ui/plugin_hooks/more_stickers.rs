@@ -569,6 +569,7 @@ impl Root {
                             path,
                             name: filename,
                             description: None,
+                            is_clip: false,
                         }],
                         reply,
                         Vec::new(),

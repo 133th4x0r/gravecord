@@ -2754,12 +2754,14 @@ async fn send_voice(
 
 /// A file to upload with a message: where it is, the name it goes by (the composer's Modify and spoiler actions rename
 /// it) and its alt text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Upload {
     pub path: std::path::PathBuf,
     /// The name the message shows; empty means the file's own.
     pub name: String,
     pub description: Option<String>,
+    /// True for Discord Clips uploads (`is_clip: true` in attachment reservation).
+    pub is_clip: bool,
 }
 
 pub(crate) struct RejectedDraft {
@@ -6467,6 +6469,7 @@ async fn add_attachments(
             path,
             name: String::new(),
             description: None,
+            is_clip: false,
         })
         .collect();
     if uploads.is_empty() {
@@ -7568,12 +7571,14 @@ mod preview_tests {
             path: "cat.png".into(),
             name: "SPOILER_cat.png".to_owned(),
             description: Some("a cat".to_owned()),
+            is_clip: false,
         };
         assert_eq!(upload.filename(), "SPOILER_cat.png");
         let plain = Upload {
             path: "cat.png".into(),
             name: String::new(),
             description: None,
+            is_clip: false,
         };
         assert_eq!(plain.filename(), "cat.png");
         let entry = attachment_entry(0, &upload.filename(), "up/1", upload.description.as_deref());

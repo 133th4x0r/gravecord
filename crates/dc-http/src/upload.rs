@@ -37,7 +37,14 @@ impl Body for ProgressBody {
         let end = (self.sent + CHUNK).min(total);
         let chunk = self.data.slice(self.sent..end);
         self.sent = end;
-        (self.report)(end as u64, total as u64);
+        // Keep chunk-buffered progress strictly below 100% until the server confirms the PUT,
+        // so small photos/videos do not snap straight to "Processing..." while bytes are still in flight.
+        let reported = if total > 1 {
+            end.min(total - 1) as u64
+        } else {
+            0
+        };
+        (self.report)(reported, total as u64);
         Poll::Ready(Some(Ok(Frame::data(chunk))))
     }
 
@@ -58,6 +65,8 @@ impl Client {
         bytes: Vec<u8>,
         report: Progress,
     ) -> Result<(), Error> {
+        let total = bytes.len() as u64;
+        let finish_report = report.clone();
         let body = ProgressBody {
             data: Bytes::from(bytes),
             sent: 0,
@@ -81,6 +90,7 @@ impl Client {
                     .error_for_status()?;
             }
         }
+        (finish_report)(total, total);
         Ok(())
     }
 }
@@ -150,7 +160,8 @@ mod tests {
         assert!(head.to_lowercase().contains("content-length: "));
         assert!(!head.to_lowercase().contains("authorization"));
         let steps = steps.lock().unwrap();
-        assert_eq!(steps.len(), 4);
+        assert_eq!(steps.len(), 5);
+        assert!(steps[..4].iter().all(|(sent, _)| *sent < size as u64));
         assert!(steps.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert_eq!(*steps.last().unwrap(), (size as u64, size as u64));
     }

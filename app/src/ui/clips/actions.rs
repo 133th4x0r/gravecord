@@ -533,8 +533,9 @@ impl Root {
         }
     }
 
-    /// Exports one or more clips (module 829903 `shareClips`) to temporary files, then sends them
-    /// with the optional note & reply reference to each destination channel.
+    /// Exports one or more clips (module 829903 `shareClips`) to temporary files, then uploads them
+    /// through the optimistic `LocalSend` / `upload_flow` pipeline so the channel immediately shows
+    /// the official `"Processing..."` + progress bar card while exporting and uploading.
     pub(in crate::ui) fn clips_send_share_batch(
         &mut self,
         shares: Vec<ShareClip>,
@@ -543,6 +544,21 @@ impl Root {
         reply: Option<(Option<dc_state::Id>, dc_state::Id, bool)>,
         cx: &mut Context<Self>,
     ) {
+        let placeholders: Vec<crate::net::Upload> = shares
+            .iter()
+            .map(|share| crate::net::Upload {
+                path: PathBuf::new(),
+                name: format!("{}.mp4", share.stem),
+                description: None,
+                is_clip: true,
+            })
+            .collect();
+        let pending_ids: Vec<dc_state::Id> = channels
+            .iter()
+            .filter_map(|&channel| {
+                self.start_prepared_send(channel, note.clone(), placeholders.clone(), reply)
+            })
+            .collect();
         let folder = share_folder();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -598,20 +614,30 @@ impl Root {
                                     path: done.path,
                                     name,
                                     description: None,
+                                    is_clip: true,
                                 }
                             })
                             .collect();
-                        for channel in channels {
-                            let _ = this.requests.send(crate::net::Request::Send {
-                                channel,
-                                content: note.clone(),
-                                files: uploads.clone(),
-                                reply,
-                                context: None,
-                            });
+                        if pending_ids.is_empty() {
+                            for channel in channels {
+                                this.start_local_send(
+                                    channel,
+                                    note.clone(),
+                                    uploads.clone(),
+                                    reply,
+                                    Vec::new(),
+                                );
+                            }
+                        } else {
+                            for id in pending_ids {
+                                this.finish_prepared_send(id, uploads.clone(), cx);
+                            }
                         }
                     }
                     Err(error) => {
+                        for id in pending_ids {
+                            this.abort_prepared_send(id, cx);
+                        }
                         this.clips.engine.ui.last_export = format!("share failed {error}");
                         // `iufib1` (module 829903).
                         this.show_app_toast(dc_intl::t("iufib1"), cx);
