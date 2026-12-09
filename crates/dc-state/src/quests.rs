@@ -53,6 +53,7 @@ pub mod feature {
     pub const PACKAGE_NEW_YEARS: u64 = 34;
     pub const CLOUD_GAMING_PROVIDER_NVIDIA: u64 = 43;
     pub const DO_NOT_DISPLAY: u64 = 21;
+    pub const MANUAL_HEARTBEAT_INITIALIZATION: u64 = 24;
     pub const NITRO_2_POINT_0_CTA: u64 = 39;
     pub const ORBS_MULTIPLIER_QUEST: u64 = 40;
     pub const XBOX_GAME_PASS_QUEST: u64 = 44;
@@ -888,6 +889,33 @@ impl Quest {
     /// `a2` of module 792620 / 378187: desktop application IDs eligible for `STREAM_ON_DESKTOP`.
     pub fn stream_on_desktop_application_ids(&self) -> Vec<String> {
         self.task_application_ids(task::STREAM_ON_DESKTOP)
+    }
+
+    /// `vS` of module 792620 / 378187: activity application ID for `PLAY_ACTIVITY`, falling back
+    /// to `config.application_id` when the task omits an explicit `applications` array.
+    pub fn play_activity_application_id(&self) -> Option<&str> {
+        if !self.is_play_activity() {
+            return None;
+        }
+        self.config
+            .task_details
+            .get(task::PLAY_ACTIVITY)
+            .and_then(|t| t.applications.first())
+            .map(String::as_str)
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                self.config
+                    .application_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+            })
+    }
+
+    /// `w` of module 378187: whether this quest waits for the activity's `QUEST_START_TIMER` RPC
+    /// before starting `PLAY_ACTIVITY` heartbeats.
+    pub fn requires_manual_heartbeat_init(&self) -> bool {
+        self.config
+            .has_feature(feature::MANUAL_HEARTBEAT_INITIALIZATION)
     }
 
     /// `TP` of module 792620: activity application ID for `PLAY_ACTIVITY` or

@@ -1333,6 +1333,152 @@ impl Root {
                     self.activity_actions(vec![action], cx);
                 }
             }
+            Ask::GetQuestEnrollmentStatus { nonce, quest_id } => {
+                // Module 596339 `LX[GET_QUEST_ENROLLMENT_STATUS]`.
+                let app_id = self
+                    .activities
+                    .running
+                    .as_ref()
+                    .map(|r| r.application_id.as_str());
+                let result = self
+                    .quests
+                    .store
+                    .quests
+                    .iter()
+                    .find(|q| q.id == quest_id && q.activity_application_id() == app_id)
+                    .map(|q| {
+                        let enrolled_at = q
+                            .user_status
+                            .as_ref()
+                            .and_then(|u| u.enrolled_at.as_deref());
+                        json!({
+                            "quest_id": quest_id,
+                            "is_enrolled": enrolled_at.is_some(),
+                            "enrolled_at": enrolled_at,
+                        })
+                    })
+                    .ok_or_else(|| {
+                        (
+                            sdk::code::INVALID_COMMAND,
+                            format!("Quest not found: {quest_id}"),
+                        )
+                    });
+                self.activity_reply("GET_QUEST_ENROLLMENT_STATUS", &nonce, result, cx);
+            }
+            Ask::QuestStartTimer { nonce, quest_id } => {
+                // Module 596339 `LX[QUEST_START_TIMER]` + module 378187 `QUEST_APPLICATION_START_TIMER`.
+                let app_id = self
+                    .activities
+                    .running
+                    .as_ref()
+                    .map(|r| r.application_id.as_str());
+                let result = match self
+                    .quests
+                    .store
+                    .quests
+                    .iter()
+                    .find(|q| q.id == quest_id && q.play_activity_application_id() == app_id)
+                {
+                    None => Err((
+                        sdk::code::INVALID_COMMAND,
+                        format!("Quest not found: {quest_id}"),
+                    )),
+                    Some(q) if !q.is_enrolled() => Err((
+                        sdk::code::INVALID_COMMAND,
+                        "User is not enrolled in quest".to_owned(),
+                    )),
+                    Some(_) => {
+                        self.quests.manual_activity_heartbeats.insert(quest_id);
+                        self.sync_quest_heartbeats(cx);
+                        Ok(json!({ "success": true }))
+                    }
+                };
+                self.activity_reply("QUEST_START_TIMER", &nonce, result, cx);
+            }
+            Ask::GetQuest { nonce } => {
+                // Module 596339 `LX[GET_QUEST]`.
+                let app_id = self
+                    .activities
+                    .running
+                    .as_ref()
+                    .map(|r| r.application_id.as_str());
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let mut eligible: Vec<_> = self
+                    .quests
+                    .store
+                    .quests
+                    .iter()
+                    .filter(|q| {
+                        !q.is_expired(now_ms)
+                            && app_id.is_some()
+                            && q.activity_application_id() == app_id
+                    })
+                    .collect();
+                eligible.sort_by(|a, b| {
+                    let ea = a.user_status.as_ref().and_then(|u| u.enrolled_at.as_deref());
+                    let eb = b.user_status.as_ref().and_then(|u| u.enrolled_at.as_deref());
+                    match (ea, eb) {
+                        (None, None) => std::cmp::Ordering::Equal,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (Some(a), Some(b)) => a.cmp(b),
+                    }
+                });
+                let result = eligible
+                    .first()
+                    .map(|q| {
+                        let enrolled_at = q
+                            .user_status
+                            .as_ref()
+                            .and_then(|u| u.enrolled_at.as_deref());
+                        let completed_at = q
+                            .user_status
+                            .as_ref()
+                            .and_then(|u| u.completed_at.as_deref());
+                        json!({
+                            "quest_id": q.id,
+                            "enrolled_at": enrolled_at,
+                            "completed_at": completed_at,
+                            "external_cta_url": q.config.cta_link,
+                        })
+                    })
+                    .ok_or_else(|| {
+                        (
+                            sdk::code::INVALID_COMMAND,
+                            "No eligible quests found".to_owned(),
+                        )
+                    });
+                self.activity_reply("GET_QUEST", &nonce, result, cx);
+            }
+            Ask::QuestEnrollmentSubscribe { quest_id } => {
+                // Module 596339 initial push on `QUEST_ENROLLMENT_STATUS_UPDATE` subscribe.
+                let app_id = self
+                    .activities
+                    .running
+                    .as_ref()
+                    .map(|r| r.application_id.as_str());
+                if let Some(q) = self
+                    .quests
+                    .store
+                    .quests
+                    .iter()
+                    .find(|q| q.id == quest_id && q.activity_application_id() == app_id)
+                {
+                    let enrolled_at = q
+                        .user_status
+                        .as_ref()
+                        .and_then(|u| u.enrolled_at.as_deref());
+                    let payload = json!({
+                        "quest_id": quest_id,
+                        "is_enrolled": enrolled_at.is_some(),
+                        "enrolled_at": enrolled_at,
+                    });
+                    if let Some(host) = self.activities.host.as_ref() {
+                        let actions = host.bridge.quest_enrollment_status(payload);
+                        self.activity_actions(actions, cx);
+                    }
+                }
+            }
         }
     }
 
@@ -1629,15 +1775,37 @@ impl Root {
         {
             return None;
         }
+        let app_id = running.application_id.clone();
         let app_name = if running.name.is_empty() {
             self.activities
                 .names
-                .get(&running.application_id)
+                .get(&app_id)
                 .cloned()
                 .unwrap_or_else(|| "Activity".to_owned())
         } else {
             running.name.clone()
         };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let quest_progress = self
+            .quests
+            .store
+            .quests
+            .iter()
+            .find(|q| {
+                !q.is_expired(now_ms)
+                    && q.is_enrolled()
+                    && (q.activity_application_id() == Some(app_id.as_str())
+                        || q.is_any_activity_quest())
+            })
+            .map(|q| {
+                let d = q.task_details();
+                let pct = if q.is_completed() {
+                    100u8
+                } else {
+                    (d.percent_complete * 100.0).floor().clamp(0.0, 100.0) as u8
+                };
+                (q.config.quest_name.clone(), pct, q.is_completed())
+            });
         self.activities.stage_seen = true;
         let stage_inner: AnyElement = if running.url.is_some() {
             div()
@@ -1707,6 +1875,56 @@ impl Root {
                                                 .child(app_name),
                                         ),
                                 )
+                                .children(quest_progress.map(|(_quest_name, pct, completed)| {
+                                    let fill_w = (120. * (f32::from(pct) / 100.)).clamp(0., 120.);
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .px(px(10.))
+                                        .h(px(26.))
+                                        .rounded(px(6.))
+                                        .bg(color("--background-base-lowest"))
+                                        .border_1()
+                                        .border_color(color("--border-subtle"))
+                                        .child(icon("home_quests", 14., "--icon-subtle"))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight(600.))
+                                                .text_color(color("--text-strong"))
+                                                .child(if completed {
+                                                    "Quest Complete".to_owned()
+                                                } else {
+                                                    format!("{pct}%")
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(120.))
+                                                .h(px(5.))
+                                                .rounded_full()
+                                                .bg(gpui::rgba(0xffffff1f))
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .w(px(fill_w))
+                                                        .rounded_full()
+                                                        .bg(gpui::linear_gradient(
+                                                            90.,
+                                                            gpui::linear_color_stop(
+                                                                gpui::rgba(0x5865f2ff),
+                                                                0.,
+                                                            ),
+                                                            gpui::linear_color_stop(
+                                                                gpui::rgba(0x44fc7eff),
+                                                                1.,
+                                                            ),
+                                                        )),
+                                                ),
+                                        )
+                                }))
                                 .child(
                                     div()
                                         .flex()

@@ -562,6 +562,7 @@ impl Root {
             route: format!("/applications/{app}/proxy-tickets"),
             body: Some(ticket_body(0)),
         });
+        self.sync_quest_heartbeats(cx);
         cx.notify();
     }
 
@@ -809,13 +810,16 @@ impl Root {
                     route: format!("/applications/{app}/proxy-tickets"),
                     body: Some(ticket_body(channel)),
                 });
+                self.sync_quest_heartbeats(cx);
             }
             (Some(running), false)
                 if running.launch_id == instance.launch_id
                     && running.application_id == instance.application_id =>
             {
                 // We are no longer listed: the activity closes.
+                let app_id = running.application_id.clone();
                 self.activities.running = None;
+                self.terminate_activity_quest_heartbeats(&app_id);
                 cx.notify();
             }
             (Some(running), true) if running.launch_id == instance.launch_id => {
@@ -834,6 +838,7 @@ impl Root {
             return;
         };
         self.activities.oauth = None;
+        self.terminate_activity_quest_heartbeats(&running.application_id);
         if !running.location_id.is_empty() {
             let session = self.stores.session_id.clone().unwrap_or_default();
             let (route, body) = leave_request(&running, &session);

@@ -101,6 +101,14 @@ pub enum Ask {
     GetSkus { nonce: String, cmd: String },
     /// `OPEN_INVITE_DIALOG`.
     OpenInviteDialog { nonce: String },
+    /// `GET_QUEST_ENROLLMENT_STATUS` (module 596339 `LX`).
+    GetQuestEnrollmentStatus { nonce: String, quest_id: String },
+    /// `QUEST_START_TIMER` (module 596339 `LX`).
+    QuestStartTimer { nonce: String, quest_id: String },
+    /// `GET_QUEST` (module 596339 `LX`).
+    GetQuest { nonce: String },
+    /// Initial state push after subscribing to `QUEST_ENROLLMENT_STATUS_UPDATE` (module 596339).
+    QuestEnrollmentSubscribe { quest_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,13 +179,17 @@ const EVENTS: &[(&str, Scope)] = &[
     ),
     ("RELATIONSHIP_UPDATE", Scope::Any(&["relationships.read"])),
     ("ENTITLEMENT_CREATE", Scope::Authenticated),
+    ("QUEST_ENROLLMENT_STATUS_UPDATE", Scope::Any(&["identify"])),
 ];
 
 /// The scope of a command's handler (module 596339). `bot` is held while the application's bot is a member of the
 /// guild ([`Context::bot_member`]).
 fn command_scope(cmd: &str) -> Scope {
     match cmd {
-        "USER_SETTINGS_GET_LOCALE" => Scope::Any(&["identify"]),
+        "USER_SETTINGS_GET_LOCALE"
+        | "GET_QUEST_ENROLLMENT_STATUS"
+        | "QUEST_START_TIMER"
+        | "GET_QUEST" => Scope::Any(&["identify"]),
         "GET_CHANNEL" => Scope::Any(&[
             "rpc",
             "guilds",
@@ -772,6 +784,37 @@ impl Bridge {
                     nonce: nonce.to_owned(),
                 })]
             }
+            "GET_QUEST_ENROLLMENT_STATUS" => {
+                let Some(quest_id) = args["quest_id"].as_str().filter(|s| !s.is_empty()) else {
+                    return post(error(
+                        cmd,
+                        nonce,
+                        code::INVALID_PAYLOAD,
+                        "quest_id is required",
+                    ));
+                };
+                vec![Action::Ask(Ask::GetQuestEnrollmentStatus {
+                    nonce: nonce.to_owned(),
+                    quest_id: quest_id.to_owned(),
+                })]
+            }
+            "QUEST_START_TIMER" => {
+                let Some(quest_id) = args["quest_id"].as_str().filter(|s| !s.is_empty()) else {
+                    return post(error(
+                        cmd,
+                        nonce,
+                        code::INVALID_PAYLOAD,
+                        "quest_id is required",
+                    ));
+                };
+                vec![Action::Ask(Ask::QuestStartTimer {
+                    nonce: nonce.to_owned(),
+                    quest_id: quest_id.to_owned(),
+                })]
+            }
+            "GET_QUEST" => vec![Action::Ask(Ask::GetQuest {
+                nonce: nonce.to_owned(),
+            })],
             // The activity's presence is answered as the official client answers; this client does not publish it.
             "SET_ACTIVITY" => match embedded_activity(ctx, &args["activity"], now_ms()) {
                 Ok(activity) => post(reply(cmd, nonce, activity.unwrap_or(Value::Null))),
@@ -877,6 +920,15 @@ impl Bridge {
                         "CURRENT_USER_UPDATE" => {
                             out.push(Action::Post(dispatch(evt, ctx.user.clone())))
                         }
+                        "QUEST_ENROLLMENT_STATUS_UPDATE" => {
+                            if let Some(quest_id) =
+                                args["quest_id"].as_str().filter(|s| !s.is_empty())
+                            {
+                                out.push(Action::Ask(Ask::QuestEnrollmentSubscribe {
+                                    quest_id: quest_id.to_owned(),
+                                }));
+                            }
+                        }
                         _ => {}
                     }
                 } else {
@@ -954,6 +1006,18 @@ impl Bridge {
             vec![Action::Post(dispatch(
                 "ACTIVITY_INSTANCE_PARTICIPANTS_UPDATE",
                 participants(ctx),
+            ))]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Pushes `QUEST_ENROLLMENT_STATUS_UPDATE` to a page that subscribed to it (module 596339).
+    pub fn quest_enrollment_status(&self, payload: Value) -> Vec<Action> {
+        if self.subscriptions.contains("QUEST_ENROLLMENT_STATUS_UPDATE") {
+            vec![Action::Post(dispatch(
+                "QUEST_ENROLLMENT_STATUS_UPDATE",
+                payload,
             ))]
         } else {
             Vec::new()
@@ -1729,5 +1793,83 @@ mod tests {
             let out = command_evt(&mut bridge, &ctx, "SUBSCRIBE", evt);
             assert_eq!(post_of(&out)[1]["data"]["code"], 4006);
         }
+    }
+
+    #[test]
+    fn quest_commands_and_enrollment_event_require_identify_and_forward_to_host() {
+        let (mut bridge, ctx) = shaken();
+        // Before `identify`, quest commands are refused with INVALID_PERMISSIONS (4006).
+        let out = command(&mut bridge, &ctx, "GET_QUEST", json!({}));
+        assert_eq!(post_of(&out)[1]["data"]["code"], 4006);
+        let out = command(
+            &mut bridge,
+            &ctx,
+            "QUEST_START_TIMER",
+            json!({"quest_id": "q1"}),
+        );
+        assert_eq!(post_of(&out)[1]["data"]["code"], 4006);
+
+        // After `identify`, all three commands ask the host.
+        bridge.answer("AUTHENTICATE", "a", Ok(json!({"scopes": ["identify"]})));
+        assert_eq!(
+            command(&mut bridge, &ctx, "GET_QUEST", json!({})),
+            vec![Action::Ask(Ask::GetQuest {
+                nonce: "n1".to_owned(),
+            })]
+        );
+        assert_eq!(
+            command(
+                &mut bridge,
+                &ctx,
+                "GET_QUEST_ENROLLMENT_STATUS",
+                json!({"quest_id": "q1"}),
+            ),
+            vec![Action::Ask(Ask::GetQuestEnrollmentStatus {
+                nonce: "n1".to_owned(),
+                quest_id: "q1".to_owned(),
+            })]
+        );
+        assert_eq!(
+            command(
+                &mut bridge,
+                &ctx,
+                "QUEST_START_TIMER",
+                json!({"quest_id": "q1"}),
+            ),
+            vec![Action::Ask(Ask::QuestStartTimer {
+                nonce: "n1".to_owned(),
+                quest_id: "q1".to_owned(),
+            })]
+        );
+
+        // Subscribing to QUEST_ENROLLMENT_STATUS_UPDATE replies and asks host for initial state.
+        let sub = bridge.handle(
+            &ctx.origin,
+            &json!([FRAME, {
+                "cmd": "SUBSCRIBE",
+                "evt": "QUEST_ENROLLMENT_STATUS_UPDATE",
+                "args": {"quest_id": "q1"},
+                "nonce": "s1",
+            }]),
+            &ctx,
+        );
+        assert_eq!(sub.len(), 2);
+        assert_eq!(
+            sub[1],
+            Action::Ask(Ask::QuestEnrollmentSubscribe {
+                quest_id: "q1".to_owned(),
+            })
+        );
+        let pushed = bridge.quest_enrollment_status(json!({
+            "quest_id": "q1",
+            "is_enrolled": true,
+            "enrolled_at": "2026-12-09T00:00:00Z",
+        }));
+        assert_eq!(pushed.len(), 1);
+        let Action::Post(msg) = &pushed[0] else {
+            panic!()
+        };
+        assert_eq!(msg[1]["evt"], "QUEST_ENROLLMENT_STATUS_UPDATE");
+        assert_eq!(msg[1]["data"]["is_enrolled"], true);
     }
 }
