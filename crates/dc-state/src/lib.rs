@@ -8955,13 +8955,15 @@ mod tests {
 
     #[test]
     fn loaded_and_received_messages_cache_departed_authors_in_user_store() {
-        let mut stores = Stores::default();
-        stores.current_user = Some(User {
-            id: 1,
-            username: "me".to_owned(),
-            global_name: Some("Me".to_owned()),
-            ..User::default()
-        });
+        let mut stores = Stores {
+            current_user: Some(User {
+                id: 1,
+                username: "me".to_owned(),
+                global_name: Some("Me".to_owned()),
+                ..User::default()
+            }),
+            ..Stores::default()
+        };
         stores.users.insert(
             1,
             User {
