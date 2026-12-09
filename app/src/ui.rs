@@ -1507,6 +1507,8 @@ pub struct Root {
     inbox_read: HashSet<Id>,
     inbox_collapsed: HashSet<Id>,
     gifs: Option<gifs::Gifs>,
+    /// The GIF provider key (`"tenor"`, `"giphy"`, `"klipy"`) that populated `fetched["gifs:*"]`.
+    gif_cache_provider: Option<&'static str>,
     sticker_ui: stickers::Stickers,
     /// The favourite GIFs once this session changed them; until then the settings fetch is read.
     favorite_gifs: Option<Vec<dc_proto::frecency::FavoriteGif>>,
@@ -2283,6 +2285,7 @@ impl Root {
             inbox_read: HashSet::new(),
             inbox_collapsed: HashSet::new(),
             gifs: None,
+            gif_cache_provider: None,
             sticker_ui: stickers::Stickers::default(),
             favorite_gifs: None,
             emoji_favorites: None,
@@ -4556,6 +4559,11 @@ impl Root {
                 if self.jump_to_handle_fetch(&key, &body, cx) {
                     return;
                 }
+                let key = match gifs::unwrap_provider_fetch_key(&key) {
+                    gifs::ProviderFetchKey::Stale => return,
+                    gifs::ProviderFetchKey::Current(canonical) => canonical,
+                    gifs::ProviderFetchKey::Other => key,
+                };
                 let gif_answer = key.starts_with("gifs:");
                 let profile = key
                     .strip_prefix("profile:")
@@ -10077,7 +10085,9 @@ impl Root {
                         }
                         y += h;
                     }
-                    if row.kind == ChannelKind::Text || row.is_forum() {
+                    if matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
+                        || row.is_forum()
+                    {
                         let thread_meta = self.sidebar_threads(row.id);
                         let rendered_threads = self.thread_rows(row.id, cx);
                         for thread in thread_meta {
