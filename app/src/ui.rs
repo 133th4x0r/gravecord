@@ -624,6 +624,24 @@ pub(crate) fn set_theme(theme: Theme) {
 /// (`ColorResolve({theme, saturation})`, module 413599). Set each frame from the Saturation slider.
 static SATURATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
+/// Set while the standalone login screen is active so user CSS themes, client theme overlays,
+/// and plugin theme tints from a prior session never bleed into the login interface.
+static THEME_OVERRIDES_SUSPENDED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Resets session theme state and suspends user theme overrides for the standalone login screen.
+pub(crate) fn enter_login_theme() {
+    THEME_OVERRIDES_SUSPENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+    set_theme(Theme::Darker);
+    set_saturation(1.0);
+    settings::client_theme::reset_for_login();
+}
+
+/// Re-enables user theme overrides when an authenticated session starts.
+pub(crate) fn leave_login_theme() {
+    THEME_OVERRIDES_SUSPENDED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn set_saturation(factor: f32) {
     SATURATION.store(
         factor.clamp(0., 1.).to_bits(),
@@ -643,6 +661,9 @@ fn desaturated(colour: Rgba, factor: f32) -> Rgba {
 }
 
 pub(crate) fn color(name: &str) -> Rgba {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return rgba(theme().color(name));
+    }
     // Not in the pinned client: a plugin's colour scope (MessageLogger's deleted text, `plugin_hooks/message_logger.rs`).
     let name = plugin_hooks::scoped_token(name).unwrap_or(name);
     let colour = crate::themes::color_override(name, theme())
