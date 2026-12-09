@@ -26,6 +26,11 @@ pub enum Update {
         generation: u64,
         drift_ms: Option<i64>,
     },
+    /// A background Listen Along play or seek of `generation` failed.
+    SpotifySyncFailed {
+        generation: u64,
+        reason: crate::spotify::FailureReason,
+    },
     GatewayConnected(bool),
     /// Gateway dropped or could not connect and will retry after `delay_ms` (from `Event::Reconnecting`).
     GatewayReconnecting {
