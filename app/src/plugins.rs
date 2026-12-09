@@ -24,6 +24,7 @@ pub(crate) mod decor;
 pub(crate) mod equibop_stream_fixes;
 pub(crate) mod experiments;
 mod experiments_table;
+pub(crate) mod fake_nitro;
 pub(crate) mod gif_maker;
 pub(crate) mod gif_provider;
 pub(crate) mod image_filename;

@@ -335,7 +335,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | Experiments | Vencord | Megumin, V, Nickyux, BanTheNons, Nuckyz | Adds a Staff Only Experiments page where you can override experiment buckets and variants. |
 | ExportMessages | Equicord | veygax, dat_insanity | Saves messages to Downloads as text files and can export your friends list from the Friends header. |
 | ExpressionManager | Vencord | V, Nuckyz, Amelia, sadan | Clone stickers into your servers, and edit, delete or copy stickers and emoji from their menus. |
-| FakeNitro | Vencord | ArjixWasTaken, D3SOX, V, fawn, Captain, Nuckyz, AutumnVN, sadan | Stream quality part only: every Go Live resolution and frame rate, 1440p 60 and Source included, without Nitro or server boosts. |
+| FakeNitro | Vencord | ArjixWasTaken, D3SOX, V, fawn, Captain, Nuckyz, AutumnVN, sadan | Every Go Live resolution and frame rate, 1440p 60 and Source included, without Nitro or server boosts; and fake emojis and stickers: the custom ones the account may not use go out as CDN links and are drawn back as the real emoji or sticker. |
 | FakeProfileThemes | Vencord | Alyxia Sother, Remty | Encodes and decodes 3y3 profile theme colors hidden in user bios. |
 | FastDeleteChannels | Equicord | thororen | Displays quick trash icons on channel rows while holding the configured hotkey. |
 | FavoriteAnything | Equicord | Davri, nin0dev | Favourite attachments and files via star buttons or context menus and browse them in a Files picker tab. |

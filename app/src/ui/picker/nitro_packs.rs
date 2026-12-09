@@ -581,6 +581,10 @@ impl Root {
     /// Whether a custom emoji in the picker is locked for the active target (pack emojis require Tier 2;
     /// status emojis require Nitro `EmojisEverywhere` even for current-guild emojis).
     pub(super) fn picker_item_locked(&self, id: Id, animated: bool) -> bool {
+        // FakeNitro's emoji bypass: the picker stops locking custom emojis (`plugin_hooks/fake_nitro.rs`).
+        if super::super::plugin_hooks::fake_nitro::emoji_bypass() {
+            return false;
+        }
         if self.nitro_packs_active() {
             let store = self.resolved_emoji_packs();
             let id_str = id.to_string();
