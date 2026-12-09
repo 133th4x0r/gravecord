@@ -21,7 +21,8 @@ pub mod spotify;
 mod upload;
 mod webhook;
 
-pub use upload::Progress;
+pub use bytes::Bytes;
+pub use upload::{Progress, UploadPosition, upload_failure_is_retried, upload_failure_status};
 /// The connection a WebSocket of [`chromium::websocket`] runs on.
 pub use wreq::Upgraded;
 
