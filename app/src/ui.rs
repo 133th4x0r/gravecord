@@ -1525,6 +1525,7 @@ pub struct Root {
     favorite_nickname: Option<favorite_nickname::Dialog>,
     group_edit: Option<group_manage::Edit>,
     group_leave: Option<group_manage::Leave>,
+    group_transfer_owner: Option<group_manage::TransferOwner>,
     /// Kick, Ban, Timeout and Remove Timeout of a member's menu.
     member_action: Option<member_actions::Dialog>,
     quick_switcher: Option<quickswitcher::QuickSwitcher>,
@@ -2297,6 +2298,7 @@ impl Root {
             favorite_nickname: None,
             group_edit: None,
             group_leave: None,
+            group_transfer_owner: None,
             member_action: None,
             quick_switcher: None,
             activity_shelf: None,
@@ -19101,12 +19103,14 @@ impl Render for Root {
                         || this.favorite_nickname.is_some()
                         || this.group_edit.is_some()
                         || this.group_leave.is_some()
+                        || this.group_transfer_owner.is_some()
                         || this.member_action.is_some())
                 {
                     if this.group_edit.is_some() {
                         this.request_close_group_edit(cx);
                     }
                     this.group_leave = None;
+                    this.group_transfer_owner = None;
                     this.friend_menu = None;
                     this.confirm_remove_friend = None;
                     this.friend_nickname = None;
@@ -20286,6 +20290,7 @@ impl Render for Root {
             .children(self.group_edit_layer(window, cx))
             .children(self.chat_alert_modal_at(true, cx))
             .children(self.group_leave_layer(cx))
+            .children(self.group_transfer_owner_layer(cx))
             .children(self.member_action_layer(window, cx))
             .children(self.member_action_delete_select_layer(cx))
             .children(self.inventory_about_layer(cx))
