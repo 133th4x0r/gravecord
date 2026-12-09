@@ -3,19 +3,24 @@
 //! PUT there while `XMLHttpRequest.upload.onprogress` reports (throttled to 50 ms: `createResumeAwareProgressFn`).
 //! The message that follows names each upload (`OW` in module 292348).
 //!
+//! Both requests are tried again after a failure on the wire or a server error, up to thirteen attempts with a
+//! `Backoff` between them; a PUT that broke off first asks the address how much it holds and sends the rest
+//! (`uploadFileWithResumption`).
+//!
 //! An upload that stops with an error code of the server ends as a failed message; one that stops without a code
-//! (the signed address refused the bytes, the connection broke) or that the cancel button stopped leaves nothing
+//! (the signed address refused the bytes, every attempt broke) or that the cancel button stopped leaves nothing
 //! behind: the placeholder row goes and the composer stays empty (design/golden/windows/upload/after-failure).
 
 use crate::net::{Upload, attachment_entry_with_clip};
-use crate::send_policy::Failure;
-use dc_http::Client;
+use crate::send_policy::{Backoff, Failure, status_is_retried};
+use dc_http::{Client, UploadPosition, upload_failure_is_retried, upload_failure_status};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
+use tracing::warn;
 
 /// `createResumeAwareProgressFn` reports at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(50);
@@ -85,6 +90,92 @@ fn failure_of(error: &dc_http::Error) -> Failure {
     }
 }
 
+/// `retries: 12` of `retryOpts` and `createAttachmentUrlRetryOpts` (module 48325): thirteen attempts in all.
+const UPLOAD_RETRIES: u32 = 12;
+
+/// The wait before the next attempt: `backoff.fail()` of a `new Backoff()` (module 158390).
+async fn wait_before_retry(backoff: &mut Backoff) {
+    let jitter = f64::from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.subsec_nanos())
+            % 1000,
+    ) / 1000.;
+    tokio::time::sleep(backoff.fail(jitter, None)).await;
+}
+
+/// The upload request, sent again after a failure on the wire or a gateway error (the HTTP client's retries,
+/// module 620632, with `createAttachmentUrlRetryOpts`).
+async fn reserve(client: &Client, channel: u64, request: &Value) -> Result<Value, dc_http::Error> {
+    let route = format!("/channels/{channel}/attachments");
+    let mut backoff = Backoff::default();
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let error = match client.post(&route, request).await {
+            Ok(granted) => return Ok(granted),
+            Err(error) => error,
+        };
+        let retried = match &error {
+            dc_http::Error::Transport(transport) => transport
+                .status()
+                .is_none_or(|status| status_is_retried(status.as_u16())),
+            dc_http::Error::Status { status, .. } => status_is_retried(status.as_u16()),
+            _ => false,
+        };
+        if !retried || attempts > UPLOAD_RETRIES {
+            return Err(error);
+        }
+        warn!(
+            attempt = attempts,
+            "upload request failed, asking again: {error}"
+        );
+        wait_before_retry(&mut backoff).await;
+    }
+}
+
+/// `uploadFileWithResumption` of module 48325: the bytes go to the signed address; after a failure that can be
+/// retried it waits, asks the address how much it holds and sends the rest, up to thirteen attempts.
+async fn put_resumable(
+    client: &Client,
+    url: &str,
+    file: dc_http::Bytes,
+    progress: dc_http::Progress,
+) -> Result<(), dc_http::Error> {
+    let mut backoff = Backoff::default();
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let attempt = async {
+            let start = if attempts > 1 {
+                match client.upload_position(url).await? {
+                    UploadPosition::Complete => {
+                        let total = file.len() as u64;
+                        progress(total, total);
+                        return Ok(());
+                    }
+                    UploadPosition::ResumeAt(start) => start,
+                }
+            } else {
+                0
+            };
+            client
+                .put_upload_from(url, file.clone(), start, progress.clone())
+                .await
+        };
+        let error = match attempt.await {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if !upload_failure_is_retried(&error) || attempts > UPLOAD_RETRIES {
+            warn!(attempts, status = ?upload_failure_status(&error), "upload stopped");
+            return Err(error);
+        }
+        warn!(attempt = attempts, status = ?upload_failure_status(&error), "upload failed, resuming");
+        wait_before_retry(&mut backoff).await;
+    }
+}
+
 /// One file of the upload request (`getUploadPayload` of module 122924): a shared clip carries the same clip fields
 /// its message entry will.
 fn reservation(
@@ -147,24 +238,19 @@ async fn run(
 
     // Reserve slots and upload all files in parallel (`Promise.all`, module 358579 / 433777),
     // reporting aggregate bytes across the whole batch throttled to 50 ms (`48325`).
-    let sent_per_file: Arc<Vec<AtomicU64>> = Arc::new(
-        (0..prepared.len())
-            .map(|_| AtomicU64::new(0))
-            .collect(),
-    );
+    let sent_per_file: Arc<Vec<AtomicU64>> =
+        Arc::new((0..prepared.len()).map(|_| AtomicU64::new(0)).collect());
     let last_report = Arc::new(Mutex::new(None::<Instant>));
 
-    let futures = prepared
-        .into_iter()
-        .map(|(index, filename, bytes, description, is_clip, clip_meta)| {
+    let futures = prepared.into_iter().map(
+        |(index, filename, bytes, description, is_clip, clip_meta)| {
             let sent_per_file = sent_per_file.clone();
             let last_report = last_report.clone();
             let report = report.clone();
             async move {
                 let request =
                     reservation(index, &filename, bytes.len(), is_clip, clip_meta.as_ref());
-                let granted = client
-                    .post(&format!("/channels/{channel}/attachments"), &request)
+                let granted = reserve(client, channel, &request)
                     .await
                     .map_err(|error| End::Failed(failure_of(&error)))?;
                 let slot = &granted["attachments"][0];
@@ -174,28 +260,28 @@ async fn run(
                 ) else {
                     return Err(End::Failed(Failure::default()));
                 };
-                client
-                    .put_upload_with_progress(
-                        url,
-                        bytes,
-                        Arc::new(move |sent, _file_total| {
-                            sent_per_file[index].store(sent, Ordering::Relaxed);
-                            let aggregate: u64 = sent_per_file
-                                .iter()
-                                .map(|cell| cell.load(Ordering::Relaxed))
-                                .sum();
-                            let mut last = last_report
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            let due = last.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY);
-                            if due || aggregate >= batch_total {
-                                *last = Some(Instant::now());
-                                report(0, aggregate.min(batch_total), batch_total);
-                            }
-                        }),
-                    )
-                    .await
-                    .map_err(|error| End::Failed(failure_of(&error)))?;
+                put_resumable(
+                    client,
+                    url,
+                    dc_http::Bytes::from(bytes),
+                    Arc::new(move |sent, _file_total| {
+                        sent_per_file[index].store(sent, Ordering::Relaxed);
+                        let aggregate: u64 = sent_per_file
+                            .iter()
+                            .map(|cell| cell.load(Ordering::Relaxed))
+                            .sum();
+                        let mut last = last_report
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let due = last.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY);
+                        if due || aggregate >= batch_total {
+                            *last = Some(Instant::now());
+                            report(0, aggregate.min(batch_total), batch_total);
+                        }
+                    }),
+                )
+                .await
+                .map_err(|error| End::Failed(failure_of(&error)))?;
                 Ok::<Value, End>(attachment_entry_with_clip(
                     index,
                     &filename,
@@ -205,7 +291,8 @@ async fn run(
                     clip_meta.as_ref(),
                 ))
             }
-        });
+        },
+    );
 
     futures_util::future::try_join_all(futures).await
 }
@@ -225,6 +312,8 @@ pub(crate) mod test_server {
     pub(crate) struct Seen {
         pub method: String,
         pub path: String,
+        /// The request line and headers, lowercased.
+        pub head: String,
         pub body: Vec<u8>,
     }
 
@@ -232,12 +321,18 @@ pub(crate) mod test_server {
     #[derive(Clone, Copy)]
     pub(crate) enum Put {
         Ok,
-        Fails,
+        /// 403: an answer that is not tried again.
+        Refused,
+        /// The first PUT of the bytes is answered 503; the address then says it holds the first `held` bytes
+        /// (308 with a `range`), and the next PUT is answered 200.
+        BreaksOnce {
+            held: usize,
+        },
         Never,
     }
 
-    /// A server for the two requests of an upload: the grant (`POST .../attachments`, with `grant_status`) and the
-    /// PUT of the bytes. Every request it reads goes into the list.
+    /// A server for the two requests of an upload: the grant (`POST .../attachments`, with `grant_status`; 502 is
+    /// answered to the first request only) and the PUT of the bytes. Every request it reads goes into the list.
     pub(crate) async fn serve(
         grant_status: u16,
         put: Put,
@@ -256,6 +351,8 @@ pub(crate) mod test_server {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let record = seen.clone();
         let base = origin.clone();
+        let broke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let granted_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let task = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -264,6 +361,7 @@ pub(crate) mod test_server {
                 let record = record.clone();
                 let base = base.clone();
                 let messages = messages.clone();
+                let (broke, granted_once) = (broke.clone(), granted_once.clone());
                 tokio::spawn(async move {
                     let mut bytes = Vec::new();
                     let mut buffer = [0_u8; 16 * 1024];
@@ -297,15 +395,23 @@ pub(crate) mod test_server {
                         line.next().unwrap_or("").to_owned(),
                         line.next().unwrap_or("").to_owned(),
                     );
+                    let lowered = head.to_lowercase();
                     record.lock().unwrap().push(Seen {
                         method: method.clone(),
                         path: path.clone(),
+                        head: lowered.clone(),
                         body: bytes[head_end..].to_vec(),
                     });
+                    let mut extra = String::new();
                     let (status, body) = if method == "POST" && path.ends_with("/messages") {
                         (messages.0, messages.1.to_string())
                     } else if method == "POST" {
-                        if grant_status == 200 {
+                        let refuse = match grant_status {
+                            200 => false,
+                            502 => !granted_once.swap(true, Ordering::SeqCst),
+                            _ => true,
+                        };
+                        if !refuse {
                             (
                                 200,
                                 json!({"attachments": [{
@@ -322,9 +428,20 @@ pub(crate) mod test_server {
                             )
                         }
                     } else {
+                        let asks_position = lowered.contains("content-range: bytes */*");
                         match put {
                             Put::Ok => (200, String::new()),
-                            Put::Fails => (500, String::new()),
+                            Put::Refused => (403, String::new()),
+                            Put::BreaksOnce { held } => {
+                                if asks_position {
+                                    extra = format!("range: bytes=0-{}\r\n", held - 1);
+                                    (308, String::new())
+                                } else if broke.swap(true, Ordering::SeqCst) {
+                                    (200, String::new())
+                                } else {
+                                    (503, String::new())
+                                }
+                            }
                             Put::Never => {
                                 tokio::time::sleep(Duration::from_secs(30)).await;
                                 return;
@@ -333,7 +450,7 @@ pub(crate) mod test_server {
                     };
                     let reason = if status == 200 { "OK" } else { "Error" };
                     let answer = format!(
-                        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status} {reason}\r\n{extra}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
                     );
                     let _ = stream.write_all(answer.as_bytes()).await;
@@ -517,6 +634,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pasted_image_goes_up_with_progress_to_the_end() {
+        let (origin, seen, server) = serve(200, Put::Ok).await;
+        let path = fixture("image.png", &[4; 200_000]);
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let record = steps.clone();
+        let entries = upload_files(
+            &client(&origin),
+            77,
+            &[upload(path.clone(), "image.png", None)],
+            Arc::new(move |index, sent, total| record.lock().unwrap().push((index, sent, total))),
+            Arc::new(Notify::new()),
+        )
+        .await
+        .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].body.len(), 200_000);
+        assert!(!seen[1].head.contains("content-range"));
+        assert_eq!(
+            entries,
+            vec![
+                json!({"id": "0", "filename": "image.png", "uploaded_filename": "up/abc/notes.txt"})
+            ]
+        );
+        let steps = steps.lock().unwrap();
+        assert!(steps.len() > 1);
+        assert!(steps.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+        assert!(steps[..steps.len() - 1].iter().all(|step| step.1 < 200_000));
+        assert_eq!(*steps.last().unwrap(), (0, 200_000, 200_000));
+        server.abort();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_breaks_off_sends_the_rest_after_asking_what_arrived() {
+        let (origin, seen, server) = serve(200, Put::BreaksOnce { held: 1_024 }).await;
+        let path = fixture("resume.png", &[6; 4_096]);
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let record = steps.clone();
+        let entries = upload_files(
+            &client(&origin),
+            77,
+            &[upload(path.clone(), "image.png", None)],
+            Arc::new(move |_, sent, total| record.lock().unwrap().push((sent, total))),
+            Arc::new(Notify::new()),
+        )
+        .await
+        .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let puts: Vec<_> = seen
+            .iter()
+            .filter(|request| request.method == "PUT")
+            .collect();
+        assert_eq!(puts.len(), 3);
+        assert_eq!(puts[0].body.len(), 4_096);
+        assert!(!puts[0].head.contains("content-range"));
+        assert!(puts[1].head.contains("content-range: bytes */*"));
+        assert!(puts[1].body.is_empty());
+        assert!(puts[2].head.contains("content-range: bytes 1024-4095/4096"));
+        assert_eq!(puts[2].body, vec![6; 3_072]);
+        assert_eq!(
+            entries,
+            vec![
+                json!({"id": "0", "filename": "image.png", "uploaded_filename": "up/abc/notes.txt"})
+            ]
+        );
+        assert_eq!(*steps.lock().unwrap().last().unwrap(), (4_096, 4_096));
+        server.abort();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_upload_request_answered_with_a_gateway_error_is_sent_again() {
+        let (origin, seen, server) = serve(502, Put::Ok).await;
+        let path = fixture("again.png", &[8; 512]);
+        let entries = upload_files(
+            &client(&origin),
+            77,
+            &[upload(path.clone(), "image.png", None)],
+            Arc::new(|_, _, _| {}),
+            Arc::new(Notify::new()),
+        )
+        .await
+        .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let methods: Vec<&str> = seen.iter().map(|request| request.method.as_str()).collect();
+        assert_eq!(methods, ["POST", "POST", "PUT"]);
+        assert_eq!(seen[0].body, seen[1].body);
+        assert_eq!(entries.len(), 1);
+        server.abort();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn a_refusal_with_a_code_is_seen_and_one_without_is_silent() {
         let (origin, _, server) = serve(403, Put::Ok).await;
         let path = fixture("coded.txt", b"hello");
@@ -538,7 +749,7 @@ mod tests {
         assert!(!ended.is_silent());
         server.abort();
 
-        let (origin, _, server) = serve(200, Put::Fails).await;
+        let (origin, _, server) = serve(200, Put::Refused).await;
         let ended = upload_files(
             &client(&origin),
             5,
