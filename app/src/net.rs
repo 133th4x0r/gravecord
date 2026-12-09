@@ -1006,8 +1006,8 @@ fn injected_image_failure(key: &str) -> bool {
 }
 /// A body that failed the end-marker check (`image_retry::complete`) and came back the same length on the next try
 /// is the whole file after all (a valid picture with an unusual trailer): it is accepted, so a check that is wrong
-/// about one file can only cost one download, never a picture that is fetched for ever and never drawn. A body the
-/// check knows is cut (`image_retry::surely_cut`) never gets here.
+/// about one file can only cost one download, never a picture that is fetched for ever and never drawn. Only a body
+/// whose end the protocol did not announce gets here.
 fn same_length_again(url: &str, length: usize) -> bool {
     let Ok(mut seen) = CUT_LENGTHS.lock() else {
         return true;
@@ -1035,9 +1035,11 @@ fn forget_cut_length(url: &str) {
 }
 
 /// One download of a picture: its whole body, or why not and the HTTP status (0 when there was no answer). No answer
-/// within `image_fetch_timeout`, a transport error, an error status and a body cut short (`image_retry::complete`) are
-/// all failures, so nothing partial reaches the memory or disk caches. A signed attachment link that expired is
-/// signed again once.
+/// within `image_fetch_timeout`, a transport error and an error status are failures. A body whose end the protocol
+/// announced (`PublicFetch::framed`) arrived whole, or it would have been a transport error. One that ran until the
+/// connection closed may have been cut there: it is a failure too unless the picture's own ending is there
+/// (`image_retry::complete`) or it comes back the same length (`same_length_again`). So nothing partial reaches the
+/// memory or disk caches. A signed attachment link that expired is signed again once.
 async fn download_image(
     client: &dc_http::Client,
     key: &str,
@@ -1068,6 +1070,10 @@ async fn download_image(
     #[cfg(feature = "capture")]
     note_image_timing(key, url, asked, started, &answer);
     let fetched = match answer {
+        Ok(Ok(fetched)) if fetched.framed => {
+            forget_cut_length(url);
+            return Ok(fetched.bytes);
+        }
         Ok(Ok(fetched)) => fetched.bytes,
         Ok(Err(error)) => return Err((error.to_string(), http_status(&error))),
         Err(_) => {
@@ -1077,13 +1083,12 @@ async fn download_image(
             return Err((format!("no answer in {} s", timeout.as_secs()), 0));
         }
     };
-    // A body cut short (a connection dropped mid-transfer) would be stored and fail to decode for good, or decode as
-    // the top of the picture: it is a failure to retry instead.
+    // A body cut short by the connection closing would be stored and fail to decode for good, or decode as the top
+    // of the picture: it is a failure to retry instead.
     if crate::ui::image_retry::complete(&fetched) {
         forget_cut_length(url);
         Ok(fetched)
-    } else if !crate::ui::image_retry::surely_cut(&fetched) && same_length_again(url, fetched.len())
-    {
+    } else if same_length_again(url, fetched.len()) {
         Ok(fetched)
     } else {
         Err((format!("body cut short at {} bytes", fetched.len()), 0))
@@ -1267,7 +1272,7 @@ async fn fetch_cached_sheet(
                 tokio::spawn(async move {
                     if let Ok(fresh) = refresh_client.fetch_public(&refresh_url).await {
                         save_to_disk_cache(move || {
-                            crate::ui::shop::art_cache::write_raw(&refresh_url, &fresh);
+                            crate::ui::shop::art_cache::write_raw_if_whole(&refresh_url, &fresh);
                         });
                     }
                 });
@@ -1280,7 +1285,7 @@ async fn fetch_cached_sheet(
         let save_url = url.to_owned();
         let save_bytes = Arc::clone(&bytes);
         save_to_disk_cache(move || {
-            crate::ui::shop::art_cache::write_raw(&save_url, &save_bytes);
+            crate::ui::shop::art_cache::write_raw_if_whole(&save_url, &save_bytes);
         });
     }
     Ok(bytes)
@@ -6006,11 +6011,9 @@ pub(crate) fn is_lottie_still(key: &str, url: &str) -> bool {
             .is_some_and(|path| path.ends_with(".json"))
 }
 
+/// What a picture read from the disk cache is drawn from. The cache itself discards a copy cut short
+/// (`art_cache::read_from`).
 fn cached_image_bytes(key: &str, lottie_still: bool, bytes: Vec<u8>) -> Option<Vec<u8>> {
-    // A file cut short on disk (written by a build before the completeness check) is fetched again.
-    if !crate::ui::image_retry::complete(&bytes) {
-        return None;
-    }
     if lottie_still {
         return crate::lottie::first_frame_png(&bytes, 192);
     }
@@ -7088,9 +7091,9 @@ async fn song_spotlight_http(
 #[cfg(test)]
 mod tests {
     /// A picture host that misbehaves the way a very bad connection does, then recovers: by `phase`, it announces the
-    /// whole picture and drops the connection half-way, twice sends the same half of it as a body that ends with the
-    /// connection (no length announced, so only the picture's own segments tell), drops the connection before
-    /// answering, answers 503, and finally sends the picture. A JPEG cut short still decodes, as its top part.
+    /// whole picture and drops the connection half-way, twice sends part of it as a body that ends with the connection
+    /// (no length announced, so only the picture's own segments tell), drops the connection before answering, answers
+    /// 503, and finally sends the picture. A JPEG cut short still decodes, as its top part.
     #[test]
     fn a_picture_cut_short_or_refused_is_a_failure_and_arrives_whole_once_the_host_recovers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7124,8 +7127,10 @@ mod tests {
                                 Ok(read) => seen.extend_from_slice(&buffer[..read]),
                             }
                         }
-                        let half = &picture[..picture.len() / 2];
-                        match phase.load(Ordering::SeqCst) {
+                        let step = phase.load(Ordering::SeqCst);
+                        // Each cut falls somewhere else, as on a real connection.
+                        let half = &picture[..picture.len() / 2 + step * 97];
+                        match step {
                             0 => {
                                 let head = format!(
                                     "HTTP/1.1 200 OK\r\ncontent-type: image/jpeg\r\ncontent-length: {}\r\n\r\n",
@@ -7187,9 +7192,9 @@ mod tests {
                     answer
                 }
             };
-            // Cut short with its length announced, cut short where the body ends with the connection (the same cut a
-            // second time too), dropped, refused: all failures worth asking again, and never a body.
-            for expected in ["cut short", "cut short", "the same cut again", "dropped", "refused"] {
+            // Cut short with its length announced, cut short twice where the body ends with the connection, dropped,
+            // refused: all failures worth asking again, and never a body.
+            for expected in ["cut short", "cut short", "cut short elsewhere", "dropped", "refused"] {
                 let answer = fetch(url.clone()).await;
                 let failure = answer.as_ref().map(Vec::len).expect_err(expected);
                 assert_eq!(
@@ -7204,6 +7209,85 @@ mod tests {
             assert_eq!(answer, *picture);
             host.abort();
         });
+    }
+
+    /// A JPEG without its end marker (decoders draw it whole) served with a `Content-Length` it meets is taken on the
+    /// first try, kept on disk, and read back from there by the next run.
+    #[test]
+    fn a_jpeg_without_its_end_marker_served_whole_is_taken_and_kept_across_a_restart() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut jpeg = Vec::new();
+        image::RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8 * 4, y as u8 * 4, 5]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        jpeg.truncate(jpeg.len() - 2);
+        assert!(!crate::ui::image_retry::complete(&jpeg));
+        assert!(image::load_from_memory(&jpeg).is_ok());
+        let picture = std::sync::Arc::new(jpeg);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let fetched = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let served = picture.clone();
+            let host = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let picture = served.clone();
+                    tokio::spawn(async move {
+                        let mut seen = Vec::new();
+                        let mut buffer = [0_u8; 2048];
+                        while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+                            match stream.read(&mut buffer).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(read) => seen.extend_from_slice(&buffer[..read]),
+                            }
+                        }
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: image/jpeg\r\ncontent-length: {}\r\n\r\n",
+                            picture.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&picture).await;
+                        let _ = stream.shutdown().await;
+                    });
+                }
+            });
+            let client = dc_http::Client::new(
+                dc_proto::secrets::Token::new("fixture"),
+                dc_proto::identity::Identity::new(),
+            )
+            .unwrap();
+            let url = format!("http://{address}/image/no-end-marker.jpg");
+            #[cfg(feature = "capture")]
+            let answer =
+                super::download_image(&client, "spotify-art", &url, std::time::Instant::now())
+                    .await;
+            #[cfg(not(feature = "capture"))]
+            let answer = super::download_image(&client, "spotify-art", &url).await;
+            host.abort();
+            answer.expect("taken on the first try")
+        });
+        assert_eq!(fetched, *picture);
+
+        let dir = std::env::temp_dir().join(format!(
+            "gravecord-net-no-eoi-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = "https://i.scdn.co/image/no-end-marker";
+        // Written the way the image download writes what it took, then read as the next run reads it.
+        assert!(crate::ui::shop::art_cache::write_to(
+            &dir, url, None, &fetched, true
+        ));
+        let next_run = crate::ui::shop::art_cache::read_from(&dir, url, None).map(|hit| hit.bytes);
+        assert_eq!(next_run, Some(fetched));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7369,8 +7453,6 @@ Connection: close
             super::cached_image_bytes("gif:still", false, b"GIF89a;".to_vec()).unwrap(),
             b"GIF89a;"
         );
-        // A picture cut short on disk is fetched again instead of drawn.
-        assert!(super::cached_image_bytes("gif:cut", false, b"GIF89a".to_vec()).is_none());
     }
 
     #[test]

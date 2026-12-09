@@ -1,6 +1,7 @@
 //! A public fetch whose body is cut short never comes back as a whole answer: a connection that drops before the
 //! announced length, a chunked body without its last chunk and a reset mid-body are errors, on the Discord client
-//! (through the replay rewrite, the way capture runs reach a local server) and on the plain client alike.
+//! (through the replay rewrite, the way capture runs reach a local server) and on the plain client alike. A body that
+//! runs until the connection closes is not framed, so only the caller can judge it.
 
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -9,7 +10,8 @@ const BODY: &[u8] = &[0x5a; 4096];
 
 /// A local host that answers every request by the path's last segment:
 /// `length-cut` announces the whole body and closes after half of it, `chunk-cut` sends one chunk of a chunked body
-/// and closes, `reset` announces the whole body and resets the connection after half of it, `whole` sends it all.
+/// and closes, `reset` announces the whole body and resets the connection after half of it, `chunked` sends it all
+/// chunked, `close` and `close-cut` send it all or half of it with no length and close, `whole` sends it all.
 async fn cutting_host() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -46,6 +48,26 @@ async fn cutting_host() -> String {
                         .await;
                     let _ = stream.write_all(half).await;
                     let _ = stream.write_all(b"\r\n").await;
+                    let _ = stream.shutdown().await;
+                } else if path.ends_with("/chunked") {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ntransfer-encoding: chunked\r\n\r\n",
+                        )
+                        .await;
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", BODY.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(BODY).await;
+                    let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
+                } else if path.ends_with("/close") || path.ends_with("/close-cut") {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: image/png\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let body = if path.ends_with("/close") { BODY } else { half };
+                    let _ = stream.write_all(body).await;
                     let _ = stream.shutdown().await;
                 } else if path.ends_with("/reset") {
                     let _ = stream.write_all(length_head.as_bytes()).await;
@@ -99,5 +121,27 @@ async fn a_cut_body_is_an_error_on_both_clients() {
                 answer.map(|bytes| bytes.len()).unwrap_or_default()
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn a_body_is_framed_only_when_its_end_was_announced() {
+    let base = cutting_host().await;
+    let client = client();
+    for (mode, framed, length) in [
+        ("whole", true, BODY.len()),
+        ("chunked", true, BODY.len()),
+        ("close", false, BODY.len()),
+        ("close-cut", false, BODY.len() / 2),
+    ] {
+        let fetched = tokio::time::timeout(
+            Duration::from_secs(20),
+            client.fetch_public_hedged(&format!("{base}/framing/{mode}"), Duration::from_secs(5)),
+        )
+        .await
+        .expect("answered")
+        .unwrap_or_else(|error| panic!("{mode}: {error}"));
+        assert_eq!(fetched.framed, framed, "{mode}");
+        assert_eq!(fetched.bytes.len(), length, "{mode}");
     }
 }
