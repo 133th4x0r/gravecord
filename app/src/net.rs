@@ -2752,13 +2752,59 @@ async fn send_voice(
     }
 }
 
+/// The clip fields of a shared clip's attachment, as module 762555 makes them for both the upload request
+/// (`getUploadPayload`, module 122924) and the message (`OW`, module 292348).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ClipUploadMeta {
+    /// The clip's own name; an unnamed clip sends none.
     pub title: Option<String>,
     pub application_id: Option<String>,
     pub created_at_iso: Option<String>,
+    /// At most 100, muted speakers left out (`gD`).
     pub participant_ids: Vec<String>,
+    pub remote_clip_id: Option<String>,
+    /// Already in the API's shape: `{timestamp_ms, speaking | game | emotion}` (`lz`).
     pub events_timeline: Option<Vec<Value>>,
+    pub sync_timestamp_iso: Option<String>,
+}
+
+impl ClipUploadMeta {
+    /// The fields with a value; an unset one is left out, as `JSON.stringify` drops `undefined`.
+    pub(crate) fn fields(&self) -> serde_json::Map<String, Value> {
+        let mut fields = serde_json::Map::new();
+        fields.insert("is_clip".into(), json!(true));
+        let text = |value: &Option<String>| value.clone().filter(|text| !text.trim().is_empty());
+        if let Some(title) = text(&self.title) {
+            fields.insert("title".into(), json!(title));
+        }
+        if let Some(application) = text(&self.application_id) {
+            fields.insert("application_id".into(), json!(application));
+        }
+        if let Some(created) = text(&self.created_at_iso) {
+            fields.insert("clip_created_at".into(), json!(created));
+        }
+        let participants: Vec<&str> = self
+            .participant_ids
+            .iter()
+            .take(100)
+            .map(String::as_str)
+            .collect();
+        fields.insert("clip_participant_ids".into(), json!(participants));
+        if let Some(remote) = text(&self.remote_clip_id) {
+            fields.insert("clip_remote_id".into(), json!(remote));
+        }
+        if let Some(timeline) = self
+            .events_timeline
+            .as_ref()
+            .filter(|events| !events.is_empty())
+        {
+            fields.insert("clip_events_timeline".into(), json!(timeline));
+        }
+        if let Some(synced) = text(&self.sync_timestamp_iso) {
+            fields.insert("clip_sync_timestamp".into(), json!(synced));
+        }
+        fields
+    }
 }
 
 /// A file to upload with a message: where it is, the name it goes by (the composer's Modify and spoiler actions rename
@@ -2823,40 +2869,8 @@ pub(crate) fn attachment_entry_with_clip(
     if is_clip || clip.is_some() {
         entry["is_clip"] = json!(true);
     }
-    if let Some(meta) = clip {
-        if let Some(title) = meta.title.as_deref().filter(|text| !text.trim().is_empty()) {
-            entry["title"] = json!(title);
-        }
-        if let Some(app_id) = meta
-            .application_id
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-        {
-            entry["application_id"] = json!(app_id);
-        }
-        if let Some(created) = meta
-            .created_at_iso
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-        {
-            entry["clip_created_at"] = json!(created);
-        }
-        if !meta.participant_ids.is_empty() {
-            let ids: Vec<&str> = meta
-                .participant_ids
-                .iter()
-                .take(100)
-                .map(String::as_str)
-                .collect();
-            entry["clip_participant_ids"] = json!(ids);
-        }
-        if let Some(timeline) = meta
-            .events_timeline
-            .as_ref()
-            .filter(|events| !events.is_empty())
-        {
-            entry["clip_events_timeline"] = json!(timeline);
-        }
+    if let (Some(meta), Some(object)) = (clip, entry.as_object_mut()) {
+        object.extend(meta.fields());
     }
     entry
 }
@@ -3010,8 +3024,9 @@ async fn send_local(
                 if retries > 0 && status_is_retried(status.as_u16()) {
                     Failure::from_response(status.as_u16(), &answer)
                 } else {
-                    warn!("sending failed: {status}");
-                    return Outcome::Failed(Failure::from_response(status.as_u16(), &answer));
+                    let failure = Failure::from_response(status.as_u16(), &answer);
+                    warn!(code = ?failure.code, "sending failed: {status}");
+                    return Outcome::Failed(failure);
                 }
             }
             Ok(Err(dc_http::Error::RateLimited { retry_after, .. })) => {
@@ -7570,6 +7585,7 @@ Connection: close
                 "timestamp_ms": 0,
                 "speaking": {"user_id": "111", "speaking_flags": 1}
             })]),
+            ..Default::default()
         };
         let entry = super::attachment_entry_with_clip(
             0,
@@ -7704,6 +7720,108 @@ mod preview_tests {
                 .get("description")
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod send_local_tests {
+    use super::{Upload, send_local};
+    use crate::send_policy::{ChannelFacts, Followup, Outcome, clyde_notice, followup};
+    use crate::upload_flow::test_server::{Put, client, fixture, serve_with_messages};
+    use serde_json::{Value, json};
+
+    /// Sends `files` to channel 77 through a local server that answers the message create with `messages`, and
+    /// returns the outcome and the body of the create.
+    async fn send(files: &[Upload], messages: (u16, Value)) -> (Outcome, Value) {
+        let (origin, seen, server) = serve_with_messages(200, Put::Ok, messages).await;
+        let (updates, _keep) = tokio::sync::mpsc::unbounded_channel();
+        let outcome = send_local(
+            &client(&origin),
+            77,
+            ("1450000000000000000", &updates),
+            "",
+            files,
+            None,
+            (&[], None, None),
+        )
+        .await;
+        server.abort();
+        let seen = seen.lock().unwrap().clone();
+        let created = seen
+            .iter()
+            .find(|request| request.method == "POST" && request.path == "/channels/77/messages")
+            .expect("the message create");
+        (outcome, serde_json::from_slice(&created.body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_plain_video_is_created_with_the_bare_attachment_entry() {
+        let path = fixture("send-plain.mp4", &[1; 512]);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let file = Upload {
+            path: path.clone(),
+            ..Upload::default()
+        };
+        let (outcome, created) = send(&[file], (200, json!({"id": "9"}))).await;
+        assert!(matches!(outcome, Outcome::Sent(_)));
+        assert_eq!(
+            created["attachments"],
+            json!([{"id": "0", "filename": name, "uploaded_filename": "up/abc/notes.txt"}])
+        );
+        assert_eq!(created["nonce"], "1450000000000000000");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_shared_clip_is_created_with_its_clip_fields() {
+        let path = fixture("send-clip.mp4", &[2; 512]);
+        let file = Upload {
+            path: path.clone(),
+            name: "Clip from Jan 2, 3_04 PM.mp4".to_owned(),
+            description: None,
+            is_clip: true,
+            clip: Some(super::ClipUploadMeta {
+                created_at_iso: Some("2023-11-14T22:13:20.000Z".to_owned()),
+                participant_ids: vec!["1001".to_owned()],
+                ..Default::default()
+            }),
+        };
+        let (outcome, created) = send(&[file], (200, json!({"id": "9"}))).await;
+        assert!(matches!(outcome, Outcome::Sent(_)));
+        assert_eq!(
+            created["attachments"],
+            json!([{
+                "id": "0",
+                "filename": "Clip from Jan 2, 3_04 PM.mp4",
+                "uploaded_filename": "up/abc/notes.txt",
+                "is_clip": true,
+                "clip_created_at": "2023-11-14T22:13:20.000Z",
+                "clip_participant_ids": ["1001"],
+            }])
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_refused_create_keeps_the_code_and_gets_the_default_notice() {
+        let path = fixture("send-refused.mp4", &[3; 512]);
+        let file = Upload {
+            path: path.clone(),
+            ..Upload::default()
+        };
+        let refusal = json!({"code": 50035, "message": "Invalid Form Body"});
+        let (outcome, _) = send(&[file], (400, refusal)).await;
+        let Outcome::Failed(failure) = outcome else {
+            panic!("a refused create fails the message");
+        };
+        assert_eq!((failure.status, failure.code), (Some(400), Some(50035)));
+        // `sendClydeError` of module 138399 with a code its table lacks: the default text.
+        assert_eq!(followup(&failure, false), Followup::Clyde(50035));
+        assert_eq!(
+            clyde_notice(50035, ChannelFacts::default()).name,
+            "SEND_FAILED (50035)"
+        );
+        let _ = std::fs::remove_file(path);
     }
 }
 
