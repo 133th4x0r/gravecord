@@ -1872,6 +1872,7 @@ impl Root {
         })
         .detach();
         audio_menu::restore_audio_prefs();
+        last_channel::stop_recording();
         // The background updater reaches this session's window through the same channel as the tray.
         crate::updater::attach(updates.clone());
         let voice = settings::VoiceState::restore();
@@ -3350,9 +3351,9 @@ impl Root {
                     self.refresh_start_members();
                     self.guild_subscriptions_connection_open();
                     if let Some((prev_guild, prev_channel)) = ready_prev_place {
-                        self.reconcile_after_ready(prev_guild, prev_channel);
+                        self.reconcile_after_ready(prev_guild, prev_channel, cx);
                     } else {
-                        self.after_ready();
+                        self.after_ready(cx);
                     }
                     if start_cache::enabled() {
                         let trimming = std::time::Instant::now();
@@ -3382,6 +3383,13 @@ impl Root {
                             });
                         }
                     }
+                }
+                // `CHANNEL_DELETE` of `AppViewStore` (module 619921): a deleted DM is no longer the home link.
+                if name == "CHANNEL_DELETE"
+                    && data["guild_id"].is_null()
+                    && let Some(channel) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                {
+                    last_channel::forget_dm(channel);
                 }
                 if matches!(
                     name.as_str(),
@@ -4945,11 +4953,11 @@ impl Root {
         cx.notify();
     }
 
-    fn after_ready(&mut self) {
+    fn after_ready(&mut self, cx: &mut Context<Self>) {
         self.request_blocked_domains();
-        // The app starts where it was closed: the server last shown on the channel it was left on, or Home. A first
-        // start, and a server that is gone, open Home as the official client does: opening a server marks its
-        // channel read, and nobody chose that server.
+        // The app starts where it was closed: the server last shown on the channel it was left on, or the Home page
+        // last shown. A first start, and a server that is gone, open Friends as the official client does: opening a
+        // server marks its channel read, and nobody chose that server.
         if !self.keep_current_channel_restore_on_ready() {
             let saved = last_channel::last();
             let guild = saved
@@ -4968,8 +4976,22 @@ impl Root {
                     let channel = self.last_channel_of(guild_id);
                     self.select(guild_id, channel);
                 }
+                None if saved == Some(None) => {
+                    let page = last_channel::home_target(|channel| {
+                        self.stores
+                            .private_channels
+                            .iter()
+                            .any(|dm| dm.id == channel)
+                    });
+                    self.open_home_page(page, cx);
+                }
                 None => self.select_home(None),
             }
+        }
+        // A start drawn from the start cache waits for READY: its DM list may miss a conversation opened just before
+        // the app was closed, and the Friends it fell back to must not replace the saved page.
+        if !self.hydrated_from_cache {
+            last_channel::start_recording();
         }
         // Opening on the last place is not a step back can return from.
         self.history = history::History::default();
@@ -4991,7 +5013,13 @@ impl Root {
         self.maybe_open_frames_announcement();
     }
 
-    fn reconcile_after_ready(&mut self, prev_guild: Option<Id>, prev_channel: Option<Id>) {
+    fn reconcile_after_ready(
+        &mut self,
+        prev_guild: Option<Id>,
+        prev_channel: Option<Id>,
+        cx: &mut Context<Self>,
+    ) {
+        let first_ready = !last_channel::recording();
         match prev_guild {
             Some(guild_id) => {
                 if let Some(guild) = self.stores.guild(guild_id) {
@@ -5029,9 +5057,22 @@ impl Root {
                     self.guild = None;
                     self.channel = None;
                     self.rebuild_rows();
+                    // The start from the cache fell back to Friends for a DM it did not know yet: READY has it now.
+                    if first_ready && last_channel::last() == Some(None) {
+                        let page = last_channel::home_target(|channel| {
+                            self.stores
+                                .private_channels
+                                .iter()
+                                .any(|dm| dm.id == channel)
+                        });
+                        if last_channel::HomePage::of_route(&self.route()) != Some(page) {
+                            self.open_home_page(page, cx);
+                        }
+                    }
                 }
             }
         }
+        last_channel::start_recording();
         self.request_images();
         self.request_emoji_button();
         self.request_frecency();
@@ -17953,6 +17994,7 @@ impl Render for Root {
         self.interaction_modal_frame(window, cx);
         self.ensure_billing_address_editors(cx);
         self.location_frame();
+        self.home_link_frame();
         self.customize_frame(cx);
         self.drafts_frame(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
