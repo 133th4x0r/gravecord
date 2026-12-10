@@ -44,6 +44,13 @@ pub struct BoxStyle {
     pub wrap: bool,
 }
 
+/// How opaque the selection is over a selected picture. Chromium paints a selected `<img>`'s selection rect over it
+/// (`ReplacedPainter::Paint`) in the colour `HighlightStyleUtils::HighlightBackgroundColor` gives a replaced node,
+/// made translucent by `Color::BlendWithWhite` so the picture shows through; for a blue highlight (any channel under
+/// 51) that is the last of its alphas, 204 of 255. The highlight itself is drawn under the picture as under text, so
+/// the picture's clear parts match the text beside it.
+const PICTURE_TINT_OPACITY: f32 = 204. / 255.;
+
 /// A non-svg icon of a box: a picture with its corner radius, or a short text centred on a round background.
 #[derive(Clone)]
 pub enum IconArt {
@@ -1578,8 +1585,6 @@ struct Selectable {
     key: (u64, u32),
     selection: SharedSelection,
     highlight: Hsla,
-    /// Painted over a selected picture, which the opaque `highlight` would hide.
-    over_picture: Hsla,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1635,6 +1640,18 @@ fn press_matches_release(
     !has_selection
         && pressed
             .is_some_and(|press| press.target == current_target && press.piece == release_piece)
+}
+
+/// Whether a selection keeps a release from being a click. A press and release on one picture still click it, as the
+/// browser's `click` on one `<img>` does, even when the pointer crossed the picture's middle and so selected it.
+fn selection_blocks_click(
+    range: Option<(Position, Position)>,
+    picture: Option<(usize, usize)>,
+) -> bool {
+    range.is_some_and(|(from, to)| {
+        !(from.key == to.key
+            && picture.is_some_and(|(start, end)| start <= from.offset && to.offset <= end))
+    })
 }
 
 pub fn inline(pieces: Vec<Piece>, line_height: Pixels) -> Inline {
@@ -1762,7 +1779,6 @@ impl Inline {
             key,
             selection,
             highlight,
-            over_picture: gpui::rgba(crate::ui::SELECTION_OVER_PICTURE).into(),
         });
         self.fill_width = true;
         self
@@ -1790,8 +1806,21 @@ impl Inline {
         };
         for fragment in &laid.fragments {
             let end = fragment.end();
-            // A picture's highlight goes over it once it is drawn, in `paint`.
-            if fragment.atom > 0 || to <= fragment.start || from >= end {
+            if to <= fragment.start || from >= end {
+                continue;
+            }
+            // A picture is selected whole, over its width; its tint goes over it once it is drawn, in `paint`.
+            if fragment.atom > 0 {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(
+                            bounds.origin.x + fragment.x,
+                            bounds.origin.y + self.line_height * fragment.line as f32,
+                        ),
+                        size(fragment.width, self.line_height),
+                    ),
+                    selectable.highlight,
+                ));
                 continue;
             }
             let padding = fragment.text_offset;
@@ -2016,9 +2045,12 @@ impl Inline {
                     return;
                 }
                 let pressed = ACTIVE_PRESS.take();
+                let picture = laid
+                    .borrow()
+                    .atom_at(event.position - bounds.origin, line_height);
                 let has_selection = selection
                     .as_ref()
-                    .is_some_and(|sel| sel.borrow().range().is_some());
+                    .is_some_and(|sel| selection_blocks_click(sel.borrow().range(), picture));
                 if let Some((piece, _, rect)) = laid
                     .borrow()
                     .fragment_at(event.position - bounds.origin, line_height)
@@ -2061,7 +2093,7 @@ impl Inline {
                     selection.begin_block(at);
                 } else if event.click_count == 2 {
                     // A double click anywhere on a picture selects the picture.
-                    if let Some(start) = down_laid
+                    if let Some((start, _)) = down_laid
                         .borrow()
                         .atom_at(event.position - bounds.origin, line_height)
                     {
@@ -2308,7 +2340,7 @@ impl Element for Inline {
                             point(left.round(), top.round()),
                             gpui::size(fragment.width, self.line_height),
                         ),
-                        selectable.over_picture,
+                        selectable.highlight.opacity(PICTURE_TINT_OPACITY),
                     ));
                 }
                 continue;
@@ -2657,8 +2689,8 @@ impl Laid {
             .collect()
     }
 
-    /// Where the picture under `position` starts, when the point is over one.
-    fn atom_at(&self, position: Point<Pixels>, line_height: Pixels) -> Option<usize> {
+    /// The byte range of the picture under `position`, when the point is over one.
+    fn atom_at(&self, position: Point<Pixels>, line_height: Pixels) -> Option<(usize, usize)> {
         let line = (position.y / line_height).floor().max(0.) as usize;
         self.fragments
             .iter()
@@ -2668,7 +2700,7 @@ impl Laid {
                     && position.x >= fragment.x
                     && position.x < fragment.x + fragment.width
             })
-            .map(|fragment| fragment.start)
+            .map(|fragment| (fragment.start, fragment.end()))
     }
 
     /// The byte offset closest to a point relative to the element's origin.
@@ -3993,7 +4025,8 @@ mod tests {
         assert_eq!(drag_copy("\u{1f44b}", 2., 8.), "");
     }
 
-    /// A press and release on one spot of an emoji selects nothing, so its click still opens the popout.
+    /// A press and release on one spot of an emoji selects nothing, so its click still opens the popout; a release
+    /// on the other half of the same emoji selects it and still clicks it, while a drag onto it from text does not.
     #[test]
     fn click_on_an_emoji_selects_nothing() {
         let (mut selection, laid, _) = emoji_selection("hi <:blob:1>");
@@ -4006,6 +4039,23 @@ mod tests {
         });
         selection.end();
         assert_eq!(selection.range(), None);
+
+        let picture = laid
+            .borrow()
+            .atom_at(gpui::point(px(40.), px(11.)), px(22.));
+        let at = |x: f32| Position {
+            key: (1, 0),
+            offset: laid.borrow().index_at(gpui::point(px(x), px(11.)), px(22.)),
+        };
+        selection.begin(at(33.));
+        selection.extend(at(48.));
+        selection.end();
+        assert_eq!(selection.selected_blocks_text(), ":blob:");
+        assert!(!super::selection_blocks_click(selection.range(), picture));
+        selection.begin(at(5.));
+        selection.extend(at(48.));
+        selection.end();
+        assert!(super::selection_blocks_click(selection.range(), picture));
     }
 
     /// A double click on an emoji selects that emoji; a word beside one stops at it. A triple click takes the line.
@@ -4013,7 +4063,7 @@ mod tests {
     fn double_and_triple_click_treat_an_emoji_as_one_word() {
         let (mut selection, laid, _) = emoji_selection("go!<:blob:1>now");
         // "go!" 0..30, :blob: 30..52, "now" 52..82.
-        let start = laid
+        let (start, _) = laid
             .borrow()
             .atom_at(gpui::point(px(48.), px(11.)), px(22.))
             .expect("emoji under the pointer");

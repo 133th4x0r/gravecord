@@ -696,13 +696,6 @@ pub(crate) fn emoji_alt(kind: &Kind, text: &str) -> Option<String> {
     }
 }
 
-/// What Chromium paints over a selected picture (an emoji's `<img>`): `ReplacedPainter::Paint` fills the picture's
-/// selection rect (its width, the line's height) after drawing it, in `HighlightStyleUtils::HighlightBackgroundColor`,
-/// which hands a replaced node the colour through `Color::BlendWithWhite` so the picture shows through. Of that
-/// function's alphas (153 to 204 in steps of 17), only 204 yields a colour that composites to [`SELECTION`] on
-/// `--chat-background` (`#323339`); this is that colour.
-pub(crate) const SELECTION_OVER_PICTURE: u32 = 0x003f_c2cc;
-
 fn hsla_from(value: u32) -> Hsla {
     rgba(value).into()
 }
