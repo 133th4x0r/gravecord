@@ -129,6 +129,9 @@ analytics service, so there is nothing of yours that I receive, keep or could se
     - content Discord shows from other sites, loaded as the official app loads it: Spotify players and cover art,
       Twitch and YouTube previews, GIF previews, and hCaptcha when Discord asks for a captcha
   - YouTube, Twitch and TikTok players load only when you press Play.
+  - If your system's DNS cannot reach Discord, gravecord looks up Discord's host names through Cloudflare and
+    Google DNS-over-HTTPS for the rest of that session.
+  - BetterDiscord's theme store is contacted only when you open the Store tab in Themes settings.
   - **Other sites get nothing of your Discord identity.** Requests gravecord makes to any host that is not Discord's
     use a separate, plain connection: a generic browser user agent and none of the Discord client's headers (no
     client information, no system language or time zone, no Discord referer), no cookies and no token. Such a site
@@ -161,6 +164,8 @@ analytics service, so there is nothing of yours that I receive, keep or could se
 | - | - | - |
 | Discord (API, gateway, CDN, media proxy, voice) | Everything the client does | Yes |
 | GitHub API and downloads | Update checks and update downloads (installed copies only) | Yes |
+| Cloudflare and Google DNS-over-HTTPS | Looking up Discord's hosts when the system DNS fails to reach them | Yes, only after that failure |
+| BetterDiscord theme store | The Store tab in Themes settings | Only when you open it |
 | Spotify (images, embedded player; API only if your Discord account has Spotify connected) | Activities, Spotify link players, Listen Along | Yes, as in the official app |
 | Twitch and YouTube image servers, the GIF provider's image host | Activity pictures and GIF previews | Yes, as in the official app |
 | hCaptcha, Activities (`*.discordsays.com`) | Captcha when Discord asks for one; an Activity you launch | When needed |
