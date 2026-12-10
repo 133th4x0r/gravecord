@@ -4079,7 +4079,14 @@ impl Root {
                             })
                             .ok()
                     });
-                let health = gpui_platform::render_health();
+                // The platform's frame counters exist on Windows only (`gpui_platform::render_health`).
+                #[cfg(windows)]
+                let (draws, presented, failed) = {
+                    let health = gpui_platform::render_health();
+                    (health.draws, health.frames_presented, health.draw_failures)
+                };
+                #[cfg(not(windows))]
+                let (draws, presented, failed) = (0u64, 0u64, 0u64);
                 #[cfg(windows)]
                 let cpu = (crate::perf::cpu_ms(), crate::perf::thread_cpu_ms());
                 #[cfg(not(windows))]
@@ -4091,9 +4098,9 @@ impl Root {
                     self.overlay.shown.is_some(),
                     self.overlay.locked,
                     self.overlay.animating,
-                    health.draws,
-                    health.frames_presented,
-                    health.draw_failures,
+                    draws,
+                    presented,
+                    failed,
                     cpu.0,
                     cpu.1,
                 )
