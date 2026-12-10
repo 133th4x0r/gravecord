@@ -455,6 +455,9 @@ pub struct Editor {
     /// Keeps the visual column across short lines and the side of a soft-wrap boundary.
     vertical: Option<VerticalMove>,
     tab_stop: bool,
+    /// A read-only text area (`readOnly`, `canFocus: false`): keys, input methods, presses, pasting, inserting and
+    /// Enter do nothing, while `set_text` still swaps the text it keeps.
+    disabled: bool,
     /// How each void of the text is drawn (the composer's mentions and custom emoji); a token with no look is text.
     looks: Rc<std::collections::HashMap<AtomKind, Rc<AtomLook>>>,
 }
@@ -507,6 +510,7 @@ impl Editor {
             tokens: None,
             vertical: None,
             tab_stop: false,
+            disabled: false,
             looks: Rc::default(),
         }
     }
@@ -810,7 +814,7 @@ impl Editor {
     }
 
     pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
-        if self.masked || self.buffer.selection().is_empty() {
+        if self.disabled || self.masked || self.buffer.selection().is_empty() {
             return;
         }
         self.copy_selection(cx);
@@ -821,6 +825,9 @@ impl Editor {
     }
 
     pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.insert(&text, cx);
         }
@@ -871,6 +878,15 @@ impl Editor {
             self.focus = self.focus.clone().tab_index(0).tab_stop(on);
             cx.notify();
         }
+    }
+
+    /// Makes the field read-only, or takes input again. The text it holds is kept either way.
+    pub fn set_disabled(&mut self, on: bool) {
+        self.disabled = on;
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
     }
 
     pub fn set_text(&mut self, text: &str) {
@@ -950,6 +966,9 @@ impl Editor {
 
     /// Types `text` at the caret, replacing any selection, as a paste would.
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         self.vertical = None;
         self.buffer.insert(text);
         cx.emit(EditorEvent::Edited);
@@ -979,6 +998,9 @@ impl Editor {
         text: &str,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         self.vertical = None;
         self.buffer.replace(Some(range), text);
         cx.emit(EditorEvent::Edited);
@@ -987,6 +1009,9 @@ impl Editor {
 
     /// Enter. An empty field still submits, because the composer may have files to send; listeners decide.
     pub fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         self.vertical = None;
         if self.keeps_text {
             cx.emit(EditorEvent::Submit(String::new()));
@@ -1051,6 +1076,9 @@ impl Editor {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         let stroke = &event.keystroke;
         let (control, shift) = (stroke.modifiers.control, stroke.modifiers.shift);
         // While the input method composes, it owns these keys.
@@ -1235,6 +1263,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         self.vertical = None;
         window.prevent_default();
         cx.stop_propagation();
@@ -1350,6 +1381,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         self.vertical = None;
         let range = range.map(|range| self.buffer.range_from_utf16(&range));
         self.buffer.replace(range, text);
@@ -1369,6 +1403,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         self.vertical = None;
         let range = range.map(|range| self.buffer.range_from_utf16(&range));
         let caret = selection.map(|inner| TextBuffer::utf16_range_in(text, &inner));
@@ -2624,6 +2661,55 @@ mod navigation_tests {
             })
             .unwrap();
         assert_eq!(*events.borrow(), vec!["submit"]);
+    }
+
+    #[gpui::test]
+    fn a_disabled_editor_keeps_its_text_and_takes_no_input(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, cx| Editor::new(style(), cx));
+        let editor = window.root(cx).unwrap();
+        let events: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>> = Default::default();
+        let recorded = events.clone();
+        let _sub = window
+            .update(cx, |_, _, cx| {
+                cx.subscribe(&editor, move |_, _, event, _| match event {
+                    EditorEvent::Submit(_) => recorded.borrow_mut().push("submit"),
+                    EditorEvent::Edited => recorded.borrow_mut().push("edited"),
+                    EditorEvent::Cancel => recorded.borrow_mut().push("cancel"),
+                })
+            })
+            .unwrap();
+        window
+            .update(cx, |editor, window, cx| {
+                editor.set_text("draft");
+                editor.set_disabled(true);
+                let key = |key: &str, character: Option<&str>| KeyDownEvent {
+                    keystroke: gpui::Keystroke {
+                        modifiers: gpui::Modifiers::default(),
+                        key: key.to_owned(),
+                        key_char: character.map(str::to_owned),
+                    },
+                    is_held: false,
+                    prefer_character_input: true,
+                };
+                editor.on_key(&key("a", Some("a")), window, cx);
+                editor.on_key(&key("backspace", None), window, cx);
+                editor.on_key(&key("enter", None), window, cx);
+                editor.replace_text_in_range(None, "typed", window, cx);
+                editor.insert(":smile:", cx);
+                editor.replace_range(0..5, "x", cx);
+                editor.submit(cx);
+                assert_eq!(editor.text(), "draft");
+                // A press neither focuses the field nor moves the caret.
+                editor.on_mouse_down(&MouseDownEvent::default(), window, cx);
+                assert!(!editor.focus.is_focused(window));
+                // Swapping drafts still works, and input comes back with the permission.
+                editor.set_text("other draft");
+                editor.set_disabled(false);
+                editor.insert("!", cx);
+                assert_eq!(editor.text(), "other draft!");
+            })
+            .unwrap();
+        assert_eq!(*events.borrow(), vec!["edited"]);
     }
 
     #[gpui::test]

@@ -839,7 +839,8 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.composer_reachable() {
+        // Module 989161 `nf`: the shortcuts open nothing while the text area is disabled.
+        if !self.composer_reachable() || self.composer_disabled() {
             return;
         }
         let Some(bounds) = self.tip_anchors.borrow().get("composer-box").copied() else {
