@@ -98,6 +98,8 @@ pub(super) enum Body {
         message: Id,
         /// The reaction as its route names it (`name:id`, or the character).
         route: String,
+        /// The message's reactions when the popout opened, for the modal if the message is let go meanwhile.
+        reactions: std::sync::Arc<Vec<dc_state::Reaction>>,
     },
     /// Green confirmation tooltip (`tooltipGreen_3_v8qp`, modules 664343 & 206845): `--green-360` background and white text.
     Green(SharedString),
@@ -689,6 +691,9 @@ impl Root {
         let key: SharedString = key.into();
         let anchors = self.tip_anchors.clone();
         let (stored, hovered) = (key.clone(), key.clone());
+        // A reachable tooltip outlives a press on its target: a reaction pill's popout stays while the reaction is
+        // toggled (module 30492 `eS` leaves it open) and reads the new reactors.
+        let held = tip.hold.is_some();
         div()
             .id(ElementId::Name(format!("tip-{key}").into()))
             .relative()
@@ -766,7 +771,10 @@ impl Root {
                 }
                 cx.notify();
             }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                if held {
+                    return;
+                }
                 this.tip = None;
                 this.tip_pending = None;
                 this.tip_hover.dismiss();
@@ -801,7 +809,9 @@ impl Root {
                 return;
             }
             self.close_other_held_tip(&key, cx);
-            self.tip_hover.enter_trigger(key.clone(), timing)
+            let on_screen = self.tip.as_ref().is_some_and(|active| active.key == key);
+            self.tip_hover
+                .enter_trigger_on_screen(key.clone(), timing, on_screen)
         } else {
             self.tip_hover.leave_trigger(&key)
         };
@@ -1206,6 +1216,7 @@ impl Root {
                 channel,
                 message,
                 route,
+                reactions,
             } => {
                 let guild = self.reaction_guild(*channel);
                 let names = super::reaction_tip::names_with(
@@ -1221,7 +1232,28 @@ impl Root {
                         .unwrap_or_else(|| self.reactor_display_name(*channel, user))
                     },
                 );
-                let runs = super::reaction_tip::runs(label, &names, *count, burst.is_some())?;
+                // The pill's count as it is now (`r?.count`, `r?.burst_count` of the message), so a reaction
+                // toggled while the popout is open reads at once.
+                let count = self
+                    .stores
+                    .messages
+                    .get(channel)
+                    .and_then(|list| list.iter().find(|known| known.id == *message))
+                    .and_then(|known| {
+                        known
+                            .reactions
+                            .iter()
+                            .find(|reaction| super::reaction_route_name(reaction) == *route)
+                    })
+                    .map_or(*count, |reaction| {
+                        let live = if burst.is_some() {
+                            reaction.burst_count
+                        } else {
+                            reaction.count
+                        };
+                        live as usize
+                    });
+                let runs = super::reaction_tip::runs(label, &names, count, burst.is_some())?;
                 // `reactionTooltipInner:hover a`: the link is underlined while the pointer is on the emoji and text.
                 let hovered = self.tip_inner_hover;
                 let mut text = String::new();
@@ -1264,6 +1296,7 @@ impl Root {
                 let root = self.weak.clone();
                 let (channel, message_id, burst_kind) = (*channel, *message, burst.is_some());
                 let click_route = route.clone();
+                let opened_with = reactions.clone();
                 let hover_root = self.weak.clone();
                 let message = div()
                     .id("reaction-tooltip-inner")
@@ -1286,6 +1319,15 @@ impl Root {
                                 message_id,
                                 &click_route,
                                 burst_kind,
+                                if opened_with.is_empty() {
+                                    vec![super::reaction_tip::pill_reaction(
+                                        &click_route,
+                                        burst_kind,
+                                        count,
+                                    )]
+                                } else {
+                                    opened_with.to_vec()
+                                },
                                 cx,
                             );
                         });

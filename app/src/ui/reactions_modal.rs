@@ -11,8 +11,11 @@ use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, img,
 pub(super) const REACTORS_PREFIX: &str = "reactors:";
 
 pub(crate) struct ViewReactions {
-    pub message: Message,
-    /// The chosen tab, in [`tabs`] of the message's reactions.
+    pub channel: Id,
+    pub message: Id,
+    /// The message's reactions when the modal opened.
+    pub reactions: Vec<dc_state::Reaction>,
+    /// The chosen tab, in [`tabs`] of the reactions.
     pub selected: usize,
     pub tabs_scroll: gpui::ScrollHandle,
     pub reactors_scroll: gpui::ScrollHandle,
@@ -77,6 +80,22 @@ pub(super) fn opening_tab(
         .unwrap_or(0)
 }
 
+/// Module 406704 `Id` for a thread: the account can act in an active one, or in an archived one that is not locked
+/// where it can send (`L`: SEND_MESSAGES_IN_THREADS and the parent's SEND_MESSAGES).
+pub(super) fn can_act_in_thread(archived: bool, locked: bool, can_send: bool) -> bool {
+    !archived || (!locked && can_send)
+}
+
+/// `eo`'s inline style for a super reaction's tab: the alphas of its fill and its 1px border, both in the emoji's
+/// background colour (`xp(backgroundColor, opacity)` and `1.1 * opacity` when chosen, `.025` and `.05` when not).
+pub(super) fn burst_tab_alphas(selected: bool, opacity: f32) -> (f32, f32) {
+    if selected {
+        (opacity, (1.1 * opacity).min(1.))
+    } else {
+        (0.025, 0.05)
+    }
+}
+
 pub(super) fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| {
@@ -91,19 +110,24 @@ pub(super) fn encode(text: &str) -> String {
 
 impl Root {
     pub(super) fn open_view_reactions(&mut self, message: Message, cx: &mut Context<Self>) {
-        self.open_view_reactions_on(message, None, cx);
+        self.open_view_reactions_on(message.channel_id, message.id, message.reactions, None, cx);
     }
 
-    /// The modal, on the tab of `wanted` (the reaction as its route names it, and whether it is the super reactions).
+    /// The modal on the message `message` of `channel` with these `reactions`, on the tab of `wanted` (the reaction
+    /// as its route names it, and whether it is the super reactions).
     pub(super) fn open_view_reactions_on(
         &mut self,
-        message: Message,
+        channel: Id,
+        message: Id,
+        reactions: Vec<dc_state::Reaction>,
         wanted: Option<(&str, bool)>,
         cx: &mut Context<Self>,
     ) {
-        let selected = opening_tab(&message.reactions, &tabs(&message.reactions), wanted);
+        let selected = opening_tab(&reactions, &tabs(&reactions), wanted);
         self.view_reactions = Some(ViewReactions {
+            channel,
             message,
+            reactions,
             selected,
             tabs_scroll: gpui::ScrollHandle::new(),
             reactors_scroll: gpui::ScrollHandle::new(),
@@ -114,28 +138,28 @@ impl Root {
     /// The chosen tab and its reaction.
     fn selected_reaction(&self) -> Option<(Tab, &dc_state::Reaction)> {
         let view = self.view_reactions.as_ref()?;
-        let tab = *tabs(&view.message.reactions).get(view.selected)?;
-        Some((tab, view.message.reactions.get(tab.reaction)?))
+        let tab = *tabs(&view.reactions).get(view.selected)?;
+        Some((tab, view.reactions.get(tab.reaction)?))
     }
 
     fn reactors_key(&self) -> Option<String> {
         let view = self.view_reactions.as_ref()?;
         let (tab, reaction) = self.selected_reaction()?;
-        Some(format!(
-            "{REACTORS_PREFIX}{}:{}{}",
-            view.message.id,
-            route_name(reaction),
-            if tab.burst { ":burst" } else { "" }
+        Some(super::reaction_tip::reactors_key(
+            REACTORS_PREFIX,
+            view.message,
+            &route_name(reaction),
+            tab.burst,
         ))
     }
 
     /// The server of the message the modal is open on, whose nicknames and avatars its rows show.
     pub(super) fn view_reactions_guild(&self) -> Option<Id> {
         let view = self.view_reactions.as_ref()?;
-        self.reaction_guild(view.message.channel_id)
+        self.reaction_guild(view.channel)
     }
 
-    fn load_reactors(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_reactors(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.view_reactions.as_ref() else {
             return;
         };
@@ -147,8 +171,8 @@ impl Root {
         };
         let route = format!(
             "/channels/{}/messages/{}/reactions/{}?limit=100&type={}",
-            view.message.channel_id,
-            view.message.id,
+            view.channel,
+            view.message,
             encode(&route_name(reaction)),
             u8::from(tab.burst)
         );
@@ -158,7 +182,13 @@ impl Root {
 
     /// A row of `ed`: the 32px avatar (the server's, in a server: the modal provides its guild id to `Avatar`), the
     /// name as the channel knows the user (module 562153 `getName`), then the username.
-    fn reactor_row(&self, user: &User, mine: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn reactor_row(
+        &self,
+        user: &User,
+        mine: bool,
+        removable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let guild = self.view_reactions_guild();
         let avatar = self
             .images
@@ -168,15 +198,15 @@ impl Root {
         let name = self
             .view_reactions
             .as_ref()
-            .map(|view| self.reactor_display_name(view.message.channel_id, user))
+            .map(|view| self.reactor_display_name(view.channel, user))
             .unwrap_or_else(|| user.display_name().to_owned());
         let group = SharedString::from(format!("reactor-{}", user.id));
         let user_id = user.id;
         let time_label = self.view_reactions.as_ref().and_then(|view| {
             let (_, reaction) = self.selected_reaction()?;
             super::plugin_hooks::reaction_timestamps::timestamp_label(
-                view.message.channel_id,
-                view.message.id,
+                view.channel,
+                view.message,
                 user.id,
                 &reaction.name,
                 reaction.emoji_id,
@@ -230,7 +260,8 @@ impl Root {
                             .child(sub_text),
                     ),
             )
-            .when(mine, |this| {
+            // `S`: the account's own reaction, or anyone's for a moderator.
+            .when(mine || removable, |this| {
                 this.child(
                     div()
                         .id("reactor-remove")
@@ -242,9 +273,9 @@ impl Root {
                         .justify_center()
                         .opacity(0.)
                         .group_hover(group, |style| style.opacity(1.))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.remove_own_reaction(cx)
+                            this.remove_reactor(user_id, mine, cx)
                         }))
                         .child(icon("friend_ignore", 16., "--text-subtle")),
                 )
@@ -252,40 +283,170 @@ impl Root {
             .into_any_element()
     }
 
-    fn remove_own_reaction(&mut self, cx: &mut Context<Self>) {
+    /// Module 112753 `ed` `S`: a moderator may take back anyone's reaction, with MANAGE_MESSAGES in the channel
+    /// (`can(MANAGE_MESSAGES, channel)`) where the account can still act (module 406704 `Id`: not a thread, an active
+    /// one, or an archived one that is not locked and where it can send).
+    pub(super) fn can_remove_reactors(&self, channel: Id) -> bool {
+        use dc_state::permissions::{
+            MANAGE_MESSAGES, SEND_MESSAGES, SEND_MESSAGES_IN_THREADS, can_in_channel,
+        };
+        let Some(me) = self.stores.me() else {
+            return false;
+        };
+        self.stores.guilds.iter().any(|guild| {
+            if let Some(known) = guild.channels.iter().find(|known| known.id == channel) {
+                return can_in_channel(guild, known, me, MANAGE_MESSAGES);
+            }
+            let Some(thread) = guild.threads.iter().find(|known| known.id == channel) else {
+                return false;
+            };
+            let Some(parent) = guild
+                .channels
+                .iter()
+                .find(|known| known.id == thread.parent_id)
+            else {
+                return false;
+            };
+            let can = |bits| can_in_channel(guild, parent, me, bits);
+            can(MANAGE_MESSAGES)
+                && can_act_in_thread(
+                    thread.archived,
+                    thread.locked,
+                    can(SEND_MESSAGES_IN_THREADS) && can(SEND_MESSAGES),
+                )
+        })
+    }
+
+    /// The remove button of a row (`ee.et` with the row's user, `location: Message`, the tab's kind): the account's
+    /// own reaction as the pills take it back, anyone else's on the typed route with their id. There is no
+    /// confirmation; the row leaves the list at once (`MESSAGE_REACTION_REMOVE`).
+    fn remove_reactor(&mut self, user: Id, mine: bool, cx: &mut Context<Self>) {
         let Some(view) = self.view_reactions.as_ref() else {
             return;
         };
+        let (channel, message) = (view.channel, view.message);
         let Some((tab, reaction)) = self.selected_reaction() else {
             return;
         };
+        let emoji = route_name(reaction);
+        if mine {
+            self.send_and_apply_reaction(
+                channel,
+                message,
+                super::menu::ReactionOp {
+                    emoji,
+                    add: false,
+                    location: "Message",
+                    burst: tab.burst,
+                },
+                cx,
+            );
+            return;
+        }
         let _ = self.requests.send(Request::React {
-            channel: view.message.channel_id,
-            message: view.message.id,
-            emoji: route_name(reaction),
+            channel,
+            message,
+            emoji: emoji.clone(),
             add: false,
             location: "Message",
             burst: tab.burst,
+            user: Some(user),
         });
-        self.load_reactors(cx);
+        self.note_reactor(
+            message,
+            &emoji,
+            tab.burst,
+            &serde_json::json!({"id": user.to_string()}),
+            false,
+        );
+        cx.notify();
+    }
+
+    /// A reaction's emoji picture under the keys the pills use, asked for when the modal is the first to show it
+    /// (a message the client no longer holds).
+    fn reaction_image(&self, reaction: &dc_state::Reaction) -> Option<std::sync::Arc<gpui::Image>> {
+        let (key, url) = match reaction.emoji_id {
+            Some(id) => (
+                format!("emoji-id:{id}"),
+                Some(super::media_image::custom_reaction_emoji_url(
+                    id,
+                    reaction.animated,
+                    self.pref_on("animate_emojis", true),
+                )),
+            ),
+            None => (
+                format!("emoji:{}", reaction.name),
+                dc_tokens::emoji_file(&reaction.name)
+                    .map(|file| format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN)),
+            ),
+        };
+        let image = self.images.get(&key).cloned();
+        if image.is_none()
+            && let Some(url) = url
+        {
+            self.images.want(key, url);
+        }
+        image
+    }
+
+    /// `er` over a super reaction's list (`burstEmojiSection_quI2qP`: a centred column, 32px above and below): the
+    /// emoji at 32px, 8px over its name in `body-md/medium` (`:name:`, or a unicode emoji's first shortcode). The
+    /// official header first plays the emoji's super reaction effect with the emoji hidden (`hideEmoji`) and shows
+    /// it when the effect ends; the effect is not drawn here, so the emoji shows at once.
+    fn burst_header(&self) -> Option<AnyElement> {
+        let (tab, reaction) = self.selected_reaction()?;
+        if !tab.burst {
+            return None;
+        }
+        let image = self.reaction_image(reaction);
+        let label = super::reaction_tip::emoji_label(&reaction.name, reaction.emoji_id.is_some());
+        Some(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .py(px(32.))
+                .child(
+                    div()
+                        .size(px(32.))
+                        .mb(px(8.))
+                        .children(image.map(|image| img(image).size(px(32.)))),
+                )
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--text-default"))
+                        .child(label),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn view_reactions_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.view_reactions.as_ref()?;
         let me: Option<Id> = self.stores.current_user.as_ref().map(|user| user.id);
-        let pills: Vec<AnyElement> = tabs(&view.message.reactions)
+        let removable = self.can_remove_reactors(view.channel);
+        let pills: Vec<AnyElement> = tabs(&view.reactions)
             .into_iter()
             .enumerate()
-            .filter_map(|(index, tab)| {
-                Some((index, tab, view.message.reactions.get(tab.reaction)?))
-            })
+            .filter_map(|(index, tab)| Some((index, tab, view.reactions.get(tab.reaction)?)))
             .map(|(index, tab, reaction)| {
                 let picked = index == view.selected;
-                let image = match reaction.emoji_id {
-                    Some(id) => self.images.get(&format!("emoji-id:{id}")),
-                    None => self.images.get(&format!("emoji:{}", reaction.name)),
-                }
-                .cloned();
+                // `eo`: a super reaction's tab is tinted with the emoji's colours (module 478840 `V`).
+                let look = tab
+                    .burst
+                    .then(|| {
+                        super::burst_colors::burst_look(
+                            &reaction.burst_colors,
+                            f64::from(super::saturation()),
+                        )
+                    })
+                    .flatten();
+                let image = self.reaction_image(reaction);
                 div()
                     .id(SharedString::from(format!("reaction-tab-{index}")))
                     .mb(px(8.))
@@ -296,9 +457,18 @@ impl Root {
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .when(picked, |this| this.bg(color("--background-mod-normal")))
-                    .when(!picked, |this| {
+                    .when(look.is_none() && picked, |this| {
+                        this.bg(color("--background-mod-normal"))
+                    })
+                    .when(look.is_none() && !picked, |this| {
                         this.hover(|style| style.bg(color("--background-mod-subtle")))
+                    })
+                    // The inline style wins over the classes' hover.
+                    .when_some(look, |this, look| {
+                        let (fill, border) = burst_tab_alphas(picked, look.opacity);
+                        this.bg(super::rgba_of(look.background, fill))
+                            .border_1()
+                            .border_color(super::rgba_of(look.background, border))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(view) = this.view_reactions.as_mut() {
@@ -320,6 +490,9 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-default"))
+                            .when_some(look, |this, look| {
+                                this.text_color(super::rgba_of(look.accent, 1.))
+                            })
                             .child(tab.count.to_string()),
                     )
                     .into_any_element()
@@ -335,7 +508,7 @@ impl Root {
             .collect();
         let rows: Vec<AnyElement> = reactors
             .iter()
-            .map(|user| self.reactor_row(user, Some(user.id) == me, cx))
+            .map(|user| self.reactor_row(user, Some(user.id) == me, removable, cx))
             .collect();
         // `container_quI2qP`: 517 tall under a full-width rule, 17px below the title, clamped on short windows.
         let body_h = 517_f32.min((self.viewport.1 - 190.).max(200.));
@@ -369,25 +542,36 @@ impl Root {
                     )),
             )
             .child(
+                // `reactorsContainer_quI2qP`: a super reaction's header over the list.
                 div()
-                    .relative()
                     .flex_1()
+                    .min_w(px(1.))
                     .h_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.burst_header())
                     .child(
                         div()
-                            .id("reactors")
-                            .size_full()
-                            .pt(px(12.))
-                            // `reactors_quI2qP`: 24px end padding beside the `auto` scroller's stable 16px gutter.
-                            .pr(px(40.))
-                            .overflow_y_scroll()
-                            .track_scroll(&view.reactors_scroll)
-                            .children(rows),
-                    )
-                    // `reactors_quI2qP` (`475825.Ei` with `fade: true`, `auto_tqapBM fade_tqapBM`).
-                    .child(super::scrollbar::auto_vertical_fade(
-                        view.reactors_scroll.clone(),
-                    )),
+                            .relative()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(
+                                div()
+                                    .id("reactors")
+                                    .size_full()
+                                    .pt(px(12.))
+                                    // `reactors_quI2qP`: 24px end padding beside the `auto` scroller's stable 16px
+                                    // gutter.
+                                    .pr(px(40.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&view.reactors_scroll)
+                                    .children(rows),
+                            )
+                            // `reactors_quI2qP` (`475825.Ei` with `fade: true`, `auto_tqapBM fade_tqapBM`).
+                            .child(super::scrollbar::auto_vertical_fade(
+                                view.reactors_scroll.clone(),
+                            )),
+                    ),
             )
             .into_any_element();
         Some(modal::render(
@@ -442,6 +626,25 @@ mod tests {
                 tab(0, false, 1)
             ]
         );
+    }
+
+    #[test]
+    fn a_moderator_can_act_in_a_thread_unless_it_is_archived_and_locked() {
+        use super::can_act_in_thread;
+        assert!(can_act_in_thread(false, true, false));
+        assert!(can_act_in_thread(true, false, true));
+        assert!(!can_act_in_thread(true, false, false));
+        assert!(!can_act_in_thread(true, true, true));
+    }
+
+    #[test]
+    fn a_super_reaction_tab_is_tinted_by_its_emoji() {
+        use super::burst_tab_alphas;
+        let (fill, border) = burst_tab_alphas(true, 0.2);
+        assert_eq!(fill, 0.2);
+        assert!((border - 0.22).abs() < 1e-6);
+        assert_eq!(burst_tab_alphas(false, 0.2), (0.025, 0.05));
+        assert_eq!(burst_tab_alphas(true, 0.95).1, 1.);
     }
 
     #[test]

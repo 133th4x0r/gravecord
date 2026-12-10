@@ -37,6 +37,110 @@ pub(super) fn timing(burst: bool) -> super::hover_popout::Timing {
     }
 }
 
+/// Where the popout keeps the first reactors of a message's reaction, in `Root::fetched`.
+pub(super) const TIP_REACTORS_PREFIX: &str = "reactors3:";
+
+/// The key of a reaction's cached reactors under `prefix` (the popout's or the modal's), per kind as ReactionStore
+/// keeps them (`${messageId}:${emoji}:${type}`).
+pub(super) fn reactors_key(
+    prefix: &str,
+    message: dc_state::Id,
+    route: &str,
+    burst: bool,
+) -> String {
+    format!(
+        "{prefix}{message}:{route}{}",
+        if burst { ":burst" } else { "" }
+    )
+}
+
+/// MessageReactionsStore `_` (module 956703) on a cached list of reactors: `MESSAGE_REACTION_ADD` puts the user at
+/// the end unless they are there already (`users.set`), `MESSAGE_REACTION_REMOVE` drops them.
+pub(super) fn apply_reactor(
+    list: &mut Vec<serde_json::Value>,
+    user: &serde_json::Value,
+    add: bool,
+) {
+    let Some(id) = user["id"].as_str() else {
+        return;
+    };
+    let known = list
+        .iter()
+        .position(|known| known["id"].as_str() == Some(id));
+    match (add, known) {
+        (true, None) => list.push(user.clone()),
+        (false, Some(at)) => {
+            list.remove(at);
+        }
+        _ => {}
+    }
+}
+
+/// A user as the reactions route returns one, for the cached lists.
+pub(super) fn user_value(user: &User) -> serde_json::Value {
+    serde_json::json!({
+        "id": user.id.to_string(),
+        "username": user.username,
+        "global_name": user.global_name,
+        "avatar": user.avatar,
+        "discriminator": user.discriminator,
+        "bot": user.bot,
+    })
+}
+
+/// A reaction added or taken back, as the gateway tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ReactorEvent {
+    pub message: dc_state::Id,
+    pub user: dc_state::Id,
+    /// The reaction as its route names it.
+    pub route: String,
+    pub burst: bool,
+    pub add: bool,
+}
+
+impl ReactorEvent {
+    pub(super) fn of(name: &str, data: &serde_json::Value) -> Option<Self> {
+        let add = match name {
+            "MESSAGE_REACTION_ADD" => true,
+            "MESSAGE_REACTION_REMOVE" => false,
+            _ => return None,
+        };
+        let parse = |value: &serde_json::Value| {
+            value
+                .as_str()
+                .and_then(|id| id.parse::<dc_state::Id>().ok())
+        };
+        let emoji_name = data["emoji"]["name"].as_str()?;
+        Some(Self {
+            message: parse(&data["message_id"])?,
+            user: parse(&data["user_id"])?,
+            route: match parse(&data["emoji"]["id"]) {
+                Some(id) => format!("{emoji_name}:{id}"),
+                None => emoji_name.to_owned(),
+            },
+            burst: data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1),
+            add,
+        })
+    }
+}
+
+/// The reaction of a pill, from what its popout knows, for a message the client no longer holds.
+pub(super) fn pill_reaction(route: &str, burst: bool, count: usize) -> dc_state::Reaction {
+    let (name, emoji_id) = super::menu::parse_reaction_route(route);
+    let count = count as u64;
+    dc_state::Reaction {
+        name: name.to_owned(),
+        emoji_id,
+        animated: false,
+        count: if burst { 0 } else { count },
+        me: false,
+        burst_count: if burst { count } else { 0 },
+        me_burst: false,
+        burst_colors: Vec::new(),
+    }
+}
+
 /// Where a reactor is named, for module 562153 `getNickname(guildId, channelId, user)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NameSource<'a> {
@@ -186,34 +290,98 @@ impl super::Root {
         })
     }
 
+    /// A reaction of `user` was added or taken back: the popout's and the modal's cached reactors follow, as
+    /// MessageReactionsStore does for `MESSAGE_REACTION_ADD` and `MESSAGE_REACTION_REMOVE`, so an open popout reads
+    /// the change at once.
+    pub(super) fn note_reactor(
+        &mut self,
+        message: dc_state::Id,
+        route: &str,
+        burst: bool,
+        user: &serde_json::Value,
+        add: bool,
+    ) {
+        for prefix in [TIP_REACTORS_PREFIX, super::reactions_modal::REACTORS_PREFIX] {
+            if let Some(serde_json::Value::Array(list)) = self
+                .fetched
+                .get_mut(&reactors_key(prefix, message, route, burst))
+            {
+                apply_reactor(list, user, add);
+            }
+        }
+    }
+
+    /// The account's own reaction, as the client sends it (and takes it back when the request fails).
+    pub(super) fn note_own_reactor(
+        &mut self,
+        message: dc_state::Id,
+        route: &str,
+        burst: bool,
+        add: bool,
+    ) {
+        let Some(me) = self.stores.current_user.as_ref().map(user_value) else {
+            return;
+        };
+        self.note_reactor(message, route, burst, &me, add);
+    }
+
+    /// `MESSAGE_REACTION_ADD` and `MESSAGE_REACTION_REMOVE` from the gateway: the user from the event's member, else
+    /// the users the client knows (`UserStore.getUser`; an unknown user is not added).
+    pub(super) fn reactors_dispatch(&mut self, name: &str, data: &serde_json::Value) {
+        let Some(event) = ReactorEvent::of(name, data) else {
+            return;
+        };
+        let user = if data["member"]["user"]["id"].is_string() {
+            Some(data["member"]["user"].clone())
+        } else {
+            self.stores.users.get(&event.user).map(user_value)
+        };
+        let user = match (user, event.add) {
+            (Some(user), _) => user,
+            // A removal needs only the id.
+            (None, false) => serde_json::json!({"id": event.user.to_string()}),
+            (None, true) => return,
+        };
+        self.note_reactor(event.message, &event.route, event.burst, &user, event.add);
+    }
+
     /// RelationshipStore `isBlockedOrIgnored` (module 994500).
     pub(super) fn reactor_hidden(&self, user: dc_state::Id) -> bool {
         self.is_blocked(user) || self.stores.is_ignored(user)
     }
 
     /// A press on the popout's emoji and sentence (`T` in module 30492 `eT`): the popout closes and the Reactions
-    /// modal opens on the pill's reaction and kind (module 191226 `$` with `selectedReaction`).
+    /// modal opens on the pill's reaction and kind (module 191226 `$` with `selectedReaction`). The modal lists the
+    /// message's reactions; a message the client no longer holds still opens it, on `fallback` (the reactions the
+    /// popout opened with, or the pill's own reaction).
     pub(super) fn open_reactions_from_tip(
         &mut self,
         channel: dc_state::Id,
         message: dc_state::Id,
         route: &str,
         burst: bool,
+        fallback: Vec<dc_state::Reaction>,
         cx: &mut gpui::Context<Self>,
     ) {
         self.tip = None;
         self.tip_pending = None;
         self.tip_hover.dismiss();
         self.tip_inner_hover = false;
-        let found = self
+        let reactions = self
             .stores
             .messages
             .get(&channel)
             .and_then(|list| list.iter().find(|known| known.id == message))
-            .cloned();
-        if let Some(found) = found {
-            self.open_view_reactions_on(found, Some((route, burst)), cx);
-        }
+            .or_else(|| {
+                self.stores
+                    .messages
+                    .values()
+                    .find_map(|list| list.iter().find(|known| known.id == message))
+            })
+            .map(|known| known.reactions.clone())
+            .filter(|reactions| !reactions.is_empty())
+            .unwrap_or(fallback);
+        self.open_view_reactions_on(channel, message, reactions, Some((route, burst)), cx);
         cx.notify();
     }
 
@@ -450,6 +618,90 @@ mod tests {
         assert_eq!(timing(false).open, 500);
         assert_eq!(timing(true).open, 750);
         assert_eq!(timing(false).close, 200);
+    }
+
+    #[test]
+    fn reactors_follow_adds_and_removals_as_the_store_does() {
+        let user = |id: &str| serde_json::json!({"id": id, "username": id});
+        let mut list = vec![user("1"), user("2")];
+        apply_reactor(&mut list, &user("3"), true);
+        apply_reactor(&mut list, &user("1"), true);
+        let ids = |list: &[serde_json::Value]| -> Vec<String> {
+            list.iter()
+                .map(|user| user["id"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        };
+        // A new reactor goes last; a known one keeps its place.
+        assert_eq!(ids(&list), ["1", "2", "3"]);
+        apply_reactor(&mut list, &serde_json::json!({"id": "2"}), false);
+        assert_eq!(ids(&list), ["1", "3"]);
+        // The popout reads the change with the pill's new count.
+        let names = names_with(
+            &serde_json::Value::Array(list),
+            |_| false,
+            |user| user.username.clone(),
+        );
+        assert_eq!(
+            text(":a:", &names, 2, false).as_deref(),
+            Some(":a: reacted by 1 and 3")
+        );
+    }
+
+    #[test]
+    fn gateway_reaction_events() {
+        let event = ReactorEvent::of(
+            "MESSAGE_REACTION_ADD",
+            &serde_json::json!({"message_id": "5", "user_id": "7", "emoji": {"id": "9", "name": "blob"}, "burst": true}),
+        );
+        assert_eq!(
+            event,
+            Some(ReactorEvent {
+                message: 5,
+                user: 7,
+                route: "blob:9".into(),
+                burst: true,
+                add: true,
+            })
+        );
+        let removed = ReactorEvent::of(
+            "MESSAGE_REACTION_REMOVE",
+            &serde_json::json!({"message_id": "5", "user_id": "7", "emoji": {"id": null, "name": "x"}, "type": 0}),
+        )
+        .expect("an event");
+        assert_eq!(
+            (removed.route.as_str(), removed.burst, removed.add),
+            ("x", false, false)
+        );
+        assert_eq!(
+            ReactorEvent::of("MESSAGE_CREATE", &serde_json::json!({})),
+            None
+        );
+        assert_eq!(
+            reactors_key(TIP_REACTORS_PREFIX, 5, "x", true),
+            "reactors3:5:x:burst"
+        );
+    }
+
+    #[test]
+    fn a_pill_of_a_message_no_longer_held_opens_the_modal_on_itself() {
+        use super::super::reactions_modal::{opening_tab, tabs};
+        let custom = pill_reaction("blob:42", true, 3);
+        assert_eq!(
+            (
+                custom.name.as_str(),
+                custom.emoji_id,
+                custom.count,
+                custom.burst_count
+            ),
+            ("blob", Some(42), 0, 3)
+        );
+        let reactions = vec![pill_reaction("\u{1f602}", false, 2)];
+        let list = tabs(&reactions);
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            opening_tab(&reactions, &list, Some(("\u{1f602}", false))),
+            0
+        );
     }
 
     #[test]
