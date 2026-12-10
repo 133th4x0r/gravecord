@@ -1686,6 +1686,11 @@ pub struct Root {
     tip: Option<tooltip::Active>,
     /// The target whose delayed tooltip is waiting for the pointer to rest.
     tip_pending: Option<SharedString>,
+    /// The open, delay and close of a tooltip the pointer can reach (`Tip::held`): its target and its box both hold
+    /// it open.
+    tip_hover: hover_popout::HoverPopout,
+    /// Whether the pointer is over the clickable part of a reachable tooltip (`reactionTooltipInner:hover`).
+    tip_inner_hover: bool,
     pub(super) active_menu_slider_drag: Option<menu_slider::ActiveSliderDrag>,
     /// Channels whose first message has been loaded: the welcome goes above it.
     /// Width of a message's content column, set each frame: media never grows past it (`max-width: 100%`).
@@ -2419,6 +2424,8 @@ impl Root {
             last_typing_sent: None,
             tip: None,
             tip_pending: None,
+            tip_hover: Default::default(),
+            tip_inner_hover: false,
             active_menu_slider_drag: None,
             content_width: 793.,
             media_width_override: Cell::new(None),
@@ -4666,8 +4673,10 @@ impl Root {
                         .flatten()
                         .filter_map(User::from_value)
                         .collect();
+                    // The modal's rows show the server avatar where there is one (`Avatar` under its guild id).
+                    let guild = self.view_reactions_guild();
                     for user in users {
-                        let (image, url) = avatar_source(&user);
+                        let (image, url) = self.guild_avatar_source_in(&user, guild);
                         self.request_image(image, url);
                     }
                 }
@@ -13740,15 +13749,14 @@ impl Root {
                         ),
                         count: count as usize,
                         burst: burst.then(|| reaction_tip::BurstPrompt::of(mine, premium)),
+                        channel: message.channel_id,
+                        message: message.id,
+                        route: reaction_route_name(reaction),
                     },
                     Side::Top,
                 )
-                // A super reaction's popout waits 750ms (`t?750:500`).
-                .after(if burst {
-                    reaction_tip::BURST_DELAY_MS
-                } else {
-                    reaction_tip::DELAY_MS
-                })
+                // A super reaction's popout waits 750ms (`t?750:500`); the pointer can cross onto it.
+                .held(reaction_tip::timing(burst))
                 .spaced(8.);
                 let emoji_el = {
                     let base = self.reaction_emoji(reaction, image);
