@@ -188,6 +188,13 @@ pub(super) fn profile_field_style(
     }
 }
 
+/// The name, pronouns and bio fields: one line, and Enter leaves the text where it is (the field commits it, as
+/// 927071's in-place editors do, rather than sending and clearing it like a message box).
+pub(super) fn configure_profile_field(editor: &mut Editor) {
+    editor.set_single_line(true);
+    editor.set_keeps_text(true);
+}
+
 /// The bio field is the multi-line Slate editor of module 786826, not a one-line input: a bio keeps its line breaks
 /// when it is loaded, Shift+Enter starts a new line, and Enter alone never does (927071 `onInputKeyDown`: Enter
 /// without Shift commits the edit, any other key goes to the editor). A newline, a paste or a deletion each change
@@ -245,7 +252,7 @@ impl Root {
                     color("--text-muted").into(),
                 );
                 let mut editor = Editor::new(style, cx);
-                editor.set_single_line(true);
+                configure_profile_field(&mut editor);
                 editor.set_placeholder(placeholder.to_owned());
                 editor
             })
@@ -2278,7 +2285,7 @@ mod tests {
 // gpui's test context comes with the capture feature's `test-support`.
 #[cfg(all(test, feature = "capture"))]
 mod bio_editor_tests {
-    use super::{EditorEvent, committed_bio, configure_bio_editor};
+    use super::{EditorEvent, committed_bio, configure_bio_editor, configure_profile_field};
     use crate::editor::{Editor, EditorStyle};
     use gpui::{AppContext as _, Focusable as _};
     use std::cell::RefCell;
@@ -2295,6 +2302,21 @@ mod bio_editor_tests {
             selection: gpui::black().into(),
             caret: gpui::white().into(),
         }
+    }
+
+    /// Enter in the name or pronouns field keeps what was typed there.
+    #[gpui::test]
+    fn enter_keeps_the_name_and_pronouns(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            configure_profile_field(&mut editor);
+            editor.set_text("Display Name");
+            editor
+        });
+        cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        editor.update(cx, |editor, _| assert_eq!(editor.text(), "Display Name"));
     }
 
     /// A bio with line breaks loads as it is (a one-line field turns them into spaces), Shift+Enter adds a line and
