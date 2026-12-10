@@ -259,6 +259,17 @@ impl BioEdit {
     }
 }
 
+impl Root {
+    /// Whether the bio field has the keyboard: its Escape cancels the edit (927071 `onInputKeyDown` stops the
+    /// key there) instead of closing the editor.
+    pub(super) fn profile_editor_bio_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        use gpui::Focusable as _;
+        self.profile_editor
+            .as_ref()
+            .is_some_and(|open| open.bio.read(cx).focus_handle(cx).is_focused(window))
+    }
+}
+
 /// The bio's length cap (290386): 190 characters, 300 in variation 1 of the account's experiment.
 const BIO_MAX_LENGTH_EXPERIMENT: &str = "2026-08-user-bio-max-length";
 
@@ -618,6 +629,7 @@ impl Root {
             };
             let guild_key = open.guild.map(|id| id.to_string()).unwrap_or_default();
             open.pending.bio = (preset.bio != open.saved.bio).then(|| preset.bio.clone());
+            open.bio_edit = BioEdit::default();
             open.pending.pronouns =
                 (preset.pronouns != open.saved.pronouns).then(|| preset.pronouns.clone());
             open.pending.accent_color =

@@ -1689,6 +1689,7 @@ impl Root {
             open.widget_confirm_remove = None;
             open.board_widgets = open.saved.widgets.clone();
             open.error = None;
+            open.bio_edit = super::BioEdit::default();
             let (name, pronouns, bio) =
                 (open.name.clone(), open.pronouns.clone(), open.bio.clone());
             let (saved_pronouns, saved_bio) = (open.saved.pronouns.clone(), open.saved.bio.clone());

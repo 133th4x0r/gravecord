@@ -19288,8 +19288,11 @@ impl Render for Root {
                     cx.notify();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.profile_editor.is_some() {
-                    this.profile_editor_escape(cx);
-                    cx.stop_propagation();
+                    // The bio field's own Escape cancels its edit and leaves the editor open.
+                    if !this.profile_editor_bio_focused(window, cx) {
+                        this.profile_editor_escape(cx);
+                        cx.stop_propagation();
+                    }
                 } else if event.keystroke.key == "escape" && this.sticker_popout.is_some() {
                     this.close_sticker_popout(cx);
                     cx.stop_propagation();
