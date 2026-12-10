@@ -1639,6 +1639,13 @@ fn image_painted(_window: u64, image_id: u64) {
     with(|recorder| recorder.image_painted(image_id, now));
 }
 
+/// A custom element painted a picture made from the image `id` (gpui's own image elements report theirs).
+pub fn image_painted_here(id: u64) {
+    if enabled() {
+        image_painted(0, id);
+    }
+}
+
 pub fn image_requested(key: &str) {
     let now = Instant::now();
     with(|recorder| recorder.image_requested(key, now));
@@ -1879,6 +1886,7 @@ mod tests {
         image_arrived("avatar:1:abc", 7);
         image_drawn_from_memory("avatar:1:abc", 7);
         image_wanted("avatar:1:abc");
+        image_painted_here(7);
         nav_begin(1, true);
         nav_routed(false);
         clip_open();
