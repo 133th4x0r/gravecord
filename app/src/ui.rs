@@ -7972,7 +7972,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.composer.read(cx).focus_handle(cx).is_focused(window) {
+        if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
             return false;
         }
         let plain = !(keys.modifiers.control
@@ -16551,8 +16551,31 @@ impl Root {
                 dc_intl::t!("8lzR/R", channel = channel)
             }
         };
-        self.composer
-            .update(cx, |composer, _| composer.set_placeholder(placeholder));
+        // Module 989161 `nS`: without Send Messages (or in a thread locked or closed to the account) the text area is
+        // read-only and module 84046 `getPlaceholder` shows `IYKTTc` in place of the channel's hint, unless a lurker or
+        // pending member previews a channel open to @everyone. The draft stays, hidden (`_emptyRichValue`).
+        let chat_input = self.chat_input();
+        let disabled = chat_input.is_some_and(|input| input.disabled);
+        let shows_disabled = chat_input.is_some_and(|input| input.shows_disabled());
+        // `(!eB || eG)`: the "+" stays while the account may still create threads here.
+        let plus_shown = !disabled || chat_input.is_some_and(|input| input.can_create_threads());
+        let placeholder = if shows_disabled {
+            dc_intl::t("IYKTTc").to_owned()
+        } else {
+            placeholder
+        };
+        // `.innerDisabled_2x8-Qn` is `cursor: not-allowed`; `.textAreaDisabled_2x8-Qn` takes no pointer events.
+        let text_cursor = if shows_disabled {
+            gpui::CursorStyle::OperationNotAllowed
+        } else if disabled {
+            gpui::CursorStyle::Arrow
+        } else {
+            gpui::CursorStyle::IBeam
+        };
+        self.composer.update(cx, |composer, _| {
+            composer.set_placeholder(placeholder.clone());
+            composer.set_disabled(disabled);
+        });
         let ping = self.reply_ping;
         let reply_bar = self.replying.as_ref().map(|message| {
             let own = self
@@ -17160,8 +17183,9 @@ impl Root {
         let send_button = self
             .pref_on("enable_send_button_outside_experiment", false)
             .then(|| {
-                let empty =
-                    self.composer.read(cx).text().is_empty() && self.pending_files.is_empty();
+                // `disabled: C || G` of module 4025: a read-only composer's button stays, disabled.
+                let empty = disabled
+                    || (self.composer.read(cx).text().is_empty() && self.pending_files.is_empty());
                 let light = matches!(theme(), Theme::Light);
                 div()
                     .flex()
@@ -17235,9 +17259,13 @@ impl Root {
                     .children(self.slash_popup(cx))
                     .children(self.option_popup(cx))
                     .children(self.launcher_popup(cx))
-                    .children(self.length_counter(cx))
-                    // Not in the pinned client: CharacterCounter (`plugin_hooks/character_counter.rs`).
-                    .children(self.character_counter(cx))
+                    // `tD` of module 989161: no character count while the text area is disabled.
+                    .when(!disabled, |composer| {
+                        composer
+                            .children(self.length_counter(cx))
+                            // Not in the pinned client: CharacterCounter (`plugin_hooks/character_counter.rs`).
+                            .children(self.character_counter(cx))
+                    })
                     .min_h(px(58.))
                     .rounded(px(8.))
                     .when(settings::client_theme::active().is_none(), |composer| {
@@ -17248,7 +17276,8 @@ impl Root {
                     .flex()
                     .flex_col()
                     .children(self.file_upload_progress_bar(cx))
-                    .children(self.upload_area(cx))
+                    // `canAttachFiles` (module 102077): attachments need Send Messages and Attach Files.
+                    .children(self.upload_area(cx).filter(|_| !disabled))
                     .children(reply_bar)
                     .children(self.schedule_bar(cx))
                     .child(match self.voice_bar(cx) {
@@ -17258,7 +17287,7 @@ impl Root {
                             .items_start()
                             .pl(px(11.))
                             .pr(px(12.))
-                            .cursor(gpui::CursorStyle::IBeam)
+                            .cursor(text_cursor)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -17270,7 +17299,7 @@ impl Root {
                                     });
                                 }),
                             )
-                            .child(
+                            .children(plus_shown.then(|| {
                                 div()
                                     .id("attach")
                                     .mt(px(12.))
@@ -17288,17 +17317,20 @@ impl Root {
                                             }),
                                         )
                                     })
-                                    .child(tool("attach", cx).on_click(cx.listener(|this, _, _, cx| {
-                                        if plugin_hooks::better_upload_button() {
-                                            this.pick_files(cx);
-                                        } else {
-                                            this.toggle_plus_menu(cx);
-                                        }
-                                    }))),
-                            )
+                                    .child(tool("attach", cx).on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if plugin_hooks::better_upload_button() {
+                                                this.pick_files(cx);
+                                            } else {
+                                                this.toggle_plus_menu(cx);
+                                            }
+                                        },
+                                    )))
+                            }))
                             .child(
                                 div()
-                                    .ml(px(20.))
+                                    // `.sansAttachButton_2x8-Qn`: the text starts `calc(var(--space-16) - 1px)` in.
+                                    .ml(px(if plus_shown { 20. } else { 15. - 11. }))
                                     .flex_1()
                                     .min_w(px(0.))
                                     .py(px(17.))
@@ -17312,7 +17344,7 @@ impl Root {
                                     .track_scroll(&self.composer_scroll)
                                     // The padding above and under the text belongs to the text area: a press there
                                     // focuses it like one on the text.
-                                    .cursor(gpui::CursorStyle::IBeam)
+                                    .cursor(text_cursor)
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -17337,22 +17369,39 @@ impl Root {
                                             } else {
                                                 0.
                                             }))
-                                            .on_mouse_up(
-                                                MouseButton::Right,
-                                                cx.listener(
-                                                    |this,
-                                                     event: &gpui::MouseUpEvent,
-                                                     window,
-                                                     cx| {
-                                                        this.open_composer_menu(
-                                                            event.position,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ),
-                                            )
-                                            .child(self.composer.clone()),
+                                            .when(!disabled, |text| {
+                                                text.on_mouse_up(
+                                                    MouseButton::Right,
+                                                    cx.listener(
+                                                        |this,
+                                                         event: &gpui::MouseUpEvent,
+                                                         window,
+                                                         cx| {
+                                                            this.open_composer_menu(
+                                                                event.position,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ),
+                                                )
+                                                .child(self.composer.clone())
+                                            })
+                                            // The read-only text area shows its placeholder over an empty value,
+                                            // one line cut with an ellipsis like the editor's own hint.
+                                            .when(disabled, |text| {
+                                                text.child(
+                                                    div()
+                                                        .w_full()
+                                                        .truncate()
+                                                        .text_size(px(crate::editor::FONT_SIZE))
+                                                        .line_height(px(crate::editor::LINE_HEIGHT))
+                                                        .text_color(color(
+                                                            "--channel-text-area-placeholder",
+                                                        ))
+                                                        .child(placeholder.clone()),
+                                                )
+                                            }),
                                     )
                                     .child(caret_follow(
                                         self.composer.clone(),
@@ -17369,7 +17418,9 @@ impl Root {
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
-                                    .when(show_chat_buttons, |this| {
+                                    // Module 4025: gift, GIF, sticker, emoji and the app launcher are gone while
+                                    // the text area is disabled.
+                                    .when(show_chat_buttons && !disabled, |this| {
                                         this.children(preview_button)
                                             // Not in the pinned client: SendTimestamps' button
                                             // (`plugin_hooks/send_timestamps.rs`).
