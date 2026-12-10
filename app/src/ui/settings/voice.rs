@@ -2133,6 +2133,25 @@ impl Root {
         }
     }
 
+    /// The soundmoji popout's Soundmoji Volume (456086 `J`): the same 310592 slider as the setting, from 0 to 100,
+    /// showing `M(volume)` and writing `w(position)` when let go (`onChangeEnd`).
+    pub(in crate::ui) fn soundmoji_volume_slider(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.slider(
+            SOUNDMOJI_VOLUME,
+            self.slider_fraction(SOUNDMOJI_VOLUME),
+            width,
+            color("--slider-track-background"),
+            color("--background-brand"),
+            None,
+            false,
+            cx,
+        )
+    }
+
     /// A slider: the bar with its fill to the grabber, the grabber, and (for sensitivity) the live level darkening
     /// the bar from the left. Hovered or dragged, the bar is 6px and the grabber 20px (205513 `M`).
     #[allow(clippy::too_many_arguments)]
