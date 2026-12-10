@@ -3115,6 +3115,45 @@ mod tests {
         );
     }
 
+    /// A bio's line breaks are lines on the profile (`.markup_ku1OHH`: `white-space: break-spaces`; the bio rules of
+    /// module 605275 have no `newline` or `paragraph`): `bio` and `bio_clamped` draw one line per source line, a blank
+    /// line too, and a link on each line stays a link.
+    #[test]
+    fn a_bio_with_line_breaks_renders_one_line_each() {
+        let bio = "https://stellic.cc/x\nhttps://frozi.lol/aching\n\nhttps://www.frail.lol/v.j";
+        let blocks = dc_markdown::parse(bio);
+        let lines: Vec<String> = blocks
+            .iter()
+            .map(|block| {
+                super::super::block_spans(block)
+                    .iter()
+                    .map(|span| span.text.as_str())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "https://stellic.cc/x",
+                "https://frozi.lol/aching",
+                "",
+                "https://www.frail.lol/v.j"
+            ]
+        );
+        for at in [0, 1, 3] {
+            let spans = super::super::block_spans(&blocks[at]);
+            let links = super::super::link_runs(spans);
+            assert!(links.iter().all(Option::is_some), "line {at} is one link");
+        }
+        // A list keeps one item per line.
+        let list = dc_markdown::parse("- item\n- item\n- item");
+        assert_eq!(list.len(), 3);
+        assert!(
+            list.iter()
+                .all(|block| matches!(block, dc_markdown::Block::ListItem { depth: 0, .. }))
+        );
+    }
+
     #[test]
     fn the_changelog_account_shows_the_client_bio() {
         assert_eq!(

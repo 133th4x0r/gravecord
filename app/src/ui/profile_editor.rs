@@ -188,6 +188,29 @@ pub(super) fn profile_field_style(
     }
 }
 
+/// The bio field is the multi-line Slate editor of module 786826, not a one-line input: a bio keeps its line breaks
+/// when it is loaded, Shift+Enter starts a new line, and Enter alone never does (927071 `onInputKeyDown`: Enter
+/// without Shift commits the edit, any other key goes to the editor). A newline, a paste or a deletion each change
+/// the bio, and committing keeps the text in the field.
+pub(super) fn configure_bio_editor(editor: &mut Editor) {
+    editor.set_single_line(false);
+    editor.set_enter_inserts_newline(false);
+    editor.set_keeps_text(true);
+    editor.set_reports_all_edits(true);
+}
+
+/// The bio as committed (927071 `tC` `onCommit`: `bio: e.trim()`), with `String.prototype.trim`'s white space:
+/// line terminators, tab, vertical tab, form feed, the BOM and the space separators.
+pub(super) fn committed_bio(text: &str) -> &str {
+    const SPACE: [char; 14] = [
+        '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{a0}', '\u{1680}', '\u{2028}', '\u{2029}', '\u{202f}',
+        '\u{205f}', '\u{3000}', '\u{feff}',
+    ];
+    text.trim_matches(|character: char| {
+        SPACE.contains(&character) || ('\u{2000}'..='\u{200a}').contains(&character)
+    })
+}
+
 impl Root {
     /// The editor on one profile (the main one or a server's) and, when given, one tab: Edit Per-server Profile and
     /// Edit Main Profile (module 822775), and your own full profile in editing mode (module 927071 `e_ = "edit"`).
@@ -236,6 +259,7 @@ impl Root {
             dc_intl::tr("Share a fun fact about yourself"),
             cx,
         );
+        bio.update(cx, |editor, _| configure_bio_editor(editor));
         let tag_search = cx.new(|cx| {
             let style = profile_field_style(
                 14.,
@@ -269,7 +293,7 @@ impl Root {
             }),
             cx.subscribe(&bio, |this, editor, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::Edited) {
-                    let text = editor.read(cx).text().to_owned();
+                    let text = committed_bio(editor.read(cx).text()).to_owned();
                     if let Some(open) = this.profile_editor.as_mut() {
                         open.pending.bio = (text != open.saved.bio).then_some(text);
                     }
@@ -1857,7 +1881,7 @@ pub(super) fn text(
 
 #[cfg(feature = "capture")]
 impl Root {
-    /// Harness step `profile-editor <command>`: drives the editor without a pointer. `open`, `close`, `nitro`,
+    /// Harness step `profile-editor <command>`: drives the editor without a pointer. `open`, `close`, `bio <text>`, `nitro`,
     /// `main`, `inject <file>`, `suggestions <n>`, `preset <name>`, `pick <nameplate|decoration|effect|frame> [sku]`, `banner-color`, `styles`,
     /// `font <id>`, `effect <id>`, `colors <hex>...`, `custom-color <hex>`. Nothing is sent to the network.
     pub(crate) fn script_profile_editor(
@@ -1868,6 +1892,16 @@ impl Root {
         match rest {
             ["open"] => self.open_profile_editor(cx),
             ["close"] => self.close_profile_editor(cx),
+            // `bio <text>`: the bio field holds that text as if typed, `<br>` standing for a line break.
+            ["bio", text @ ..] => {
+                if let Some(bio) = self.profile_editor.as_ref().map(|open| open.bio.clone()) {
+                    let text = text.join(" ").replace(" <br> ", "\n").replace("<br>", "\n");
+                    bio.update(cx, |editor, cx| {
+                        editor.set_text(&text);
+                        cx.emit(EditorEvent::Edited);
+                    });
+                }
+            }
             ["nitro"] | ["main"] => {
                 if let Some(open) = self.profile_editor.as_mut() {
                     if rest[0] == "nitro" {
@@ -2188,7 +2222,21 @@ fn banner_popout_origin(
 
 #[cfg(test)]
 mod tests {
-    use super::{banner_popout_origin, profile_route, profile_save_error_message};
+    use super::{banner_popout_origin, committed_bio, profile_route, profile_save_error_message};
+
+    /// 927071 `onCommit` trims the bio as `String.prototype.trim` does; the line breaks inside it stay.
+    #[test]
+    fn a_bio_is_trimmed_at_its_ends_and_keeps_its_lines() {
+        assert_eq!(
+            committed_bio("- item\n- item\n- item"),
+            "- item\n- item\n- item"
+        );
+        assert_eq!(committed_bio("\n  one\n\ntwo \n\n"), "one\n\ntwo");
+        assert_eq!(committed_bio("\u{feff}\u{a0}\u{3000}hi\u{2028}\t"), "hi");
+        assert_eq!(committed_bio(" \n "), "");
+        // Not JavaScript white space: U+0085 and a zero-width space stay.
+        assert_eq!(committed_bio("\u{85}hi\u{200b}"), "\u{85}hi\u{200b}");
+    }
 
     #[test]
     fn banner_popout_sits_beside_its_tile() {
@@ -2224,5 +2272,86 @@ mod tests {
             "/users/7/profile?type=modal&with_mutual_guilds=true&with_mutual_friends=false&with_mutual_friends_count=true"
         );
         assert!(profile_route(7, Some(9)).ends_with("&guild_id=9"));
+    }
+}
+
+// gpui's test context comes with the capture feature's `test-support`.
+#[cfg(all(test, feature = "capture"))]
+mod bio_editor_tests {
+    use super::{EditorEvent, committed_bio, configure_bio_editor};
+    use crate::editor::{Editor, EditorStyle};
+    use gpui::{AppContext as _, Focusable as _};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn style() -> EditorStyle {
+        EditorStyle {
+            font: gpui::font("Arial"),
+            size: 14.,
+            line_height: 18.,
+            text: gpui::white().into(),
+            placeholder: gpui::white().into(),
+            placeholder_italic: false,
+            selection: gpui::black().into(),
+            caret: gpui::white().into(),
+        }
+    }
+
+    /// A bio with line breaks loads as it is (a one-line field turns them into spaces), Shift+Enter adds a line and
+    /// reports the edit, and Enter alone adds nothing.
+    #[gpui::test]
+    fn the_bio_field_keeps_and_takes_line_breaks(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            configure_bio_editor(&mut editor);
+            editor.set_text("- item\n- item");
+            editor
+        });
+        let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let submits = Rc::new(RefCell::new(0));
+        let (recorded, submitted) = (seen.clone(), submits.clone());
+        let _subscription = cx.update(|window, cx| {
+            window.focus(&editor.focus_handle(cx), cx);
+            cx.subscribe(
+                &editor,
+                move |editor, event: &EditorEvent, cx| match event {
+                    EditorEvent::Edited => recorded
+                        .borrow_mut()
+                        .push(committed_bio(editor.read(cx).text()).to_owned()),
+                    EditorEvent::Submit(_) => *submitted.borrow_mut() += 1,
+                    EditorEvent::Cancel => {}
+                },
+            )
+        });
+        cx.run_until_parked();
+        editor.update(cx, |editor, _| assert_eq!(editor.text(), "- item\n- item"));
+
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("- item");
+        editor.update(cx, |editor, _| {
+            assert_eq!(editor.text(), "- item\n- item\n- item");
+        });
+        assert_eq!(
+            seen.borrow().first().map(String::as_str),
+            Some("- item\n- item")
+        );
+        assert_eq!(
+            seen.borrow().last().map(String::as_str),
+            Some("- item\n- item\n- item")
+        );
+
+        cx.simulate_keystrokes("enter");
+        editor.update(cx, |editor, _| {
+            assert_eq!(editor.text(), "- item\n- item\n- item");
+        });
+        assert_eq!(*submits.borrow(), 1);
+
+        let flat = cx.new(|cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_single_line(true);
+            editor.set_text("- item\n- item");
+            editor
+        });
+        flat.update(cx, |editor, _| assert_eq!(editor.text(), "- item - item"));
     }
 }
