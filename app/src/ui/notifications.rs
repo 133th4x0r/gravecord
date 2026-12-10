@@ -551,12 +551,20 @@ impl Root {
     /// Module 534765 `THREAD_CREATE`: a post just created in a forum or media channel whose "New Posts Created" is on
     /// raises "Server (#forum)" / "Post - Posted by Name" with the poster's avatar, and no sound.
     pub(super) fn notify_forum_post(&mut self, thread: &Value, cx: &mut Context<Self>) {
+        // A post open beside its forum's list is the thread view route of the forum, so the forum is the selected
+        // channel; a post open in full is selected itself.
+        let selected = if self.forum_post_in_split_viewport() {
+            self.open_post_forum()
+        } else {
+            self.channel
+        };
+        let device = self.notification_device();
         if !dc_state::notifications::forum_post_notifies(
             &self.stores,
             thread,
-            self.channel,
+            selected,
             self.notification_focused,
-            self.notification_device(),
+            device,
             chrono::Utc::now(),
         ) {
             return;
@@ -579,6 +587,10 @@ impl Root {
                 user.default_avatar_index()
             ),
         };
+        // Module 119622 `showNotification` flashes the taskbar button with every notification it shows.
+        if device.taskbar_flash && !self.notification_focused {
+            self.notification_runtime.flash(true);
+        }
         self.show_with_icon(notice, url, cx);
     }
 
