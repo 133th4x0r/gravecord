@@ -807,7 +807,9 @@ impl Root {
                 return;
             }
             self.close_other_held_tip(&key, cx);
-            self.tip_hover.enter_trigger(key.clone(), timing)
+            let on_screen = self.tip.as_ref().is_some_and(|active| active.key == key);
+            self.tip_hover
+                .enter_trigger_on_screen(key.clone(), timing, on_screen)
         } else {
             self.tip_hover.leave_trigger(&key)
         };
