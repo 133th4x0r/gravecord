@@ -473,6 +473,7 @@ impl Images {
             self.misses.borrow_mut().push(key.as_ref().to_owned());
         }
         if found.is_none() && crate::latency::enabled() {
+            crate::latency::image_wanted(key.as_ref());
             note_latency(key.as_ref(), None);
         }
         found

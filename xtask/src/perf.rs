@@ -443,16 +443,16 @@ fn latency_script(options: &Options, process: &str, clips: Option<&Path>) -> Str
     for index in 0..3 {
         steps.push_str(&format!("go dm {index}; wait 2500; "));
     }
-    steps.push_str("click 36 157; wait 2000; ");
+    // By id: where the server sits in the rail depends on the recording.
     for (_, channel) in &VISIT_CHANNELS[..4] {
-        steps.push_str(&format!("channel click {channel}; wait 2500; "));
+        steps.push_str(&format!("go guild {REAL_GUILD} {channel}; wait 2500; "));
     }
     // Again: their messages and pictures are in memory now.
     steps.push_str(&format!(
         "go dm-id {LATENCY_DM}; wait 2500; go dm 0; wait 2500; "
     ));
     steps.push_str(&format!(
-        "click 36 157; wait 2000; channel click {REAL_CHANNEL}; wait 2500; channel click {}; wait 2500; ",
+        "go guild {REAL_GUILD} {REAL_CHANNEL}; wait 2500; go guild {REAL_GUILD} {}; wait 2500; ",
         VISIT_CHANNELS[3].1
     ));
     if let Some(clips) = clips {
@@ -464,7 +464,7 @@ fn latency_script(options: &Options, process: &str, clips: Option<&Path>) -> Str
     }
     if process == "warm" {
         steps.push_str(&format!(
-            "click 36 109; wait 2000; perf sample idle0; wait {ms}; perf sample idle1; perf caches idle1; wait {ms}; \
+            "go guild {FIXTURE_GUILD} {FIXTURE_CHANNEL}; wait 2000; perf sample idle0; wait {ms}; perf sample idle1; perf caches idle1; wait {ms}; \
              perf sample idle2; ",
             ms = options.idle_secs * 1000
         ));
@@ -1045,13 +1045,15 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
         );
         let mut merged = BTreeMap::new();
         if options.scenario == "latency" {
-            // The spans on, and a picture cache of the scenario's own that the `cold` process finds empty.
+            // The spans on, and the start and picture disk caches (off in capture runs unless asked for) in a folder
+            // of the scenario's own that the `cold` process finds empty and the `warm` one finds filled.
             let cache = latency_dir(&options.label, "cache");
             let _ = fs::remove_dir_all(&cache);
             fs::create_dir_all(&cache)?;
             // SAFETY: no other thread of this process reads the environment.
             unsafe {
                 std::env::set_var("GRAVECORD_LATENCY", "1");
+                std::env::set_var("GRAVECORD_CACHE", "1");
                 std::env::set_var("GRAVECORD_CACHE_DIR", &cache);
             }
         }

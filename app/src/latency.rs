@@ -315,6 +315,8 @@ struct ImageSpan {
     arrived: Option<Instant>,
     decode: Option<DecodeTimes>,
     refill: Option<Instant>,
+    /// A view drew in its place (asked for it and did not have it) before it came: it was on screen, waited for.
+    wanted: bool,
 }
 
 /// A picture span that reached its first paint.
@@ -336,6 +338,8 @@ pub struct ImageRecord {
     /// From the last of applied or decoded to the paint.
     pub paint_ms: f64,
     pub pixels: u64,
+    /// A view was waiting for it; otherwise it was asked for ahead of being shown (or shown only later).
+    pub wanted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -482,6 +486,10 @@ pub struct Recorder {
     /// energy saver): gpui spaces those frames out.
     frames_inactive: u32,
     frames_low_power: u32,
+    /// Picture spans given up that a view had been waiting for.
+    unpainted_wanted: u32,
+    /// Keys a view drew in the place of before they were asked for.
+    wanted: std::collections::HashSet<String>,
 }
 
 impl Recorder {
@@ -519,6 +527,8 @@ impl Recorder {
             queue_delays: Vec::new(),
             frames_inactive: 0,
             frames_low_power: 0,
+            unpainted_wanted: 0,
+            wanted: std::collections::HashSet::new(),
         }
     }
 
@@ -540,6 +550,7 @@ impl Recorder {
         self.queue_delays.clear();
         self.frames_inactive = 0;
         self.frames_low_power = 0;
+        self.unpainted_wanted = 0;
         self.awaiting_present = None;
     }
 
@@ -562,6 +573,7 @@ impl Recorder {
                 arrived: None,
                 decode: None,
                 refill: None,
+                wanted: self.wanted.remove(key),
             },
         );
     }
@@ -595,6 +607,18 @@ impl Recorder {
         }
     }
 
+    /// A view drew in the place of `key`, which it does not have yet (asked for already, or about to be).
+    pub fn image_wanted(&mut self, key: &str) {
+        if let Some(span) = self.by_key.get_mut(key) {
+            span.wanted = true;
+        } else if !self.wanted.contains(key) {
+            if self.wanted.len() >= 4096 {
+                self.wanted.clear();
+            }
+            self.wanted.insert(key.to_owned());
+        }
+    }
+
     /// A view asked for `key`, held in memory as the image `id`. Starts a span unless the picture is on screen or one
     /// is open for it.
     pub fn image_drawn_from_memory(&mut self, key: &str, id: u64, now: Instant) {
@@ -618,6 +642,7 @@ impl Recorder {
             arrived: Some(now),
             decode: None,
             refill: None,
+            wanted: true,
         });
     }
 
@@ -1070,9 +1095,11 @@ impl Recorder {
     pub fn prune(&mut self, now: Instant) {
         let stale = |span: &ImageSpan| now.saturating_duration_since(span.asked) >= IMAGE_GIVE_UP;
         let mut given_up = Vec::new();
+        let mut unpainted_wanted = 0;
         self.by_key.retain(|_, span| {
             let keep = !stale(span);
             if !keep {
+                unpainted_wanted += u32::from(span.wanted);
                 given_up.push((span.source.unwrap_or(Source::Network), span.kind, false));
             }
             keep
@@ -1081,6 +1108,7 @@ impl Recorder {
             spans.retain(|span| {
                 let keep = !stale(span);
                 if !keep {
+                    unpainted_wanted += u32::from(span.wanted);
                     given_up.push((span.source.unwrap_or(Source::Disk), span.kind, true));
                 }
                 keep
@@ -1090,6 +1118,7 @@ impl Recorder {
         for key in given_up {
             *self.unpainted.entry(key).or_default() += 1;
         }
+        self.unpainted_wanted += unpainted_wanted;
         self.last_painted
             .retain(|_, at| now.saturating_duration_since(*at) < ON_SCREEN);
         if self
@@ -1130,6 +1159,16 @@ impl Recorder {
                 &mut lines,
                 format!("image.{}.all", source.name()),
                 painted_kinds(&|record| record.source == source),
+            );
+            line(
+                &mut lines,
+                format!("image.{}.wanted", source.name()),
+                painted_kinds(&|record| record.source == source && record.wanted),
+            );
+            line(
+                &mut lines,
+                format!("image.{}.ahead", source.name()),
+                painted_kinds(&|record| record.source == source && !record.wanted),
             );
             for kind in ImageKind::ALL {
                 line(
@@ -1434,10 +1473,11 @@ impl Recorder {
         }
         let late = self.waits.iter().filter(|wait| wait.late).count();
         lines.push(format!(
-            "latency counts: images_painted={} images_open={} images_unpainted={} decodes={} navs={} clips={} frames={} frames_inactive={} frames_low_power={} waits={} waits_late={late} interval_ms={:.2}",
+            "latency counts: images_painted={} images_open={} images_unpainted={} images_unpainted_wanted={} decodes={} navs={} clips={} frames={} frames_inactive={} frames_low_power={} waits={} waits_late={late} interval_ms={:.2}",
             self.images.len(),
             self.by_key.len() + self.by_id.values().map(Vec::len).sum::<usize>(),
             self.unpainted.values().sum::<usize>(),
+            self.unpainted_wanted,
             self.decodes.len(),
             self.navs.len(),
             self.clips.len(),
@@ -1467,11 +1507,12 @@ impl Recorder {
         let mut lines = Vec::new();
         for record in &self.images {
             lines.push(format!(
-                "latency image seq={} kind={} source={} decoded={} total_ms={:.1} fetch_ms={} deliver_ms={} decode_wait_ms={} decode_ms={} paint_ms={:.1} px={}",
+                "latency image seq={} kind={} source={} decoded={} wanted={} total_ms={:.1} fetch_ms={} deliver_ms={} decode_wait_ms={} decode_ms={} paint_ms={:.1} px={}",
                 record.seq,
                 record.kind.name(),
                 record.source.name(),
                 record.decoded.name(),
+                record.wanted,
                 record.total_ms,
                 opt(record.fetch_ms),
                 opt(record.deliver_ms),
@@ -1563,6 +1604,7 @@ fn image_record(span: &ImageSpan, painted: Instant) -> ImageRecord {
             .map(|decode| ms(decode.started, decode.finished)),
         paint_ms: ms(ready, painted),
         pixels: span.decode.as_ref().map_or(0, |decode| decode.pixels),
+        wanted: span.wanted,
     }
 }
 
@@ -1610,6 +1652,10 @@ pub fn image_bytes(key: &str, source: Source) {
 pub fn image_arrived(key: &str, id: u64) {
     let now = Instant::now();
     with(|recorder| recorder.image_arrived(key, id, now));
+}
+
+pub fn image_wanted(key: &str) {
+    with(|recorder| recorder.image_wanted(key));
 }
 
 pub fn image_drawn_from_memory(key: &str, id: u64) {
@@ -1832,6 +1878,7 @@ mod tests {
         image_bytes("avatar:1:abc", Source::Network);
         image_arrived("avatar:1:abc", 7);
         image_drawn_from_memory("avatar:1:abc", 7);
+        image_wanted("avatar:1:abc");
         nav_begin(1, true);
         nav_routed(false);
         clip_open();
@@ -1850,6 +1897,8 @@ mod tests {
     fn a_downloaded_picture_runs_from_request_to_paint() {
         let origin = Instant::now();
         let mut recorder = Recorder::new(origin);
+        // The view draws a placeholder first, then the picture is asked for.
+        recorder.image_wanted("avatar:1:abc");
         recorder.image_requested("avatar:1:abc", at(origin, 0));
         recorder.image_bytes("avatar:1:abc", Source::Network, at(origin, 120));
         // A stale disk copy and a download: the first source counts.
@@ -1861,6 +1910,7 @@ mod tests {
         assert_eq!(record.kind, ImageKind::Avatar);
         assert_eq!(record.source, Source::Network);
         assert_eq!(record.decoded, Decoded::Decode);
+        assert!(record.wanted);
         assert_eq!(record.total_ms, 150.);
         assert_eq!(record.fetch_ms, Some(120.));
         assert_eq!(record.deliver_ms, Some(5.));
