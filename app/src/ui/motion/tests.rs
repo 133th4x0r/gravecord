@@ -947,6 +947,22 @@ fn a_hover_lasts_while_its_view_reuses_its_frame() {
 }
 
 #[test]
+fn a_layer_drawn_here_moves_its_own_view_only() {
+    reset_for_tests();
+    let root = gpui::EntityId::from(41u64);
+    begin_view(root);
+    drawn_here(keep_animating);
+    with(|motion| {
+        assert!(motion.local_views.contains(&root));
+        assert!(!motion.active_views.contains(&root));
+    });
+    // Outside the layer a moving value counts for the view and everything it prepares for its regions again.
+    keep_animating();
+    with(|motion| assert!(motion.active_views.contains(&root)));
+    leave_view();
+}
+
+#[test]
 fn a_popout_entrance_always_drives_the_frame_that_draws_it_at_rest() {
     reset_for_tests();
     let region = gpui::EntityId::from(7);

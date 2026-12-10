@@ -650,6 +650,8 @@ struct Motion {
     reduced_override: Option<bool>,
     /// Frames requested because something was moving, over the process's life.
     requested: u64,
+    /// Set while a layer no region reads is built (`drawn_here`): what moves there is the view's alone.
+    local_only: bool,
 }
 
 thread_local! {
@@ -693,6 +695,9 @@ impl Motion {
     /// Records that something on screen is still moving, for the view being built, or for every view when no view is
     /// being built (the caller then draws somewhere this module cannot tell).
     fn mark_active(&mut self) {
+        if self.local_only {
+            return self.mark_local();
+        }
         match self.view {
             Some(view) => {
                 self.active_views.insert(view);
@@ -1601,6 +1606,19 @@ pub(in crate::ui) fn effective_focus(focused: bool, visible: bool, always: bool)
 /// Asks for a frame after this one: something that never settles (a looping animation) is on screen.
 pub fn keep_animating() {
     with(|motion| motion.mark_active());
+}
+
+/// Builds a layer that the view being built draws by itself and that no region reads (the tooltips): what moves in
+/// it asks for the next frame of that view alone, as [`keep_animating_here`] does. In the main view its regions then
+/// keep their frames while it moves.
+pub fn drawn_here<R>(build: impl FnOnce() -> R) -> R {
+    if super::regions::hover_wake_legacy() {
+        return build();
+    }
+    let was = with(|motion| std::mem::replace(&mut motion.local_only, true));
+    let built = build();
+    with(|motion| motion.local_only = was);
+    built
 }
 
 /// As [`keep_animating`], for a looping animation that the view being built draws by itself and that changes

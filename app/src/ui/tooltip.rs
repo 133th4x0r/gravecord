@@ -1487,6 +1487,11 @@ impl Root {
 
     /// The tooltips of the window `layer` (`None` for the main window): those whose element was hovered there.
     pub(super) fn tip_layer_in(&self, layer: Option<WindowId>) -> Vec<AnyElement> {
+        // The tooltips are the main view's own layer: what moves in them redraws it alone, not its regions.
+        super::motion::drawn_here(|| self.build_tip_layer(layer))
+    }
+
+    fn build_tip_layer(&self, layer: Option<WindowId>) -> Vec<AnyElement> {
         let popout = self.popout_window();
         #[cfg(feature = "capture")]
         let wanted_key = self.tip.as_ref().map(|active| active.key.clone());
