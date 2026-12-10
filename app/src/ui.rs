@@ -18308,7 +18308,7 @@ impl Render for Root {
         let feed = (self.data_revision, self.guild, self.ready);
         let feed_changed = changed(&mut self.prepared.inventory, feed);
         self.prepare_inventory_feed(feed_changed, cx);
-        self.prepare_inventory_popout();
+        self.prepare_inventory_popout(cx);
         self.search_field(window, cx);
         // The chat column less the message's 72px gutter and its 24 + 16px right padding.
         // The member list in a guild or group DM, the profile beside a 1:1 DM.
@@ -18786,10 +18786,11 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                // The activity popout takes Escape, and closes on it only when it showed in keyboard mode (289287).
                 if keys.key == "escape"
                     && this.picker.is_none()
                     && this.profile.is_none()
-                    && this.close_inventory_popout()
+                    && this.request_close_inventory_popout(cx)
                 {
                     cx.notify();
                     cx.stop_propagation();

@@ -480,6 +480,13 @@ pub(in crate::ui) fn surface_cover(radius: f32) -> Option<AnyElement> {
     cover_with(radius, 0., 0.42 + amount * 0.28, 0.45 + amount * 0.3)
 }
 
+/// A hovered member list card (`--background-gradient-higher` of `.custom-client-theme`, 419070): the window's gradient
+/// under a `0.325 + amount * 0.5 * 0.65` white (light) or `0.42 + amount * 0.4 * 0.7` black (dark) layer.
+pub(in crate::ui) fn surface_higher_cover(radius: f32) -> Option<AnyElement> {
+    let amount = custom_mix_amount().unwrap_or(1.);
+    cover_with(radius, 0., 0.325 + amount * 0.325, 0.42 + amount * 0.28)
+}
+
 /// How much of a surface covers the rows at `y` px down a fade that becomes the surface at `solid_at` px: the
 /// complement of the scroller's mask (`linear-gradient(180deg, #000, transparent <solid_at>)` at the bottom).
 pub(in crate::ui) fn fade_coverage(y: f32, solid_at: f32) -> f32 {
