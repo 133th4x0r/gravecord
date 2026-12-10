@@ -652,6 +652,7 @@ impl Root {
             self.hovered = None;
             self.hovered_rail_dm = None;
             self.hovered_nameplate = None;
+            self.hovered_group_member = None;
             self.account_panel_hovered = false;
             self.group_header_hover = false;
             self.hovered_welcome = false;

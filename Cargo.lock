@@ -3913,7 +3913,7 @@ dependencies = [
 
 [[package]]
 name = "gravecord"
-version = "0.5.3"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3946,6 +3946,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "iana-time-zone",
+ "icu_segmenter",
  "image",
  "ksni",
  "log",

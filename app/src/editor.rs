@@ -444,8 +444,6 @@ pub struct Editor {
     masked: bool,
     /// A form field: Enter reports `Submit` with no text and leaves the field as it is.
     keeps_text: bool,
-    /// Shows its text and placeholder but takes no input: the composer of a channel this account may not post in.
-    read_only: bool,
     /// Underlines misspelled words (the composer).
     spell: Option<Spell>,
     /// Styles the typed markdown while the preview setting is on (the composer).
@@ -457,6 +455,9 @@ pub struct Editor {
     /// Keeps the visual column across short lines and the side of a soft-wrap boundary.
     vertical: Option<VerticalMove>,
     tab_stop: bool,
+    /// A read-only text area (`readOnly`, `canFocus: false`): keys, input methods, presses, pasting, inserting and
+    /// Enter do nothing, while `set_text` still swaps the text it keeps.
+    disabled: bool,
     /// How each void of the text is drawn (the composer's mentions and custom emoji); a token with no look is text.
     looks: Rc<std::collections::HashMap<AtomKind, Rc<AtomLook>>>,
 }
@@ -503,13 +504,13 @@ impl Editor {
             reports_all_edits: false,
             masked: false,
             keeps_text: false,
-            read_only: false,
             align_end: false,
             spell: None,
             markdown: false,
             tokens: None,
             vertical: None,
             tab_stop: false,
+            disabled: false,
             looks: Rc::default(),
         }
     }
@@ -612,21 +613,6 @@ impl Editor {
             self.buffer.set_caret(anchor);
             self.buffer.select_to(head);
         }
-    }
-
-    /// A read-only field draws its text and its placeholder but takes nothing: no key, no press, no input method. The
-    /// composer of a channel this account cannot send messages in reads that way.
-    pub fn set_read_only(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.read_only == on {
-            return;
-        }
-        self.read_only = on;
-        if on {
-            self.buffer.commit_composition();
-            self.drag.end();
-            self.vertical = None;
-        }
-        cx.notify();
     }
 
     /// The field styles typed markdown as the message will read while "Preview emoji, mentions, and markdown syntax
@@ -828,7 +814,7 @@ impl Editor {
     }
 
     pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
-        if self.masked || self.buffer.selection().is_empty() {
+        if self.disabled || self.masked || self.buffer.selection().is_empty() {
             return;
         }
         self.copy_selection(cx);
@@ -839,6 +825,9 @@ impl Editor {
     }
 
     pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.insert(&text, cx);
         }
@@ -889,6 +878,15 @@ impl Editor {
             self.focus = self.focus.clone().tab_index(0).tab_stop(on);
             cx.notify();
         }
+    }
+
+    /// Makes the field read-only, or takes input again. The text it holds is kept either way.
+    pub fn set_disabled(&mut self, on: bool) {
+        self.disabled = on;
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
     }
 
     pub fn set_text(&mut self, text: &str) {
@@ -968,6 +966,9 @@ impl Editor {
 
     /// Types `text` at the caret, replacing any selection, as a paste would.
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         self.vertical = None;
         self.buffer.insert(text);
         cx.emit(EditorEvent::Edited);
@@ -997,6 +998,9 @@ impl Editor {
         text: &str,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         self.vertical = None;
         self.buffer.replace(Some(range), text);
         cx.emit(EditorEvent::Edited);
@@ -1005,7 +1009,7 @@ impl Editor {
 
     /// Enter. An empty field still submits, because the composer may have files to send; listeners decide.
     pub fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.disabled {
             return;
         }
         self.vertical = None;
@@ -1072,9 +1076,7 @@ impl Editor {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A read-only field takes no key; the app's own shortcuts still see it.
-        if self.read_only {
-            cx.propagate();
+        if self.disabled {
             return;
         }
         let stroke = &event.keystroke;
@@ -1261,7 +1263,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.disabled {
             return;
         }
         self.vertical = None;
@@ -1379,7 +1381,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.disabled {
             return;
         }
         self.vertical = None;
@@ -1401,7 +1403,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.disabled {
             return;
         }
         self.vertical = None;
@@ -1469,11 +1471,7 @@ impl Render for Editor {
             .id("editor")
             .w_full()
             .track_focus(&self.focus)
-            .cursor(if self.read_only {
-                CursorStyle::Arrow
-            } else {
-                CursorStyle::IBeam
-            })
+            .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(
@@ -1915,7 +1913,6 @@ impl Element for EditorElement {
             marks,
             align_end,
             vertical,
-            read_only,
         ) = {
             let editor = self.editor.read(cx);
             (
@@ -1937,7 +1934,6 @@ impl Element for EditorElement {
                 editor.spell_marks(editor.focus.is_focused(window)),
                 editor.align_end,
                 editor.vertical,
-                editor.read_only,
             )
         };
         let signature = self.editor.read(cx).blink_signature();
@@ -1982,8 +1978,7 @@ impl Element for EditorElement {
             laid.line_height = px(style.line_height);
         }
         drag::paint_listeners(&self.editor, window, cx);
-        // A read-only field draws no caret, though it may hold the focus.
-        let focused = focus.is_focused(window) && !read_only;
+        let focused = focus.is_focused(window);
         let active = window.is_window_active();
         let caret_shown = {
             let mut state = laid.borrow_mut();
@@ -2474,6 +2469,97 @@ mod navigation_tests {
     }
 
     #[gpui::test]
+    fn long_inline_code_wraps_in_the_field_and_grows_it(cx: &mut gpui::TestAppContext) {
+        crate::markup_preview::set_enabled(true);
+        let window = cx.open_window(size(px(180.), px(600.)), |_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_markdown_preview(true);
+            editor
+        });
+        // The third breaks at the code's spaces, which hang past the row's end, so its rows are not held to the width.
+        let cases = [
+            (format!("`{}`", "a".repeat(120)), true),
+            (format!("`{}`{}", "a".repeat(40), "b".repeat(80)), true),
+            (format!("say `{}` ok", "c d ".repeat(30)), false),
+        ];
+        for (text, unbroken) in cases {
+            window
+                .update(cx, |editor, _, cx| {
+                    editor.set_text(&text);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |editor, window, cx| {
+                    let laid = editor.laid.borrow();
+                    let bounds = laid.bounds.expect("the field was laid out");
+                    let line_height = laid.line_height();
+                    let [(line, 0)] = laid.lines.as_slice() else {
+                        panic!("one paragraph");
+                    };
+                    assert!(
+                        matches!(line, Line::Rich(_)),
+                        "{text}: code makes a rich line"
+                    );
+                    let rows = (line.height(line_height) / line_height).round() as usize;
+                    assert!(rows >= 3, "{text}: {rows} rows");
+                    assert!(
+                        !unbroken || line.width(line_height) <= bounds.size.width,
+                        "{text}: {:?} wider than {:?}",
+                        line.width(line_height),
+                        bounds.size.width
+                    );
+                    // The field grows by one line per row.
+                    assert_eq!(bounds.size.height, line_height * rows as f32, "{text}");
+                    // The caret at the end sits on the last row, within the field.
+                    let end = laid.position(text.len()).unwrap();
+                    assert_eq!(end.y, line_height * (rows - 1) as f32, "{text}");
+                    assert!(end.x <= bounds.size.width, "{text}");
+                    // Selecting everything paints one box per row, each inside the field.
+                    let boxes = laid.selection_bounds(0..text.len());
+                    assert_eq!(boxes.len(), rows, "{text}");
+                    for rect in &boxes {
+                        assert!(
+                            !unbroken || rect.origin.x + rect.size.width <= bounds.size.width,
+                            "{text}"
+                        );
+                    }
+                    // A press on the last row's start lands on that row.
+                    let row_start = laid.index_at(point(px(0.), end.y + line_height / 2.));
+                    assert_eq!(laid.position(row_start).unwrap().y, end.y, "{text}");
+                    drop(laid);
+                    // Up from the end goes to the row above; down comes back to the end.
+                    fn press(
+                        editor: &mut Editor,
+                        key: &'static str,
+                        window: &mut Window,
+                        cx: &mut Context<Editor>,
+                    ) {
+                        editor.on_key(
+                            &KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    editor.buffer.set_caret(text.len());
+                    press(editor, "up", window, cx);
+                    let caret = editor.buffer.caret();
+                    let above = editor.laid.borrow().position(caret).unwrap();
+                    assert_eq!(above.y, end.y - line_height, "{text}");
+                    assert!(caret < text.len(), "{text}");
+                    press(editor, "down", window, cx);
+                    assert_eq!(editor.buffer.caret(), text.len(), "{text}");
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
     fn vertical_keys_keep_column_selection_and_wrapped_row(cx: &mut gpui::TestAppContext) {
         let window = cx.open_window(size(px(180.), px(200.)), |_, cx| Editor::new(style(), cx));
         cx.run_until_parked();
@@ -2575,6 +2661,55 @@ mod navigation_tests {
             })
             .unwrap();
         assert_eq!(*events.borrow(), vec!["submit"]);
+    }
+
+    #[gpui::test]
+    fn a_disabled_editor_keeps_its_text_and_takes_no_input(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, cx| Editor::new(style(), cx));
+        let editor = window.root(cx).unwrap();
+        let events: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>> = Default::default();
+        let recorded = events.clone();
+        let _sub = window
+            .update(cx, |_, _, cx| {
+                cx.subscribe(&editor, move |_, _, event, _| match event {
+                    EditorEvent::Submit(_) => recorded.borrow_mut().push("submit"),
+                    EditorEvent::Edited => recorded.borrow_mut().push("edited"),
+                    EditorEvent::Cancel => recorded.borrow_mut().push("cancel"),
+                })
+            })
+            .unwrap();
+        window
+            .update(cx, |editor, window, cx| {
+                editor.set_text("draft");
+                editor.set_disabled(true);
+                let key = |key: &str, character: Option<&str>| KeyDownEvent {
+                    keystroke: gpui::Keystroke {
+                        modifiers: gpui::Modifiers::default(),
+                        key: key.to_owned(),
+                        key_char: character.map(str::to_owned),
+                    },
+                    is_held: false,
+                    prefer_character_input: true,
+                };
+                editor.on_key(&key("a", Some("a")), window, cx);
+                editor.on_key(&key("backspace", None), window, cx);
+                editor.on_key(&key("enter", None), window, cx);
+                editor.replace_text_in_range(None, "typed", window, cx);
+                editor.insert(":smile:", cx);
+                editor.replace_range(0..5, "x", cx);
+                editor.submit(cx);
+                assert_eq!(editor.text(), "draft");
+                // A press neither focuses the field nor moves the caret.
+                editor.on_mouse_down(&MouseDownEvent::default(), window, cx);
+                assert!(!editor.focus.is_focused(window));
+                // Swapping drafts still works, and input comes back with the permission.
+                editor.set_text("other draft");
+                editor.set_disabled(false);
+                editor.insert("!", cx);
+                assert_eq!(editor.text(), "other draft!");
+            })
+            .unwrap();
+        assert_eq!(*events.borrow(), vec!["edited"]);
     }
 
     #[gpui::test]

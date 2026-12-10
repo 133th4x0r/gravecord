@@ -456,6 +456,7 @@ impl Root {
                 self.member_action.is_some(),
                 self.group_edit.is_some(),
                 self.group_leave.is_some(),
+                self.group_transfer_owner.is_some(),
                 self.security_actions.is_some(),
                 self.sent_edit.is_some(),
                 self.upload_error.is_some(),
@@ -720,6 +721,9 @@ impl Root {
     }
 
     pub(in crate::ui) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer_disabled() {
+            return;
+        }
         let handle = self.composer.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
     }
@@ -1047,7 +1051,8 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.composer_reachable() {
+        // A read-only text area cannot take focus (`canFocus: false`), and a global paste into it does nothing.
+        if !self.composer_reachable() || self.composer_disabled() {
             return false;
         }
         self.focus_composer(window, cx);

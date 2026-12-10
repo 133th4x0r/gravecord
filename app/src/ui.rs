@@ -556,6 +556,8 @@ struct AvatarPrepKey {
     full_profile_user: Option<Id>,
     editor_open: bool,
     status_open: bool,
+    /// The open clip editor (its generation): its avatars join the prepared set.
+    clips_editor: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -624,6 +626,24 @@ pub(crate) fn set_theme(theme: Theme) {
 /// (`ColorResolve({theme, saturation})`, module 413599). Set each frame from the Saturation slider.
 static SATURATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
+/// Set while the standalone login screen is active so user CSS themes, client theme overlays,
+/// and plugin theme tints from a prior session never bleed into the login interface.
+static THEME_OVERRIDES_SUSPENDED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Resets session theme state and suspends user theme overrides for the standalone login screen.
+pub(crate) fn enter_login_theme() {
+    THEME_OVERRIDES_SUSPENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+    set_theme(Theme::Darker);
+    set_saturation(1.0);
+    settings::client_theme::reset_for_login();
+}
+
+/// Re-enables user theme overrides when an authenticated session starts.
+pub(crate) fn leave_login_theme() {
+    THEME_OVERRIDES_SUSPENDED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn set_saturation(factor: f32) {
     SATURATION.store(
         factor.clamp(0., 1.).to_bits(),
@@ -643,6 +663,9 @@ fn desaturated(colour: Rgba, factor: f32) -> Rgba {
 }
 
 pub(crate) fn color(name: &str) -> Rgba {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return rgba(theme().color(name));
+    }
     // Not in the pinned client: a plugin's colour scope (MessageLogger's deleted text, `plugin_hooks/message_logger.rs`).
     let name = plugin_hooks::scoped_token(name).unwrap_or(name);
     let colour = crate::themes::color_override(name, theme())
@@ -996,6 +1019,8 @@ pub struct Root {
     combobox: Option<ds::combobox::Focused>,
     onboarding_prompts: onboarding_prompts::Store,
     hovered_nameplate: Option<Id>,
+    /// The group DM member list row under the pointer.
+    hovered_group_member: Option<Id>,
     /// The pointer is over the bottom-left user panel row (renders animated nameplate + username roll).
     account_panel_hovered: bool,
     /// The pointer is on a DM's welcome block (891522 animates the styled name then).
@@ -1507,6 +1532,8 @@ pub struct Root {
     inbox_read: HashSet<Id>,
     inbox_collapsed: HashSet<Id>,
     gifs: Option<gifs::Gifs>,
+    /// The GIF provider key (`"tenor"`, `"giphy"`, `"klipy"`) that populated `fetched["gifs:*"]`.
+    gif_cache_provider: Option<&'static str>,
     sticker_ui: stickers::Stickers,
     /// The favourite GIFs once this session changed them; until then the settings fetch is read.
     favorite_gifs: Option<Vec<dc_proto::frecency::FavoriteGif>>,
@@ -1525,6 +1552,7 @@ pub struct Root {
     favorite_nickname: Option<favorite_nickname::Dialog>,
     group_edit: Option<group_manage::Edit>,
     group_leave: Option<group_manage::Leave>,
+    group_transfer_owner: Option<group_manage::TransferOwner>,
     /// Kick, Ban, Timeout and Remove Timeout of a member's menu.
     member_action: Option<member_actions::Dialog>,
     quick_switcher: Option<quickswitcher::QuickSwitcher>,
@@ -1660,6 +1688,11 @@ pub struct Root {
     tip: Option<tooltip::Active>,
     /// The target whose delayed tooltip is waiting for the pointer to rest.
     tip_pending: Option<SharedString>,
+    /// The open, delay and close of a tooltip the pointer can reach (`Tip::held`): its target and its box both hold
+    /// it open.
+    tip_hover: hover_popout::HoverPopout,
+    /// Whether the pointer is over the clickable part of a reachable tooltip (`reactionTooltipInner:hover`).
+    tip_inner_hover: bool,
     pub(super) active_menu_slider_drag: Option<menu_slider::ActiveSliderDrag>,
     /// Channels whose first message has been loaded: the welcome goes above it.
     /// Width of a message's content column, set each frame: media never grows past it (`max-width: 100%`).
@@ -1822,11 +1855,21 @@ impl Root {
         // `beforeunload` (module 84046): quitting saves the open channel's text at once.
         cx.on_app_quit(|this, cx| {
             this.flush_draft(cx);
-            async {}
+            this.flush_audio_sync();
+            crate::storage::flush();
+            let requests = this.requests.clone();
+            let executor = cx.background_executor().clone();
+            async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                while requests.settings_writes_pending() && std::time::Instant::now() < deadline {
+                    executor.timer(std::time::Duration::from_millis(25)).await;
+                }
+            }
         })
         .detach();
         cx.on_release(|this, cx| {
             this.flush_draft(cx);
+            this.flush_audio_sync();
             this.release_nameplates(cx);
             this.release_member_avatars(cx);
             this.release_inline_videos(cx);
@@ -1836,6 +1879,7 @@ impl Root {
         })
         .detach();
         audio_menu::restore_audio_prefs();
+        last_channel::stop_recording();
         // The background updater reaches this session's window through the same channel as the tray.
         crate::updater::attach(updates.clone());
         let voice = settings::VoiceState::restore();
@@ -1947,6 +1991,7 @@ impl Root {
             combobox: None,
             onboarding_prompts: Default::default(),
             hovered_nameplate: None,
+            hovered_group_member: None,
             account_panel_hovered: false,
             hovered_welcome: false,
             group_header_hover: false,
@@ -2272,6 +2317,7 @@ impl Root {
             inbox_read: HashSet::new(),
             inbox_collapsed: HashSet::new(),
             gifs: None,
+            gif_cache_provider: None,
             sticker_ui: stickers::Stickers::default(),
             favorite_gifs: None,
             emoji_favorites: None,
@@ -2287,6 +2333,7 @@ impl Root {
             favorite_nickname: None,
             group_edit: None,
             group_leave: None,
+            group_transfer_owner: None,
             member_action: None,
             quick_switcher: None,
             activity_shelf: None,
@@ -2381,6 +2428,8 @@ impl Root {
             last_typing_sent: None,
             tip: None,
             tip_pending: None,
+            tip_hover: Default::default(),
+            tip_inner_hover: false,
             active_menu_slider_drag: None,
             content_width: 793.,
             media_width_override: Cell::new(None),
@@ -2825,10 +2874,6 @@ impl Root {
             Update::SpotifySocket { account, connected } => {
                 self.spotify_socket_changed(&account, connected, cx);
             }
-            Update::SpotifySyncConfirmed {
-                generation,
-                drift_ms,
-            } => self.spotify_sync_confirmed(generation, drift_ms, cx),
             Update::SpotifyReply { request, reply } => self.spotify_reply(request, reply, cx),
             Update::Slowmode {
                 channel,
@@ -3062,8 +3107,9 @@ impl Root {
                 self.channel_info_check();
                 // Another session changed the status or the custom status: the account's own presence follows.
                 if name == "USER_SETTINGS_PROTO_UPDATE" {
-                    // Another session's change (`nC(!0)`); the answer to our own write (`wasSaved`) is ours already.
-                    if data["wasSaved"] != true {
+                    // Another session's change (`nC(!0)`); the answer to our own write (`wasSaved`) is ours already,
+                    // and partial updates without field 16 (`audio_context_settings`) must not prune local volumes.
+                    if local_audio::proto_update_should_sync_audio(&data) {
                         self.account_audio_changed(true);
                     }
                     self.keep_settings_for_start();
@@ -3183,6 +3229,7 @@ impl Root {
                 self.message_notifier_dispatch(&name, &data, cx);
                 plugin_hooks::reaction_timestamps::observe_dispatch(&name, &data);
                 self.who_reacted_dispatch(&name, &data);
+                self.reactors_dispatch(&name, &data);
                 if name == "MESSAGE_REACTION_ADD"
                     && let Some(cid) = data["channel_id"]
                         .as_str()
@@ -3214,6 +3261,9 @@ impl Root {
                 }
                 if name == "MESSAGE_CREATE" {
                     self.notify_message(&data, cx);
+                }
+                if name == "THREAD_CREATE" {
+                    self.notify_forum_post(&data, cx);
                 }
                 if name == "CHANNEL_UPDATE"
                     && let Some(channel) = data["id"].as_str().and_then(|id| id.parse().ok())
@@ -3315,9 +3365,9 @@ impl Root {
                     self.refresh_start_members();
                     self.guild_subscriptions_connection_open();
                     if let Some((prev_guild, prev_channel)) = ready_prev_place {
-                        self.reconcile_after_ready(prev_guild, prev_channel);
+                        self.reconcile_after_ready(prev_guild, prev_channel, cx);
                     } else {
-                        self.after_ready();
+                        self.after_ready(cx);
                     }
                     if start_cache::enabled() {
                         let trimming = std::time::Instant::now();
@@ -3347,6 +3397,13 @@ impl Root {
                             });
                         }
                     }
+                }
+                // `CHANNEL_DELETE` of `AppViewStore` (module 619921): a deleted DM is no longer the home link.
+                if name == "CHANNEL_DELETE"
+                    && data["guild_id"].is_null()
+                    && let Some(channel) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                {
+                    last_channel::forget_dm(channel);
                 }
                 if matches!(
                     name.as_str(),
@@ -3564,16 +3621,17 @@ impl Root {
             Update::SettingsWritten(answer) => {
                 // The last write was answered: what the server holds now, the changes of other sessions that were
                 // left out in between included. Merged, since everything this app wrote is in it already.
-                if let Some(proto) = answer
-                    && !self.requests.settings_writes_pending()
-                {
-                    self.apply_update(
-                        Update::Dispatch {
-                            name: "USER_SETTINGS_PROTO_UPDATE".to_owned(),
-                            data: serde_json::json!({"settings": {"type": 1, "proto": proto}, "partial": true, "wasSaved": true}),
-                        },
-                        cx,
-                    );
+                if !self.requests.settings_writes_pending() {
+                    self.audio_writes_settled();
+                    if let Some(proto) = answer {
+                        self.apply_update(
+                            Update::Dispatch {
+                                name: "USER_SETTINGS_PROTO_UPDATE".to_owned(),
+                                data: serde_json::json!({"settings": {"type": 1, "proto": proto}, "partial": true, "wasSaved": true}),
+                            },
+                            cx,
+                        );
+                    }
                 }
             }
             Update::Fetched { key, body } => {
@@ -4542,6 +4600,11 @@ impl Root {
                 if self.jump_to_handle_fetch(&key, &body, cx) {
                     return;
                 }
+                let key = match gifs::unwrap_provider_fetch_key(&key) {
+                    gifs::ProviderFetchKey::Stale => return,
+                    gifs::ProviderFetchKey::Current(canonical) => canonical,
+                    gifs::ProviderFetchKey::Other => key,
+                };
                 let gif_answer = key.starts_with("gifs:");
                 let profile = key
                     .strip_prefix("profile:")
@@ -4599,14 +4662,22 @@ impl Root {
                 }
                 // Search results: their authors' avatars, attachments, embeds, and custom emojis.
                 if key == search::RESULTS_KEY {
-                    let messages: Vec<Message> =
+                    let raw_messages: Vec<serde_json::Value> =
                         search::results_body(&self.fetched[&key])["messages"]
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .filter_map(|group| group.as_array().and_then(|group| group.first()))
-                            .filter_map(Message::from_value)
+                            .filter_map(|group| {
+                                group.as_array().and_then(|group| group.first()).cloned()
+                            })
                             .collect();
+                    for raw in &raw_messages {
+                        self.stores.merge_message_users(raw);
+                    }
+                    let messages: Vec<Message> = raw_messages
+                        .iter()
+                        .filter_map(Message::from_value)
+                        .collect();
                     self.prefetch_pin_assets(&messages);
                 }
                 // Who reacted: their avatars.
@@ -4617,8 +4688,10 @@ impl Root {
                         .flatten()
                         .filter_map(User::from_value)
                         .collect();
+                    // The modal's rows show the server avatar where there is one (`Avatar` under its guild id).
+                    let guild = self.view_reactions_guild();
                     for user in users {
-                        let (image, url) = avatar_source(&user);
+                        let (image, url) = self.guild_avatar_source_in(&user, guild);
                         self.request_image(image, url);
                     }
                 }
@@ -4633,6 +4706,9 @@ impl Root {
                             .map(|entry| entry["message"].clone())
                             .collect()
                     });
+                    for message in &list {
+                        self.stores.merge_message_users(message);
+                    }
                     let authors: Vec<User> = list
                         .iter()
                         .filter_map(|message| User::from_value(&message["author"]))
@@ -4792,13 +4868,16 @@ impl Root {
             }
             Update::Image { key, bytes } => {
                 if let Some(existing) = self.images.existing_if_identical(&key, &bytes) {
-                    self.image_arrived(&key);
+                    let network_back = self.image_arrived(&key);
                     self.start_picture_arrived(&key, &existing);
+                    if network_back {
+                        cx.notify();
+                    }
                     return;
                 }
                 let previous_thin_id = self.images.peek_thin_id(&key);
                 let format = image_format(&key, &bytes);
-                self.image_arrived(&key);
+                let network_back = self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
                 // A picture kept without its bytes gets them back: a refill that waited for them is decoded.
                 image_cache::adopt_bytes(&image, cx);
@@ -4816,6 +4895,11 @@ impl Root {
                 let picker_only = crate::net::is_picker_image(&key);
                 let shop = key.starts_with("shop:img:") && self.shop_active();
                 self.images.insert(key, image);
+                if network_back {
+                    // Pictures resting after the failures go out again as the views draw them.
+                    cx.notify();
+                    return;
+                }
                 if picker_only {
                     regions::wake_main(cx);
                     return;
@@ -4875,21 +4959,35 @@ impl Root {
                 message,
                 emoji,
                 add,
+                burst,
+                user,
             } => {
-                let (name, emoji_id) = menu::parse_reaction_route(&emoji);
-                self.stores
-                    .apply_own_reaction(channel, message, name, emoji_id, !add);
-                self.who_reacted_own_change(message, &emoji, false, !add);
+                if let Some(user) = user {
+                    // `et`'s catch (module 649963): the reactor a moderator could not remove comes back.
+                    match self.stores.users.get(&user).map(reaction_tip::user_value) {
+                        Some(value) => self.note_reactor(message, &emoji, burst, &value, true),
+                        None => self.load_reactors(cx),
+                    }
+                } else {
+                    // Only plain reactions were counted ahead of the server.
+                    if !burst {
+                        let (name, emoji_id) = menu::parse_reaction_route(&emoji);
+                        self.stores
+                            .apply_own_reaction(channel, message, name, emoji_id, !add);
+                        self.who_reacted_own_change(message, &emoji, false, !add);
+                    }
+                    self.note_own_reactor(message, &emoji, burst, !add);
+                }
             }
         }
         cx.notify();
     }
 
-    fn after_ready(&mut self) {
+    fn after_ready(&mut self, cx: &mut Context<Self>) {
         self.request_blocked_domains();
-        // The app starts where it was closed: the server last shown on the channel it was left on, or Home. A first
-        // start, and a server that is gone, open Home as the official client does: opening a server marks its
-        // channel read, and nobody chose that server.
+        // The app starts where it was closed: the server last shown on the channel it was left on, or the Home page
+        // last shown. A first start, and a server that is gone, open Friends as the official client does: opening a
+        // server marks its channel read, and nobody chose that server.
         if !self.keep_current_channel_restore_on_ready() {
             let saved = last_channel::last();
             let guild = saved
@@ -4908,8 +5006,22 @@ impl Root {
                     let channel = self.last_channel_of(guild_id);
                     self.select(guild_id, channel);
                 }
+                None if saved == Some(None) => {
+                    let page = last_channel::home_target(|channel| {
+                        self.stores
+                            .private_channels
+                            .iter()
+                            .any(|dm| dm.id == channel)
+                    });
+                    self.open_home_page(page, cx);
+                }
                 None => self.select_home(None),
             }
+        }
+        // A start drawn from the start cache waits for READY: its DM list may miss a conversation opened just before
+        // the app was closed, and the Friends it fell back to must not replace the saved page.
+        if !self.hydrated_from_cache {
+            last_channel::start_recording();
         }
         // Opening on the last place is not a step back can return from.
         self.history = history::History::default();
@@ -4931,7 +5043,13 @@ impl Root {
         self.maybe_open_frames_announcement();
     }
 
-    fn reconcile_after_ready(&mut self, prev_guild: Option<Id>, prev_channel: Option<Id>) {
+    fn reconcile_after_ready(
+        &mut self,
+        prev_guild: Option<Id>,
+        prev_channel: Option<Id>,
+        cx: &mut Context<Self>,
+    ) {
+        let first_ready = !last_channel::recording();
         match prev_guild {
             Some(guild_id) => {
                 if let Some(guild) = self.stores.guild(guild_id) {
@@ -4969,9 +5087,22 @@ impl Root {
                     self.guild = None;
                     self.channel = None;
                     self.rebuild_rows();
+                    // The start from the cache fell back to Friends for a DM it did not know yet: READY has it now.
+                    if first_ready && last_channel::last() == Some(None) {
+                        let page = last_channel::home_target(|channel| {
+                            self.stores
+                                .private_channels
+                                .iter()
+                                .any(|dm| dm.id == channel)
+                        });
+                        if last_channel::HomePage::of_route(&self.route()) != Some(page) {
+                            self.open_home_page(page, cx);
+                        }
+                    }
                 }
             }
         }
+        last_channel::start_recording();
         self.request_images();
         self.request_emoji_button();
         self.request_frecency();
@@ -5197,6 +5328,7 @@ impl Root {
         self.hovered_dm = None;
         self.hovered_rail_dm = None;
         self.hovered_nameplate = None;
+        self.hovered_group_member = None;
         self.account_panel_hovered = false;
         self.group_header_hover = false;
         self.hovered_welcome = false;
@@ -5754,11 +5886,11 @@ impl Root {
     }
 
     /// A picture arrived. When pictures were failing before it, the network works again: the ones resting after
-    /// transient failures go out at their next draw.
-    fn image_arrived(&mut self, key: &str) {
-        if self.images.retries.arrived(key) {
-            self.images.retries.online(image_retry::now_ms());
-        }
+    /// transient failures go out at their next draw, and true says every view must be drawn again for that draw to
+    /// come (a picture that arrived for one region alone redraws only that region).
+    fn image_arrived(&mut self, key: &str) -> bool {
+        self.images.retries.arrived(key)
+            && !self.images.retries.online(image_retry::now_ms()).is_empty()
     }
 
     /// Drains any on-demand image wants or resting/evicted misses recorded while building views.
@@ -6677,7 +6809,7 @@ impl Root {
                     let member_row_group =
                         SharedString::from(format!("member-row-grp-{member_user}"));
                     let custom_member_color = self.guild_author_color_opt(user.id, true);
-                    let offline = status == "offline";
+                    let dimmed = member_avatars::member_row_dimmed(status, member_selected);
                     let item = plugin_hooks::dragify::wrap_user_drag(
                         div().id(SharedString::from(format!("member-item-{member_user}"))),
                         member_user,
@@ -6695,7 +6827,9 @@ impl Root {
                         .rounded(px(8.))
                         .flex()
                         .items_center()
-                        .when(offline && !member_selected, |this| this.opacity(0.3))
+                        .when(dimmed, |this| {
+                            this.opacity(member_avatars::OFFLINE_MEMBER_OPACITY)
+                        })
                         .hover(|style| {
                             style.opacity(1.0).bg(color("--interactive-background-hover"))
                         })
@@ -6709,9 +6843,12 @@ impl Root {
                         .children(nameplate)
                         .child(self.member_avatar(
                             user,
-                            status,
+                            member_avatars::member_row_avatar_status(status),
                             first_decoration == Some(user.id),
-                            self.hovered_nameplate == Some(user.id) || member_selected,
+                            member_avatars::member_row_decoration_hovered(
+                                self.hovered_nameplate == Some(user.id),
+                                member_selected,
+                            ),
                             cx,
                         ))
                         .child(
@@ -7603,57 +7740,6 @@ impl Root {
             .find(|known| known.id == channel)
     }
 
-    /// Whether the open channel takes no messages from this account: a server channel whose Send Messages is denied,
-    /// or a thread whose parent channel denies Send Messages in Threads. The composer then reads as read-only (it
-    /// names the missing permission instead of the channel and takes no input) and sending refuses whatever asks.
-    fn channel_read_only(&self) -> bool {
-        self.read_only_in_channel(self.channel)
-    }
-
-    /// Whether `channel` takes no messages from this account (see [`Self::channel_read_only`]). A private channel
-    /// always takes them.
-    fn read_only_in_channel(&self, channel: Option<Id>) -> bool {
-        let Some(guild) = channel.and_then(|channel| self.stores.guild_of_channel(channel)) else {
-            return false;
-        };
-        let (Some(channel), Some(me)) = (channel, self.stores.me()) else {
-            return false;
-        };
-        if let Some(known) = guild.channels.iter().find(|known| known.id == channel) {
-            return !dc_state::permissions::can_in_channel(
-                guild,
-                known,
-                me,
-                dc_state::permissions::SEND_MESSAGES,
-            );
-        }
-        // A thread holds its parent channel's overwrites, and takes messages with Send Messages in Threads
-        // (module 818348).
-        guild
-            .threads
-            .iter()
-            .find(|thread| thread.id == channel)
-            .is_some_and(|thread| {
-                !guild
-                    .channels
-                    .iter()
-                    .find(|known| known.id == thread.parent_id)
-                    .is_some_and(|parent| {
-                        dc_state::permissions::can_in_channel(
-                            guild,
-                            parent,
-                            me,
-                            dc_state::permissions::SEND_MESSAGES_IN_THREADS,
-                        )
-                    })
-            })
-    }
-
-    /// Whether `thread` takes no messages from this account; the panel's own composer reads it too.
-    fn thread_read_only(&self, thread: &dc_state::Thread) -> bool {
-        self.read_only_in_channel(Some(thread.id))
-    }
-
     fn selectable_timestamp(&self, id: Id, label: String, size: f32, line: f32) -> Inline {
         let span = Span {
             text: label,
@@ -7898,7 +7984,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.composer.read(cx).focus_handle(cx).is_focused(window) {
+        if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
             return false;
         }
         let plain = !(keys.modifiers.control
@@ -8171,13 +8257,20 @@ impl Root {
         };
         if !self.translate_intercept_outgoing(&content, cx) {
             self.send(content);
+            if let Some(popout) = self.content_warning.as_ref() {
+                let held = popout.pending_content.clone();
+                self.composer.update(cx, |editor, _| {
+                    if editor.text().is_empty() && !held.is_empty() {
+                        editor.set_text(&held);
+                    }
+                });
+                cx.notify();
+            }
         }
     }
 
     fn send(&mut self, content: String) {
-        // A read-only channel takes nothing, however the send was started (the field takes no input, yet a plugin, a
-        // staged file or a command may still ask).
-        if self.screening_pending() || self.channel_read_only() {
+        if self.screening_pending() {
             return;
         }
         if let Some(ch) = self.channel {
@@ -9910,7 +10003,7 @@ impl Root {
             let hash = known.banner.as_deref()?;
             let key = format!("guild-banner:{}", known.id);
             if let Some(image) = self.images.get(&key) {
-                Some((key, image.clone()))
+                Some(image.clone())
             } else {
                 self.images.want(key, guild_banner_url(known.id, hash));
                 None
@@ -10116,7 +10209,9 @@ impl Root {
                         }
                         y += h;
                     }
-                    if row.kind == ChannelKind::Text || row.is_forum() {
+                    if matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
+                        || row.is_forum()
+                    {
                         let thread_meta = self.sidebar_threads(row.id);
                         let rendered_threads = self.thread_rows(row.id, cx);
                         for thread in thread_meta {
@@ -10278,16 +10373,6 @@ impl Root {
                 // Sits underneath the pinned 49px header and the transparent 81px scroll spacer,
                 // dimming smoothly as scrolled content rises over it.
                 let banner_img = guild_banner.clone();
-                // A GIF banner plays: its frames go through the GIF tile streamer, like every other animated
-                // picture; a still banner is drawn by the tile as it is.
-                let banner_layer = banner_img.map(|(key, image)| {
-                    let scale = self.ui_scale.get();
-                    let pixels = (
-                        (self.sidebar_width() * scale).round().max(1.) as u32,
-                        (130. * scale).round().max(1.) as u32,
-                    );
-                    self.gif_art_pixels(&key, image, pixels, 0., None, cx)
-                });
                 sidebar.child(
                     div()
                         .absolute()
@@ -10303,7 +10388,9 @@ impl Root {
                                 .w_full()
                                 .h(px(130.))
                                 .relative()
-                                .children(banner_layer)
+                                .children(banner_img.map(|image| {
+                                    img(image).size_full().object_fit(gpui::ObjectFit::Cover)
+                                }))
                                 .child(
                                     div()
                                         .absolute()
@@ -10837,11 +10924,12 @@ impl Root {
         // Module 993382 draws `useMicrophoneLottie(muted ? "unmute" : "mute")` and
         // `useDeafenLottie(deafened ? "undeafen" : "deafen")` (348858), the hover events on the button.
         let ptt_indicator = self.call.is_some() && self.kb_push_to_talk();
-        let self_speaking = self
-            .stores
-            .current_user
-            .as_ref()
-            .is_some_and(|me| self.speaking.contains(&me.id));
+        let self_speaking = !self.engine_mute()
+            && self
+                .stores
+                .current_user
+                .as_ref()
+                .is_some_and(|me| self.speaking.contains(&me.id));
         let toggle = |anim: lottie_icon::Anim,
                       state: &'static str,
                       muted: bool,
@@ -13703,11 +13791,11 @@ impl Root {
                 let group = SharedString::from(format!("reaction-{}-{pill_key}", message.id));
                 // Who reacted: the first three of the pill's kind, fetched once when the pointer first reaches it.
                 let kind = u8::from(burst);
-                let fetch_key = format!(
-                    "reactors3:{}:{}{}",
+                let fetch_key = reaction_tip::reactors_key(
+                    reaction_tip::TIP_REACTORS_PREFIX,
                     message.id,
-                    reaction_route_name(reaction),
-                    if burst { ":burst" } else { "" }
+                    &reaction_route_name(reaction),
+                    burst,
                 );
                 let fetch_route = format!(
                     "/channels/{}/messages/{}/reactions/{}?limit={}&type={kind}",
@@ -13729,15 +13817,15 @@ impl Root {
                         ),
                         count: count as usize,
                         burst: burst.then(|| reaction_tip::BurstPrompt::of(mine, premium)),
+                        channel: message.channel_id,
+                        message: message.id,
+                        route: reaction_route_name(reaction),
+                        reactions: std::sync::Arc::new(message.reactions.clone()),
                     },
                     Side::Top,
                 )
-                // A super reaction's popout waits 750ms (`t?750:500`).
-                .after(if burst {
-                    reaction_tip::BURST_DELAY_MS
-                } else {
-                    reaction_tip::DELAY_MS
-                })
+                // A super reaction's popout waits 750ms (`t?750:500`); the pointer can cross onto it.
+                .held(reaction_tip::timing(burst))
                 .spaced(8.);
                 let emoji_el = {
                     let base = self.reaction_emoji(reaction, image);
@@ -14819,9 +14907,9 @@ impl Root {
                 else {
                     return div().into_any_element();
                 };
-                // AutoMod's alert cards (module 117096 `iC` and `6829`): incident notifications and rule alerts.
-                if automod_alert::is_alert_card(message) {
-                    let line = self.automod_alert_line(message, cx);
+                // AutoMod's raid notification (module 117096 `iC`).
+                if automod_alert::is_raid_card(message) {
+                    let line = self.automod_raid_line(message, cx);
                     return self.system_row(message, *head, line, cx);
                 }
                 // Not in the pinned client: MessageLogger draws a deleted message's row in red
@@ -16450,16 +16538,10 @@ impl Root {
     }
 
     fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // A read-only channel names the missing permission in place of the channel (module 989161's
-        // `textAreaPlaceholder`: "You do not have permission to send messages in this channel.", `IYKTTc`), and the
-        // field takes no input.
-        let read_only = self.channel_read_only();
         // A thread's composer quotes its name: Message "name".
         // Module 480870: "Message {channel}" (`8lzR/R`, a DM's `4c+CAx`) with the channel's name as module 47167
         // writes it (`#name`, `@name`, `"thread"`).
-        let placeholder = if read_only {
-            dc_intl::t("IYKTTc").to_owned()
-        } else if self.current_thread().is_some() {
+        let placeholder = if self.current_thread().is_some() {
             dc_intl::t!("8lzR/R", channel = format!("\"{}\"", self.channel_title()))
         } else {
             // A voice or stage channel's chat names it without the hash (docked or full view).
@@ -16481,9 +16563,30 @@ impl Root {
                 dc_intl::t!("8lzR/R", channel = channel)
             }
         };
-        self.composer.update(cx, |composer, cx| {
-            composer.set_placeholder(placeholder);
-            composer.set_read_only(read_only, cx);
+        // Module 989161 `nS`: without Send Messages (or in a thread locked or closed to the account) the text area is
+        // read-only and module 84046 `getPlaceholder` shows `IYKTTc` in place of the channel's hint, unless a lurker or
+        // pending member previews a channel open to @everyone. The draft stays, hidden (`_emptyRichValue`).
+        let chat_input = self.chat_input();
+        let disabled = chat_input.is_some_and(|input| input.disabled);
+        let shows_disabled = chat_input.is_some_and(|input| input.shows_disabled());
+        // `(!eB || eG)`: the "+" stays while the account may still create threads here.
+        let plus_shown = !disabled || chat_input.is_some_and(|input| input.can_create_threads());
+        let placeholder = if shows_disabled {
+            dc_intl::t("IYKTTc").to_owned()
+        } else {
+            placeholder
+        };
+        // `.innerDisabled_2x8-Qn` is `cursor: not-allowed`; `.textAreaDisabled_2x8-Qn` takes no pointer events.
+        let text_cursor = if shows_disabled {
+            gpui::CursorStyle::OperationNotAllowed
+        } else if disabled {
+            gpui::CursorStyle::Arrow
+        } else {
+            gpui::CursorStyle::IBeam
+        };
+        self.composer.update(cx, |composer, _| {
+            composer.set_placeholder(placeholder.clone());
+            composer.set_disabled(disabled);
         });
         let ping = self.reply_ping;
         let reply_bar = self.replying.as_ref().map(|message| {
@@ -17092,10 +17195,9 @@ impl Root {
         let send_button = self
             .pref_on("enable_send_button_outside_experiment", false)
             .then(|| {
-                // A read-only channel's button never sends: the composer takes no text.
-                let empty = read_only
-                    || (self.composer.read(cx).text().is_empty()
-                        && self.pending_files.is_empty());
+                // `disabled: C || G` of module 4025: a read-only composer's button stays, disabled.
+                let empty = disabled
+                    || (self.composer.read(cx).text().is_empty() && self.pending_files.is_empty());
                 let light = matches!(theme(), Theme::Light);
                 div()
                     .flex()
@@ -17169,9 +17271,13 @@ impl Root {
                     .children(self.slash_popup(cx))
                     .children(self.option_popup(cx))
                     .children(self.launcher_popup(cx))
-                    .children(self.length_counter(cx))
-                    // Not in the pinned client: CharacterCounter (`plugin_hooks/character_counter.rs`).
-                    .children(self.character_counter(cx))
+                    // `tD` of module 989161: no character count while the text area is disabled.
+                    .when(!disabled, |composer| {
+                        composer
+                            .children(self.length_counter(cx))
+                            // Not in the pinned client: CharacterCounter (`plugin_hooks/character_counter.rs`).
+                            .children(self.character_counter(cx))
+                    })
                     .min_h(px(58.))
                     .rounded(px(8.))
                     .when(settings::client_theme::active().is_none(), |composer| {
@@ -17182,7 +17288,8 @@ impl Root {
                     .flex()
                     .flex_col()
                     .children(self.file_upload_progress_bar(cx))
-                    .children(self.upload_area(cx))
+                    // `canAttachFiles` (module 102077): attachments need Send Messages and Attach Files.
+                    .children(self.upload_area(cx).filter(|_| !disabled))
                     .children(reply_bar)
                     .children(self.schedule_bar(cx))
                     .child(match self.voice_bar(cx) {
@@ -17192,11 +17299,7 @@ impl Root {
                             .items_start()
                             .pl(px(11.))
                             .pr(px(12.))
-                            .cursor(if read_only {
-                                gpui::CursorStyle::Arrow
-                            } else {
-                                gpui::CursorStyle::IBeam
-                            })
+                            .cursor(text_cursor)
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -17208,7 +17311,7 @@ impl Root {
                                     });
                                 }),
                             )
-                            .child(
+                            .children(plus_shown.then(|| {
                                 div()
                                     .id("attach")
                                     .mt(px(12.))
@@ -17226,17 +17329,20 @@ impl Root {
                                             }),
                                         )
                                     })
-                                    .child(tool("attach", cx).on_click(cx.listener(|this, _, _, cx| {
-                                        if plugin_hooks::better_upload_button() {
-                                            this.pick_files(cx);
-                                        } else {
-                                            this.toggle_plus_menu(cx);
-                                        }
-                                    }))),
-                            )
+                                    .child(tool("attach", cx).on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if plugin_hooks::better_upload_button() {
+                                                this.pick_files(cx);
+                                            } else {
+                                                this.toggle_plus_menu(cx);
+                                            }
+                                        },
+                                    )))
+                            }))
                             .child(
                                 div()
-                                    .ml(px(20.))
+                                    // `.sansAttachButton_2x8-Qn`: the text starts `calc(var(--space-16) - 1px)` in.
+                                    .ml(px(if plus_shown { 20. } else { 15. - 11. }))
                                     .flex_1()
                                     .min_w(px(0.))
                                     .py(px(17.))
@@ -17250,11 +17356,7 @@ impl Root {
                                     .track_scroll(&self.composer_scroll)
                                     // The padding above and under the text belongs to the text area: a press there
                                     // focuses it like one on the text.
-                                    .cursor(if read_only {
-                                        gpui::CursorStyle::Arrow
-                                    } else {
-                                        gpui::CursorStyle::IBeam
-                                    })
+                                    .cursor(text_cursor)
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -17279,22 +17381,39 @@ impl Root {
                                             } else {
                                                 0.
                                             }))
-                                            .on_mouse_up(
-                                                MouseButton::Right,
-                                                cx.listener(
-                                                    |this,
-                                                     event: &gpui::MouseUpEvent,
-                                                     window,
-                                                     cx| {
-                                                        this.open_composer_menu(
-                                                            event.position,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ),
-                                            )
-                                            .child(self.composer.clone()),
+                                            .when(!disabled, |text| {
+                                                text.on_mouse_up(
+                                                    MouseButton::Right,
+                                                    cx.listener(
+                                                        |this,
+                                                         event: &gpui::MouseUpEvent,
+                                                         window,
+                                                         cx| {
+                                                            this.open_composer_menu(
+                                                                event.position,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ),
+                                                )
+                                                .child(self.composer.clone())
+                                            })
+                                            // The read-only text area shows its placeholder over an empty value,
+                                            // one line cut with an ellipsis like the editor's own hint.
+                                            .when(disabled, |text| {
+                                                text.child(
+                                                    div()
+                                                        .w_full()
+                                                        .truncate()
+                                                        .text_size(px(crate::editor::FONT_SIZE))
+                                                        .line_height(px(crate::editor::LINE_HEIGHT))
+                                                        .text_color(color(
+                                                            "--channel-text-area-placeholder",
+                                                        ))
+                                                        .child(placeholder.clone()),
+                                                )
+                                            }),
                                     )
                                     .child(caret_follow(
                                         self.composer.clone(),
@@ -17311,7 +17430,9 @@ impl Root {
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
-                                    .when(show_chat_buttons, |this| {
+                                    // Module 4025: gift, GIF, sticker, emoji and the app launcher are gone while
+                                    // the text area is disabled.
+                                    .when(show_chat_buttons && !disabled, |this| {
                                         this.children(preview_button)
                                             // Not in the pinned client: SendTimestamps' button
                                             // (`plugin_hooks/send_timestamps.rs`).
@@ -17602,7 +17723,7 @@ fn role_tint(color: u32, alpha: f32) -> Hsla {
 }
 
 /// A rounded box behind inline text: mentions, stamps and spoilers.
-fn pill(padding: f32, radius: f32, background: &str) -> BoxStyle {
+pub(crate) fn pill(padding: f32, radius: f32, background: &str) -> BoxStyle {
     BoxStyle {
         picture: None,
         icon: None,
@@ -17686,7 +17807,7 @@ fn reaction_row_padding() -> (f32, f32) {
     (container_top + top, below.max(0.))
 }
 
-fn inline_code_box() -> BoxStyle {
+pub(crate) fn inline_code_box() -> BoxStyle {
     BoxStyle {
         picture: None,
         icon: None,
@@ -17698,6 +17819,7 @@ fn inline_code_box() -> BoxStyle {
         radius: px(4.),
         text_line_height: px(18.),
         text_top: px(2.),
+        wrap: true,
         ..BoxStyle::default()
     }
 }
@@ -17959,6 +18081,7 @@ impl Render for Root {
         self.interaction_modal_frame(window, cx);
         self.ensure_billing_address_editors(cx);
         self.location_frame();
+        self.home_link_frame();
         self.customize_frame(cx);
         self.drafts_frame(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
@@ -18061,6 +18184,7 @@ impl Render for Root {
             full_profile_user: self.full_profile.as_ref().map(|profile| profile.user),
             editor_open: self.profile_editor.is_some(),
             status_open: self.status_popout.is_some(),
+            clips_editor: self.clips_editor_generation(),
         };
         if changed(&mut self.prepared.avatars, avatars) {
             self.prepare_member_avatars(window, cx);
@@ -18444,6 +18568,22 @@ impl Render for Root {
                     window.refresh();
                     cx.stop_propagation();
                     return;
+                }
+                if this.content_warning.is_some() && !event.is_held {
+                    let plain = !keys.modifiers.shift
+                        && !keys.modifiers.control
+                        && !keys.modifiers.alt
+                        && !keys.modifiers.platform;
+                    if keys.key == "enter" && plain {
+                        this.confirm_content_warning(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if keys.key == "escape" {
+                        this.cancel_content_warning(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 if this.inline_search_key(keys, window, cx) {
                     cx.stop_propagation();
@@ -19137,7 +19277,13 @@ impl Render for Root {
                     return;
                 }
                 if event.keystroke.key == "escape" && this.vv.menu.take().is_some() {
+                    this.vv.quality_open = false;
                     cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape" && this.panel.popout.is_some() {
+                    this.close_panel_popout(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -19167,12 +19313,14 @@ impl Render for Root {
                         || this.favorite_nickname.is_some()
                         || this.group_edit.is_some()
                         || this.group_leave.is_some()
+                        || this.group_transfer_owner.is_some()
                         || this.member_action.is_some())
                 {
                     if this.group_edit.is_some() {
                         this.request_close_group_edit(cx);
                     }
                     this.group_leave = None;
+                    this.group_transfer_owner = None;
                     this.friend_menu = None;
                     this.confirm_remove_friend = None;
                     this.friend_nickname = None;
@@ -19269,8 +19417,11 @@ impl Render for Root {
                     cx.notify();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.profile_editor.is_some() {
-                    this.profile_editor_escape(cx);
-                    cx.stop_propagation();
+                    // The bio field's own Escape cancels its edit and leaves the editor open.
+                    if !this.profile_editor_bio_focused(window, cx) {
+                        this.profile_editor_escape(cx);
+                        cx.stop_propagation();
+                    }
                 } else if event.keystroke.key == "escape" && this.sticker_popout.is_some() {
                     this.close_sticker_popout(cx);
                     cx.stop_propagation();
@@ -20352,6 +20503,7 @@ impl Render for Root {
             .children(self.group_edit_layer(window, cx))
             .children(self.chat_alert_modal_at(true, cx))
             .children(self.group_leave_layer(cx))
+            .children(self.group_transfer_owner_layer(cx))
             .children(self.member_action_layer(window, cx))
             .children(self.member_action_delete_select_layer(cx))
             .children(self.inventory_about_layer(cx))
@@ -20363,6 +20515,7 @@ impl Render for Root {
             .children(self.activity_dialog_layer(cx))
             .children(self.update_dialog_layer(cx))
             .children(self.oauth_layer(window, cx))
+            .children(self.frame_activity_stage_layer(cx))
             .children(self.activity_pip_layer(window, cx))
             .children(self.video_pip_layer(window, cx))
             .children(self.notify_menu(window, cx))
@@ -21245,14 +21398,7 @@ pub(super) fn guild_icon_url(guild_id: Id, hash: &str) -> String {
 }
 
 pub(super) fn guild_banner_url(guild_id: Id, hash: &str) -> String {
-    // Module 486020's `getGuildBannerURL`: only an `a_` hash is a GIF, and only `animated=true` makes the CDN
-    // answer with the moving file rather than its first frame.
-    let animated = if avatar_play::is_animated(hash) {
-        "&animated=true"
-    } else {
-        ""
-    };
-    format!("https://cdn.discordapp.com/banners/{guild_id}/{hash}.webp?size=512{animated}")
+    format!("https://cdn.discordapp.com/banners/{guild_id}/{hash}.webp?size=512")
 }
 
 fn request_image_in(
@@ -21678,18 +21824,6 @@ mod tests {
     }
 
     #[test]
-    fn an_animated_guild_banner_asks_for_the_moving_file() {
-        assert_eq!(
-            super::guild_banner_url(555, "a_ban_v1"),
-            "https://cdn.discordapp.com/banners/555/a_ban_v1.webp?size=512&animated=true"
-        );
-        assert_eq!(
-            super::guild_banner_url(555, "ban_v1"),
-            "https://cdn.discordapp.com/banners/555/ban_v1.webp?size=512"
-        );
-    }
-
-    #[test]
     fn sidebar_width_cap_scales_with_viewport_and_clamps() {
         assert_eq!(super::Root::sidebar_width_cap(0.), 432.);
         assert_eq!(super::Root::sidebar_width_cap(500.), 264.);
@@ -21732,6 +21866,94 @@ mod tests {
             "https://cdn.discordapp.com/attachments/1/2/a.png".to_owned(),
         );
         assert_eq!(sent.len(), 1);
+    }
+
+    /// A unicode emoji asked for while the network fails is drawn as the system font's glyph, then as Discord's picture
+    /// once the network works again: transport failures back off and rest, a refusal answered in the middle of them
+    /// (a portal, a middlebox, the other origin) rests no longer than they do, and the picture replaces the glyph.
+    #[test]
+    fn an_emoji_that_failed_in_a_bad_network_becomes_its_picture_once_it_works() {
+        use super::image_retry::{Demand, Failure, MAX_RETRIES};
+        let mut images = super::image_retry::Images::default();
+        let mut requested = std::collections::HashSet::new();
+        let key = "emoji:\u{1f614}".to_owned();
+        let url = "https://discordapp.com/assets/1f614.svg".to_owned();
+        let mut sent: Vec<String> = Vec::new();
+        let flush = |images: &mut super::image_retry::Images,
+                     requested: &mut std::collections::HashSet<String>,
+                     sent: &mut Vec<String>| {
+            for (key, url) in images.take_wants() {
+                super::request_image_in(
+                    images,
+                    requested,
+                    |req| {
+                        if let super::Request::Image { key, .. } = req {
+                            sent.push(key);
+                        }
+                    },
+                    key,
+                    url,
+                );
+            }
+        };
+
+        // The first draw shows the glyph and asks for the picture.
+        assert!(super::resolve_inline_emoji(&images, key.clone(), url.clone()).is_none());
+        flush(&mut images, &mut requested, &mut sent);
+        assert_eq!(sent, vec![key.clone()]);
+
+        // Connections drop: each failure backs off, then a middlebox answers 403, and the picture rests. (Draws ask on
+        // the real clock, so the failures happen now.)
+        let now = super::image_retry::now_ms();
+        for _ in 0..MAX_RETRIES {
+            assert!(
+                images
+                    .retries
+                    .failed(&key, Failure::Transient, now, 0.)
+                    .is_some()
+            );
+            assert!(images.retries.resend(&key).is_some());
+        }
+        assert!(
+            images
+                .retries
+                .failed(&key, Failure::of_status(403), now, 0.)
+                .is_none()
+        );
+        // Every draw meanwhile keeps the glyph and sends nothing more.
+        for _ in 0..3 {
+            assert!(super::resolve_inline_emoji(&images, key.clone(), url.clone()).is_none());
+            flush(&mut images, &mut requested, &mut sent);
+        }
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(
+            images.retries.demand(&key, None, now + 1),
+            Demand::Later(_)
+        ));
+
+        // The gateway connects again: the next draw asks at once, well before the rest would be over.
+        let back = super::image_retry::now_ms() + 1;
+        images.retries.online(back);
+        assert!(super::resolve_inline_emoji(&images, key.clone(), url.clone()).is_none());
+        for miss in images.take_misses() {
+            if let Demand::Send(_) = images.retries.demand(&miss, None, back) {
+                sent.push(miss);
+            }
+        }
+        flush(&mut images, &mut requested, &mut sent);
+        assert_eq!(sent, vec![key.clone(), key.clone()]);
+
+        // The picture arrives and replaces the glyph.
+        let picture = std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Svg,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
+        ));
+        images.retries.arrived(&key);
+        images.insert(key.clone(), picture.clone());
+        let drawn = super::resolve_inline_emoji(&images, key.clone(), url.clone());
+        assert!(drawn.is_some_and(|drawn| drawn.id == picture.id));
+        flush(&mut images, &mut requested, &mut sent);
+        assert_eq!(sent.len(), 2);
     }
 
     #[test]
