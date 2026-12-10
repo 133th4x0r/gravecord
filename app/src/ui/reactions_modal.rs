@@ -1,7 +1,7 @@
 //! View Reactions (message menu), measured in `design/dom/modals/view-reactions-darker-cozy.json`: the emoji
 //! column (each emoji with its count, the chosen one on `--background-mod-normal`), a rule, and who reacted with
 //! it, loaded as `TRAFFIC/view-reactions.json` records: `GET /channels/{c}/messages/{m}/reactions/{emoji}?limit=100
-//! &type=0`. Your own row can take your reaction back.
+//! &type=0` (`type=1` for super reactions). Your own row can take your reaction back. Module 112753 is the modal.
 
 use super::{Root, avatar_source, color, icon, modal};
 use crate::net::Request;
@@ -12,6 +12,7 @@ pub(super) const REACTORS_PREFIX: &str = "reactors:";
 
 pub(crate) struct ViewReactions {
     pub message: Message,
+    /// The chosen tab, in [`tabs`] of the message's reactions.
     pub selected: usize,
     pub tabs_scroll: gpui::ScrollHandle,
     pub reactors_scroll: gpui::ScrollHandle,
@@ -20,6 +21,60 @@ pub(crate) struct ViewReactions {
 /// `name:id` for custom emoji, the character for unicode ones, as the reactions route names them.
 fn route_name(reaction: &dc_state::Reaction) -> String {
     super::reaction_route_name(reaction)
+}
+
+/// A tab of the modal (module 112753 `j`): a reaction's super reactions or its plain ones, with that kind's count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Tab {
+    /// The reaction's index in the message's reactions.
+    pub reaction: usize,
+    pub burst: bool,
+    pub count: u64,
+}
+
+/// The modal's tabs: each reaction's super reactions, if any, then its plain ones, then the most reacted first (a
+/// stable sort, so a tie keeps that order).
+pub(super) fn tabs(reactions: &[dc_state::Reaction]) -> Vec<Tab> {
+    let mut tabs: Vec<Tab> = reactions
+        .iter()
+        .enumerate()
+        .flat_map(|(index, reaction)| {
+            [
+                (reaction.burst_count > 0).then_some(Tab {
+                    reaction: index,
+                    burst: true,
+                    count: reaction.burst_count,
+                }),
+                (reaction.count > 0).then_some(Tab {
+                    reaction: index,
+                    burst: false,
+                    count: reaction.count,
+                }),
+            ]
+        })
+        .flatten()
+        .collect();
+    tabs.sort_by_key(|tab| std::cmp::Reverse(tab.count));
+    tabs
+}
+
+/// The tab the modal opens on: the reaction and kind it was opened for (`selectedReaction`, as a pill's popout
+/// passes it), else the first.
+pub(super) fn opening_tab(
+    reactions: &[dc_state::Reaction],
+    tabs: &[Tab],
+    wanted: Option<(&str, bool)>,
+) -> usize {
+    wanted
+        .and_then(|(route, burst)| {
+            tabs.iter().position(|tab| {
+                tab.burst == burst
+                    && reactions
+                        .get(tab.reaction)
+                        .is_some_and(|reaction| route_name(reaction) == route)
+            })
+        })
+        .unwrap_or(0)
 }
 
 pub(super) fn encode(text: &str) -> String {
@@ -36,53 +91,89 @@ pub(super) fn encode(text: &str) -> String {
 
 impl Root {
     pub(super) fn open_view_reactions(&mut self, message: Message, cx: &mut Context<Self>) {
+        self.open_view_reactions_on(message, None, cx);
+    }
+
+    /// The modal, on the tab of `wanted` (the reaction as its route names it, and whether it is the super reactions).
+    pub(super) fn open_view_reactions_on(
+        &mut self,
+        message: Message,
+        wanted: Option<(&str, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = opening_tab(&message.reactions, &tabs(&message.reactions), wanted);
         self.view_reactions = Some(ViewReactions {
             message,
-            selected: 0,
+            selected,
             tabs_scroll: gpui::ScrollHandle::new(),
             reactors_scroll: gpui::ScrollHandle::new(),
         });
         self.load_reactors(cx);
     }
 
+    /// The chosen tab and its reaction.
+    fn selected_reaction(&self) -> Option<(Tab, &dc_state::Reaction)> {
+        let view = self.view_reactions.as_ref()?;
+        let tab = *tabs(&view.message.reactions).get(view.selected)?;
+        Some((tab, view.message.reactions.get(tab.reaction)?))
+    }
+
     fn reactors_key(&self) -> Option<String> {
         let view = self.view_reactions.as_ref()?;
-        let reaction = view.message.reactions.get(view.selected)?;
+        let (tab, reaction) = self.selected_reaction()?;
         Some(format!(
-            "{REACTORS_PREFIX}{}:{}",
+            "{REACTORS_PREFIX}{}:{}{}",
             view.message.id,
-            route_name(reaction)
+            route_name(reaction),
+            if tab.burst { ":burst" } else { "" }
         ))
+    }
+
+    /// The server of the message the modal is open on, whose nicknames and avatars its rows show.
+    pub(super) fn view_reactions_guild(&self) -> Option<Id> {
+        let view = self.view_reactions.as_ref()?;
+        self.reaction_guild(view.message.channel_id)
     }
 
     fn load_reactors(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.view_reactions.as_ref() else {
             return;
         };
-        let Some(reaction) = view.message.reactions.get(view.selected) else {
+        let Some(key) = self.reactors_key() else {
             return;
         };
-        let key = format!(
-            "{REACTORS_PREFIX}{}:{}",
-            view.message.id,
-            route_name(reaction)
-        );
+        let Some((tab, reaction)) = self.selected_reaction() else {
+            return;
+        };
         let route = format!(
-            "/channels/{}/messages/{}/reactions/{}?limit=100&type=0",
+            "/channels/{}/messages/{}/reactions/{}?limit=100&type={}",
             view.message.channel_id,
             view.message.id,
-            encode(&route_name(reaction))
+            encode(&route_name(reaction)),
+            u8::from(tab.burst)
         );
         let _ = self.requests.send(Request::Fetch { key, route });
         cx.notify();
     }
 
+    /// A row of `ed`: the 32px avatar (the server's, in a server: the modal provides its guild id to `Avatar`), the
+    /// name as the channel knows the user (module 562153 `getName`), then the username.
     fn reactor_row(&self, user: &User, mine: bool, cx: &mut Context<Self>) -> AnyElement {
-        let avatar = self.images.get(&avatar_source(user).0).cloned();
+        let guild = self.view_reactions_guild();
+        let avatar = self
+            .images
+            .get(&self.guild_avatar_source_in(user, guild).0)
+            .or_else(|| self.images.get(&avatar_source(user).0))
+            .cloned();
+        let name = self
+            .view_reactions
+            .as_ref()
+            .map(|view| self.reactor_display_name(view.message.channel_id, user))
+            .unwrap_or_else(|| user.display_name().to_owned());
         let group = SharedString::from(format!("reactor-{}", user.id));
         let user_id = user.id;
         let time_label = self.view_reactions.as_ref().and_then(|view| {
-            let reaction = view.message.reactions.get(view.selected)?;
+            let (_, reaction) = self.selected_reaction()?;
             super::plugin_hooks::reaction_timestamps::timestamp_label(
                 view.message.channel_id,
                 view.message.id,
@@ -129,7 +220,7 @@ impl Root {
                             user.id,
                         ),
                         color("--text-default").into(),
-                        user.display_name().to_owned(),
+                        name,
                     ))
                     .child(
                         div()
@@ -165,7 +256,7 @@ impl Root {
         let Some(view) = self.view_reactions.as_ref() else {
             return;
         };
-        let Some(reaction) = view.message.reactions.get(view.selected) else {
+        let Some((tab, reaction)) = self.selected_reaction() else {
             return;
         };
         let _ = self.requests.send(Request::React {
@@ -174,7 +265,7 @@ impl Root {
             emoji: route_name(reaction),
             add: false,
             location: "Message",
-            burst: false,
+            burst: tab.burst,
         });
         self.load_reactors(cx);
     }
@@ -182,17 +273,19 @@ impl Root {
     pub(super) fn view_reactions_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.view_reactions.as_ref()?;
         let me: Option<Id> = self.stores.current_user.as_ref().map(|user| user.id);
-        let pills: Vec<AnyElement> = view
-            .message
-            .reactions
-            .iter()
+        let pills: Vec<AnyElement> = tabs(&view.message.reactions)
+            .into_iter()
             .enumerate()
-            .map(|(index, reaction)| {
+            .filter_map(|(index, tab)| {
+                Some((index, tab, view.message.reactions.get(tab.reaction)?))
+            })
+            .map(|(index, tab, reaction)| {
                 let picked = index == view.selected;
-                let image = self
-                    .images
-                    .get(&format!("emoji:{}", reaction.name))
-                    .cloned();
+                let image = match reaction.emoji_id {
+                    Some(id) => self.images.get(&format!("emoji-id:{id}")),
+                    None => self.images.get(&format!("emoji:{}", reaction.name)),
+                }
+                .cloned();
                 div()
                     .id(SharedString::from(format!("reaction-tab-{index}")))
                     .mb(px(8.))
@@ -210,8 +303,7 @@ impl Root {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(view) = this.view_reactions.as_mut() {
                             view.selected = index;
-                            view.reactors_scroll
-                                .set_offset(gpui::point(px(0.), px(0.)));
+                            view.reactors_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         }
                         this.load_reactors(cx);
                     }))
@@ -228,7 +320,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-default"))
-                            .child(reaction.count.to_string()),
+                            .child(tab.count.to_string()),
                     )
                     .into_any_element()
             })
@@ -309,5 +401,58 @@ impl Root {
             },
             cx,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tab, opening_tab, tabs};
+
+    fn reaction(name: &str, count: u64, burst_count: u64) -> dc_state::Reaction {
+        dc_state::Reaction {
+            name: name.to_owned(),
+            emoji_id: None,
+            animated: false,
+            count,
+            me: false,
+            burst_count,
+            me_burst: false,
+            burst_colors: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn super_and_plain_reactions_are_tabs_of_their_own_most_reacted_first() {
+        let reactions = [
+            reaction("a", 1, 0),
+            reaction("b", 5, 2),
+            reaction("c", 0, 3),
+        ];
+        let tab = |reaction, burst, count| Tab {
+            reaction,
+            burst,
+            count,
+        };
+        assert_eq!(
+            tabs(&reactions),
+            [
+                tab(1, false, 5),
+                tab(2, true, 3),
+                tab(1, true, 2),
+                tab(0, false, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_modal_opens_on_the_reaction_it_was_opened_for() {
+        let reactions = [reaction("a", 1, 0), reaction("b", 5, 2)];
+        let list = tabs(&reactions);
+        assert_eq!(opening_tab(&reactions, &list, Some(("a", false))), 2);
+        assert_eq!(opening_tab(&reactions, &list, Some(("b", true))), 1);
+        assert_eq!(opening_tab(&reactions, &list, Some(("b", false))), 0);
+        // Unknown, or opened from the message menu: the first tab.
+        assert_eq!(opening_tab(&reactions, &list, Some(("z", false))), 0);
+        assert_eq!(opening_tab(&reactions, &list, None), 0);
     }
 }
