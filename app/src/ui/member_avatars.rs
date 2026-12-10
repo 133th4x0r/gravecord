@@ -122,6 +122,12 @@ pub(super) fn member_row_dimmed(status: &str, selected: bool) -> bool {
     status == "offline" && !selected
 }
 
+/// Module 110574's avatar decoration plays while the row is selected or under the pointer (`animateOnHover:
+/// !(selected || hovered)`), in the server list and the group DM list alike.
+pub(super) fn member_row_decoration_hovered(hovered: bool, selected: bool) -> bool {
+    hovered || selected
+}
+
 /// Module 110574 `J`: an offline member's 32px avatar gets no status (`svg-mask-avatar-default`, no dot).
 pub(super) fn member_row_avatar_status(status: &str) -> &str {
     if status == "offline" {
@@ -984,6 +990,13 @@ impl Root {
             }
         }
         if self.guild.is_none() {
+            // The group DM member list draws the same decorated 32px avatars as a server's.
+            if self.group_members_drawn() {
+                for user in self.group_member_people() {
+                    users.insert((user.id, Size::Member));
+                    members.push((user.id, self.equipped_decoration_in(user, None).cloned()));
+                }
+            }
             for channel in &self.stores.private_channels {
                 if let Some(recipient) = self.stores.dm_recipient(channel) {
                     users.insert((recipient.id, Size::Member));
@@ -1776,6 +1789,25 @@ mod tests {
         for status in ["online", "idle", "dnd", "invisible"] {
             assert_eq!(member_row_avatar_status(status), status);
         }
+    }
+
+    #[test]
+    fn a_member_row_decoration_plays_only_under_the_pointer_or_while_selected() {
+        // Every member row passes `only_animate_on_hover` and this as `hovered`, so a resting row stays still.
+        let plays = |hovered, selected| {
+            should_animate_decoration(
+                true,
+                true,
+                member_row_decoration_hovered(hovered, selected),
+                false,
+                true,
+                false,
+            )
+        };
+        assert!(!plays(false, false));
+        assert!(plays(true, false));
+        assert!(plays(false, true));
+        assert!(plays(true, true));
     }
 
     #[test]

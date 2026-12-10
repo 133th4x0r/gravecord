@@ -1019,6 +1019,8 @@ pub struct Root {
     combobox: Option<ds::combobox::Focused>,
     onboarding_prompts: onboarding_prompts::Store,
     hovered_nameplate: Option<Id>,
+    /// The group DM member list row under the pointer.
+    hovered_group_member: Option<Id>,
     /// The pointer is over the bottom-left user panel row (renders animated nameplate + username roll).
     account_panel_hovered: bool,
     /// The pointer is on a DM's welcome block (891522 animates the styled name then).
@@ -1989,6 +1991,7 @@ impl Root {
             combobox: None,
             onboarding_prompts: Default::default(),
             hovered_nameplate: None,
+            hovered_group_member: None,
             account_panel_hovered: false,
             hovered_welcome: false,
             group_header_hover: false,
@@ -5322,6 +5325,7 @@ impl Root {
         self.hovered_dm = None;
         self.hovered_rail_dm = None;
         self.hovered_nameplate = None;
+        self.hovered_group_member = None;
         self.account_panel_hovered = false;
         self.group_header_hover = false;
         self.hovered_welcome = false;
@@ -6838,7 +6842,10 @@ impl Root {
                             user,
                             member_avatars::member_row_avatar_status(status),
                             first_decoration == Some(user.id),
-                            self.hovered_nameplate == Some(user.id) || member_selected,
+                            member_avatars::member_row_decoration_hovered(
+                                self.hovered_nameplate == Some(user.id),
+                                member_selected,
+                            ),
                             cx,
                         ))
                         .child(
