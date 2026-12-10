@@ -253,6 +253,33 @@ impl BioEdit {
     pub(super) fn cancel(&mut self) -> Option<String> {
         self.started.take()
     }
+
+    pub(super) fn editing(&self) -> bool {
+        self.started.is_some()
+    }
+}
+
+/// The bio's length cap (290386): 190 characters, 300 in variation 1 of the account's experiment.
+const BIO_MAX_LENGTH_EXPERIMENT: &str = "2026-08-user-bio-max-length";
+
+pub(super) fn bio_max_length(variant: Option<i64>) -> usize {
+    if variant == Some(1) { 300 } else { 190 }
+}
+
+/// Whether a bio is over the cap, counted as JavaScript counts `length` (UTF-16 code units).
+pub(super) fn bio_too_long(bio: &str, max_length: usize) -> bool {
+    bio.encode_utf16().count() > max_length
+}
+
+/// The bio field's error (927071 `tb`): "Must be {maxLength} characters or fewer in length." over the typed text
+/// while editing, else over the committed bio. The text is never cut.
+pub(super) fn bio_length_error(bio: &str, max_length: usize) -> Option<String> {
+    bio_too_long(bio, max_length).then(|| {
+        dc_intl::format(
+            "ICT5S6",
+            &[("maxLength", dc_intl::Arg::Num(max_length as f64))],
+        )
+    })
 }
 
 impl Root {
@@ -1003,6 +1030,12 @@ impl Root {
         if open.saving || open.pending.is_empty() {
             return;
         }
+        if !self.profile_editor_can_submit() {
+            return;
+        }
+        let Some(open) = self.profile_editor.as_mut() else {
+            return;
+        };
         if open.pending.needs_premium() && !premium {
             self.open_nitro(cx);
             return;
@@ -1020,6 +1053,38 @@ impl Root {
             });
         }
         cx.notify();
+    }
+
+    pub(super) fn profile_editor_bio_max_length(&self) -> usize {
+        bio_max_length(self.stores.experiments.variant(BIO_MAX_LENGTH_EXPERIMENT))
+    }
+
+    /// 836602 `canSubmit`: no pending bio, of the main profile or of the server profile open, is over the cap. The
+    /// save bar's Save is disabled and the save does nothing while one is.
+    pub(super) fn profile_editor_can_submit(&self) -> bool {
+        let Some(open) = self.profile_editor.as_ref() else {
+            return false;
+        };
+        let max_length = self.profile_editor_bio_max_length();
+        std::iter::once(&open.pending)
+            .chain(open.stashed.get(&None))
+            .filter_map(|pending| pending.bio.as_deref())
+            .all(|bio| !bio_too_long(bio, max_length))
+    }
+
+    /// The bio field's error row, if the bio is over the cap: the typed text while the field is being edited, the
+    /// committed bio otherwise.
+    pub(super) fn profile_editor_bio_error(&self, cx: &gpui::App) -> Option<String> {
+        let open = self.profile_editor.as_ref()?;
+        let bio = if open.bio_edit.editing() {
+            open.bio.read(cx).text().to_owned()
+        } else {
+            open.pending
+                .bio
+                .clone()
+                .unwrap_or_else(|| open.saved.bio.clone())
+        };
+        bio_length_error(&bio, self.profile_editor_bio_max_length())
     }
 
     /// The account's user with the pending choices applied: what the preview, the message row and the member row
@@ -2330,9 +2395,30 @@ fn banner_popout_origin(
 #[cfg(test)]
 mod tests {
     use super::{
-        BioEdit, banner_popout_origin, committed_bio, pending_bio, profile_route,
-        profile_save_error_message,
+        BioEdit, banner_popout_origin, bio_length_error, bio_max_length, bio_too_long,
+        committed_bio, pending_bio, profile_route, profile_save_error_message,
     };
+
+    /// 290386 caps the bio at 190 (300 in variation 1), counted in UTF-16 units as JavaScript's `length`, and
+    /// 927071 `tb` reports it with ICT5S6 rather than cutting the text.
+    #[test]
+    fn a_bio_over_the_cap_is_an_error_not_a_cut() {
+        assert_eq!(bio_max_length(None), 190);
+        assert_eq!(bio_max_length(Some(0)), 190);
+        assert_eq!(bio_max_length(Some(1)), 300);
+        assert!(!bio_too_long(&"a".repeat(190), 190));
+        assert!(bio_too_long(&"a".repeat(191), 190));
+        // An emoji outside the BMP is two units: 95 of them fill the cap, 96 go over.
+        assert!(!bio_too_long(&"\u{1f600}".repeat(95), 190));
+        assert!(bio_too_long(&"\u{1f600}".repeat(96), 190));
+        // Two-byte UTF-8 characters are one unit each.
+        assert!(!bio_too_long(&"\u{e9}".repeat(190), 190));
+        assert_eq!(bio_length_error(&"a".repeat(190), 190), None);
+        assert_eq!(
+            bio_length_error(&"a".repeat(301), 300).as_deref(),
+            Some("Must be 300 characters or fewer in length.")
+        );
+    }
 
     /// 927071's in-place edit: Escape puts back the bio the edit began with, Enter or a blur keeps what was typed,
     /// and the field taking the focus again while an edit is open does not move its starting point.
