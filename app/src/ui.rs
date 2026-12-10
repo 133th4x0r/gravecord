@@ -15060,18 +15060,29 @@ impl Root {
                         };
                         this.bg(red).hover(move |style| style.bg(red))
                     })
-                    .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
-                        if this.message_hover_locked() {
-                            return;
-                        }
-                        this.hovered = hover_bar::hover_after(
-                            id,
-                            *inside,
-                            this.hovered,
-                            window.mouse_position(),
-                        );
-                        cx.notify();
-                    }))
+                    .on_hover({
+                        // The rows and their bars read the hover: the view they are built in is redrawn alone.
+                        let built = regions::BuiltIn::here();
+                        cx.listener(move |this, inside: &bool, window, cx| {
+                            if this.message_hover_locked() {
+                                return;
+                            }
+                            let next = hover_bar::hover_after(
+                                id,
+                                *inside,
+                                this.hovered,
+                                window.mouse_position(),
+                            );
+                            if next != this.hovered {
+                                this.hovered = next;
+                                hover_bar::wake_hover(
+                                    built,
+                                    window.window_handle().window_id().as_u64(),
+                                    cx,
+                                );
+                            }
+                        })
+                    })
                     .when(!is_starter, |this| {
                         this.on_mouse_up(
                             MouseButton::Right,
@@ -15726,18 +15737,29 @@ impl Root {
                         this.hover(move |style| style.bg(over))
                             .when(pointer, |this| this.bg(over))
                     })
-                    .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
-                        if this.message_hover_locked() {
-                            return;
-                        }
-                        this.hovered = hover_bar::hover_after(
-                            id,
-                            *inside,
-                            this.hovered,
-                            window.mouse_position(),
-                        );
-                        cx.notify();
-                    }))
+                    .on_hover({
+                        // The rows and their bars read the hover: the view they are built in is redrawn alone.
+                        let built = regions::BuiltIn::here();
+                        cx.listener(move |this, inside: &bool, window, cx| {
+                            if this.message_hover_locked() {
+                                return;
+                            }
+                            let next = hover_bar::hover_after(
+                                id,
+                                *inside,
+                                this.hovered,
+                                window.mouse_position(),
+                            );
+                            if next != this.hovered {
+                                this.hovered = next;
+                                hover_bar::wake_hover(
+                                    built,
+                                    window.window_handle().window_id().as_u64(),
+                                    cx,
+                                );
+                            }
+                        })
+                    })
                     .on_mouse_up(
                         MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
@@ -16245,18 +16267,28 @@ impl Root {
             // The bar keeps clicks and hovers from the message under it, but a wheel over it scrolls the chat, as
             // `pointer-events` lets it in the page (the wheel goes to the scroller under the bar).
             .block_mouse_except_scroll()
-            .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
-                // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere outside
-                // its message ends it.
-                if *inside {
-                    this.hovered = Some(id);
-                } else if this.hovered == Some(id)
-                    && !hover_bar::row_contains(id, window.mouse_position())
-                {
-                    this.hovered = None;
-                }
-                cx.notify();
-            }))
+            .on_hover({
+                let built = regions::BuiltIn::here();
+                cx.listener(move |this, inside: &bool, window, cx| {
+                    // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere
+                    // outside its message ends it.
+                    let was = this.hovered;
+                    if *inside {
+                        this.hovered = Some(id);
+                    } else if this.hovered == Some(id)
+                        && !hover_bar::row_contains(id, window.mouse_position())
+                    {
+                        this.hovered = None;
+                    }
+                    if was != this.hovered {
+                        hover_bar::wake_hover(
+                            built,
+                            window.window_handle().window_id().as_u64(),
+                            cx,
+                        );
+                    }
+                })
+            })
             .absolute()
             .top(px(top))
             .right(px(hover_bar::PAD_RIGHT))
