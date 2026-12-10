@@ -974,6 +974,8 @@ impl Root {
             .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                 this.inventory_card_hover(id, *inside, cx)
             }))
+            // The wrapper's `onMouseEnter`/`onMouseLeave`: a key press leaves the pointer on the card.
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             .on_click(cx.listener(move |this, _, _, cx| this.click_inventory_card(id, cx)))
             .child(self.anchor_probe(format!("inventory-entry-{id}")))
             .child(card);

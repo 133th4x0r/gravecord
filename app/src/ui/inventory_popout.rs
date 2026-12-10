@@ -443,6 +443,8 @@ impl Root {
             .on_hover(
                 cx.listener(|this, inside: &bool, _, cx| this.inventory_child_hover(*inside, cx)),
             )
+            // `mouseenter`/`mouseleave`: a key press leaves the pointer where it is.
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             .into_any_element()
     }
 
@@ -1402,6 +1404,8 @@ impl Root {
             .on_hover(
                 cx.listener(|this, inside: &bool, _, cx| this.inventory_popout_hover(*inside, cx)),
             )
+            // Typing a reply or pressing Escape does not move the pointer off the popout.
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             // 453903 listens for presses on the whole document: one outside the card and the popout's layers asks the
             // popout to close (`system:click_outside`), and the press goes on.
             .on_mouse_down_out(
