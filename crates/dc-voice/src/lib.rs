@@ -99,10 +99,13 @@ mod speech_lab;
 mod stream_conn;
 pub mod streams;
 mod transport_cc;
+#[cfg(test)]
+mod vad_lab;
 mod video;
 pub mod voice_player;
 pub mod voice_recorder;
 pub mod voice_wave;
+mod webrtc_vad;
 pub use stream_conn::{StreamEvent, StreamSource, ended_locally};
 pub use video::{RemoteFrame, VideoHub, VideoSink, VideoSource};
 
