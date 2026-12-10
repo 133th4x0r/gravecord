@@ -98,6 +98,8 @@ pub(super) enum Body {
         message: Id,
         /// The reaction as its route names it (`name:id`, or the character).
         route: String,
+        /// The message's reactions when the popout opened, for the modal if the message is let go meanwhile.
+        reactions: std::sync::Arc<Vec<dc_state::Reaction>>,
     },
     /// Green confirmation tooltip (`tooltipGreen_3_v8qp`, modules 664343 & 206845): `--green-360` background and white text.
     Green(SharedString),
@@ -1214,6 +1216,7 @@ impl Root {
                 channel,
                 message,
                 route,
+                reactions,
             } => {
                 let guild = self.reaction_guild(*channel);
                 let names = super::reaction_tip::names_with(
@@ -1293,6 +1296,7 @@ impl Root {
                 let root = self.weak.clone();
                 let (channel, message_id, burst_kind) = (*channel, *message, burst.is_some());
                 let click_route = route.clone();
+                let opened_with = reactions.clone();
                 let hover_root = self.weak.clone();
                 let message = div()
                     .id("reaction-tooltip-inner")
@@ -1315,7 +1319,15 @@ impl Root {
                                 message_id,
                                 &click_route,
                                 burst_kind,
-                                count,
+                                if opened_with.is_empty() {
+                                    vec![super::reaction_tip::pill_reaction(
+                                        &click_route,
+                                        burst_kind,
+                                        count,
+                                    )]
+                                } else {
+                                    opened_with.to_vec()
+                                },
                                 cx,
                             );
                         });

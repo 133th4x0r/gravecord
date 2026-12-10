@@ -13808,6 +13808,7 @@ impl Root {
                         channel: message.channel_id,
                         message: message.id,
                         route: reaction_route_name(reaction),
+                        reactions: std::sync::Arc::new(message.reactions.clone()),
                     },
                     Side::Top,
                 )

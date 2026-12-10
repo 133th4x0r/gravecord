@@ -352,14 +352,15 @@ impl super::Root {
 
     /// A press on the popout's emoji and sentence (`T` in module 30492 `eT`): the popout closes and the Reactions
     /// modal opens on the pill's reaction and kind (module 191226 `$` with `selectedReaction`). The modal lists the
-    /// message's reactions; a message the client no longer holds still opens it, on the pill's own reaction.
+    /// message's reactions; a message the client no longer holds still opens it, on `fallback` (the reactions the
+    /// popout opened with, or the pill's own reaction).
     pub(super) fn open_reactions_from_tip(
         &mut self,
         channel: dc_state::Id,
         message: dc_state::Id,
         route: &str,
         burst: bool,
-        count: usize,
+        fallback: Vec<dc_state::Reaction>,
         cx: &mut gpui::Context<Self>,
     ) {
         self.tip = None;
@@ -379,7 +380,7 @@ impl super::Root {
             })
             .map(|known| known.reactions.clone())
             .filter(|reactions| !reactions.is_empty())
-            .unwrap_or_else(|| vec![pill_reaction(route, burst, count)]);
+            .unwrap_or(fallback);
         self.open_view_reactions_on(channel, message, reactions, Some((route, burst)), cx);
         cx.notify();
     }
