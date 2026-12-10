@@ -2432,6 +2432,97 @@ mod navigation_tests {
     }
 
     #[gpui::test]
+    fn long_inline_code_wraps_in_the_field_and_grows_it(cx: &mut gpui::TestAppContext) {
+        crate::markup_preview::set_enabled(true);
+        let window = cx.open_window(size(px(180.), px(600.)), |_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_markdown_preview(true);
+            editor
+        });
+        // The third breaks at the code's spaces, which hang past the row's end, so its rows are not held to the width.
+        let cases = [
+            (format!("`{}`", "a".repeat(120)), true),
+            (format!("`{}`{}", "a".repeat(40), "b".repeat(80)), true),
+            (format!("say `{}` ok", "c d ".repeat(30)), false),
+        ];
+        for (text, unbroken) in cases {
+            window
+                .update(cx, |editor, _, cx| {
+                    editor.set_text(&text);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |editor, window, cx| {
+                    let laid = editor.laid.borrow();
+                    let bounds = laid.bounds.expect("the field was laid out");
+                    let line_height = laid.line_height();
+                    let [(line, 0)] = laid.lines.as_slice() else {
+                        panic!("one paragraph");
+                    };
+                    assert!(
+                        matches!(line, Line::Rich(_)),
+                        "{text}: code makes a rich line"
+                    );
+                    let rows = (line.height(line_height) / line_height).round() as usize;
+                    assert!(rows >= 3, "{text}: {rows} rows");
+                    assert!(
+                        !unbroken || line.width(line_height) <= bounds.size.width,
+                        "{text}: {:?} wider than {:?}",
+                        line.width(line_height),
+                        bounds.size.width
+                    );
+                    // The field grows by one line per row.
+                    assert_eq!(bounds.size.height, line_height * rows as f32, "{text}");
+                    // The caret at the end sits on the last row, within the field.
+                    let end = laid.position(text.len()).unwrap();
+                    assert_eq!(end.y, line_height * (rows - 1) as f32, "{text}");
+                    assert!(end.x <= bounds.size.width, "{text}");
+                    // Selecting everything paints one box per row, each inside the field.
+                    let boxes = laid.selection_bounds(0..text.len());
+                    assert_eq!(boxes.len(), rows, "{text}");
+                    for rect in &boxes {
+                        assert!(
+                            !unbroken || rect.origin.x + rect.size.width <= bounds.size.width,
+                            "{text}"
+                        );
+                    }
+                    // A press on the last row's start lands on that row.
+                    let row_start = laid.index_at(point(px(0.), end.y + line_height / 2.));
+                    assert_eq!(laid.position(row_start).unwrap().y, end.y, "{text}");
+                    drop(laid);
+                    // Up from the end goes to the row above; down comes back to the end.
+                    fn press(
+                        editor: &mut Editor,
+                        key: &'static str,
+                        window: &mut Window,
+                        cx: &mut Context<Editor>,
+                    ) {
+                        editor.on_key(
+                            &KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    editor.buffer.set_caret(text.len());
+                    press(editor, "up", window, cx);
+                    let caret = editor.buffer.caret();
+                    let above = editor.laid.borrow().position(caret).unwrap();
+                    assert_eq!(above.y, end.y - line_height, "{text}");
+                    assert!(caret < text.len(), "{text}");
+                    press(editor, "down", window, cx);
+                    assert_eq!(editor.buffer.caret(), text.len(), "{text}");
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
     fn vertical_keys_keep_column_selection_and_wrapped_row(cx: &mut gpui::TestAppContext) {
         let window = cx.open_window(size(px(180.), px(200.)), |_, cx| Editor::new(style(), cx));
         cx.run_until_parked();
