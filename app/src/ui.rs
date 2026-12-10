@@ -2875,6 +2875,13 @@ impl Root {
             Update::SpotifySocket { account, connected } => {
                 self.spotify_socket_changed(&account, connected, cx);
             }
+            Update::SpotifySyncConfirmed {
+                generation,
+                drift_ms,
+            } => self.spotify_sync_confirmed(generation, drift_ms, cx),
+            Update::SpotifySyncFailed { generation, reason } => {
+                self.spotify_sync_failed(generation, reason, cx);
+            }
             Update::SpotifyReply { request, reply } => self.spotify_reply(request, reply, cx),
             Update::Slowmode {
                 channel,
