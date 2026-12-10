@@ -153,24 +153,37 @@ impl super::Root {
     /// Module 562153 `getName(guildId, channelId, user)` for someone who reacted to a message in `channel`: the
     /// guild comes from the channel (`null` for a private one), not from the view.
     pub(super) fn reactor_display_name(&self, channel: dc_state::Id, user: &User) -> String {
-        let source = match self.guild_of_channel(channel) {
+        let private = self.is_private_channel(channel);
+        let source = match self.reaction_guild(channel) {
             Some(guild) => NameSource::Guild(
                 self.stores
                     .members
                     .get(guild, user.id)
                     .and_then(|member| member.nick.as_deref()),
             ),
-            None if self
-                .stores
-                .private_channels
-                .iter()
-                .any(|known| known.id == channel) =>
-            {
-                NameSource::Private(self.nickname_for(user.id))
-            }
+            None if private => NameSource::Private(self.nickname_for(user.id)),
             None => NameSource::Unknown,
         };
         reactor_name(source, || self.concealed_display_name(user).0)
+    }
+
+    fn is_private_channel(&self, channel: dc_state::Id) -> bool {
+        self.stores
+            .private_channels
+            .iter()
+            .any(|known| known.id == channel)
+    }
+
+    /// The server of a message's channel (`channel.getGuildId()`, `null` for a private channel). A channel the
+    /// server's lists do not hold yet (a thread or forum post opened from a link) is taken to be in the open server.
+    pub(super) fn reaction_guild(&self, channel: dc_state::Id) -> Option<dc_state::Id> {
+        self.guild_of_channel(channel).or_else(|| {
+            if self.is_private_channel(channel) {
+                None
+            } else {
+                self.guild
+            }
+        })
     }
 
     /// RelationshipStore `isBlockedOrIgnored` (module 994500).
@@ -212,6 +225,12 @@ impl super::Root {
         route: &str,
         cx: &mut gpui::Context<Self>,
     ) {
+        // The account's super reaction makes the line "You've sent this Super Reaction": the popout goes, so a
+        // second press cannot add it again.
+        self.tip = None;
+        self.tip_pending = None;
+        self.tip_hover.dismiss();
+        self.tip_inner_hover = false;
         if let Some(guild) = self.lurked_guild_of(channel) {
             self.open_lurker_popout(guild, super::blocked::LurkerPopoutKind::Reactions, cx);
             return;

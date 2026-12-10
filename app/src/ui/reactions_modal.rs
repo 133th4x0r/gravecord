@@ -132,7 +132,7 @@ impl Root {
     /// The server of the message the modal is open on, whose nicknames and avatars its rows show.
     pub(super) fn view_reactions_guild(&self) -> Option<Id> {
         let view = self.view_reactions.as_ref()?;
-        self.guild_of_channel(view.message.channel_id)
+        self.reaction_guild(view.message.channel_id)
     }
 
     fn load_reactors(&mut self, cx: &mut Context<Self>) {

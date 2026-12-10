@@ -1207,7 +1207,7 @@ impl Root {
                 message,
                 route,
             } => {
-                let guild = self.guild_of_channel(*channel);
+                let guild = self.reaction_guild(*channel);
                 let names = super::reaction_tip::names_with(
                     self.fetched.get(fetch_key)?,
                     |user| self.reactor_hidden(user.id),
