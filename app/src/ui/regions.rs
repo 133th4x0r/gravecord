@@ -70,9 +70,6 @@ pub(crate) const NAMES: [&str; KINDS] = [
 
 static COUNT: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 static NANOS: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
-/// How many times a region was told of a notify of the main view.
-#[cfg(feature = "capture")]
-static ROOT_WAKES: AtomicU64 = AtomicU64::new(0);
 
 /// Renders and nanoseconds spent building each region so far.
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
@@ -85,12 +82,6 @@ pub(crate) fn counters() -> [(u64, u64); KINDS] {
         );
     }
     out
-}
-
-/// How many notifies of the main view reached the regions so far (each one tells every region).
-#[cfg(feature = "capture")]
-pub(crate) fn root_wakes() -> u64 {
-    ROOT_WAKES.load(Ordering::Relaxed) / KINDS as u64
 }
 
 /// Counts one render of a region and the time until it is dropped.
@@ -264,69 +255,6 @@ pub(crate) fn wake_shop(cx: &mut App) {
     }
 }
 
-/// Whether the capture build was told to notify the main view (every region) on a hover change, as before the
-/// hover wakes named their views (`GRAVECORD_PERF_LEGACY=hover-wake`).
-pub(crate) fn hover_wake_legacy() -> bool {
-    #[cfg(feature = "capture")]
-    {
-        crate::perf::legacy("hover-wake")
-    }
-    #[cfg(not(feature = "capture"))]
-    false
-}
-
-/// Whether the window with this id hosts the main view's cached regions.
-pub(crate) fn is_main_window(window_id: u64) -> bool {
-    MAIN_WINDOW.get() == Some(window_id)
-}
-
-/// The view something is being built in, kept by a listener built with it so the listener redraws that view alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BuiltIn(Option<EntityId>);
-
-impl BuiltIn {
-    /// The view being built now: a cached region, or the main view; nothing outside a known view.
-    pub(crate) fn here() -> Self {
-        Self(motion::current_view())
-    }
-
-    /// The view, when known.
-    pub(crate) fn view(self) -> Option<EntityId> {
-        self.0
-    }
-
-    /// The target of a wake: the view when it is known and in the main window, `None` when only a notify of the
-    /// main view (which redraws every region and the windows that observe it) is sure to reach it.
-    pub(crate) fn target(self, window_id: u64) -> Option<EntityId> {
-        self.0.filter(|_| is_main_window(window_id))
-    }
-
-    /// Redraws the view the listener was built in on the next frame, and leaves the other regions' frames alone. The
-    /// main view is redrawn through its pulse. Outside a known view, or in another window, the main view is notified
-    /// (every region redraws).
-    pub(crate) fn wake(self, window_id: u64, cx: &mut App) {
-        if hover_wake_legacy() {
-            notify_root(cx);
-            return;
-        }
-        match self.target(window_id) {
-            Some(view) => wake_views(cx, &[view]),
-            None => notify_root(cx),
-        }
-    }
-}
-
-/// A change only the main view draws (a tooltip, a menu, a popout), in the window `window_id`: the main view alone
-/// is redrawn when that is the main window; another window (a popped-out call) observes the main view, so it is
-/// notified there.
-pub(crate) fn wake_layer(window_id: u64, cx: &mut App) {
-    if is_main_window(window_id) && !hover_wake_legacy() {
-        wake_main(cx);
-    } else {
-        notify_root(cx);
-    }
-}
-
 /// Notifies every region (the main view's observers do the same on its own notify).
 pub(crate) fn notify_all(cx: &mut App) {
     let ids = IDS.with(|ids| ids.borrow().1.clone());
@@ -395,11 +323,7 @@ impl Region {
             root: root.downgrade(),
             kind,
             // Whatever the main view notifies, every region redraws.
-            _observing: cx.observe(root, |_, _, cx| {
-                #[cfg(feature = "capture")]
-                ROOT_WAKES.fetch_add(1, Ordering::Relaxed);
-                cx.notify()
-            }),
+            _observing: cx.observe(root, |_, _, cx| cx.notify()),
         }
     }
 }
@@ -877,19 +801,6 @@ mod tests {
         // A region is always woken itself.
         assert_eq!(wake_target(region, Some(root), Some(pulse)), region);
         assert_eq!(wake_target(region, None, Some(pulse)), region);
-    }
-
-    #[test]
-    fn a_listener_wakes_the_view_it_was_built_in_only_in_the_main_window() {
-        let region: EntityId = 5u64.into();
-        MAIN_WINDOW.set(Some(7));
-        let built = BuiltIn(Some(region));
-        assert_eq!(built.target(7), Some(region));
-        // In another window (a popped-out call) only a notify of the main view reaches what it draws.
-        assert_eq!(built.target(99), None);
-        // Built outside a known view: the main view is notified.
-        assert_eq!(BuiltIn(None).target(7), None);
-        MAIN_WINDOW.set(None);
     }
 
     #[test]

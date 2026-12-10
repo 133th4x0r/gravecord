@@ -24,7 +24,6 @@ use std::time::Duration;
 mod crawl;
 mod grab;
 mod hitch;
-mod hover;
 pub(crate) mod native;
 mod pace;
 mod settle;
@@ -2865,52 +2864,6 @@ pub async fn run(
                     cx,
                 )
                 .await;
-                let _ = writeln!(output, "{line}");
-            }
-            // `hover sweep <x> <y> <dy> <count> <gap ms> <label>`: hover to paint down a column (see `hover.rs`).
-            ["hover", "sweep", x, y, dy, count, gap, label @ ..] => {
-                let line = match (
-                    x.parse(),
-                    y.parse(),
-                    dy.parse(),
-                    count.parse(),
-                    gap.parse::<u64>(),
-                ) {
-                    (Ok(x), Ok(y), Ok(dy), Ok(count), Ok(gap)) => {
-                        let sweep = hover::Sweep {
-                            x,
-                            y,
-                            dy,
-                            count,
-                            gap: Duration::from_millis(gap),
-                        };
-                        hover::run(sweep, &label.join(" "), window, cx).await
-                    }
-                    _ => format!("hover sweep: bad arguments {}", words.join(" ")),
-                };
-                let _ = writeln!(output, "{line}");
-            }
-            // `hover stream <x> <y0> <y1> <step> <every ms> <label>`: a continuous sweep (see `hover.rs`).
-            ["hover", "stream", x, from, to, step, every, label @ ..] => {
-                let line = match (
-                    x.parse(),
-                    from.parse(),
-                    to.parse(),
-                    step.parse(),
-                    every.parse::<u64>(),
-                ) {
-                    (Ok(x), Ok(from), Ok(to), Ok(step), Ok(every)) => {
-                        let stream = hover::Stream {
-                            x,
-                            from,
-                            to,
-                            step,
-                            every: Duration::from_millis(every.max(1)),
-                        };
-                        hover::stream(stream, &label.join(" "), window, cx).await
-                    }
-                    _ => format!("hover stream: bad arguments {}", words.join(" ")),
-                };
                 let _ = writeln!(output, "{line}");
             }
             ["perf", "ticks", ms, label @ ..] => {

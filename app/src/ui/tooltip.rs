@@ -726,7 +726,7 @@ impl Root {
                 let window = window.window_handle().window_id();
                 if let Some(timing) = tip.hold {
                     this.hover_held_tip(hovered.clone(), &tip, timing, *inside, window, cx);
-                    super::regions::wake_layer(window.as_u64(), cx);
+                    cx.notify();
                     return;
                 }
                 let menu_open = this.menu_open_for_tips();
@@ -752,7 +752,7 @@ impl Root {
                             this.tip = anchor.map(|anchor| {
                                 Active::new(key.clone(), tip.clone(), anchor).in_window(window)
                             });
-                            super::regions::wake_layer(window.as_u64(), cx);
+                            cx.notify();
                         });
                     })
                     .detach();
@@ -761,10 +761,6 @@ impl Root {
                     this.tip = anchor.map(|anchor| {
                         Active::new(hovered.clone(), tip.clone(), anchor).in_window(window)
                     });
-                    #[cfg(feature = "capture")]
-                    if this.tip.is_some() {
-                        stamp(&WANTED, &hovered);
-                    }
                 } else {
                     if this.tip_pending.as_ref() == Some(&hovered) {
                         this.tip_pending = None;
@@ -773,8 +769,7 @@ impl Root {
                         this.tip = None;
                     }
                 }
-                // Only the tooltip layer, which the main view draws, shows the change: the regions keep their frames.
-                super::regions::wake_layer(window.as_u64(), cx);
+                cx.notify();
             }))
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
                 if held {
@@ -1487,14 +1482,7 @@ impl Root {
 
     /// The tooltips of the window `layer` (`None` for the main window): those whose element was hovered there.
     pub(super) fn tip_layer_in(&self, layer: Option<WindowId>) -> Vec<AnyElement> {
-        // The tooltips are the main view's own layer: what moves in them redraws it alone, not its regions.
-        super::motion::drawn_here(|| self.build_tip_layer(layer))
-    }
-
-    fn build_tip_layer(&self, layer: Option<WindowId>) -> Vec<AnyElement> {
         let popout = self.popout_window();
-        #[cfg(feature = "capture")]
-        let wanted_key = self.tip.as_ref().map(|active| active.key.clone());
         let frames: Vec<(Active, f32)> = TIPS.with(|tips| {
             let mut tips = tips.borrow_mut();
             let wanted = self.tip.as_ref();
@@ -1526,24 +1514,6 @@ impl Root {
             });
             frames
         });
-        #[cfg(feature = "capture")]
-        {
-            let wanted = frames
-                .iter()
-                .find(|(active, _)| wanted_key.as_ref() == Some(&active.key));
-            if let Some((active, progress)) = wanted {
-                stamp(&PRESENT, &active.key);
-                if *progress >= 0.5 {
-                    stamp(&SHOWN, &active.key);
-                }
-            } else if wanted_key.is_none() {
-                for cell in [&SHOWN, &PRESENT] {
-                    if let Ok(mut shown) = cell.lock() {
-                        *shown = None;
-                    }
-                }
-            }
-        }
         frames
             .into_iter()
             .filter(|(active, _)| drawn_in(active.window, layer, popout))
@@ -1605,47 +1575,6 @@ impl Root {
     }
 }
 
-/// A tooltip key and when it first got there (capture harness: `hover sweep` and `hover stream`).
-#[cfg(feature = "capture")]
-type Stamp = std::sync::Mutex<Option<(SharedString, std::time::Instant)>>;
-
-/// The tooltip a hover last asked for, and when.
-#[cfg(feature = "capture")]
-static WANTED: Stamp = std::sync::Mutex::new(None);
-/// The tooltip last built into a frame at all, and the build it first was.
-#[cfg(feature = "capture")]
-static PRESENT: Stamp = std::sync::Mutex::new(None);
-/// The tooltip last built at half opacity or more, and the build it first was.
-#[cfg(feature = "capture")]
-static SHOWN: Stamp = std::sync::Mutex::new(None);
-
-#[cfg(feature = "capture")]
-fn stamp(cell: &Stamp, key: &SharedString) {
-    if let Ok(mut last) = cell.lock()
-        && last.as_ref().is_none_or(|(last, _)| last != key)
-    {
-        *last = Some((key.clone(), std::time::Instant::now()));
-    }
-}
-
-/// The tooltip a hover last asked for, and when the hover was handled.
-#[cfg(feature = "capture")]
-pub(crate) fn wanted_since() -> Option<(SharedString, std::time::Instant)> {
-    WANTED.lock().ok().and_then(|last| last.clone())
-}
-
-/// The tooltip last built into a frame, and when the first frame that had it was built.
-#[cfg(feature = "capture")]
-pub(crate) fn present_since() -> Option<(SharedString, std::time::Instant)> {
-    PRESENT.lock().ok().and_then(|last| last.clone())
-}
-
-/// The tooltip last shown at half opacity or more, and when the first frame that showed it was built.
-#[cfg(feature = "capture")]
-pub(crate) fn shown_since() -> Option<(SharedString, std::time::Instant)> {
-    SHOWN.lock().ok().and_then(|shown| shown.clone())
-}
-
 thread_local! {
     /// One presence per tooltip key, so a tooltip that is leaving fades while the next one comes in.
     static TIPS: RefCell<Vec<(SharedString, Presence<Active>)>> = const { RefCell::new(Vec::new()) };
@@ -1653,19 +1582,8 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Side, Tip, caret_origin, drawn_in, place};
+    use super::{Side, caret_origin, drawn_in, place};
     use gpui::{Bounds, WindowId, point, px, size};
-
-    #[test]
-    fn a_server_rail_tooltip_opens_on_the_hover_itself() {
-        // Module 396655 passes no `delay` to the rail's Tooltip, and module 402883 starts its timer with `r ?? 0`;
-        // the box sits 12px from the icon (`spacing: 12`, `position: "right"`).
-        let tip = Tip::rail(Body::Heading("Add a Server".into()));
-        assert_eq!(tip.delay, 0);
-        assert_eq!(tip.spacing, 12.);
-        assert!(matches!(tip.side, Side::Right));
-        assert!(tip.hold.is_none());
-    }
 
     #[test]
     fn a_tooltip_shows_in_the_window_that_was_hovered_and_nowhere_else() {

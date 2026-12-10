@@ -2275,7 +2275,7 @@ impl Root {
         )
         .relative()
         .child(self.anchor_probe(probe_key))
-        .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
+        .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
             if !*inside {
                 return;
             }
@@ -2302,8 +2302,7 @@ impl Root {
                 }),
                 _ => None,
             };
-            // The menu is drawn by the main view alone.
-            super::regions::wake_layer(window.window_handle().window_id().as_u64(), cx);
+            cx.notify();
         }))
         .group(group.clone())
         .h(px(36.))

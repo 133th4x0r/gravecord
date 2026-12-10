@@ -1198,28 +1198,18 @@ impl Root {
         div()
             .id(SharedString::from(format!("toolbar-{id}")))
             .block_mouse_except_scroll()
-            .on_hover({
-                let built = super::regions::BuiltIn::here();
-                cx.listener(move |this, inside: &bool, window, cx| {
-                    // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere
-                    // outside its message ends it.
-                    let was = this.hovered;
-                    if *inside {
-                        this.hovered = Some(id);
-                    } else if this.hovered == Some(id)
-                        && !super::hover_bar::row_contains(id, window.mouse_position())
-                    {
-                        this.hovered = None;
-                    }
-                    if was != this.hovered {
-                        super::hover_bar::wake_hover(
-                            built,
-                            window.window_handle().window_id().as_u64(),
-                            cx,
-                        );
-                    }
-                })
-            })
+            .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
+                // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere
+                // outside its message ends it.
+                if *inside {
+                    this.hovered = Some(id);
+                } else if this.hovered == Some(id)
+                    && !super::hover_bar::row_contains(id, window.mouse_position())
+                {
+                    this.hovered = None;
+                }
+                cx.notify();
+            }))
             .absolute()
             .top(px(top))
             .right(px(super::hover_bar::PAD_RIGHT))
