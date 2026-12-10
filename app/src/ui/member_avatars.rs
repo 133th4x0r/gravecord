@@ -113,6 +113,24 @@ enum Status {
 /// The status a caller passes to draw an avatar with no status and no cut-out.
 pub(super) const HIDDEN_STATUS: &str = "hidden";
 
+/// `.offline_Iy0c7A{opacity:.3}` of a member list item (module 110574); `:hover` sets it back to 1.
+pub(super) const OFFLINE_MEMBER_OPACITY: f32 = 0.3;
+
+/// Module 110574 gives a member list item `offline_Iy0c7A` while `status === OFFLINE && !selected`, in the server
+/// list and the group DM list alike.
+pub(super) fn member_row_dimmed(status: &str, selected: bool) -> bool {
+    status == "offline" && !selected
+}
+
+/// Module 110574 `J`: an offline member's 32px avatar gets no status (`svg-mask-avatar-default`, no dot).
+pub(super) fn member_row_avatar_status(status: &str) -> &str {
+    if status == "offline" {
+        HIDDEN_STATUS
+    } else {
+        status
+    }
+}
+
 impl Status {
     fn parse(value: &str, mobile: bool) -> Self {
         match value {
@@ -1744,6 +1762,21 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_member_rows_dim_unless_selected_and_drop_the_status() {
+        assert!(member_row_dimmed("offline", false));
+        assert!(!member_row_dimmed("offline", true), "a selected row is never dimmed");
+        for status in ["online", "idle", "dnd", "invisible", HIDDEN_STATUS] {
+            assert!(!member_row_dimmed(status, false), "{status} is not dimmed");
+        }
+        assert_eq!(OFFLINE_MEMBER_OPACITY, 0.3);
+        assert_eq!(member_row_avatar_status("offline"), HIDDEN_STATUS);
+        assert!(Status::parse(member_row_avatar_status("offline"), false) == Status::Hidden);
+        for status in ["online", "idle", "dnd", "invisible"] {
+            assert_eq!(member_row_avatar_status(status), status);
+        }
+    }
 
     #[test]
     fn the_small_sizes_follow_the_size_table() {

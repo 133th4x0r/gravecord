@@ -847,6 +847,12 @@ impl Root {
             }
             let loading_avatar = picture.is_none();
             let uid = user.id;
+            let selected = self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.user == uid);
+            let dimmed = super::member_avatars::member_row_dimmed(&status, selected);
+            let avatar_status = super::member_avatars::member_row_avatar_status(&status);
             rows.push(
                 div()
                     .flex_none()
@@ -861,7 +867,10 @@ impl Root {
                             .pl(px(8.))
                             .rounded(px(8.))
                             .cursor_pointer()
-                            .hover(|style| style.bg(color("--background-mod-subtle")))
+                            .when(dimmed, |this| {
+                                this.opacity(super::member_avatars::OFFLINE_MEMBER_OPACITY)
+                            })
+                            .hover(|style| style.opacity(1.0).bg(color("--background-mod-subtle")))
                             .flex()
                             .items_center()
                             .gap(px(12.))
@@ -907,7 +916,15 @@ impl Root {
                                             img(picture).size(px(32.)).rounded_full()
                                         }),
                                     )
-                                    .child(super::status_dot(&status, "--background-base-lower")),
+                                    .when(
+                                        avatar_status != super::member_avatars::HIDDEN_STATUS,
+                                        |this| {
+                                            this.child(super::status_dot(
+                                                avatar_status,
+                                                "--background-base-lower",
+                                            ))
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
