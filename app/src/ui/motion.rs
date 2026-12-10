@@ -2128,6 +2128,8 @@ fn latency_frame_end(window: &mut gpui::Window, cx: &mut gpui::App) {
     crate::latency::frame_end(
         window.window_handle().window_id().as_u64(),
         window.refresh_interval(cx),
+        window.is_window_active(),
+        cx.power_mode() == gpui::PowerMode::LowPower,
     );
     use crate::latency::Trigger;
     fn input(phase: gpui::DispatchPhase, kind: Trigger) {

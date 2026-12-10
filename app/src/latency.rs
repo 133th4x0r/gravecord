@@ -8,8 +8,8 @@
 //! atomic load and returns; nothing is allocated or formatted. On, finished spans are kept in memory for the
 //! harness's `latency report` and `latency dump` steps, and each is written as a debug event (`target:
 //! "gravecord::latency"`). A build without the harness (and a capture build with `GRAVECORD_LATENCY=log`) also writes
-//! the report once a minute to a file of its own, `latency/gravecord-latency-<seconds>.log` in the data folder, and starts
-//! the next minute afresh. None of it ever holds an image key, a URL, an id, a name or any content: a span is named by
+//! the report every 30 seconds and at exit to a file of its own, `latency/gravecord-latency-<seconds>.log` in the data folder, and starts
+//! the next stretch afresh. None of it ever holds an image key, a URL, an id, a name or any content: a span is named by
 //! an opaque sequence number, its kind and its source, so the file can be shared as it is.
 
 use std::collections::HashMap;
@@ -24,7 +24,7 @@ static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
 /// The file the report goes to each [`LOG_EVERY`], when the report is logged.
 static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 /// How often the logged report is written.
-const LOG_EVERY: Duration = Duration::from_secs(60);
+const LOG_EVERY: Duration = Duration::from_secs(30);
 
 /// Reads `GRAVECORD_LATENCY` once, first thing in `main`, and installs gpui's image hooks when it is on.
 pub fn init() {
@@ -54,10 +54,11 @@ pub fn init() {
         painted: image_painted,
     });
     gpui::set_frame_presented_hook(frame_presented);
+    gpui::set_dirty_stamps(true);
     ENABLED.store(true, Ordering::Release);
 }
 
-/// Writes the report of the minute past to the log file, if there is one, and forgets the finished spans.
+/// Writes the report of the stretch since the last one to the log file, if there is one, and forgets the finished spans.
 fn log_report(recorder: &mut Recorder, now: Instant) {
     use std::io::Write;
     let Ok(mut log) = LOG_FILE.lock() else {
@@ -244,6 +245,8 @@ pub enum Completion {
     Update,
     /// The decoded-picture cache put a picture's pixels back.
     Refill,
+    /// gpui finished decoding a picture.
+    Decode,
     /// The clip player cut a timeline thumbnail.
     ClipThumb,
     /// The clip player decoded a video frame.
@@ -257,16 +260,18 @@ impl Completion {
             Self::Image => "image",
             Self::Update => "update",
             Self::Refill => "refill",
+            Self::Decode => "decode",
             Self::ClipThumb => "clip_thumb",
             Self::ClipFrame => "clip_frame",
         }
     }
 
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Messages,
         Self::Image,
         Self::Update,
         Self::Refill,
+        Self::Decode,
         Self::ClipThumb,
         Self::ClipFrame,
     ];
@@ -283,6 +288,8 @@ pub enum ClipStage {
     FirstThumb,
 }
 
+/// A trigger counts as the cause of a change it came at most this long before.
+const TRIGGER_REACH: Duration = Duration::from_millis(50);
 /// A picture span is given up (counted as never painted) this long after it was asked for.
 const IMAGE_GIVE_UP: Duration = Duration::from_secs(20);
 /// A navigation or clip span is closed with what it reached this long after it began.
@@ -404,6 +411,8 @@ pub struct ClipRecord {
 #[derive(Clone, Copy, Debug)]
 pub struct FrameRecord {
     pub trigger: Trigger,
+    /// From the window turning dirty to the frame's start: the wait for the frame clock and the paint message.
+    pub dirty_to_start_ms: Option<f64>,
     /// From the trigger to the frame's start (`Root::render`) and to its paint's end.
     pub to_start_ms: f64,
     pub to_paint_ms: f64,
@@ -447,10 +456,13 @@ pub struct Recorder {
     visited: std::collections::HashSet<u64>,
     clip: Option<ClipSpan>,
     clips: Vec<ClipRecord>,
-    trigger: Option<(Instant, Trigger)>,
-    /// The earliest trigger that came while a frame was being drawn: it asks for the next one.
-    next_trigger: Option<(Instant, Trigger)>,
+    /// The recent triggers, oldest first.
+    triggers: std::collections::VecDeque<(Instant, Trigger)>,
+    /// The frame being drawn: when it began, when the window turned dirty for it, and what it is counted from.
     frame_start: Option<Instant>,
+    frame_dirty: Option<Instant>,
+    frame_from: Option<(Instant, Trigger)>,
+    last_dirty: Option<Instant>,
     frames: Vec<FrameRecord>,
     pending: Vec<(Instant, Completion)>,
     waits: Vec<WaitRecord>,
@@ -466,6 +478,10 @@ pub struct Recorder {
     /// dispatched (the system's millisecond clock, so its resolution is coarse: about 16 ms).
     inputs: u32,
     queue_delays: Vec<f64>,
+    /// Frames drawn while the window was not the active one, and while the system saved power (battery saver or
+    /// energy saver): gpui spaces those frames out.
+    frames_inactive: u32,
+    frames_low_power: u32,
 }
 
 impl Recorder {
@@ -485,9 +501,11 @@ impl Recorder {
             visited: std::collections::HashSet::new(),
             clip: None,
             clips: Vec::new(),
-            trigger: None,
-            next_trigger: None,
+            triggers: std::collections::VecDeque::new(),
             frame_start: None,
+            frame_dirty: None,
+            frame_from: None,
+            last_dirty: None,
             frames: Vec::new(),
             pending: Vec::new(),
             waits: Vec::new(),
@@ -499,6 +517,8 @@ impl Recorder {
             present_gaps: Vec::new(),
             inputs: 0,
             queue_delays: Vec::new(),
+            frames_inactive: 0,
+            frames_low_power: 0,
         }
     }
 
@@ -518,6 +538,8 @@ impl Recorder {
         self.waits.clear();
         self.present_gaps.clear();
         self.queue_delays.clear();
+        self.frames_inactive = 0;
+        self.frames_low_power = 0;
         self.awaiting_present = None;
     }
 
@@ -602,6 +624,7 @@ impl Recorder {
     /// `img()` decoded the image `id`.
     pub fn image_decoded(&mut self, timing: &gpui::ImageDecodeTiming) {
         let pixels = u64::from(timing.width) * u64::from(timing.height);
+        self.completion(Completion::Decode, timing.finished);
         self.decodes.push((
             ms(timing.asked, timing.started),
             ms(timing.started, timing.finished),
@@ -861,19 +884,16 @@ impl Recorder {
         if matches!(kind, Trigger::Input | Trigger::Hover) {
             self.inputs = self.inputs.saturating_add(1);
         }
-        let slot = match self.frame_start {
-            Some(start) if now > start => &mut self.next_trigger,
-            _ => &mut self.trigger,
-        };
-        if slot.is_none_or(|(at, _)| now < at) {
-            *slot = Some((now, kind));
+        if self.triggers.len() >= 256 {
+            self.triggers.pop_front();
         }
+        self.triggers.push_back((now, kind));
     }
 
     /// An asynchronous result that a frame has to show came in.
     pub fn completion(&mut self, kind: Completion, now: Instant) {
         let trigger = match kind {
-            Completion::Image | Completion::Refill => Trigger::Image,
+            Completion::Image | Completion::Refill | Completion::Decode => Trigger::Image,
             _ => Trigger::Async,
         };
         self.trigger(trigger, now);
@@ -882,9 +902,34 @@ impl Recorder {
         }
     }
 
-    /// The main view began building a frame. `has_messages`: the open channel has messages to list.
-    pub fn frame_begin(&mut self, has_messages: bool, now: Instant) {
+    /// The main view began building a frame. `has_messages`: the open channel has messages to list; `dirty`: when the
+    /// window last turned dirty (gpui's stamp).
+    pub fn frame_begin(&mut self, has_messages: bool, dirty: Option<Instant>, now: Instant) {
         self.frame_start = Some(now);
+        // A stamp the frame before already had: this frame was drawn without a new change (forced, or a callback).
+        let dirty = dirty.filter(|at| Some(*at) != self.last_dirty && *at <= now);
+        if dirty.is_some() {
+            self.last_dirty = dirty;
+        }
+        self.frame_dirty = dirty;
+        // The trigger is the latest one at or just before the change: what was being handled when the window
+        // turned dirty. Without a change, or with none just before it, the frame counts from its change or its start.
+        let cut = dirty.unwrap_or(now);
+        let mut cause = None;
+        while let Some((at, kind)) = self.triggers.front().copied() {
+            if at > cut {
+                break;
+            }
+            self.triggers.pop_front();
+            if cut.saturating_duration_since(at) <= TRIGGER_REACH {
+                cause = Some((at, kind));
+            }
+        }
+        self.frame_from = Some(match (dirty, cause) {
+            (Some(_), Some(cause)) => cause,
+            (Some(dirty), None) => (dirty, Trigger::Other),
+            (None, _) => (now, Trigger::Other),
+        });
         if let Some(nav) = self.nav.as_mut()
             && nav.routed.is_some()
         {
@@ -911,13 +956,13 @@ impl Recorder {
         if let Some(interval) = interval.filter(|interval| !interval.is_zero()) {
             self.interval_ms = interval.as_secs_f64() * 1000.;
         }
-        // The trigger counts for this frame when it came before the frame began; a later one asks for the next.
-        let trigger = std::mem::replace(&mut self.trigger, self.next_trigger.take());
-        let (from, kind) = trigger.unwrap_or((start, Trigger::Other));
+        let (from, kind) = self.frame_from.take().unwrap_or((start, Trigger::Other));
+        let dirty = self.frame_dirty.take();
         if self.frames.len() < 200_000 {
             self.awaiting_present = Some((self.frames.len(), from, now));
             self.frames.push(FrameRecord {
                 trigger: kind,
+                dirty_to_start_ms: dirty.map(|dirty| ms(dirty, start)),
                 to_start_ms: ms(from, start),
                 to_paint_ms: ms(from, now),
                 draw_ms: ms(start, now),
@@ -986,6 +1031,14 @@ impl Recorder {
             self.last_prune = now;
             self.prune(now);
         }
+    }
+
+    /// Closes the opening and the clip editor span still open, with the stages they reached.
+    #[cfg(any(test, feature = "capture"))]
+    pub fn finish_open(&mut self) {
+        let complete = self.nav.as_ref().is_some_and(|nav| nav.messages.is_some());
+        self.nav_finish(complete);
+        self.clip_finish();
     }
 
     /// gpui presented a frame of `window`; `presented`: when the present returned.
@@ -1281,6 +1334,14 @@ impl Recorder {
             );
             line(
                 &mut lines,
+                format!("frame.{}.dirty_to_start", trigger.name()),
+                picked
+                    .clone()
+                    .filter_map(|frame| frame.dirty_to_start_ms)
+                    .collect(),
+            );
+            line(
+                &mut lines,
                 format!("frame.{}.draw", trigger.name()),
                 picked.clone().map(|frame| frame.draw_ms).collect(),
             );
@@ -1373,7 +1434,7 @@ impl Recorder {
         }
         let late = self.waits.iter().filter(|wait| wait.late).count();
         lines.push(format!(
-            "latency counts: images_painted={} images_open={} images_unpainted={} decodes={} navs={} clips={} frames={} waits={} waits_late={late} interval_ms={:.2}",
+            "latency counts: images_painted={} images_open={} images_unpainted={} decodes={} navs={} clips={} frames={} frames_inactive={} frames_low_power={} waits={} waits_late={late} interval_ms={:.2}",
             self.images.len(),
             self.by_key.len() + self.by_id.values().map(Vec::len).sum::<usize>(),
             self.unpainted.values().sum::<usize>(),
@@ -1381,6 +1442,8 @@ impl Recorder {
             self.navs.len(),
             self.clips.len(),
             self.frames.len(),
+            self.frames_inactive,
+            self.frames_low_power,
             self.waits.len(),
             self.interval_ms,
         ));
@@ -1683,23 +1746,32 @@ pub fn region_rendered() {
     }
 }
 
-pub fn frame_begin(has_messages: bool) {
+pub fn frame_begin(has_messages: bool, dirty: Option<Instant>) {
     if !enabled() {
         return;
     }
     REGIONS_RENDERED.store(0, Ordering::Relaxed);
     let now = Instant::now();
-    with(|recorder| recorder.frame_begin(has_messages, now));
+    with(|recorder| recorder.frame_begin(has_messages, dirty, now));
 }
 
-pub fn frame_end(window: u64, interval: Option<Duration>) {
+/// The main window finished painting a frame: `active`, it is the active window; `low_power`, the system saves power.
+pub fn frame_end(window: u64, interval: Option<Duration>, active: bool, low_power: bool) {
     let now = Instant::now();
     with(|recorder| {
+        recorder.frames_inactive += u32::from(!active);
+        recorder.frames_low_power += u32::from(low_power);
         recorder.frame_end(window, interval, now);
         if now.saturating_duration_since(recorder.window_start) >= LOG_EVERY {
             log_report(recorder, now);
         }
     });
+}
+
+/// Writes what the log file has not had yet, at exit.
+pub fn flush() {
+    let now = Instant::now();
+    with(|recorder| log_report(recorder, now));
 }
 
 fn frame_presented(window: u64, _drawn: Instant, presented: Instant) {
@@ -1712,6 +1784,7 @@ pub fn report() -> Vec<String> {
     let mut lines = None;
     with(|recorder| {
         recorder.prune(Instant::now());
+        recorder.finish_open();
         lines = Some(recorder.report());
     });
     lines.unwrap_or_else(|| vec!["latency off: set GRAVECORD_LATENCY=1".to_owned()])
@@ -1764,9 +1837,11 @@ mod tests {
         clip_open();
         trigger(Trigger::Input);
         update_applied(true, false);
-        frame_begin(true);
-        frame_end(0, None);
+        frame_begin(true, None);
+        frame_end(0, None, true, false);
+        flush();
         assert!(RECORDER.lock().unwrap().is_none());
+        assert!(LOG_FILE.lock().unwrap().is_none());
         assert_eq!(report(), vec!["latency off: set GRAVECORD_LATENCY=1"]);
         assert!(dump().is_empty());
     }
@@ -1837,16 +1912,16 @@ mod tests {
         recorder.nav_begin(42, true, at(origin, 0));
         recorder.nav_routed(false, at(origin, 2));
         // The first frame shows the route without messages.
-        recorder.frame_begin(false, at(origin, 10));
+        recorder.frame_begin(false, None, at(origin, 10));
         recorder.frame_end(1, None, at(origin, 16));
         recorder.update_applied_for_test(true, at(origin, 300));
-        recorder.frame_begin(true, at(origin, 305));
+        recorder.frame_begin(true, None, at(origin, 305));
         assert!(recorder.collecting_avatars());
         recorder.nav_avatar("avatar:2:x", None, at(origin, 306));
         recorder.frame_end(1, None, at(origin, 312));
         assert!(recorder.nav.is_some(), "the avatar is not painted yet");
         recorder.image_arrived("avatar:2:x", 11, at(origin, 400));
-        recorder.frame_begin(true, at(origin, 415));
+        recorder.frame_begin(true, None, at(origin, 415));
         recorder.image_painted(11, at(origin, 420));
         recorder.frame_end(1, None, at(origin, 421));
         let nav = &recorder.navs[0];
@@ -1865,14 +1940,14 @@ mod tests {
         let origin = Instant::now();
         let mut recorder = Recorder::new(origin);
         recorder.completion(Completion::Image, at(origin, 0));
-        recorder.frame_begin(false, at(origin, 5));
+        recorder.frame_begin(false, Some(at(origin, 1)), at(origin, 5));
         recorder.frame_end(1, Some(Duration::from_micros(16_667)), at(origin, 9));
         recorder.completion(Completion::Image, at(origin, 20));
         // Comes in while a frame draws: it waits for the next one.
-        recorder.frame_begin(false, at(origin, 60));
+        recorder.frame_begin(false, Some(at(origin, 21)), at(origin, 60));
         recorder.completion(Completion::Messages, at(origin, 62));
         recorder.frame_end(1, None, at(origin, 66));
-        recorder.frame_begin(false, at(origin, 70));
+        recorder.frame_begin(false, Some(at(origin, 63)), at(origin, 70));
         recorder.frame_end(1, None, at(origin, 74));
         assert_eq!(recorder.waits.len(), 3);
         assert!(!recorder.waits[0].late);
@@ -1892,16 +1967,17 @@ mod tests {
         let origin = Instant::now();
         let mut recorder = Recorder::new(origin);
         recorder.trigger(Trigger::Hover, at(origin, 0));
-        recorder.frame_begin(false, at(origin, 2));
+        recorder.frame_begin(false, Some(at(origin, 1)), at(origin, 2));
         recorder.frame_end(7, None, at(origin, 6));
         // Another window's present is not the main window's.
         recorder.frame_presented(8, at(origin, 7));
         recorder.frame_presented(7, at(origin, 9));
         recorder.trigger(Trigger::Hover, at(origin, 40));
-        recorder.frame_begin(false, at(origin, 41));
+        recorder.frame_begin(false, Some(at(origin, 40)), at(origin, 41));
         recorder.frame_end(7, None, at(origin, 45));
         recorder.frame_presented(7, at(origin, 59));
         assert_eq!(recorder.frames[0].to_present_ms, Some(9.));
+        assert_eq!(recorder.frames[0].dirty_to_start_ms, Some(1.));
         assert_eq!(recorder.frames[0].present_ms, Some(3.));
         assert_eq!(recorder.frames[1].to_present_ms, Some(19.));
         assert_eq!(recorder.present_gaps, vec![(50., true)]);
@@ -1914,29 +1990,62 @@ mod tests {
     }
 
     #[test]
+    fn a_trigger_that_changed_nothing_is_not_the_cause_of_a_later_frame() {
+        let origin = Instant::now();
+        let mut recorder = Recorder::new(origin);
+        recorder.trigger(Trigger::Hover, at(origin, 0));
+        // The window turns dirty 400 ms later, for a reason nothing stamped.
+        recorder.frame_begin(false, Some(at(origin, 400)), at(origin, 410));
+        recorder.frame_end(1, None, at(origin, 415));
+        // A frame drawn again without a new change counts from its own start.
+        recorder.frame_begin(false, Some(at(origin, 400)), at(origin, 430));
+        recorder.frame_end(1, None, at(origin, 433));
+        assert_eq!(recorder.frames[0].trigger, Trigger::Other);
+        assert_eq!(recorder.frames[0].to_paint_ms, 15.);
+        assert_eq!(recorder.frames[0].inputs, 1);
+        assert_eq!(recorder.frames[1].dirty_to_start_ms, None);
+        assert_eq!(recorder.frames[1].to_paint_ms, 3.);
+    }
+
+    #[test]
     fn a_clip_opening_runs_to_its_last_thumbnail() {
         let origin = Instant::now();
         let mut recorder = Recorder::new(origin);
         recorder.clip_open(at(origin, 0));
-        recorder.frame_begin(false, at(origin, 5));
+        recorder.frame_begin(false, None, at(origin, 5));
         recorder.frame_end(1, None, at(origin, 12));
         recorder.clip_player(ClipStage::Probed, at(origin, 400));
         recorder.clip_player(ClipStage::FirstFrame, at(origin, 450));
         recorder.clip_thumbs_asked(10, at(origin, 460));
         recorder.clip_player(ClipStage::FirstThumb, at(origin, 600));
         recorder.clip_polled(1, 10, true, at(origin, 610));
-        recorder.frame_begin(false, at(origin, 615));
+        recorder.frame_begin(false, None, at(origin, 615));
         recorder.frame_end(1, None, at(origin, 620));
         recorder.clip_polled(10, 10, true, at(origin, 900));
-        recorder.frame_begin(false, at(origin, 905));
+        recorder.frame_begin(false, None, at(origin, 905));
         recorder.frame_end(1, None, at(origin, 910));
         let clip = &recorder.clips[0];
         assert_eq!(clip.shown_ms, Some(12.));
+        assert_eq!(clip.first_frame_ready_ms, Some(450.));
         assert_eq!(clip.probed_ms, Some(400.));
         assert_eq!(clip.thumbs, 10);
         assert_eq!(clip.first_thumb_painted_ms, Some(620.));
         assert_eq!(clip.first_frame_painted_ms, Some(620.));
         assert_eq!(clip.all_thumbs_painted_ms, Some(910.));
+    }
+
+    #[test]
+    fn the_report_closes_the_spans_still_open() {
+        let origin = Instant::now();
+        let mut recorder = Recorder::new(origin);
+        recorder.clip_open(at(origin, 0));
+        recorder.clip_player(ClipStage::Probed, at(origin, 300));
+        recorder.nav_begin(5, false, at(origin, 400));
+        recorder.finish_open();
+        assert_eq!(recorder.clips[0].probed_ms, Some(300.));
+        assert_eq!(recorder.clips[0].first_thumb_painted_ms, None);
+        assert_eq!(recorder.navs.len(), 1);
+        assert_eq!(recorder.navs[0].messages_ms, None);
     }
 
     #[test]

@@ -18098,7 +18098,10 @@ impl Render for Root {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if crate::latency::enabled() {
-            crate::latency::frame_begin(self.open_channel_has_messages());
+            crate::latency::frame_begin(
+                self.open_channel_has_messages(),
+                window.became_dirty_at(),
+            );
         }
         self.dismiss_layers_on_navigation(cx);
         window.set_ui_zoom(self.zoom_factor(), cx);

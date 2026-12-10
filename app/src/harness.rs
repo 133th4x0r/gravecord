@@ -202,6 +202,17 @@ pub async fn run(
                     let _ = writeln!(output, "native move: {result}");
                 }
             }
+            // `native flood <x> <y> <dy> <ms>`: posts pointer moves once a millisecond for `ms` milliseconds, going
+            // down from the point `dy` pixels and back a pixel at a time (a high-rate mouse moving along a column).
+            ["native", "flood", x, y, dy, ms] => {
+                if let Some(position) = at(x, y)
+                    && let (Ok(dy), Ok(ms)) = (dy.parse::<u32>(), ms.parse::<u64>())
+                {
+                    let result =
+                        native::flood_pointer(window, position, dy, ms.min(30_000), cx).await;
+                    let _ = writeln!(output, "native flood: {result}");
+                }
+            }
             ["native", "leave"] => {
                 let result = native::leave(window, cx).await;
                 let _ = writeln!(output, "native leave: {result}");

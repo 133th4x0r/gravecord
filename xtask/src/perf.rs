@@ -469,9 +469,14 @@ fn latency_script(options: &Options, process: &str, clips: Option<&Path>) -> Str
             ms = options.idle_secs * 1000
         ));
     }
-    steps.push_str(&format!(
-        "latency report {process}; latency dump; perf sample end; perf caches end"
-    ));
+    steps.push_str(&format!("latency report {process}; latency dump; "));
+    if process == "warm" {
+        // A pointer moving fast along the server list, posted once a millisecond: the frames it gets, measured alone.
+        steps.push_str(
+            "latency reset; native move 36 109; native flood 36 109 300 4000; wait 500; latency report flood; ",
+        );
+    }
+    steps.push_str("perf sample end; perf caches end");
     steps
 }
 
@@ -1218,6 +1223,7 @@ mod tests {
         assert!(!cold.contains("perf sample idle1"));
         let warm = latency_script(&options, "warm", None);
         assert!(warm.contains("perf sample idle1") && !warm.contains("clips"));
+        assert!(warm.contains("native flood 36 109 300 4000; wait 500; latency report flood; "));
     }
 
     #[test]

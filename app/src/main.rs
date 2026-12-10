@@ -1211,6 +1211,8 @@ fn run() -> Result<()> {
     drop(instance);
     // Ensure any debounced settings writes hit storage.json before exit.
     storage::flush();
+    // The latency report of the last stretch, when it is logged.
+    latency::flush();
     // The window closed: whatever Global Attenuation lowered goes back, and the call's recordings are written.
     dc_voice::shutdown();
     // A call still open leaves with the gateway's close.
