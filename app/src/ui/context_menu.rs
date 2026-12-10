@@ -10335,20 +10335,32 @@ impl Root {
                                 "--interactive-text-default",
                             )));
                             let probe = format!("context-sub-{index}");
-                            item = item.on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                                if !*inside {
-                                    return;
-                                }
-                                let bounds = this.tip_anchors.borrow().get(probe.as_str()).copied();
-                                if let Some(open) = this.context.open.as_mut() {
-                                    open.nested = if disabled {
+                            item = item.on_hover(cx.listener(
+                                move |this, inside: &bool, window, cx| {
+                                    if !*inside {
+                                        return;
+                                    }
+                                    let bounds =
+                                        this.tip_anchors.borrow().get(probe.as_str()).copied();
+                                    let Some(open) = this.context.open.as_mut() else {
+                                        return;
+                                    };
+                                    let nested = if disabled {
                                         None
                                     } else {
                                         bounds.map(|bounds| (index, bounds))
                                     };
-                                }
-                                cx.notify();
-                            }));
+                                    if open.nested == nested {
+                                        return;
+                                    }
+                                    open.nested = nested;
+                                    // The menu is drawn by the main view alone.
+                                    super::regions::wake_layer(
+                                        window.window_handle().window_id().as_u64(),
+                                        cx,
+                                    );
+                                },
+                            ));
                         }
                         if !plain && !disabled && !caret {
                             item = item.on_click(cx.listener(move |this, _, _, cx| {
@@ -10464,12 +10476,15 @@ impl Root {
                         );
                     }
                     if act == Act::MoveTo {
-                        item = item.on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                            if *inside {
-                                if let Some(open) = this.context.open.as_mut() {
-                                    open.nested = None;
-                                }
-                                cx.notify();
+                        item = item.on_hover(cx.listener(|this, inside: &bool, window, cx| {
+                            if *inside
+                                && let Some(open) = this.context.open.as_mut()
+                                && open.nested.take().is_some()
+                            {
+                                super::regions::wake_layer(
+                                    window.window_handle().window_id().as_u64(),
+                                    cx,
+                                );
                             }
                         }));
                     }
@@ -10700,23 +10715,31 @@ impl Root {
                     .rounded(px(4.))
             })
         })
-        .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+        .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
             if !*inside {
                 return;
             }
             let bounds = this.tip_anchors.borrow().get(hover_key.as_str()).copied();
-            if let Some(open) = this.context.open.as_mut() {
-                let next = if has_sub {
-                    bounds.map(|bounds| (act, bounds))
-                } else {
-                    None
-                };
-                if next.map(|(act, _)| act) != open.sub.map(|(act, _)| act) {
-                    open.nested = None;
-                }
-                open.sub = next;
+            let Some(open) = this.context.open.as_mut() else {
+                return;
+            };
+            let next = if has_sub {
+                bounds.map(|bounds| (act, bounds))
+            } else {
+                None
+            };
+            let nested = if next.map(|(act, _)| act) != open.sub.map(|(act, _)| act) {
+                None
+            } else {
+                open.nested
+            };
+            if (open.sub, open.nested) == (next, nested) {
+                return;
             }
-            cx.notify();
+            open.sub = next;
+            open.nested = nested;
+            // The menu is drawn by the main view alone.
+            super::regions::wake_layer(window.window_handle().window_id().as_u64(), cx);
         }))
         .on_click(cx.listener(move |this, _, window, cx| {
             if disabled {
