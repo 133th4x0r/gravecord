@@ -3226,6 +3226,7 @@ impl Root {
                 self.message_notifier_dispatch(&name, &data, cx);
                 plugin_hooks::reaction_timestamps::observe_dispatch(&name, &data);
                 self.who_reacted_dispatch(&name, &data);
+                self.reactors_dispatch(&name, &data);
                 if name == "MESSAGE_REACTION_ADD"
                     && let Some(cid) = data["channel_id"]
                         .as_str()
@@ -4957,6 +4958,7 @@ impl Root {
                 self.stores
                     .apply_own_reaction(channel, message, name, emoji_id, !add);
                 self.who_reacted_own_change(message, &emoji, false, !add);
+                self.note_own_reactor(message, &emoji, false, !add);
             }
         }
         cx.notify();
@@ -13764,11 +13766,11 @@ impl Root {
                 let group = SharedString::from(format!("reaction-{}-{pill_key}", message.id));
                 // Who reacted: the first three of the pill's kind, fetched once when the pointer first reaches it.
                 let kind = u8::from(burst);
-                let fetch_key = format!(
-                    "reactors3:{}:{}{}",
+                let fetch_key = reaction_tip::reactors_key(
+                    reaction_tip::TIP_REACTORS_PREFIX,
                     message.id,
-                    reaction_route_name(reaction),
-                    if burst { ":burst" } else { "" }
+                    &reaction_route_name(reaction),
+                    burst,
                 );
                 let fetch_route = format!(
                     "/channels/{}/messages/{}/reactions/{}?limit={}&type={kind}",

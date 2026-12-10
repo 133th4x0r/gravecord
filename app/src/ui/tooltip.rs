@@ -689,6 +689,9 @@ impl Root {
         let key: SharedString = key.into();
         let anchors = self.tip_anchors.clone();
         let (stored, hovered) = (key.clone(), key.clone());
+        // A reachable tooltip outlives a press on its target: a reaction pill's popout stays while the reaction is
+        // toggled (module 30492 `eS` leaves it open) and reads the new reactors.
+        let held = tip.hold.is_some();
         div()
             .id(ElementId::Name(format!("tip-{key}").into()))
             .relative()
@@ -766,7 +769,10 @@ impl Root {
                 }
                 cx.notify();
             }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                if held {
+                    return;
+                }
                 this.tip = None;
                 this.tip_pending = None;
                 this.tip_hover.dismiss();
@@ -1221,7 +1227,28 @@ impl Root {
                         .unwrap_or_else(|| self.reactor_display_name(*channel, user))
                     },
                 );
-                let runs = super::reaction_tip::runs(label, &names, *count, burst.is_some())?;
+                // The pill's count as it is now (`r?.count`, `r?.burst_count` of the message), so a reaction
+                // toggled while the popout is open reads at once.
+                let count = self
+                    .stores
+                    .messages
+                    .get(channel)
+                    .and_then(|list| list.iter().find(|known| known.id == *message))
+                    .and_then(|known| {
+                        known
+                            .reactions
+                            .iter()
+                            .find(|reaction| super::reaction_route_name(reaction) == *route)
+                    })
+                    .map_or(*count, |reaction| {
+                        let live = if burst.is_some() {
+                            reaction.burst_count
+                        } else {
+                            reaction.count
+                        };
+                        live as usize
+                    });
+                let runs = super::reaction_tip::runs(label, &names, count, burst.is_some())?;
                 // `reactionTooltipInner:hover a`: the link is underlined while the pointer is on the emoji and text.
                 let hovered = self.tip_inner_hover;
                 let mut text = String::new();

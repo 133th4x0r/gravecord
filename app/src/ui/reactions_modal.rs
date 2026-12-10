@@ -121,11 +121,11 @@ impl Root {
     fn reactors_key(&self) -> Option<String> {
         let view = self.view_reactions.as_ref()?;
         let (tab, reaction) = self.selected_reaction()?;
-        Some(format!(
-            "{REACTORS_PREFIX}{}:{}{}",
+        Some(super::reaction_tip::reactors_key(
+            REACTORS_PREFIX,
             view.message.id,
-            route_name(reaction),
-            if tab.burst { ":burst" } else { "" }
+            &route_name(reaction),
+            tab.burst,
         ))
     }
 
