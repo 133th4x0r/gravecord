@@ -18851,9 +18851,9 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if keys.key == "escape" && this.incoming_escape(cx) {
-                    cx.stop_propagation();
-                    return;
+                // 760571: the incoming cards' window listener stops their rings and leaves Escape to the rest.
+                if keys.key == "escape" {
+                    this.incoming_escape(cx);
                 }
                 if keys.key == "escape" && alt_text::close() {
                     cx.notify();
