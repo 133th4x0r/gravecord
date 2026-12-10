@@ -54,24 +54,34 @@ impl super::Root {
 
     /// Whether the pointer is over the surface with this key (see `avatar_hover`).
     pub(super) fn avatar_hovered(&self, key: &str) -> bool {
-        self.avatar_over.as_deref() == Some(key)
+        self.avatar_over
+            .as_ref()
+            .is_some_and(|(over, _)| over.as_str() == key)
     }
 
-    /// The hover handler of a surface whose avatar plays while the pointer is over it.
+    /// The hover handler of a surface whose avatar plays while the pointer is over it. A change redraws the view the
+    /// surface was built in and the one the previous surface was, and leaves the other regions' frames alone.
     pub(super) fn avatar_hover(
         &self,
         key: String,
         cx: &mut Context<Self>,
     ) -> impl Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static {
-        cx.listener(move |this, inside: &bool, _, cx| {
+        let built = super::regions::BuiltIn::here();
+        cx.listener(move |this, inside: &bool, window, cx| {
             let was = this.avatar_over.clone();
             if *inside {
-                this.avatar_over = Some(key.clone());
-            } else if this.avatar_over.as_deref() == Some(key.as_str()) {
+                this.avatar_over = Some((key.clone(), built));
+            } else if this.avatar_hovered(&key) {
                 this.avatar_over = None;
             }
-            if was != this.avatar_over {
-                cx.notify();
+            if was.as_ref().map(|(over, _)| over) == this.avatar_over.as_ref().map(|(over, _)| over)
+            {
+                return;
+            }
+            let window = window.window_handle().window_id().as_u64();
+            built.wake(window, cx);
+            if let Some((_, before)) = was.filter(|(_, before)| *before != built) {
+                before.wake(window, cx);
             }
         })
     }

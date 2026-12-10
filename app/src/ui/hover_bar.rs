@@ -62,6 +62,18 @@ thread_local! {
     static USED_HEADER_RIGHT: Cell<Option<(Id, Option<f32>)>> = const { Cell::new(None) };
     /// Horizontal scroll offset of an overflowing bar (MessagePopover overflow track).
     static SCROLL: Cell<Option<(Id, f32)>> = const { Cell::new(None) };
+    /// The view the row the pointer last moved the hover to was built in.
+    static HOVER_VIEW: Cell<Option<super::regions::BuiltIn>> = const { Cell::new(None) };
+}
+
+/// The pointer moved the message hover with a row built in `built`: redraws that view and the one the previous
+/// row was built in (a thread's rows and the channel's are built in different views), and no other region.
+pub(super) fn wake_hover(built: super::regions::BuiltIn, window_id: u64, cx: &mut gpui::App) {
+    let before = HOVER_VIEW.with(|cell| cell.replace(Some(built)));
+    built.wake(window_id, cx);
+    if let Some(before) = before.filter(|before| *before != built) {
+        before.wake(window_id, cx);
+    }
 }
 
 /// A new frame: the boxes recorded by the last one are forgotten, so a bar whose message scrolled out of view (and
@@ -170,6 +182,7 @@ pub(super) fn probe(message: Id, bar: bool) -> gpui::AnyElement {
 /// the row's own tint, which follows the pointer every frame, showed where it was.
 pub(super) fn pointer_probe(message: Id, root: gpui::WeakEntity<Root>) -> gpui::AnyElement {
     use gpui::{IntoElement, Styled};
+    let built = super::regions::BuiltIn::here();
     gpui::canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
         move |_, hitbox, window, cx| {
@@ -178,6 +191,7 @@ pub(super) fn pointer_probe(message: Id, root: gpui::WeakEntity<Root>) -> gpui::
             }
             let at = window.mouse_position();
             let root = root.clone();
+            let window_id = window.window_handle().window_id().as_u64();
             window.defer(cx, move |_, cx| {
                 let _ = root.update(cx, |this, cx| {
                     if this.hovered == Some(message) || this.message_hover_locked() {
@@ -186,7 +200,7 @@ pub(super) fn pointer_probe(message: Id, root: gpui::WeakEntity<Root>) -> gpui::
                     let next = hover_after(message, true, this.hovered, at);
                     if next != this.hovered {
                         this.hovered = next;
-                        cx.notify();
+                        wake_hover(built, window_id, cx);
                     }
                 });
             });

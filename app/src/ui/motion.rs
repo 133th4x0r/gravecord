@@ -578,6 +578,41 @@ impl Tween {
     }
 }
 
+/// What the store knows of one hover key.
+struct HoverSlot {
+    /// Whether the pointer is over the element.
+    on: bool,
+    /// When `on` last changed, on the motion clock.
+    at: f64,
+    /// The draw the probe was last built in (or the state last set).
+    touched: u64,
+    /// The view the probe is built in, when known: a probe that view no longer builds is gone.
+    built_in: Option<gpui::EntityId>,
+    /// The views that read the state while being built (`None`: read outside a known view). A change redraws them.
+    readers: Vec<Option<gpui::EntityId>>,
+}
+
+impl HoverSlot {
+    fn new(on: bool, at: f64, frame: u64) -> Self {
+        Self {
+            on,
+            at,
+            touched: frame,
+            built_in: None,
+            readers: Vec::new(),
+        }
+    }
+
+    /// Whether the probe that keeps this hover is gone: its view was built again without it, or, where the view is
+    /// not known (or never began a build), two draws went by without it.
+    fn unmounted(&self, frame: u64, views: &HashMap<gpui::EntityId, ViewFrames>) -> bool {
+        match self.built_in.and_then(|view| views.get(&view)) {
+            Some(frames) => frames.current > self.touched,
+            None => self.touched + 2 < frame,
+        }
+    }
+}
+
 struct SpringSlot {
     spring: Spring,
     touched: u64,
@@ -598,7 +633,7 @@ struct Motion {
     tweens: HashMap<u64, Tween>,
     springs: HashMap<u64, SpringSlot>,
     rn_springs: HashMap<u64, RnSlot>,
-    hovers: HashMap<u64, (bool, f64, u64)>,
+    hovers: HashMap<u64, HoverSlot>,
     /// For keyframe animations that follow a two-state control: the last state and when it changed.
     toggles: HashMap<u64, (bool, f64)>,
     leaving: std::collections::HashSet<u64>,
@@ -615,6 +650,13 @@ struct Motion {
     reduced_override: Option<bool>,
     /// Frames requested because something was moving, over the process's life.
     requested: u64,
+    /// Set while a layer no region reads is built (`drawn_here`): what moves there is the view's alone.
+    local_only: bool,
+    /// The views whose style transitions still moved when they were painted (`painted_in`), for the main view's driver
+    /// to ask for their next frame: a transition painted after its region's driver ran is not seen by that driver.
+    painted: std::collections::HashSet<gpui::EntityId>,
+    /// The regions whose driver asked for their next frame in the frame being drawn.
+    driven: std::collections::HashSet<gpui::EntityId>,
 }
 
 thread_local! {
@@ -658,6 +700,9 @@ impl Motion {
     /// Records that something on screen is still moving, for the view being built, or for every view when no view is
     /// being built (the caller then draws somewhere this module cannot tell).
     fn mark_active(&mut self) {
+        if self.local_only {
+            return self.mark_local();
+        }
         match self.view {
             Some(view) => {
                 self.active_views.insert(view);
@@ -774,9 +819,10 @@ pub fn begin_frame(reduced: bool) {
         motion.active = false;
         let frame = motion.frame;
         if !motion.hovers.is_empty() {
+            let views = &motion.views;
             for hover in motion.hovers.values_mut() {
-                if hover.0 && hover.2 + 2 < frame {
-                    hover.0 = false;
+                if hover.on && hover.unmounted(frame, views) {
+                    hover.on = false;
                 }
             }
         }
@@ -787,7 +833,10 @@ pub fn begin_frame(reduced: bool) {
             motion
                 .springs
                 .retain(|_, s| s.touched + SWEEP_AFTER >= frame || !s.spring.is_done());
-            motion.hovers.retain(|_, h| h.0 || now - h.1 < 5000.);
+            let views = &motion.views;
+            motion
+                .hovers
+                .retain(|_, h| h.on || now - h.at < 5000. || !h.unmounted(frame, views));
         }
     });
 }
@@ -1359,7 +1408,13 @@ pub fn set_hover(key: u64, hovered: bool) {
     with(|motion| {
         let now = motion.clock();
         let frame = motion.frame;
-        motion.hovers.insert(key, (hovered, now, frame));
+        let slot = motion
+            .hovers
+            .entry(key)
+            .or_insert_with(|| HoverSlot::new(hovered, now, frame));
+        slot.on = hovered;
+        slot.at = now;
+        slot.touched = frame;
     });
 }
 
@@ -1368,14 +1423,43 @@ pub fn touch_hover(key: u64) {
     with(|motion| {
         let frame = motion.frame;
         if let Some(entry) = motion.hovers.get_mut(&key) {
-            entry.2 = frame;
+            entry.touched = frame;
         }
     });
 }
 
-/// Whether the pointer is over the element with this key, as the last frame's probe saw it.
+/// As `touch_hover`, from the probe's build in `view`.
+fn touch_hover_in(key: u64, view: Option<gpui::EntityId>) {
+    with(|motion| {
+        let frame = motion.frame;
+        if let Some(entry) = motion.hovers.get_mut(&key) {
+            entry.touched = frame;
+            entry.built_in = view;
+        }
+    });
+}
+
+/// Whether the pointer is over the element with this key, as the last frame's probe saw it. A read while a view is
+/// being built makes that view one the probe redraws when the state changes.
 pub fn hovered(key: u64) -> bool {
-    with(|motion| motion.hovers.get(&key).is_some_and(|hover| hover.0))
+    with(|motion| {
+        let view = motion.view;
+        let (now, frame) = (motion.clock(), motion.frame);
+        // A read before the first hover keeps its reader too, so the first change already reaches it.
+        let hover = motion
+            .hovers
+            .entry(key)
+            .or_insert_with(|| HoverSlot::new(false, now, frame));
+        if !hover.readers.contains(&view) {
+            hover.readers.push(view);
+        }
+        hover.on
+    })
+}
+
+/// The hover state without recording a reader: for the listeners that change it.
+fn hover_state(key: u64) -> bool {
+    with(|motion| motion.hovers.get(&key).is_some_and(|hover| hover.on))
 }
 
 /// The hover state as a number, 0 or 1, run through a transition: what `:hover { x: ... }` plus `transition` does.
@@ -1383,21 +1467,64 @@ pub fn hover_value(key: u64, css: Css) -> f32 {
     value(key, if hovered(key) { 1. } else { 0. }, css)
 }
 
+/// Sets the hover state of `key` from its probe built in `built_in`, and says which views to redraw: the views that
+/// read it and the probe's own (`Some`), or every view (`None`, when one of them is not known).
+fn change_hover(
+    key: u64,
+    inside: bool,
+    built_in: Option<gpui::EntityId>,
+) -> Option<Vec<gpui::EntityId>> {
+    set_hover(key, inside);
+    with(|motion| {
+        let frame = motion.frame;
+        let slot = motion.hovers.get_mut(&key)?;
+        slot.built_in = built_in;
+        slot.touched = frame;
+        let mut views = Vec::with_capacity(slot.readers.len() + 1);
+        for reader in slot
+            .readers
+            .iter()
+            .copied()
+            .chain(std::iter::once(built_in))
+        {
+            let view = reader?;
+            if !views.contains(&view) {
+                views.push(view);
+            }
+        }
+        Some(views)
+    })
+}
+
 /// An invisible overlay that reports the pointer over its parent to the store under `key`. The parent must be
-/// `relative` (or absolute). It does not take mouse input from what is below it.
+/// `relative` (or absolute). It does not take mouse input from what is below it. A change redraws the views that
+/// read the state and the one the probe is built in, and leaves the other regions' frames alone; where one of them
+/// is not known, or the probe is in another window, the whole window is redrawn.
 pub fn hover_probe(key: u64) -> AnyElement {
     use gpui::{InteractiveElement, StatefulInteractiveElement};
-    touch_hover(key);
+    let built = super::regions::BuiltIn::here();
+    touch_hover_in(key, built.view());
     div()
         .id(gpui::ElementId::Integer(key))
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .on_hover(move |inside, window, _| {
-            if hovered(key) != *inside {
-                set_hover(key, *inside);
-                window.refresh();
+        .on_hover(move |inside, window, cx| {
+            if hover_state(key) == *inside {
+                return;
+            }
+            let window_id = window.window_handle().window_id().as_u64();
+            let views = built
+                .target(window_id)
+                .filter(|_| !super::regions::hover_wake_legacy())
+                .and_then(|view| change_hover(key, *inside, Some(view)));
+            match views {
+                Some(views) => super::regions::wake_views(cx, &views),
+                None => {
+                    set_hover(key, *inside);
+                    window.refresh();
+                }
             }
         })
         .into_any_element()
@@ -1484,6 +1611,50 @@ pub(in crate::ui) fn effective_focus(focused: bool, visible: bool, always: bool)
 /// Asks for a frame after this one: something that never settles (a looping animation) is on screen.
 pub fn keep_animating() {
     with(|motion| motion.mark_active());
+}
+
+/// Builds a layer that the view being built draws by itself and that no region reads (the tooltips): what moves in
+/// it asks for the next frame of that view alone, as [`keep_animating_here`] does. In the main view its regions then
+/// keep their frames while it moves.
+pub fn drawn_here<R>(build: impl FnOnce() -> R) -> R {
+    if super::regions::hover_wake_legacy() {
+        return build();
+    }
+    let was = with(|motion| std::mem::replace(&mut motion.local_only, true));
+    let built = build();
+    with(|motion| motion.local_only = was);
+    built
+}
+
+/// Runs the reads of a style transition while `view` paints it. When `view` is one this module follows (the main
+/// view or a region), what still moves asks for the next frame of that view alone: only the element itself reads a
+/// transition. Elsewhere (another window) the reads belong to no view, and a moving one redraws every view.
+fn painted_in<R>(view: gpui::EntityId, read: impl FnOnce() -> R) -> R {
+    let known =
+        !super::regions::hover_wake_legacy() && with(|motion| motion.views.contains_key(&view));
+    if !known {
+        return read();
+    }
+    let was = with(|motion| {
+        let was = (
+            motion.view.replace(view),
+            std::mem::replace(&mut motion.local_only, true),
+            motion.local_views.contains(&view),
+        );
+        motion.local_views.remove(&view);
+        was
+    });
+    let out = read();
+    with(|motion| {
+        if motion.local_views.contains(&view) {
+            motion.painted.insert(view);
+        } else if was.2 {
+            motion.local_views.insert(view);
+        }
+        motion.view = was.0;
+        motion.local_only = was.1;
+    });
+    out
 }
 
 /// As [`keep_animating`], for a looping animation that the view being built draws by itself and that changes
@@ -1788,39 +1959,54 @@ pub trait Transitions: gpui::InteractiveElement + Sized {
     /// A transition that differs by direction, as the stylesheets write it: the `:hover` rule carries the
     /// duration used while the pointer enters (`hovering`), the base rule the one used while it leaves (`resting`).
     fn transition_pair(self, props: Props, hovering: Css, resting: Css) -> Self {
-        self.style_transition(move |style, id, hovered, _| {
-            let css = if hovered { hovering } else { resting };
-            if props.background {
-                let target = match style.background.as_ref().and_then(|fill| fill.color()) {
-                    Some(fill) => fill.as_solid().map(to_rgba),
-                    None => None,
-                };
-                let wanted = target.unwrap_or(Rgba {
-                    r: 0.,
-                    g: 0.,
-                    b: 0.,
-                    a: 0.,
-                });
-                let shown = color(id ^ 0x01, wanted, css);
-                if target.is_some() || shown.a > 0.001 {
-                    style.background = Some(gpui::Fill::Color(shown.into()));
-                }
-            }
-            if props.color
-                && let Some(text) = style.text.color
-            {
-                style.text.color = Some(color(id ^ 0x02, to_rgba(text), css).into());
-            }
-            if props.border_color
-                && let Some(border) = style.border_color
-            {
-                style.border_color = Some(color(id ^ 0x03, to_rgba(border), css).into());
-            }
-            if props.opacity {
-                let shown = value(id ^ 0x04, style.opacity.unwrap_or(1.), css);
-                style.opacity = Some(shown);
-            }
+        self.style_transition(move |style, id, hovered, window| {
+            painted_in(window.current_view(), || {
+                transition_style(style, id, hovered, props, hovering, resting)
+            })
         })
+    }
+}
+
+/// The style of an element with a `transition_pair` at paint time: each property moves toward the value its style
+/// has now, over the duration of the state the pointer moved into.
+fn transition_style(
+    style: &mut gpui::Style,
+    id: u64,
+    hovered: bool,
+    props: Props,
+    hovering: Css,
+    resting: Css,
+) {
+    let css = if hovered { hovering } else { resting };
+    if props.background {
+        let target = match style.background.as_ref().and_then(|fill| fill.color()) {
+            Some(fill) => fill.as_solid().map(to_rgba),
+            None => None,
+        };
+        let wanted = target.unwrap_or(Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 0.,
+        });
+        let shown = color(id ^ 0x01, wanted, css);
+        if target.is_some() || shown.a > 0.001 {
+            style.background = Some(gpui::Fill::Color(shown.into()));
+        }
+    }
+    if props.color
+        && let Some(text) = style.text.color
+    {
+        style.text.color = Some(color(id ^ 0x02, to_rgba(text), css).into());
+    }
+    if props.border_color
+        && let Some(border) = style.border_color
+    {
+        style.border_color = Some(color(id ^ 0x03, to_rgba(border), css).into());
+    }
+    if props.opacity {
+        let shown = value(id ^ 0x04, style.opacity.unwrap_or(1.), css);
+        style.opacity = Some(shown);
     }
 }
 
@@ -2087,7 +2273,7 @@ pub fn driver() -> AnyElement {
             |_, _, window, cx| {
                 ghosts_step(window);
                 let root = window.current_view();
-                let wake = with(|motion| {
+                let (wake, painted) = with(|motion| {
                     let wake = root_wake(
                         motion.frozen.is_none(),
                         motion.active,
@@ -2097,8 +2283,25 @@ pub fn driver() -> AnyElement {
                     if wake != RootWake::None {
                         motion.requested += 1;
                     }
-                    wake
+                    let driven = std::mem::take(&mut motion.driven);
+                    let painted: Vec<gpui::EntityId> = motion
+                        .painted
+                        .drain()
+                        .filter(|view| {
+                            *view != root && !driven.contains(view) && motion.frozen.is_none()
+                        })
+                        .collect();
+                    (wake, painted)
                 });
+                // A region whose transition still moved when it was painted after its driver ran: its next frame,
+                // without the others. One its driver already asked for is not asked for twice.
+                if !painted.is_empty() {
+                    paced(window, cx, move |cx| {
+                        for view in painted {
+                            cx.notify(view);
+                        }
+                    });
+                }
                 match wake {
                     RootWake::None => {}
                     // Only the main view's own drawing moves: its regions keep their frames.
@@ -2239,6 +2442,7 @@ pub fn region_driver() -> AnyElement {
                 let want = motion.wants_frame(view) && motion.frozen.is_none();
                 if want {
                     motion.requested += 1;
+                    motion.driven.insert(view);
                 }
                 want
             });
