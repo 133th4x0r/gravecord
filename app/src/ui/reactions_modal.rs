@@ -86,6 +86,16 @@ pub(super) fn can_act_in_thread(archived: bool, locked: bool, can_send: bool) ->
     !archived || (!locked && can_send)
 }
 
+/// `eo`'s inline style for a super reaction's tab: the alphas of its fill and its 1px border, both in the emoji's
+/// background colour (`xp(backgroundColor, opacity)` and `1.1 * opacity` when chosen, `.025` and `.05` when not).
+pub(super) fn burst_tab_alphas(selected: bool, opacity: f32) -> (f32, f32) {
+    if selected {
+        (opacity, (1.1 * opacity).min(1.))
+    } else {
+        (0.025, 0.05)
+    }
+}
+
 pub(super) fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| {
@@ -352,6 +362,70 @@ impl Root {
         cx.notify();
     }
 
+    /// A reaction's emoji picture under the keys the pills use, asked for when the modal is the first to show it
+    /// (a message the client no longer holds).
+    fn reaction_image(&self, reaction: &dc_state::Reaction) -> Option<std::sync::Arc<gpui::Image>> {
+        let (key, url) = match reaction.emoji_id {
+            Some(id) => (
+                format!("emoji-id:{id}"),
+                Some(super::media_image::custom_reaction_emoji_url(
+                    id,
+                    reaction.animated,
+                    self.pref_on("animate_emojis", true),
+                )),
+            ),
+            None => (
+                format!("emoji:{}", reaction.name),
+                dc_tokens::emoji_file(&reaction.name)
+                    .map(|file| format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN)),
+            ),
+        };
+        let image = self.images.get(&key).cloned();
+        if image.is_none()
+            && let Some(url) = url
+        {
+            self.images.want(key, url);
+        }
+        image
+    }
+
+    /// `er` over a super reaction's list (`burstEmojiSection_quI2qP`: a centred column, 32px above and below): the
+    /// emoji at 32px, 8px over its name in `body-md/medium` (`:name:`, or a unicode emoji's first shortcode). The
+    /// official header first plays the emoji's super reaction effect with the emoji hidden (`hideEmoji`) and shows
+    /// it when the effect ends; the effect is not drawn here, so the emoji shows at once.
+    fn burst_header(&self) -> Option<AnyElement> {
+        let (tab, reaction) = self.selected_reaction()?;
+        if !tab.burst {
+            return None;
+        }
+        let image = self.reaction_image(reaction);
+        let label = super::reaction_tip::emoji_label(&reaction.name, reaction.emoji_id.is_some());
+        Some(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .py(px(32.))
+                .child(
+                    div()
+                        .size(px(32.))
+                        .mb(px(8.))
+                        .children(image.map(|image| img(image).size(px(32.)))),
+                )
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--text-default"))
+                        .child(label),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn view_reactions_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.view_reactions.as_ref()?;
         let me: Option<Id> = self.stores.current_user.as_ref().map(|user| user.id);
@@ -362,11 +436,17 @@ impl Root {
             .filter_map(|(index, tab)| Some((index, tab, view.reactions.get(tab.reaction)?)))
             .map(|(index, tab, reaction)| {
                 let picked = index == view.selected;
-                let image = match reaction.emoji_id {
-                    Some(id) => self.images.get(&format!("emoji-id:{id}")),
-                    None => self.images.get(&format!("emoji:{}", reaction.name)),
-                }
-                .cloned();
+                // `eo`: a super reaction's tab is tinted with the emoji's colours (module 478840 `V`).
+                let look = tab
+                    .burst
+                    .then(|| {
+                        super::burst_colors::burst_look(
+                            &reaction.burst_colors,
+                            f64::from(super::saturation()),
+                        )
+                    })
+                    .flatten();
+                let image = self.reaction_image(reaction);
                 div()
                     .id(SharedString::from(format!("reaction-tab-{index}")))
                     .mb(px(8.))
@@ -377,9 +457,18 @@ impl Root {
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .when(picked, |this| this.bg(color("--background-mod-normal")))
-                    .when(!picked, |this| {
+                    .when(look.is_none() && picked, |this| {
+                        this.bg(color("--background-mod-normal"))
+                    })
+                    .when(look.is_none() && !picked, |this| {
                         this.hover(|style| style.bg(color("--background-mod-subtle")))
+                    })
+                    // The inline style wins over the classes' hover.
+                    .when_some(look, |this, look| {
+                        let (fill, border) = burst_tab_alphas(picked, look.opacity);
+                        this.bg(super::rgba_of(look.background, fill))
+                            .border_1()
+                            .border_color(super::rgba_of(look.background, border))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(view) = this.view_reactions.as_mut() {
@@ -401,6 +490,9 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-default"))
+                            .when_some(look, |this, look| {
+                                this.text_color(super::rgba_of(look.accent, 1.))
+                            })
                             .child(tab.count.to_string()),
                     )
                     .into_any_element()
@@ -450,25 +542,36 @@ impl Root {
                     )),
             )
             .child(
+                // `reactorsContainer_quI2qP`: a super reaction's header over the list.
                 div()
-                    .relative()
                     .flex_1()
+                    .min_w(px(1.))
                     .h_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.burst_header())
                     .child(
                         div()
-                            .id("reactors")
-                            .size_full()
-                            .pt(px(12.))
-                            // `reactors_quI2qP`: 24px end padding beside the `auto` scroller's stable 16px gutter.
-                            .pr(px(40.))
-                            .overflow_y_scroll()
-                            .track_scroll(&view.reactors_scroll)
-                            .children(rows),
-                    )
-                    // `reactors_quI2qP` (`475825.Ei` with `fade: true`, `auto_tqapBM fade_tqapBM`).
-                    .child(super::scrollbar::auto_vertical_fade(
-                        view.reactors_scroll.clone(),
-                    )),
+                            .relative()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(
+                                div()
+                                    .id("reactors")
+                                    .size_full()
+                                    .pt(px(12.))
+                                    // `reactors_quI2qP`: 24px end padding beside the `auto` scroller's stable 16px
+                                    // gutter.
+                                    .pr(px(40.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&view.reactors_scroll)
+                                    .children(rows),
+                            )
+                            // `reactors_quI2qP` (`475825.Ei` with `fade: true`, `auto_tqapBM fade_tqapBM`).
+                            .child(super::scrollbar::auto_vertical_fade(
+                                view.reactors_scroll.clone(),
+                            )),
+                    ),
             )
             .into_any_element();
         Some(modal::render(
@@ -532,6 +635,16 @@ mod tests {
         assert!(can_act_in_thread(true, false, true));
         assert!(!can_act_in_thread(true, false, false));
         assert!(!can_act_in_thread(true, true, true));
+    }
+
+    #[test]
+    fn a_super_reaction_tab_is_tinted_by_its_emoji() {
+        use super::burst_tab_alphas;
+        let (fill, border) = burst_tab_alphas(true, 0.2);
+        assert_eq!(fill, 0.2);
+        assert!((border - 0.22).abs() < 1e-6);
+        assert_eq!(burst_tab_alphas(false, 0.2), (0.025, 0.05));
+        assert_eq!(burst_tab_alphas(true, 0.95).1, 1.);
     }
 
     #[test]
