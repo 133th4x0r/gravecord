@@ -2454,7 +2454,7 @@ mod navigation_tests {
                 .unwrap();
             cx.run_until_parked();
             window
-                .update(cx, |editor, _, _| {
+                .update(cx, |editor, window, cx| {
                     let laid = editor.laid.borrow();
                     let bounds = laid.bounds.expect("the field was laid out");
                     let line_height = laid.line_height();
@@ -2491,6 +2491,32 @@ mod navigation_tests {
                     // A press on the last row's start lands on that row.
                     let row_start = laid.index_at(point(px(0.), end.y + line_height / 2.));
                     assert_eq!(laid.position(row_start).unwrap().y, end.y, "{text}");
+                    drop(laid);
+                    // Up from the end goes to the row above; down comes back to the end.
+                    fn press(
+                        editor: &mut Editor,
+                        key: &'static str,
+                        window: &mut Window,
+                        cx: &mut Context<Editor>,
+                    ) {
+                        editor.on_key(
+                            &KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    editor.buffer.set_caret(text.len());
+                    press(editor, "up", window, cx);
+                    let caret = editor.buffer.caret();
+                    let above = editor.laid.borrow().position(caret).unwrap();
+                    assert_eq!(above.y, end.y - line_height, "{text}");
+                    assert!(caret < text.len(), "{text}");
+                    press(editor, "down", window, cx);
+                    assert_eq!(editor.buffer.caret(), text.len(), "{text}");
                 })
                 .unwrap();
         }

@@ -561,9 +561,34 @@ fn grapheme_cells(text: &str, base: usize, shaped: &ShapedLine, cells: &mut Vec<
     let bounds: Vec<usize> = icu_segmenter::GraphemeClusterSegmenter::new()
         .segment_str(text)
         .collect();
+    // Glyph starts with their x. In byte order (left-to-right text) one forward walk finds every boundary's x, read as
+    // `x_for_index` reads it (the first glyph at or after the offset), which would scan from the start each time.
+    let glyphs: Vec<(usize, Pixels)> = shaped
+        .runs
+        .iter()
+        .flat_map(|run| {
+            run.glyphs
+                .iter()
+                .map(|glyph| (glyph.index, glyph.position.x))
+        })
+        .collect();
+    let ordered = glyphs.is_sorted_by_key(|(index, _)| *index);
+    let mut next = 0;
+    let mut x_at = |offset: usize| {
+        if !ordered {
+            return shaped.x_for_index(offset);
+        }
+        while next < glyphs.len() && glyphs[next].0 < offset {
+            next += 1;
+        }
+        glyphs.get(next).map_or(shaped.width, |(_, x)| *x)
+    };
+    let mut left = x_at(0);
     for pair in bounds.windows(2) {
         let (from, to) = (pair[0], pair[1]);
-        let width = f32::from(shaped.x_for_index(to) - shaped.x_for_index(from)).abs();
+        let right = x_at(to);
+        let width = f32::from(right - left).abs();
+        left = right;
         cells.push(Cell {
             at: base + from,
             width,
