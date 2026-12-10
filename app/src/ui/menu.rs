@@ -2224,6 +2224,7 @@ impl Root {
             add: op.add,
             location: op.location,
             burst: op.burst,
+            user: None,
         });
         // `N("MESSAGE_REACTION_ADD"/"_REMOVE")` in module 649963: the reactors of an open popout or modal follow.
         if !crate::inert::on() && !crate::storage::is_capture_run() {

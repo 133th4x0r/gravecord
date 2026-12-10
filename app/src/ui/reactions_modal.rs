@@ -80,6 +80,12 @@ pub(super) fn opening_tab(
         .unwrap_or(0)
 }
 
+/// Module 406704 `Id` for a thread: the account can act in an active one, or in an archived one that is not locked
+/// where it can send (`L`: SEND_MESSAGES_IN_THREADS and the parent's SEND_MESSAGES).
+pub(super) fn can_act_in_thread(archived: bool, locked: bool, can_send: bool) -> bool {
+    !archived || (!locked && can_send)
+}
+
 pub(super) fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| {
@@ -166,7 +172,13 @@ impl Root {
 
     /// A row of `ed`: the 32px avatar (the server's, in a server: the modal provides its guild id to `Avatar`), the
     /// name as the channel knows the user (module 562153 `getName`), then the username.
-    fn reactor_row(&self, user: &User, mine: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn reactor_row(
+        &self,
+        user: &User,
+        mine: bool,
+        removable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let guild = self.view_reactions_guild();
         let avatar = self
             .images
@@ -238,7 +250,8 @@ impl Root {
                             .child(sub_text),
                     ),
             )
-            .when(mine, |this| {
+            // `S`: the account's own reaction, or anyone's for a moderator.
+            .when(mine || removable, |this| {
                 this.child(
                     div()
                         .id("reactor-remove")
@@ -250,9 +263,9 @@ impl Root {
                         .justify_center()
                         .opacity(0.)
                         .group_hover(group, |style| style.opacity(1.))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.remove_own_reaction(cx)
+                            this.remove_reactor(user_id, mine, cx)
                         }))
                         .child(icon("friend_ignore", 16., "--text-subtle")),
                 )
@@ -260,27 +273,89 @@ impl Root {
             .into_any_element()
     }
 
-    fn remove_own_reaction(&mut self, cx: &mut Context<Self>) {
+    /// Module 112753 `ed` `S`: a moderator may take back anyone's reaction, with MANAGE_MESSAGES in the channel
+    /// (`can(MANAGE_MESSAGES, channel)`) where the account can still act (module 406704 `Id`: not a thread, an active
+    /// one, or an archived one that is not locked and where it can send).
+    pub(super) fn can_remove_reactors(&self, channel: Id) -> bool {
+        use dc_state::permissions::{
+            MANAGE_MESSAGES, SEND_MESSAGES, SEND_MESSAGES_IN_THREADS, can_in_channel,
+        };
+        let Some(me) = self.stores.me() else {
+            return false;
+        };
+        self.stores.guilds.iter().any(|guild| {
+            if let Some(known) = guild.channels.iter().find(|known| known.id == channel) {
+                return can_in_channel(guild, known, me, MANAGE_MESSAGES);
+            }
+            let Some(thread) = guild.threads.iter().find(|known| known.id == channel) else {
+                return false;
+            };
+            let Some(parent) = guild
+                .channels
+                .iter()
+                .find(|known| known.id == thread.parent_id)
+            else {
+                return false;
+            };
+            let can = |bits| can_in_channel(guild, parent, me, bits);
+            can(MANAGE_MESSAGES)
+                && can_act_in_thread(
+                    thread.archived,
+                    thread.locked,
+                    can(SEND_MESSAGES_IN_THREADS) && can(SEND_MESSAGES),
+                )
+        })
+    }
+
+    /// The remove button of a row (`ee.et` with the row's user, `location: Message`, the tab's kind): the account's
+    /// own reaction as the pills take it back, anyone else's on the typed route with their id. There is no
+    /// confirmation; the row leaves the list at once (`MESSAGE_REACTION_REMOVE`).
+    fn remove_reactor(&mut self, user: Id, mine: bool, cx: &mut Context<Self>) {
         let Some(view) = self.view_reactions.as_ref() else {
             return;
         };
+        let (channel, message) = (view.channel, view.message);
         let Some((tab, reaction)) = self.selected_reaction() else {
             return;
         };
+        let emoji = route_name(reaction);
+        if mine {
+            self.send_and_apply_reaction(
+                channel,
+                message,
+                super::menu::ReactionOp {
+                    emoji,
+                    add: false,
+                    location: "Message",
+                    burst: tab.burst,
+                },
+                cx,
+            );
+            return;
+        }
         let _ = self.requests.send(Request::React {
-            channel: view.channel,
-            message: view.message,
-            emoji: route_name(reaction),
+            channel,
+            message,
+            emoji: emoji.clone(),
             add: false,
             location: "Message",
             burst: tab.burst,
+            user: Some(user),
         });
-        self.load_reactors(cx);
+        self.note_reactor(
+            message,
+            &emoji,
+            tab.burst,
+            &serde_json::json!({"id": user.to_string()}),
+            false,
+        );
+        cx.notify();
     }
 
     pub(super) fn view_reactions_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.view_reactions.as_ref()?;
         let me: Option<Id> = self.stores.current_user.as_ref().map(|user| user.id);
+        let removable = self.can_remove_reactors(view.channel);
         let pills: Vec<AnyElement> = tabs(&view.reactions)
             .into_iter()
             .enumerate()
@@ -341,7 +416,7 @@ impl Root {
             .collect();
         let rows: Vec<AnyElement> = reactors
             .iter()
-            .map(|user| self.reactor_row(user, Some(user.id) == me, cx))
+            .map(|user| self.reactor_row(user, Some(user.id) == me, removable, cx))
             .collect();
         // `container_quI2qP`: 517 tall under a full-width rule, 17px below the title, clamped on short windows.
         let body_h = 517_f32.min((self.viewport.1 - 190.).max(200.));
@@ -448,6 +523,15 @@ mod tests {
                 tab(0, false, 1)
             ]
         );
+    }
+
+    #[test]
+    fn a_moderator_can_act_in_a_thread_unless_it_is_archived_and_locked() {
+        use super::can_act_in_thread;
+        assert!(can_act_in_thread(false, true, false));
+        assert!(can_act_in_thread(true, false, true));
+        assert!(!can_act_in_thread(true, false, false));
+        assert!(!can_act_in_thread(true, true, true));
     }
 
     #[test]

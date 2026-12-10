@@ -491,6 +491,9 @@ pub enum Request {
         location: &'static str,
         /// A Super Reaction: `type=1` instead of `0`.
         burst: bool,
+        /// Whose reaction a removal takes back: `None` for the account's own (`@me`), someone else's for a moderator
+        /// (MANAGE_MESSAGES) in the Reactions modal.
+        user: Option<u64>,
     },
     LoadMessages {
         channel: u64,
@@ -2632,6 +2635,44 @@ const EMOJI_SPRITE: &str = "https://discordapp.com/assets/decf85f79e02d276.png";
 /// `spriteColored_SjG8Ug` (module 346089): the same 20 by 4 layout in color.
 const EMOJI_SPRITE_COLORED: &str = "https://discordapp.com/assets/1b05b930a77fbff9.png";
 
+/// A reaction's request (module 649963): `BB` puts the account's own on `REACTION` (`.../reactions/{emoji}/@me`)
+/// with `location` and `type`; `et` deletes on `REACTION_WITH_TYPE` (`.../reactions/{emoji}/{type}/{user}`, `@me` for
+/// the account's own) with `location` and `burst`.
+pub(crate) fn reaction_request(
+    channel: u64,
+    message: u64,
+    emoji: &str,
+    add: bool,
+    location: &str,
+    burst: bool,
+    user: Option<u64>,
+) -> (reqwest::Method, String) {
+    let base = format!(
+        "/channels/{channel}/messages/{message}/reactions/{}",
+        percent_encode(emoji)
+    );
+    if add {
+        (
+            reqwest::Method::PUT,
+            format!(
+                "{base}/@me?location={}&type={}",
+                percent_encode(location),
+                u8::from(burst)
+            ),
+        )
+    } else {
+        let user = user.map_or_else(|| "@me".to_owned(), |user| user.to_string());
+        (
+            reqwest::Method::DELETE,
+            format!(
+                "{base}/{}/{user}?location={}&burst={burst}",
+                u8::from(burst),
+                percent_encode(location)
+            ),
+        )
+    }
+}
+
 fn percent_encode(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
@@ -4301,19 +4342,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 add,
                 location,
                 burst,
+                user,
             } => {
                 tokio::spawn(async move {
-                    let route = format!(
-                        "/channels/{channel}/messages/{message}/reactions/{}/@me?location={}&type={}",
-                        percent_encode(&emoji),
-                        percent_encode(location),
-                        u8::from(burst),
-                    );
-                    let method = if add {
-                        reqwest::Method::PUT
-                    } else {
-                        reqwest::Method::DELETE
-                    };
+                    let (method, route) =
+                        reaction_request(channel, message, &emoji, add, location, burst, user);
                     if let Err(error) = client.request(method, &route, None).await {
                         warn!("reaction failed: {error}");
                         let _ = updates.send(Update::ReactFailed {
@@ -7097,6 +7130,81 @@ async fn song_spotlight_http(
         "new_access": new_access,
         "new_refresh": new_refresh,
     })
+}
+
+#[cfg(test)]
+mod reaction_request_tests {
+    use super::reaction_request;
+
+    #[test]
+    fn adding_puts_the_account_s_own_reaction() {
+        let (method, route) = reaction_request(1, 2, "blob:9", true, "Message", false, None);
+        assert_eq!(method, reqwest::Method::PUT);
+        assert_eq!(
+            route,
+            "/channels/1/messages/2/reactions/blob:9/@me?location=Message&type=0"
+        );
+    }
+
+    #[test]
+    fn removing_deletes_on_the_typed_route() {
+        let (method, route) = reaction_request(1, 2, "\u{1f602}", false, "Message", true, None);
+        assert_eq!(method, reqwest::Method::DELETE);
+        assert_eq!(
+            route,
+            "/channels/1/messages/2/reactions/%F0%9F%98%82/1/@me?location=Message&burst=true"
+        );
+        let (_, route) = reaction_request(1, 2, "x", false, "Message", false, Some(77));
+        assert_eq!(
+            route,
+            "/channels/1/messages/2/reactions/x/0/77?location=Message&burst=false"
+        );
+    }
+
+    /// A moderator's removal of someone else's reaction reaches a local server as the official client sends it.
+    #[test]
+    fn a_removal_of_someone_else_s_reaction_reaches_a_mock_server() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let seen = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let host = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut seen = Vec::new();
+                let mut buffer = [0_u8; 2048];
+                while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => seen.extend_from_slice(&buffer[..read]),
+                    }
+                }
+                let _ = stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                    .await;
+                let _ = stream.shutdown().await;
+                String::from_utf8_lossy(&seen).into_owned()
+            });
+            let client = dc_http::Client::new(
+                dc_proto::secrets::Token::new("fixture"),
+                dc_proto::identity::Identity::new(),
+            )
+            .unwrap()
+            .with_api_base(format!("http://{address}/api/v9"));
+            let (method, route) =
+                reaction_request(10, 20, "blob:9", false, "Message", false, Some(30));
+            client
+                .request(method, &route, None)
+                .await
+                .expect("the mock server takes it");
+            host.await.unwrap()
+        });
+        let line = seen.lines().next().unwrap_or_default();
+        assert_eq!(
+            line,
+            "DELETE /api/v9/channels/10/messages/20/reactions/blob:9/0/30?location=Message&burst=false HTTP/1.1"
+        );
+    }
 }
 
 #[cfg(test)]
