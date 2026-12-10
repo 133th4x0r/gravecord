@@ -578,6 +578,41 @@ impl Tween {
     }
 }
 
+/// What the store knows of one hover key.
+struct HoverSlot {
+    /// Whether the pointer is over the element.
+    on: bool,
+    /// When `on` last changed, on the motion clock.
+    at: f64,
+    /// The draw the probe was last built in (or the state last set).
+    touched: u64,
+    /// The view the probe is built in, when known: a probe that view no longer builds is gone.
+    built_in: Option<gpui::EntityId>,
+    /// The views that read the state while being built (`None`: read outside a known view). A change redraws them.
+    readers: Vec<Option<gpui::EntityId>>,
+}
+
+impl HoverSlot {
+    fn new(on: bool, at: f64, frame: u64) -> Self {
+        Self {
+            on,
+            at,
+            touched: frame,
+            built_in: None,
+            readers: Vec::new(),
+        }
+    }
+
+    /// Whether the probe that keeps this hover is gone: its view was built again without it, or, where the view is
+    /// not known (or never began a build), two draws went by without it.
+    fn unmounted(&self, frame: u64, views: &HashMap<gpui::EntityId, ViewFrames>) -> bool {
+        match self.built_in.and_then(|view| views.get(&view)) {
+            Some(frames) => frames.current > self.touched,
+            None => self.touched + 2 < frame,
+        }
+    }
+}
+
 struct SpringSlot {
     spring: Spring,
     touched: u64,
@@ -598,7 +633,7 @@ struct Motion {
     tweens: HashMap<u64, Tween>,
     springs: HashMap<u64, SpringSlot>,
     rn_springs: HashMap<u64, RnSlot>,
-    hovers: HashMap<u64, (bool, f64, u64)>,
+    hovers: HashMap<u64, HoverSlot>,
     /// For keyframe animations that follow a two-state control: the last state and when it changed.
     toggles: HashMap<u64, (bool, f64)>,
     leaving: std::collections::HashSet<u64>,
@@ -774,9 +809,10 @@ pub fn begin_frame(reduced: bool) {
         motion.active = false;
         let frame = motion.frame;
         if !motion.hovers.is_empty() {
+            let views = &motion.views;
             for hover in motion.hovers.values_mut() {
-                if hover.0 && hover.2 + 2 < frame {
-                    hover.0 = false;
+                if hover.on && hover.unmounted(frame, views) {
+                    hover.on = false;
                 }
             }
         }
@@ -787,7 +823,10 @@ pub fn begin_frame(reduced: bool) {
             motion
                 .springs
                 .retain(|_, s| s.touched + SWEEP_AFTER >= frame || !s.spring.is_done());
-            motion.hovers.retain(|_, h| h.0 || now - h.1 < 5000.);
+            let views = &motion.views;
+            motion
+                .hovers
+                .retain(|_, h| h.on || now - h.at < 5000. || !h.unmounted(frame, views));
         }
     });
 }
@@ -1359,7 +1398,13 @@ pub fn set_hover(key: u64, hovered: bool) {
     with(|motion| {
         let now = motion.clock();
         let frame = motion.frame;
-        motion.hovers.insert(key, (hovered, now, frame));
+        let slot = motion
+            .hovers
+            .entry(key)
+            .or_insert_with(|| HoverSlot::new(hovered, now, frame));
+        slot.on = hovered;
+        slot.at = now;
+        slot.touched = frame;
     });
 }
 
@@ -1368,14 +1413,43 @@ pub fn touch_hover(key: u64) {
     with(|motion| {
         let frame = motion.frame;
         if let Some(entry) = motion.hovers.get_mut(&key) {
-            entry.2 = frame;
+            entry.touched = frame;
         }
     });
 }
 
-/// Whether the pointer is over the element with this key, as the last frame's probe saw it.
+/// As `touch_hover`, from the probe's build in `view`.
+fn touch_hover_in(key: u64, view: Option<gpui::EntityId>) {
+    with(|motion| {
+        let frame = motion.frame;
+        if let Some(entry) = motion.hovers.get_mut(&key) {
+            entry.touched = frame;
+            entry.built_in = view;
+        }
+    });
+}
+
+/// Whether the pointer is over the element with this key, as the last frame's probe saw it. A read while a view is
+/// being built makes that view one the probe redraws when the state changes.
 pub fn hovered(key: u64) -> bool {
-    with(|motion| motion.hovers.get(&key).is_some_and(|hover| hover.0))
+    with(|motion| {
+        let view = motion.view;
+        let (now, frame) = (motion.clock(), motion.frame);
+        // A read before the first hover keeps its reader too, so the first change already reaches it.
+        let hover = motion
+            .hovers
+            .entry(key)
+            .or_insert_with(|| HoverSlot::new(false, now, frame));
+        if !hover.readers.contains(&view) {
+            hover.readers.push(view);
+        }
+        hover.on
+    })
+}
+
+/// The hover state without recording a reader: for the listeners that change it.
+fn hover_state(key: u64) -> bool {
+    with(|motion| motion.hovers.get(&key).is_some_and(|hover| hover.on))
 }
 
 /// The hover state as a number, 0 or 1, run through a transition: what `:hover { x: ... }` plus `transition` does.
@@ -1383,21 +1457,64 @@ pub fn hover_value(key: u64, css: Css) -> f32 {
     value(key, if hovered(key) { 1. } else { 0. }, css)
 }
 
+/// Sets the hover state of `key` from its probe built in `built_in`, and says which views to redraw: the views that
+/// read it and the probe's own (`Some`), or every view (`None`, when one of them is not known).
+fn change_hover(
+    key: u64,
+    inside: bool,
+    built_in: Option<gpui::EntityId>,
+) -> Option<Vec<gpui::EntityId>> {
+    set_hover(key, inside);
+    with(|motion| {
+        let frame = motion.frame;
+        let slot = motion.hovers.get_mut(&key)?;
+        slot.built_in = built_in;
+        slot.touched = frame;
+        let mut views = Vec::with_capacity(slot.readers.len() + 1);
+        for reader in slot
+            .readers
+            .iter()
+            .copied()
+            .chain(std::iter::once(built_in))
+        {
+            let view = reader?;
+            if !views.contains(&view) {
+                views.push(view);
+            }
+        }
+        Some(views)
+    })
+}
+
 /// An invisible overlay that reports the pointer over its parent to the store under `key`. The parent must be
-/// `relative` (or absolute). It does not take mouse input from what is below it.
+/// `relative` (or absolute). It does not take mouse input from what is below it. A change redraws the views that
+/// read the state and the one the probe is built in, and leaves the other regions' frames alone; where one of them
+/// is not known, or the probe is in another window, the whole window is redrawn.
 pub fn hover_probe(key: u64) -> AnyElement {
     use gpui::{InteractiveElement, StatefulInteractiveElement};
-    touch_hover(key);
+    let built = super::regions::BuiltIn::here();
+    touch_hover_in(key, built.view());
     div()
         .id(gpui::ElementId::Integer(key))
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .on_hover(move |inside, window, _| {
-            if hovered(key) != *inside {
-                set_hover(key, *inside);
-                window.refresh();
+        .on_hover(move |inside, window, cx| {
+            if hover_state(key) == *inside {
+                return;
+            }
+            let window_id = window.window_handle().window_id().as_u64();
+            let views = built
+                .target(window_id)
+                .filter(|_| !super::regions::hover_wake_legacy())
+                .and_then(|view| change_hover(key, *inside, Some(view)));
+            match views {
+                Some(views) => super::regions::wake_views(cx, &views),
+                None => {
+                    set_hover(key, *inside);
+                    window.refresh();
+                }
             }
         })
         .into_any_element()

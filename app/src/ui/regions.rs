@@ -280,6 +280,42 @@ pub(crate) fn is_main_window(window_id: u64) -> bool {
     MAIN_WINDOW.get() == Some(window_id)
 }
 
+/// The view something is being built in, kept by a listener built with it so the listener redraws that view alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BuiltIn(Option<EntityId>);
+
+impl BuiltIn {
+    /// The view being built now: a cached region, or the main view; nothing outside a known view.
+    pub(crate) fn here() -> Self {
+        Self(motion::current_view())
+    }
+
+    /// The view, when known.
+    pub(crate) fn view(self) -> Option<EntityId> {
+        self.0
+    }
+
+    /// The target of a wake: the view when it is known and in the main window, `None` when only a notify of the
+    /// main view (which redraws every region and the windows that observe it) is sure to reach it.
+    pub(crate) fn target(self, window_id: u64) -> Option<EntityId> {
+        self.0.filter(|_| is_main_window(window_id))
+    }
+
+    /// Redraws the view the listener was built in on the next frame, and leaves the other regions' frames alone. The
+    /// main view is redrawn through its pulse. Outside a known view, or in another window, the main view is notified
+    /// (every region redraws).
+    pub(crate) fn wake(self, window_id: u64, cx: &mut App) {
+        if hover_wake_legacy() {
+            notify_root(cx);
+            return;
+        }
+        match self.target(window_id) {
+            Some(view) => wake_views(cx, &[view]),
+            None => notify_root(cx),
+        }
+    }
+}
+
 /// A change only the main view draws (a tooltip, a menu, a popout), in the window `window_id`: the main view alone
 /// is redrawn when that is the main window; another window (a popped-out call) observes the main view, so it is
 /// notified there.
@@ -841,6 +877,19 @@ mod tests {
         // A region is always woken itself.
         assert_eq!(wake_target(region, Some(root), Some(pulse)), region);
         assert_eq!(wake_target(region, None, Some(pulse)), region);
+    }
+
+    #[test]
+    fn a_listener_wakes_the_view_it_was_built_in_only_in_the_main_window() {
+        let region: EntityId = 5u64.into();
+        MAIN_WINDOW.set(Some(7));
+        let built = BuiltIn(Some(region));
+        assert_eq!(built.target(7), Some(region));
+        // In another window (a popped-out call) only a notify of the main view reaches what it draws.
+        assert_eq!(built.target(99), None);
+        // Built outside a known view: the main view is notified.
+        assert_eq!(BuiltIn(None).target(7), None);
+        MAIN_WINDOW.set(None);
     }
 
     #[test]

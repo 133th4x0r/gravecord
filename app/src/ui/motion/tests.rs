@@ -899,6 +899,54 @@ fn unmounted_hover_probes_clear_after_two_frames() {
 }
 
 #[test]
+fn a_hover_change_redraws_the_views_that_read_it_and_not_the_window() {
+    reset_for_tests();
+    freeze(Some(0.));
+    let (rail, root) = (gpui::EntityId::from(21u64), gpui::EntityId::from(22u64));
+    let k = key("rail-row-hover");
+    begin_frame(false);
+    begin_view(rail);
+    touch_hover_in(k, Some(rail));
+    // Nothing read it yet: the probe's own view is redrawn.
+    assert_eq!(change_hover(k, true, Some(rail)), Some(vec![rail]));
+    // The pill reads it in the rail, the tooltip layer in the main view.
+    assert!(hovered(k));
+    begin_view(root);
+    assert!(hovered(k));
+    assert_eq!(change_hover(k, false, Some(rail)), Some(vec![rail, root]));
+    // A read outside any known view can only be reached by redrawing everything.
+    leave_view();
+    assert!(!hovered(k));
+    assert_eq!(change_hover(k, true, Some(rail)), None);
+    freeze(None);
+}
+
+#[test]
+fn a_hover_lasts_while_its_view_reuses_its_frame() {
+    reset_for_tests();
+    freeze(Some(0.));
+    let rail = gpui::EntityId::from(31u64);
+    let k = key("cached-rail-hover");
+    begin_frame(false);
+    begin_view(rail);
+    touch_hover_in(k, Some(rail));
+    let _ = change_hover(k, true, Some(rail));
+    leave_view();
+    // The main view draws on (a tooltip springs in, a GIF plays) while the rail reuses its cached frame.
+    for _ in 0..10 {
+        begin_frame(false);
+    }
+    assert!(hover_state(k));
+    // The rail is built again without the probe: the element is gone and so is its hover.
+    begin_frame(false);
+    begin_view(rail);
+    leave_view();
+    begin_frame(false);
+    assert!(!hover_state(k));
+    freeze(None);
+}
+
+#[test]
 fn a_popout_entrance_always_drives_the_frame_that_draws_it_at_rest() {
     reset_for_tests();
     let region = gpui::EntityId::from(7);
