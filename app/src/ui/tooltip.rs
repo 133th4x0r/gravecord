@@ -761,6 +761,10 @@ impl Root {
                     this.tip = anchor.map(|anchor| {
                         Active::new(hovered.clone(), tip.clone(), anchor).in_window(window)
                     });
+                    #[cfg(feature = "capture")]
+                    if this.tip.is_some() {
+                        stamp(&WANTED, &hovered);
+                    }
                 } else {
                     if this.tip_pending.as_ref() == Some(&hovered) {
                         this.tip_pending = None;
@@ -1483,6 +1487,8 @@ impl Root {
     /// The tooltips of the window `layer` (`None` for the main window): those whose element was hovered there.
     pub(super) fn tip_layer_in(&self, layer: Option<WindowId>) -> Vec<AnyElement> {
         let popout = self.popout_window();
+        #[cfg(feature = "capture")]
+        let wanted_key = self.tip.as_ref().map(|active| active.key.clone());
         let frames: Vec<(Active, f32)> = TIPS.with(|tips| {
             let mut tips = tips.borrow_mut();
             let wanted = self.tip.as_ref();
@@ -1514,6 +1520,24 @@ impl Root {
             });
             frames
         });
+        #[cfg(feature = "capture")]
+        {
+            let wanted = frames
+                .iter()
+                .find(|(active, _)| wanted_key.as_ref() == Some(&active.key));
+            if let Some((active, progress)) = wanted {
+                stamp(&PRESENT, &active.key);
+                if *progress >= 0.5 {
+                    stamp(&SHOWN, &active.key);
+                }
+            } else if wanted_key.is_none() {
+                for cell in [&SHOWN, &PRESENT] {
+                    if let Ok(mut shown) = cell.lock() {
+                        *shown = None;
+                    }
+                }
+            }
+        }
         frames
             .into_iter()
             .filter(|(active, _)| drawn_in(active.window, layer, popout))
@@ -1573,6 +1597,47 @@ impl Root {
             })
             .collect()
     }
+}
+
+/// A tooltip key and when it first got there (capture harness: `hover sweep` and `hover stream`).
+#[cfg(feature = "capture")]
+type Stamp = std::sync::Mutex<Option<(SharedString, std::time::Instant)>>;
+
+/// The tooltip a hover last asked for, and when.
+#[cfg(feature = "capture")]
+static WANTED: Stamp = std::sync::Mutex::new(None);
+/// The tooltip last built into a frame at all, and the build it first was.
+#[cfg(feature = "capture")]
+static PRESENT: Stamp = std::sync::Mutex::new(None);
+/// The tooltip last built at half opacity or more, and the build it first was.
+#[cfg(feature = "capture")]
+static SHOWN: Stamp = std::sync::Mutex::new(None);
+
+#[cfg(feature = "capture")]
+fn stamp(cell: &Stamp, key: &SharedString) {
+    if let Ok(mut last) = cell.lock()
+        && last.as_ref().is_none_or(|(last, _)| last != key)
+    {
+        *last = Some((key.clone(), std::time::Instant::now()));
+    }
+}
+
+/// The tooltip a hover last asked for, and when the hover was handled.
+#[cfg(feature = "capture")]
+pub(crate) fn wanted_since() -> Option<(SharedString, std::time::Instant)> {
+    WANTED.lock().ok().and_then(|last| last.clone())
+}
+
+/// The tooltip last built into a frame, and when the first frame that had it was built.
+#[cfg(feature = "capture")]
+pub(crate) fn present_since() -> Option<(SharedString, std::time::Instant)> {
+    PRESENT.lock().ok().and_then(|last| last.clone())
+}
+
+/// The tooltip last shown at half opacity or more, and when the first frame that showed it was built.
+#[cfg(feature = "capture")]
+pub(crate) fn shown_since() -> Option<(SharedString, std::time::Instant)> {
+    SHOWN.lock().ok().and_then(|shown| shown.clone())
 }
 
 thread_local! {

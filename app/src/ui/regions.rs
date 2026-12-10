@@ -70,6 +70,9 @@ pub(crate) const NAMES: [&str; KINDS] = [
 
 static COUNT: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 static NANOS: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
+/// How many times a region was told of a notify of the main view.
+#[cfg(feature = "capture")]
+static ROOT_WAKES: AtomicU64 = AtomicU64::new(0);
 
 /// Renders and nanoseconds spent building each region so far.
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
@@ -82,6 +85,12 @@ pub(crate) fn counters() -> [(u64, u64); KINDS] {
         );
     }
     out
+}
+
+/// How many notifies of the main view reached the regions so far (each one tells every region).
+#[cfg(feature = "capture")]
+pub(crate) fn root_wakes() -> u64 {
+    ROOT_WAKES.load(Ordering::Relaxed) / KINDS as u64
 }
 
 /// Counts one render of a region and the time until it is dropped.
@@ -323,7 +332,11 @@ impl Region {
             root: root.downgrade(),
             kind,
             // Whatever the main view notifies, every region redraws.
-            _observing: cx.observe(root, |_, _, cx| cx.notify()),
+            _observing: cx.observe(root, |_, _, cx| {
+                #[cfg(feature = "capture")]
+                ROOT_WAKES.fetch_add(1, Ordering::Relaxed);
+                cx.notify()
+            }),
         }
     }
 }

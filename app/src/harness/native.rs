@@ -205,6 +205,7 @@ pub(crate) fn post_minimized_size(window: &gpui::Window) -> Result<(), String> {
 #[cfg(windows)]
 mod trace {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         UI::{
@@ -214,7 +215,15 @@ mod trace {
         },
     };
     static EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    /// Set while a run of moves keeps the pointer in the window (see `hold_hover`).
+    static HOLD: AtomicBool = AtomicBool::new(false);
     const ID: usize = 2;
+    /// While `on`, the window's `WM_MOUSELEAVE` is dropped. The hidden desktop's real cursor is never over the
+    /// window, so the leave tracking a sent move starts ends at once, and gpui then redraws every view twice per
+    /// move (the window's hover status goes off and on). A hand on a mouse stays in the window between moves.
+    pub(super) fn hold_hover(on: bool) {
+        HOLD.store(on, Ordering::Relaxed);
+    }
     pub(super) fn install(hwnd: HWND) -> bool {
         unsafe { SetWindowSubclass(hwnd, Some(callback), ID, 0) }.as_bool()
     }
@@ -245,6 +254,9 @@ mod trace {
         {
             events.push(name);
         }
+        if message == WM_MOUSELEAVE && HOLD.load(Ordering::Relaxed) {
+            return LRESULT(0);
+        }
         if message == WM_NCDESTROY {
             unsafe {
                 let _ = RemoveWindowSubclass(hwnd, Some(callback), ID);
@@ -273,6 +285,114 @@ pub(super) fn state(window: AnyWindowHandle, cx: &mut AsyncApp) -> String {
 fn packed_point(x: i32, y: i32) -> Option<isize> {
     let (x, y) = (i16::try_from(x).ok()?, i16::try_from(y).ok()?);
     Some((u32::from(x as u16) | (u32::from(y as u16) << 16)) as isize)
+}
+
+/// The window's handle and pixel ratio, read once, so a run of moves sends nothing through the app between them.
+#[derive(Clone, Copy)]
+pub(super) struct Target {
+    #[cfg(windows)]
+    hwnd: usize,
+    #[cfg(windows)]
+    scale: f32,
+}
+
+#[cfg(windows)]
+pub(super) fn target(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<Target> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    cx.update(|cx| {
+        window
+            .update(cx, |_, window, _| {
+                let RawWindowHandle::Win32(handle) =
+                    HasWindowHandle::window_handle(window).ok()?.as_raw()
+                else {
+                    return None;
+                };
+                if !trace::install(HWND(handle.hwnd.get() as *mut _)) {
+                    return None;
+                }
+                Some(Target {
+                    hwnd: handle.hwnd.get() as usize,
+                    scale: window.scale_factor(),
+                })
+            })
+            .ok()
+            .flatten()
+    })
+}
+
+#[cfg(not(windows))]
+pub(super) fn target(_: AnyWindowHandle, _: &mut AsyncApp) -> Option<Target> {
+    None
+}
+
+/// Keeps the pointer in the window between sent moves (`on`), as a hand on a mouse does, or lets it leave again.
+#[cfg(windows)]
+pub(super) fn hold_hover(on: bool) {
+    trace::hold_hover(on);
+}
+
+#[cfg(not(windows))]
+pub(super) fn hold_hover(_: bool) {}
+
+/// Moves the pointer to `point` of the window `target`, as `move_pointer` does, without reading the window first.
+#[cfg(windows)]
+pub(super) async fn send_move(target: Target, point: Point<Pixels>, cx: &mut AsyncApp) -> bool {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, POINT, WPARAM},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{
+            HTCLIENT, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_MOUSEMOVE, WM_NCHITTEST,
+            WM_NCMOUSEMOVE,
+        },
+    };
+    let (x, y) = (
+        (f32::from(point.x) * target.scale).round() as i32,
+        (f32::from(point.y) * target.scale).round() as i32,
+    );
+    cx.background_executor()
+        .spawn(async move {
+            let hwnd = HWND(target.hwnd as *mut _);
+            let Some(client) = packed_point(x, y) else {
+                return false;
+            };
+            let mut screen = POINT { x, y };
+            if !unsafe { ClientToScreen(hwnd, &mut screen) }.as_bool() {
+                return false;
+            }
+            let Some(screen) = packed_point(screen.x, screen.y) else {
+                return false;
+            };
+            let send = |message, wparam, lparam| {
+                let mut result = 0;
+                let sent = unsafe {
+                    SendMessageTimeoutW(
+                        hwnd,
+                        message,
+                        WPARAM(wparam),
+                        LPARAM(lparam),
+                        SMTO_ABORTIFHUNG,
+                        2000,
+                        Some(&mut result),
+                    )
+                };
+                (sent.0 != 0).then_some(result)
+            };
+            let Some(hit) = send(WM_NCHITTEST, 0, screen) else {
+                return false;
+            };
+            if hit as u32 == HTCLIENT {
+                send(WM_MOUSEMOVE, 0, client).is_some()
+            } else {
+                send(WM_NCMOUSEMOVE, hit, screen).is_some()
+            }
+        })
+        .await
+}
+
+#[cfg(not(windows))]
+pub(super) async fn send_move(_: Target, _: Point<Pixels>, _: &mut AsyncApp) -> bool {
+    false
 }
 
 #[cfg(windows)]

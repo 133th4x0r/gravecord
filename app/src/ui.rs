@@ -479,7 +479,7 @@ mod tag_badges_extra;
 mod thread_embed;
 mod thread_side;
 mod threads;
-mod tooltip;
+pub(crate) mod tooltip;
 mod transfer_ownership;
 mod tutorial_tips;
 mod unread;
