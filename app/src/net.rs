@@ -162,6 +162,9 @@ pub enum Update {
         message: dc_state::Id,
         emoji: String,
         add: bool,
+        burst: bool,
+        /// Whose reaction a moderator's removal was taking back (`None`: the account's own).
+        user: Option<u64>,
     },
     /// The gateway closed with 4004 or a request came back 401: the stored login is dead.
     AuthFailed,
@@ -4354,6 +4357,8 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             message,
                             emoji,
                             add,
+                            burst,
+                            user,
                         });
                     }
                 });

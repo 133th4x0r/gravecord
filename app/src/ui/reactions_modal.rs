@@ -159,7 +159,7 @@ impl Root {
         self.reaction_guild(view.channel)
     }
 
-    fn load_reactors(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_reactors(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.view_reactions.as_ref() else {
             return;
         };
