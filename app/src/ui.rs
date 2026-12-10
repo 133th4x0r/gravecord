@@ -1376,8 +1376,9 @@ pub struct Root {
     avatar_wants: std::cell::RefCell<Vec<(String, String)>>,
     /// The window's pixel ratio as the last frame had it, for builders that have no window at hand.
     ui_scale: std::cell::Cell<f32>,
-    /// The avatar surface the pointer is over (a row's or panel's own key), for `animate_on_hover` avatars.
-    avatar_over: Option<String>,
+    /// The avatar surface the pointer is over (a row's or panel's own key) and the view it was built in, for
+    /// `animate_on_hover` avatars.
+    avatar_over: Option<(String, regions::BuiltIn)>,
     display_member_requests: HashMap<(Id, Id), std::time::Instant>,
     selection: SharedSelection,
     selection_scroll_running: bool,
