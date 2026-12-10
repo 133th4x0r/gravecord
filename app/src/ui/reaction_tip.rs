@@ -125,6 +125,22 @@ impl ReactorEvent {
     }
 }
 
+/// The reaction of a pill, from what its popout knows, for a message the client no longer holds.
+pub(super) fn pill_reaction(route: &str, burst: bool, count: usize) -> dc_state::Reaction {
+    let (name, emoji_id) = super::menu::parse_reaction_route(route);
+    let count = count as u64;
+    dc_state::Reaction {
+        name: name.to_owned(),
+        emoji_id,
+        animated: false,
+        count: if burst { 0 } else { count },
+        me: false,
+        burst_count: if burst { count } else { 0 },
+        me_burst: false,
+        burst_colors: Vec::new(),
+    }
+}
+
 /// Where a reactor is named, for module 562153 `getNickname(guildId, channelId, user)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NameSource<'a> {
@@ -335,28 +351,36 @@ impl super::Root {
     }
 
     /// A press on the popout's emoji and sentence (`T` in module 30492 `eT`): the popout closes and the Reactions
-    /// modal opens on the pill's reaction and kind (module 191226 `$` with `selectedReaction`).
+    /// modal opens on the pill's reaction and kind (module 191226 `$` with `selectedReaction`). The modal lists the
+    /// message's reactions; a message the client no longer holds still opens it, on the pill's own reaction.
     pub(super) fn open_reactions_from_tip(
         &mut self,
         channel: dc_state::Id,
         message: dc_state::Id,
         route: &str,
         burst: bool,
+        count: usize,
         cx: &mut gpui::Context<Self>,
     ) {
         self.tip = None;
         self.tip_pending = None;
         self.tip_hover.dismiss();
         self.tip_inner_hover = false;
-        let found = self
+        let reactions = self
             .stores
             .messages
             .get(&channel)
             .and_then(|list| list.iter().find(|known| known.id == message))
-            .cloned();
-        if let Some(found) = found {
-            self.open_view_reactions_on(found, Some((route, burst)), cx);
-        }
+            .or_else(|| {
+                self.stores
+                    .messages
+                    .values()
+                    .find_map(|list| list.iter().find(|known| known.id == message))
+            })
+            .map(|known| known.reactions.clone())
+            .filter(|reactions| !reactions.is_empty())
+            .unwrap_or_else(|| vec![pill_reaction(route, burst, count)]);
+        self.open_view_reactions_on(channel, message, reactions, Some((route, burst)), cx);
         cx.notify();
     }
 
@@ -654,6 +678,28 @@ mod tests {
         assert_eq!(
             reactors_key(TIP_REACTORS_PREFIX, 5, "x", true),
             "reactors3:5:x:burst"
+        );
+    }
+
+    #[test]
+    fn a_pill_of_a_message_no_longer_held_opens_the_modal_on_itself() {
+        use super::super::reactions_modal::{opening_tab, tabs};
+        let custom = pill_reaction("blob:42", true, 3);
+        assert_eq!(
+            (
+                custom.name.as_str(),
+                custom.emoji_id,
+                custom.count,
+                custom.burst_count
+            ),
+            ("blob", Some(42), 0, 3)
+        );
+        let reactions = vec![pill_reaction("\u{1f602}", false, 2)];
+        let list = tabs(&reactions);
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            opening_tab(&reactions, &list, Some(("\u{1f602}", false))),
+            0
         );
     }
 

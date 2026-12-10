@@ -1315,6 +1315,7 @@ impl Root {
                                 message_id,
                                 &click_route,
                                 burst_kind,
+                                count,
                                 cx,
                             );
                         });

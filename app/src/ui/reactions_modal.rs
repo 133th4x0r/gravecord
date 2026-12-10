@@ -11,8 +11,11 @@ use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, img,
 pub(super) const REACTORS_PREFIX: &str = "reactors:";
 
 pub(crate) struct ViewReactions {
-    pub message: Message,
-    /// The chosen tab, in [`tabs`] of the message's reactions.
+    pub channel: Id,
+    pub message: Id,
+    /// The message's reactions when the modal opened.
+    pub reactions: Vec<dc_state::Reaction>,
+    /// The chosen tab, in [`tabs`] of the reactions.
     pub selected: usize,
     pub tabs_scroll: gpui::ScrollHandle,
     pub reactors_scroll: gpui::ScrollHandle,
@@ -91,19 +94,24 @@ pub(super) fn encode(text: &str) -> String {
 
 impl Root {
     pub(super) fn open_view_reactions(&mut self, message: Message, cx: &mut Context<Self>) {
-        self.open_view_reactions_on(message, None, cx);
+        self.open_view_reactions_on(message.channel_id, message.id, message.reactions, None, cx);
     }
 
-    /// The modal, on the tab of `wanted` (the reaction as its route names it, and whether it is the super reactions).
+    /// The modal on the message `message` of `channel` with these `reactions`, on the tab of `wanted` (the reaction
+    /// as its route names it, and whether it is the super reactions).
     pub(super) fn open_view_reactions_on(
         &mut self,
-        message: Message,
+        channel: Id,
+        message: Id,
+        reactions: Vec<dc_state::Reaction>,
         wanted: Option<(&str, bool)>,
         cx: &mut Context<Self>,
     ) {
-        let selected = opening_tab(&message.reactions, &tabs(&message.reactions), wanted);
+        let selected = opening_tab(&reactions, &tabs(&reactions), wanted);
         self.view_reactions = Some(ViewReactions {
+            channel,
             message,
+            reactions,
             selected,
             tabs_scroll: gpui::ScrollHandle::new(),
             reactors_scroll: gpui::ScrollHandle::new(),
@@ -114,8 +122,8 @@ impl Root {
     /// The chosen tab and its reaction.
     fn selected_reaction(&self) -> Option<(Tab, &dc_state::Reaction)> {
         let view = self.view_reactions.as_ref()?;
-        let tab = *tabs(&view.message.reactions).get(view.selected)?;
-        Some((tab, view.message.reactions.get(tab.reaction)?))
+        let tab = *tabs(&view.reactions).get(view.selected)?;
+        Some((tab, view.reactions.get(tab.reaction)?))
     }
 
     fn reactors_key(&self) -> Option<String> {
@@ -123,7 +131,7 @@ impl Root {
         let (tab, reaction) = self.selected_reaction()?;
         Some(super::reaction_tip::reactors_key(
             REACTORS_PREFIX,
-            view.message.id,
+            view.message,
             &route_name(reaction),
             tab.burst,
         ))
@@ -132,7 +140,7 @@ impl Root {
     /// The server of the message the modal is open on, whose nicknames and avatars its rows show.
     pub(super) fn view_reactions_guild(&self) -> Option<Id> {
         let view = self.view_reactions.as_ref()?;
-        self.reaction_guild(view.message.channel_id)
+        self.reaction_guild(view.channel)
     }
 
     fn load_reactors(&mut self, cx: &mut Context<Self>) {
@@ -147,8 +155,8 @@ impl Root {
         };
         let route = format!(
             "/channels/{}/messages/{}/reactions/{}?limit=100&type={}",
-            view.message.channel_id,
-            view.message.id,
+            view.channel,
+            view.message,
             encode(&route_name(reaction)),
             u8::from(tab.burst)
         );
@@ -168,15 +176,15 @@ impl Root {
         let name = self
             .view_reactions
             .as_ref()
-            .map(|view| self.reactor_display_name(view.message.channel_id, user))
+            .map(|view| self.reactor_display_name(view.channel, user))
             .unwrap_or_else(|| user.display_name().to_owned());
         let group = SharedString::from(format!("reactor-{}", user.id));
         let user_id = user.id;
         let time_label = self.view_reactions.as_ref().and_then(|view| {
             let (_, reaction) = self.selected_reaction()?;
             super::plugin_hooks::reaction_timestamps::timestamp_label(
-                view.message.channel_id,
-                view.message.id,
+                view.channel,
+                view.message,
                 user.id,
                 &reaction.name,
                 reaction.emoji_id,
@@ -260,8 +268,8 @@ impl Root {
             return;
         };
         let _ = self.requests.send(Request::React {
-            channel: view.message.channel_id,
-            message: view.message.id,
+            channel: view.channel,
+            message: view.message,
             emoji: route_name(reaction),
             add: false,
             location: "Message",
@@ -273,12 +281,10 @@ impl Root {
     pub(super) fn view_reactions_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.view_reactions.as_ref()?;
         let me: Option<Id> = self.stores.current_user.as_ref().map(|user| user.id);
-        let pills: Vec<AnyElement> = tabs(&view.message.reactions)
+        let pills: Vec<AnyElement> = tabs(&view.reactions)
             .into_iter()
             .enumerate()
-            .filter_map(|(index, tab)| {
-                Some((index, tab, view.message.reactions.get(tab.reaction)?))
-            })
+            .filter_map(|(index, tab)| Some((index, tab, view.reactions.get(tab.reaction)?)))
             .map(|(index, tab, reaction)| {
                 let picked = index == view.selected;
                 let image = match reaction.emoji_id {
