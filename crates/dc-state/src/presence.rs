@@ -8,8 +8,114 @@ use std::collections::{HashMap, HashSet};
 pub struct Presence {
     pub status: String,
     pub activities: Vec<Value>,
-    pub clients: Value,
+    pub clients: Clients,
     revision: u64,
+}
+
+/// The clients a presence lists (`desktop`, `mobile`, ...) in `client_status`.
+const CLIENTS: [&str; 5] = ["desktop", "mobile", "web", "embedded", "vr"];
+/// The statuses a client can have there.
+const CLIENT_STATUSES: [&str; 5] = ["online", "idle", "dnd", "offline", "invisible"];
+
+/// A presence's `client_status`: each client of the person and its status, in the order the server listed them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Clients(ClientList);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+enum ClientList {
+    /// No list was sent.
+    #[default]
+    Unset,
+    /// Clients and statuses this module knows, a byte each (the client's place in `CLIENTS` in the high half, the
+    /// status's place in `CLIENT_STATUSES` in the low half), and how many there are.
+    Known([u8; CLIENTS.len()], u8),
+    /// Anything else, as it was sent.
+    Other(Box<Value>),
+}
+
+impl Clients {
+    pub fn from_value(value: &Value) -> Self {
+        let Some(fields) = value.as_object() else {
+            return Self(if value.is_null() {
+                ClientList::Unset
+            } else {
+                ClientList::Other(Box::new(value.clone()))
+            });
+        };
+        let mut known = [0u8; CLIENTS.len()];
+        let mut count = 0;
+        for (client, status) in fields {
+            let packed = CLIENTS.iter().position(|name| name == client).zip(
+                status
+                    .as_str()
+                    .and_then(|status| CLIENT_STATUSES.iter().position(|name| *name == status)),
+            );
+            match packed {
+                Some((client, status)) if count < known.len() => {
+                    known[count] = ((client as u8) << 4) | status as u8;
+                    count += 1;
+                }
+                _ => return Self(ClientList::Other(Box::new(value.clone()))),
+            }
+        }
+        Self(ClientList::Known(known, count as u8))
+    }
+
+    /// The status of `client`, when the list has it with a status.
+    pub fn get(&self, client: &str) -> Option<&str> {
+        match &self.0 {
+            ClientList::Unset => None,
+            ClientList::Known(..) => self
+                .statuses()
+                .into_iter()
+                .find_map(|(name, status)| (name == client).then_some(status)),
+            ClientList::Other(value) => value[client].as_str(),
+        }
+    }
+
+    /// Whether the list has `client` at all.
+    pub fn has(&self, client: &str) -> bool {
+        match &self.0 {
+            ClientList::Other(value) => !value[client].is_null(),
+            _ => self.get(client).is_some(),
+        }
+    }
+
+    /// Every client with a status, in the order listed.
+    pub fn statuses(&self) -> Vec<(&str, &str)> {
+        match &self.0 {
+            ClientList::Unset => Vec::new(),
+            ClientList::Known(known, count) => known[..usize::from(*count)]
+                .iter()
+                .map(|packed| {
+                    (
+                        CLIENTS[usize::from(packed >> 4)],
+                        CLIENT_STATUSES[usize::from(packed & 15)],
+                    )
+                })
+                .collect(),
+            ClientList::Other(value) => value
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(client, status)| Some((client.as_str(), status.as_str()?)))
+                .collect(),
+        }
+    }
+
+    /// The list as the gateway sends it.
+    pub fn to_value(&self) -> Value {
+        match &self.0 {
+            ClientList::Unset => Value::Null,
+            ClientList::Known(..) => Value::Object(
+                self.statuses()
+                    .into_iter()
+                    .map(|(client, status)| (client.to_owned(), Value::from(status)))
+                    .collect(),
+            ),
+            ClientList::Other(value) => (**value).clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -76,7 +182,7 @@ impl PresenceStore {
         self.own = Some(Presence {
             status: status.to_owned(),
             activities,
-            clients: Value::Null,
+            clients: Clients::default(),
             revision: self.revision,
         });
     }
@@ -348,9 +454,9 @@ impl PresenceStore {
     /// 290863: web sessions do not suppress the mobile indicator; online desktop or VR sessions do.
     pub fn is_mobile_online(&self, user: Id) -> bool {
         self.get(user, None).is_some_and(|presence| {
-            presence.clients["mobile"] == "online"
-                && presence.clients["desktop"] != "online"
-                && presence.clients["vr"] != "online"
+            presence.clients.get("mobile") == Some("online")
+                && presence.clients.get("desktop") != Some("online")
+                && presence.clients.get("vr") != Some("online")
         })
     }
 
@@ -391,11 +497,11 @@ impl PresenceStore {
             });
         }
         if let Some(clients) = data.get("client_status") {
-            presence.clients = clients.clone();
+            presence.clients = Clients::from_value(clients);
         }
         if Self::offline(&presence.status) {
             presence.activities.clear();
-            presence.clients = Value::Null;
+            presence.clients = Clients::default();
             self.prune(user);
         }
     }
@@ -553,6 +659,35 @@ pub fn activity_text(activity: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn client_statuses_are_kept_in_a_few_bytes_and_come_back_as_sent() {
+        let sent = json!({"mobile":"idle","desktop":"online","web":"dnd"});
+        let clients = Clients::from_value(&sent);
+        assert_eq!(
+            clients.statuses(),
+            [("mobile", "idle"), ("desktop", "online"), ("web", "dnd")]
+        );
+        assert_eq!(clients.get("desktop"), Some("online"));
+        assert_eq!(clients.get("vr"), None);
+        assert!(clients.has("web") && !clients.has("embedded"));
+        assert_eq!(clients.to_value(), sent);
+        assert_eq!(clients.to_value().to_string(), sent.to_string());
+        assert!(std::mem::size_of::<Clients>() <= 16);
+        // No list and an empty list stay apart, and a client or status not known here is kept as sent.
+        assert_eq!(Clients::from_value(&Value::Null).to_value(), Value::Null);
+        assert_eq!(Clients::from_value(&json!({})).to_value(), json!({}));
+        for odd in [
+            json!({"console":"online"}),
+            json!({"desktop":"away"}),
+            json!({"desktop":1}),
+        ] {
+            let kept = Clients::from_value(&odd);
+            assert_eq!(kept.to_value(), odd);
+            assert_eq!(kept.has("desktop"), !odd["desktop"].is_null());
+            assert_eq!(kept.get("desktop"), odd["desktop"].as_str());
+        }
+    }
 
     #[test]
     fn mobile_indicator_uses_latest_clients_and_excludes_online_desktop_or_vr() {
