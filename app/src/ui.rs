@@ -4633,6 +4633,13 @@ impl Root {
                     body
                 };
                 self.fetched.insert(key.clone(), body);
+                // A profile's `/games` answer names the icons of its collection breadcrumb: ask for them while a
+                // surface showing that profile is open (the popouts draw it without asking again on render).
+                if let Some(user) = dm_profile::profile_games_user(&key)
+                    && self.profile_surface_open_for(user)
+                {
+                    self.request_profile_cards(user);
+                }
                 if key.starts_with(onboarding_prompts::FETCH_PREFIX) {
                     self.onboarding_prompts_fetched(&key);
                     self.onboarding_cover_wait(cx);
