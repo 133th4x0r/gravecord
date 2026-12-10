@@ -264,19 +264,6 @@ pub(crate) fn sticker_in_gif_attachment(url: &str) -> Option<u64> {
         .ok()
 }
 
-/// `isStickerLink(url)` without the store lookup for a GIF attachment.
-pub(crate) fn is_sticker_link(url: &str) -> bool {
-    sticker_in_link(url).is_some() || sticker_in_gif_attachment(url).is_some()
-}
-
-/// `getFakeSticker(item)`: the id a sticker word names, and its `name` query when the word is a link.
-pub(crate) fn fake_sticker(item: &str) -> Option<(u64, Option<String>)> {
-    if let Some(id) = sticker_in_link(item) {
-        return Some((id, link_name(item)));
-    }
-    sticker_in_gif_attachment(item).map(|id| (id, None))
-}
-
 /// `hyperLinkOnlyRegex.test(content)`.
 pub(crate) fn hyperlink_only(content: &str) -> bool {
     hyperlink_only_regex().is_match(content)
@@ -385,9 +372,6 @@ mod tests {
             sticker_in_gif_attachment("https://cdn.discordapp.com/attachments/1/2/789.webp"),
             None
         );
-        assert!(is_sticker_link(
-            "https://cdn.discordapp.com/attachments/1/2/789.gif"
-        ));
         assert_eq!(
             link_name("https://x.test/a?size=160&name=cat%20wave"),
             Some("cat wave".to_owned())

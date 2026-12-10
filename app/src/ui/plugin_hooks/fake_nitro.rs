@@ -10,7 +10,8 @@
 //! CDN link instead (`preSend` and `preEdit` of the original); an incoming link is read back as the emoji or sticker
 //! (`transformAst`, `patchFakeNitroStickers`, `shouldIgnoreEmbed` and `filterAttachments`). The pure string and URL
 //! rules are in `crate::plugins::fake_nitro`; this file holds the settings, the stores and the send and receive
-//! wiring. APNG stickers (the original converts them to a GIF upload) are left staged until a later pass.
+//! wiring. An APNG sticker goes out as its still `.png` link: the original turns it into a GIF upload, which is not
+//! built yet.
 
 use crate::plugins::State;
 use crate::plugins::fake_nitro as rules;
@@ -101,20 +102,22 @@ fn sticker_send_in(state: &State) -> Option<StickerSend> {
     })
 }
 
-/// `enableEmojiBypass`: the picker stops locking custom emojis while it is on.
+/// `enableEmojiBypass`: the composer's picker stops locking custom emojis while it is on.
 pub(in crate::ui) fn emoji_bypass() -> bool {
-    !crate::plugins::bypassed()
-        && crate::plugins::with(|state| {
-            state.is_on(ID) && state.value(ID, "enableEmojiBypass").as_bool() == Some(true)
-        })
+    !crate::plugins::bypassed() && crate::plugins::with(emoji_bypass_in)
+}
+
+fn emoji_bypass_in(state: &State) -> bool {
+    state.is_on(ID) && state.value(ID, "enableEmojiBypass").as_bool() == Some(true)
 }
 
 /// `enableStickerBypass`: the picker treats guild stickers as sendable while it is on.
 pub(in crate::ui) fn sticker_bypass() -> bool {
-    !crate::plugins::bypassed()
-        && crate::plugins::with(|state| {
-            state.is_on(ID) && state.value(ID, "enableStickerBypass").as_bool() == Some(true)
-        })
+    !crate::plugins::bypassed() && crate::plugins::with(sticker_bypass_in)
+}
+
+fn sticker_bypass_in(state: &State) -> bool {
+    state.is_on(ID) && state.value(ID, "enableStickerBypass").as_bool() == Some(true)
 }
 
 /// The settings the receive side reads (`transformEmojis`, `transformStickers` and the compound sentence rule).
@@ -234,7 +237,17 @@ pub(in crate::ui) fn transform_blocks(
     message: &Message,
     stores: &Stores,
 ) -> Vec<Block> {
-    let Some(settings) = receive_settings() else {
+    transform_blocks_with(blocks, message, stores, receive_settings())
+}
+
+/// [`transform_blocks`] with the settings given, so a test can read the result without the plugin's global state.
+fn transform_blocks_with(
+    blocks: Vec<Block>,
+    message: &Message,
+    stores: &Stores,
+    settings: Option<ReceiveSettings>,
+) -> Vec<Block> {
+    let Some(settings) = settings else {
         return blocks;
     };
     if !settings.emojis && !settings.stickers {
@@ -335,9 +348,16 @@ pub(in crate::ui) fn should_ignore_embed(
     message: &Message,
     stores: &Stores,
 ) -> bool {
-    let Some(settings) = receive_settings() else {
-        return false;
-    };
+    receive_settings()
+        .is_some_and(|settings| should_ignore_embed_with(embed, message, stores, settings))
+}
+
+fn should_ignore_embed_with(
+    embed: &Embed,
+    message: &Message,
+    stores: &Stores,
+    settings: ReceiveSettings,
+) -> bool {
     if embed.kind != "image" {
         return false;
     }
@@ -459,7 +479,8 @@ impl Root {
         !disabled && !self.fake_nitro_allows(dc_state::permissions::EMBED_LINKS)
     }
 
-    /// Whether the staged sticker will go out as a link (not an APNG, which a later pass uploads).
+    /// Whether the staged sticker will go out as a link: every sticker the account may not send does, an APNG as
+    /// its still `.png`.
     pub(in crate::ui) fn fake_nitro_sticker_would_fake(&self) -> bool {
         let Some(id) = self.sticker_ui.staged() else {
             return false;
@@ -598,10 +619,99 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_unlocks_only_with_the_plugin_on() {
+    fn the_picker_unlocks_only_with_the_plugin_and_its_own_switch() {
         let mut state = State::default();
-        assert!(!state.is_on(ID));
+        assert!(!emoji_bypass_in(&state));
         state.set_enabled(ID, true);
-        assert!(state.is_on(ID));
+        assert!(emoji_bypass_in(&state));
+        assert!(sticker_bypass_in(&state));
+        state.set_value(ID, "enableEmojiBypass", &Value::Bool(false));
+        assert!(!emoji_bypass_in(&state));
+        assert!(sticker_bypass_in(&state));
+        state.set_enabled(ID, false);
+        assert!(!sticker_bypass_in(&state));
+    }
+
+    const WAVE_LINK: &str =
+        "https://cdn.discordapp.com/emojis/1.webp?size=48&name=wave&lossless=true";
+
+    fn message_with(content: &str) -> Message {
+        Message::from_value(&serde_json::json!({
+            "id": "1",
+            "channel_id": "2",
+            "content": content,
+            "timestamp": "2026-12-10T00:00:00+00:00",
+            "author": { "id": "3", "username": "a" }
+        }))
+        .expect("a message")
+    }
+
+    fn receive(compound: bool) -> Option<ReceiveSettings> {
+        Some(ReceiveSettings {
+            emojis: true,
+            stickers: true,
+            compound,
+        })
+    }
+
+    #[test]
+    fn an_emoji_link_becomes_the_emoji_and_nothing_changes_while_the_plugin_is_off() {
+        let stores = Stores::default();
+        let message = message_with(WAVE_LINK);
+        let blocks = parse(&message.content);
+        // The plugin off: no settings, so the blocks come back as they were.
+        assert_eq!(
+            transform_blocks_with(blocks.clone(), &message, &stores, None),
+            blocks
+        );
+        let drawn = transform_blocks_with(blocks, &message, &stores, receive(false));
+        let [Block::Paragraph(spans)] = drawn.as_slice() else {
+            panic!("one paragraph");
+        };
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, ":wave:");
+        assert!(matches!(
+            spans[0].kind,
+            Kind::Emoji {
+                id: 1,
+                animated: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_message_of_several_parts_is_left_alone_without_the_compound_rule() {
+        let stores = Stores::default();
+        let message = message_with(&format!("{WAVE_LINK} hi"));
+        let blocks = parse(&message.content);
+        assert_eq!(
+            transform_blocks_with(blocks.clone(), &message, &stores, receive(false)),
+            blocks
+        );
+    }
+
+    #[test]
+    fn the_embed_of_a_link_drawn_as_a_fake_emoji_is_ignored() {
+        let stores = Stores::default();
+        let message = message_with(WAVE_LINK);
+        let emoji = Embed::from_value(&serde_json::json!({"type": "image", "url": WAVE_LINK}));
+        assert!(should_ignore_embed_with(
+            &emoji,
+            &message,
+            &stores,
+            receive(false).expect("settings")
+        ));
+        // A plain picture link is not FakeNitro's to hide.
+        let picture = Embed::from_value(&serde_json::json!({
+            "type": "image",
+            "url": "https://cdn.discordapp.com/attachments/1/2/3.png"
+        }));
+        assert!(!should_ignore_embed_with(
+            &picture,
+            &message,
+            &stores,
+            receive(false).expect("settings")
+        ));
     }
 }

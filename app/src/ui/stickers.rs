@@ -785,7 +785,9 @@ impl Root {
             // (`plugin_hooks/fake_nitro.rs`), which this click would otherwise skip.
             match self.fake_nitro_sticker_link(id) {
                 Some(link) if self.fake_nitro_embed_blocked() => {
-                    self.destructive = Some(super::destructive::Pending::fake_nitro_embed(link));
+                    self.destructive = Some(super::destructive::Pending::fake_nitro_sticker(
+                        channel, link, reply,
+                    ));
                 }
                 Some(link) => self.start_local_send(channel, link, Vec::new(), reply, Vec::new()),
                 None => self.start_local_sticker(channel, reply, id),

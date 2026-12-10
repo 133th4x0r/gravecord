@@ -578,11 +578,24 @@ impl Root {
         cx.notify();
     }
 
+    /// FakeNitro unlocks a custom emoji for the composer only: that is the one target that rewrites it into a link,
+    /// so a reaction, a status emoji or a Nitro pack emoji would reach Discord raw and be refused.
+    fn fake_nitro_unlocks(target: super::Target, bypass: bool) -> bool {
+        bypass && target == super::Target::Composer
+    }
+
     /// Whether a custom emoji in the picker is locked for the active target (pack emojis require Tier 2;
     /// status emojis require Nitro `EmojisEverywhere` even for current-guild emojis).
     pub(super) fn picker_item_locked(&self, id: Id, animated: bool) -> bool {
-        // FakeNitro's emoji bypass: the picker stops locking custom emojis (`plugin_hooks/fake_nitro.rs`).
-        if super::super::plugin_hooks::fake_nitro::emoji_bypass() {
+        // FakeNitro's emoji bypass reaches the composer only (`plugin_hooks/fake_nitro.rs`).
+        let target = self
+            .picker
+            .as_ref()
+            .map_or(super::Target::Composer, |picker| picker.target);
+        if Self::fake_nitro_unlocks(
+            target,
+            super::super::plugin_hooks::fake_nitro::emoji_bypass(),
+        ) {
             return false;
         }
         if self.nitro_packs_active() {
@@ -1048,6 +1061,22 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FakeNitro stops the lock for the composer only: the other targets send an emoji raw.
+    #[test]
+    fn fake_nitro_unlocks_the_composer_only() {
+        use super::super::Target;
+        assert!(Root::fake_nitro_unlocks(Target::Composer, true));
+        assert!(!Root::fake_nitro_unlocks(Target::Composer, false));
+        assert!(!Root::fake_nitro_unlocks(Target::StatusEmoji, true));
+        assert!(!Root::fake_nitro_unlocks(
+            Target::Reaction {
+                channel: 1,
+                message: 2
+            },
+            true
+        ));
+    }
 
     #[test]
     fn pack_intl_keys_all_resolve() {

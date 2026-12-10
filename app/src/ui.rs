@@ -8421,11 +8421,12 @@ impl Root {
         };
         // FakeNitro's "Hold on!": a fake emoji or sticker sent without the embed permission of the channel asks
         // first (`plugin_hooks/fake_nitro.rs`). The typed text goes back to the box until the answer.
-        if self.fake_nitro_embed_blocked()
+        if let Some(channel) = self.channel
+            && self.fake_nitro_embed_blocked()
             && (self.fake_nitro_outgoing(&content).1 || self.fake_nitro_sticker_would_fake())
         {
             let held = content.clone();
-            self.destructive = Some(destructive::Pending::fake_nitro_embed(content));
+            self.destructive = Some(destructive::Pending::fake_nitro_embed(channel, content));
             self.composer.update(cx, |editor, _| {
                 if editor.text().is_empty() && !held.is_empty() {
                     editor.set_text(&held);

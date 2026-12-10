@@ -17,8 +17,15 @@ enum Then {
     MarkRead(Vec<(Id, Id)>),
     /// The channel's pin is taken off (`jA(guild, channel, false)` of module 816662): FAVORITED leaves its flags.
     Unpin { guild: Id, channel: Id },
-    /// Not in the pinned client: FakeNitro's "Hold on!" answer, sending the text it held (`plugin_hooks/fake_nitro.rs`).
-    SendText(String),
+    /// Not in the pinned client: FakeNitro's "Hold on!" answer, sending the text it held to the channel it was typed
+    /// in (`plugin_hooks/fake_nitro.rs`).
+    SendText { channel: Id, content: String },
+    /// FakeNitro's "Hold on!" answer for a sticker click: the link goes to the channel and the reply the click held.
+    SendFakeNitroLink {
+        channel: Id,
+        link: String,
+        reply: Option<(Option<Id>, Id, bool)>,
+    },
     /// FakeNitro's "Hold on!" answer for an edit: the same text, saved to the message.
     SendEdit {
         channel: Id,
@@ -144,17 +151,34 @@ impl Pending {
 
     /// Not in the pinned client: FakeNitro's "Hold on!" for a send, with the original's subtitle and its box that
     /// turns the check off (`CannotEmbedNoticeModal`, `plugin_hooks/fake_nitro.rs`).
-    pub(super) fn fake_nitro_embed(content: String) -> Self {
+    pub(super) fn fake_nitro_embed(channel: Id, content: String) -> Self {
         Self {
             id: "fake-nitro-embed-modal",
-            title: dc_intl::tr("Hold on!").to_owned(),
+            // Plugin text, not a Discord string: the test that every adopted literal is an en-US message skips it.
+            title: "Hold on!".to_owned(),
             before: FAKE_NITRO_EMBED_NOTICE.to_owned(),
             name: String::new(),
             after: String::new(),
-            confirm: dc_intl::tr("Send Anyway").to_owned(),
+            confirm: "Send Anyway".to_owned(),
             critical: false,
             check: true,
-            then: Some(Then::SendText(content)),
+            then: Some(Then::SendText { channel, content }),
+        }
+    }
+
+    /// The same question for a sticker click: the link, and the reply the click held, go out together.
+    pub(super) fn fake_nitro_sticker(
+        channel: Id,
+        link: String,
+        reply: Option<(Option<Id>, Id, bool)>,
+    ) -> Self {
+        Self {
+            then: Some(Then::SendFakeNitroLink {
+                channel,
+                link,
+                reply,
+            }),
+            ..Self::fake_nitro_embed(channel, String::new())
         }
     }
 
@@ -166,7 +190,7 @@ impl Pending {
                 message,
                 content,
             }),
-            ..Self::fake_nitro_embed(String::new())
+            ..Self::fake_nitro_embed(channel, String::new())
         }
     }
 
@@ -174,9 +198,11 @@ impl Pending {
     fn request(&self) -> Option<&Request> {
         match self.then.as_ref()? {
             Then::Send(request) => Some(request),
-            Then::MarkRead(_) | Then::Unpin { .. } | Then::SendText(_) | Then::SendEdit { .. } => {
-                None
-            }
+            Then::MarkRead(_)
+            | Then::Unpin { .. }
+            | Then::SendText { .. }
+            | Then::SendFakeNitroLink { .. }
+            | Then::SendEdit { .. } => None,
         }
     }
 }
@@ -269,7 +295,35 @@ impl Root {
                                     let _ = this.requests.send(*request);
                                 }
                                 Then::MarkRead(reads) => this.mark_read_bulk(&reads, cx),
-                                Then::SendText(content) => this.send(content),
+                                Then::SendText { channel, content } => {
+                                    // The held text leaves the box, as Content Warning's confirm does: the next Enter
+                                    // must not send it a second time.
+                                    this.composer.update(cx, |editor, _| editor.set_text(""));
+                                    if this.channel == Some(channel) {
+                                        this.send(content);
+                                    } else {
+                                        // The question outlived the view: the text still goes where it was typed.
+                                        let content = this.fake_nitro_outgoing(&content).0;
+                                        this.start_local_send(
+                                            channel,
+                                            content,
+                                            Vec::new(),
+                                            None,
+                                            Vec::new(),
+                                        );
+                                    }
+                                }
+                                Then::SendFakeNitroLink {
+                                    channel,
+                                    link,
+                                    reply,
+                                } => this.start_local_send(
+                                    channel,
+                                    link,
+                                    Vec::new(),
+                                    reply,
+                                    Vec::new(),
+                                ),
                                 Then::SendEdit {
                                     channel,
                                     message,
@@ -339,12 +393,26 @@ mod tests {
     /// FakeNitro's question: the original's words, its box, and an edit that waits for the answer.
     #[test]
     fn fake_nitro_asks_before_it_sends_and_before_it_edits() {
-        let send = Pending::fake_nitro_embed("hello".to_owned());
+        let send = Pending::fake_nitro_embed(5, "hello".to_owned());
         assert_eq!(send.title, "Hold on!");
         assert_eq!(send.confirm, "Send Anyway");
         assert_eq!(send.before, FAKE_NITRO_EMBED_NOTICE);
         assert!(send.check);
-        assert!(matches!(send.then, Some(Then::SendText(text)) if text == "hello"));
+        assert!(matches!(
+            send.then,
+            Some(Then::SendText { channel: 5, ref content }) if content == "hello"
+        ));
+        // A sticker click keeps its channel and its reply until the answer.
+        let sticker = Pending::fake_nitro_sticker(5, "link".to_owned(), Some((Some(1), 2, true)));
+        assert_eq!(sticker.before, FAKE_NITRO_EMBED_NOTICE);
+        assert!(matches!(
+            sticker.then,
+            Some(Then::SendFakeNitroLink {
+                channel: 5,
+                ref link,
+                reply: Some((Some(1), 2, true)),
+            }) if link == "link"
+        ));
         let edit = Pending::fake_nitro_edit(1, 2, "hello".to_owned());
         assert_eq!(edit.before, FAKE_NITRO_EMBED_NOTICE);
         assert!(edit.check);
