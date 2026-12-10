@@ -740,7 +740,13 @@ impl Root {
                     cx,
                 ))
             })
-            .children(self.game_collection("popout", id, &palette, cx))
+            .children(self.game_collection(
+                "popout",
+                super::dm_profile::BreadcrumbSurface::Popout,
+                id,
+                &palette,
+                cx,
+            ))
             .children(self.live_activity_cards(
                 id,
                 super::live_activity::Surface::Popout,

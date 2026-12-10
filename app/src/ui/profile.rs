@@ -699,7 +699,13 @@ impl Root {
                 ))
             })
             // Module 646986: the live activity cards (the Spotify track among them) come before the voice card.
-            .children(self.game_collection("popout", user.id, &palette, cx))
+            .children(self.game_collection(
+                "popout",
+                super::dm_profile::BreadcrumbSurface::Popout,
+                user.id,
+                &palette,
+                cx,
+            ))
             .children(self.live_activity_cards(
                 user.id,
                 super::live_activity::Surface::Popout,
