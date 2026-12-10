@@ -2081,6 +2081,12 @@ impl Root {
                 shortcut_text(&self.clips.keybind),
                 self.clips.recording
             ),
+            // The clips of a folder in the library for this run only: the saved settings stay as they are.
+            ["library", path @ ..] if !path.is_empty() => {
+                let count = self.clips_load_library(Path::new(&path.join(" ")));
+                cx.notify();
+                format!("library {count} clips")
+            }
             ["location", path @ ..] if !path.is_empty() => {
                 if !self.clips_enabled() {
                     return "Edit Location is inert while Enable Clipping is off".to_owned();

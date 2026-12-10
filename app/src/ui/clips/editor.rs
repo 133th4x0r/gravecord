@@ -166,6 +166,7 @@ impl Editor {
             this.clips_title_event(&field, event, cx);
         });
         let initial_seek_ms = (position * 1000.).round() as u64;
+        crate::latency::clip_open();
         Self {
             player: Player::open_at(&clip.filepath, (1280, 720), Some(initial_seek_ms)),
             clip: clip.clone(),
@@ -453,6 +454,13 @@ impl Editor {
                 changed = true;
             }
         }
+        if changed && crate::latency::enabled() {
+            crate::latency::clip_polled(
+                self.thumbs.iter().flatten().count(),
+                self.thumbs.len(),
+                self.frame.is_some(),
+            );
+        }
         if shared.ended.swap(false, Ordering::AcqRel) && self.playing {
             self.playing = false;
             self.position = self.edit.crop.end;
@@ -502,6 +510,7 @@ impl Editor {
                         .clamp(0., duration_ms) as u64
                 })
                 .collect();
+            crate::latency::clip_thumbs_asked(count);
             self.player.send(Command::Thumbs { times, height });
         }
         // The waveform is computed once audio tracks finish decoding (or when the row width changes).

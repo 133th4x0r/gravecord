@@ -142,6 +142,12 @@ fn far_dm_row(height: gpui::Pixels) -> AnyElement {
 impl Root {
     pub(super) fn select_home(&mut self, channel: Option<Id>) {
         let same_channel = channel == self.channel;
+        let timed = crate::latency::enabled()
+            && channel.is_some_and(|channel| channel != 0)
+            && (!same_channel || self.guild.is_some());
+        if timed && let Some(channel) = channel {
+            crate::latency::nav_begin(channel, true);
+        }
         self.gift_menu_open = false;
         self.better_backreading_save_current();
         // `CHANNEL_SELECT` of module 578818: opening the system DM clears the urgent message flag.
@@ -188,6 +194,7 @@ impl Root {
         }
         self.guild = None;
         self.channel = channel;
+        let cached = timed && self.open_channel_has_messages();
         if channel_changed || was_elsewhere {
             self.trim_offscreen_encoded_on_route_change();
         }
@@ -240,6 +247,9 @@ impl Root {
         self.stop_lurking_elsewhere();
         self.rebuild_rows();
         self.request_images();
+        if timed {
+            crate::latency::nav_routed(cached);
+        }
     }
 
     /// Opens a Home page by the same paths its own rows and links take.

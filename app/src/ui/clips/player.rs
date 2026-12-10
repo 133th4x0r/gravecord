@@ -453,6 +453,7 @@ impl StripState {
         }
         if !ready.is_empty() {
             shared.thumbs.lock().unwrap().extend(ready);
+            crate::latency::clip_player(crate::latency::ClipStage::FirstThumb);
         }
     }
 
@@ -466,6 +467,7 @@ impl StripState {
             }
             if !ready.is_empty() {
                 shared.thumbs.lock().unwrap().extend(ready);
+                crate::latency::clip_player(crate::latency::ClipStage::FirstThumb);
             }
         } else {
             self.in_flight.clear();
@@ -532,6 +534,7 @@ impl StripState {
                 {
                     if let Some(thumb) = make_thumb(picture, job.slot, self.height) {
                         shared.thumbs.lock().unwrap().push(thumb);
+                        crate::latency::clip_player(crate::latency::ClipStage::FirstThumb);
                     }
                 } else {
                     self.in_flight.push_back(job);
@@ -701,6 +704,7 @@ fn run(
     };
     let units = loaded.units.clone();
     let _ = shared.loaded.set(loaded);
+    crate::latency::clip_player(crate::latency::ClipStage::Probed);
 
     // Decode Opus audio tracks asynchronously off the critical path so video frame 0 appears immediately.
     if raw_audio.is_empty() {
@@ -736,6 +740,7 @@ fn run(
             shared.decoded.fetch_add(1, Ordering::Relaxed);
             if let Some(frame) = to_frame_crisp(&picture, size, units[index].start_ms, 1) {
                 *shared.frame.lock().unwrap() = Some(frame);
+                crate::latency::clip_player(crate::latency::ClipStage::FirstFrame);
             }
         }
     }

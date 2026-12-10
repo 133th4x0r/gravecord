@@ -2776,6 +2776,9 @@ impl Root {
                 | Update::EmojiSheetReady
                 | Update::EmojiSheetStale
         );
+        if crate::latency::enabled() {
+            crate::latency::update_applied(stage == Some("msgs_applied"), is_image);
+        }
         let applying = std::time::Instant::now();
         self.apply_update(update, cx);
         if let Some(stage) = stage {
@@ -4882,6 +4885,7 @@ impl Root {
             }
             Update::Image { key, bytes } => {
                 if let Some(existing) = self.images.existing_if_identical(&key, &bytes) {
+                    crate::latency::image_arrived(&key, existing.id);
                     let network_back = self.image_arrived(&key);
                     self.start_picture_arrived(&key, &existing);
                     if network_back {
@@ -4893,6 +4897,7 @@ impl Root {
                 let format = image_format(&key, &bytes);
                 let network_back = self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
+                crate::latency::image_arrived(&key, image.id);
                 // A picture kept without its bytes gets them back: a refill that waited for them is decoded.
                 image_cache::adopt_bytes(&image, cx);
                 if let Some(old_id) = previous_thin_id {
@@ -4932,8 +4937,9 @@ impl Root {
                     } else {
                         ImageFormat::Png
                     };
-                    self.images
-                        .insert(key, Arc::new(Image::from_bytes(format, bytes)));
+                    let image = Arc::new(Image::from_bytes(format, bytes));
+                    crate::latency::image_arrived(&key, image.id);
+                    self.images.insert(key, image);
                 }
             }
             Update::EmojiSheetReady => {
@@ -5239,6 +5245,10 @@ impl Root {
             || self.discover_active()
             || self.quests_active()
             || self.nitro_open;
+        let timed = crate::latency::enabled() && route_changed && channel.is_some();
+        if timed && let Some(channel) = channel {
+            crate::latency::nav_begin(channel, false);
+        }
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         self.better_backreading_save_current();
         if !same_channel {
@@ -5283,6 +5293,7 @@ impl Root {
         }
         self.guild = Some(guild);
         self.channel = channel;
+        let cached = timed && self.open_channel_has_messages();
         if route_changed {
             self.trim_offscreen_encoded_on_route_change();
         }
@@ -5328,6 +5339,16 @@ impl Root {
         }
         self.stop_lurking_elsewhere();
         self.rebuild_rows();
+        if timed {
+            crate::latency::nav_routed(cached);
+        }
+    }
+
+    /// Whether the open channel has messages in memory to list.
+    pub(in crate::ui) fn open_channel_has_messages(&self) -> bool {
+        self.channel
+            .and_then(|channel| self.stores.messages.get(&channel))
+            .is_some_and(|messages| !messages.is_empty())
     }
 
     pub(in crate::ui) fn clear_navigation_overlays(&mut self) {
@@ -18076,6 +18097,9 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if crate::latency::enabled() {
+            crate::latency::frame_begin(self.open_channel_has_messages());
+        }
         self.dismiss_layers_on_navigation(cx);
         window.set_ui_zoom(self.zoom_factor(), cx);
         // Before anything this frame asks for a picture, so each is sized for the pixels it will cover. Media proxy

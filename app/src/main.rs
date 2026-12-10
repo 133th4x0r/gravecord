@@ -22,6 +22,7 @@ mod inert;
 mod inline;
 mod instance;
 mod intl;
+mod latency;
 mod logging;
 mod login_art;
 mod lottie;
@@ -620,6 +621,7 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<()> {
     let process_started = std::time::Instant::now();
     start_trace::init();
+    latency::init();
     heap_trim::start();
     dc_proto::replay::set_stage_hook(start_trace::mark_ago);
     #[cfg(feature = "capture")]

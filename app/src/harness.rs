@@ -2790,6 +2790,23 @@ pub async fn run(
             }
             // Measurements, see `perf.rs`: `perf sample <label>` (process counters), `perf caches` (sizes of the app's
             // own caches), `perf start` (when the content and the loading screen's end showed).
+            // The latency spans (`latency.rs`, on with `GRAVECORD_LATENCY=1`): `latency report <label>` prints a line
+            // per measure, `latency dump` one per finished span, `latency reset` forgets the finished spans.
+            ["latency", "report", label @ ..] => {
+                let prefix = match label.join("_") {
+                    label if label.is_empty() => "latency ".to_owned(),
+                    label => format!("latency {label}."),
+                };
+                for line in crate::latency::report() {
+                    let _ = writeln!(output, "{}", line.replacen("latency ", &prefix, 1));
+                }
+            }
+            ["latency", "dump"] => {
+                for line in crate::latency::dump() {
+                    let _ = writeln!(output, "{line}");
+                }
+            }
+            ["latency", "reset"] => crate::latency::reset(),
             ["perf", "watch", "begin"] => crate::perf::watch_begin(),
             ["perf", "watch", "end", label @ ..] => {
                 let _ = writeln!(
