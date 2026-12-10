@@ -67,6 +67,45 @@ fn channel_title_parts(
     Some((thread.name.clone(), parent.map(|p| p.name.clone())))
 }
 
+/// Module 534765 `THREAD_CREATE`: title `2IGVl5` names the server and the forum, body `jPhTvT` the post and its poster
+/// (`tY`, 763754 `FT`: the server nickname, else the account's name). A click opens the post.
+fn forum_post_notice(stores: &dc_state::Stores, thread: &Value) -> Option<Notice> {
+    use dc_intl::Arg;
+    let id_of = |key: &str| thread[key].as_str().and_then(|id| id.parse::<Id>().ok());
+    let (id, parent, owner) = (id_of("id")?, id_of("parent_id")?, id_of("owner_id")?);
+    let guild = stores.guild_of_channel(parent)?;
+    let forum = guild.channels.iter().find(|known| known.id == parent)?;
+    let user = stores.users.get(&owner)?;
+    let name = stores
+        .members
+        .get(guild.id, owner)
+        .and_then(|member| member.nick.clone())
+        .unwrap_or_else(|| user.display_name().to_owned());
+    let title = dc_intl::format(
+        "2IGVl5",
+        &[
+            ("channelName", Arg::Str(forum.name.as_str().into())),
+            ("guildName", Arg::Str(guild.name.as_str().into())),
+        ],
+    );
+    let body = dc_intl::format(
+        "jPhTvT",
+        &[
+            (
+                "channelName",
+                Arg::Str(thread["name"].as_str().unwrap_or_default().into()),
+            ),
+            ("userUsername", Arg::Str(name.into())),
+        ],
+    );
+    Some(Notice {
+        channel: id,
+        message: id,
+        title,
+        body,
+    })
+}
+
 #[cfg(test)]
 fn fallback_body(message: &Value) -> String {
     fallback_body_with(message, &|span| span.source().to_owned())
@@ -509,6 +548,40 @@ impl Root {
         );
     }
 
+    /// Module 534765 `THREAD_CREATE`: a post just created in a forum or media channel whose "New Posts Created" is on
+    /// raises "Server (#forum)" / "Post - Posted by Name" with the poster's avatar, and no sound.
+    pub(super) fn notify_forum_post(&mut self, thread: &Value, cx: &mut Context<Self>) {
+        if !dc_state::notifications::forum_post_notifies(
+            &self.stores,
+            thread,
+            self.channel,
+            self.notification_focused,
+            self.notification_device(),
+            chrono::Utc::now(),
+        ) {
+            return;
+        }
+        let Some(notice) = forum_post_notice(&self.stores, thread) else {
+            return;
+        };
+        let Some(user) = thread["owner_id"]
+            .as_str()
+            .and_then(|id| id.parse::<Id>().ok())
+            .and_then(|owner| self.stores.users.get(&owner))
+        else {
+            return;
+        };
+        // `getAvatarURL(void 0, 128)`: the account's avatar, not a server one.
+        let url = match &user.avatar {
+            Some(hash) => super::cdn::user_avatar(user.id, hash, 128, false),
+            None => format!(
+                "https://cdn.discordapp.com/embed/avatars/{}.png",
+                user.default_avatar_index()
+            ),
+        };
+        self.show_with_icon(notice, url, cx);
+    }
+
     /// Shows `notice` once its icon is fetched and cut to a circle, or without one after `ICON_WAIT` or a failed fetch.
     fn show_with_icon(&mut self, notice: Notice, url: String, cx: &mut Context<Self>) {
         let key = format!("{ICON_PREFIX}{}", notice.message);
@@ -648,6 +721,23 @@ impl Root {
             .map(|guild| guild.id)
         {
             self.select(guild, Some(channel));
+        } else if let Some((guild, forum_post)) = self.stores.guilds.iter().find_map(|guild| {
+            let thread = guild.threads.iter().find(|known| known.id == channel)?;
+            let forum_post = guild
+                .channels
+                .iter()
+                .any(|known| known.id == thread.parent_id && known.kind.is_forum_like());
+            Some((guild.id, forum_post))
+        }) {
+            // A post opens as module 747926 `JA` does: beside its forum's list with "Open threads in split view" on,
+            // in full otherwise. Any other thread opens as its channel (`iN`).
+            if !forum_post {
+                self.select(guild, Some(channel));
+            } else if self.threads_split_view() {
+                self.open_thread_in_split_view(channel, cx);
+            } else {
+                self.open_thread_full_view(channel, cx);
+            }
         } else if self
             .stores
             .private_channels
@@ -705,6 +795,38 @@ mod tests {
             message_title("Ann", "chat", None),
             "\u{2068}Ann\u{2069} (\u{2068}#chat\u{2069})"
         );
+    }
+    #[test]
+    fn a_forum_post_notice_names_the_server_forum_post_and_poster() {
+        let mut stores = dc_state::Stores::default();
+        stores.dispatch(
+            "READY",
+            &json!({
+                "user":{"id":"1","username":"fixture"},
+                "users":[{"id":"7","username":"alt","global_name":"Alt Account"}],
+                "guilds":[{"id":"100","name":"Test Server","channels":[
+                    {"id":"2","type":15,"name":"ideas"}
+                ]}]
+            }),
+        );
+        let post = json!({"id":"61","guild_id":"100","parent_id":"2","type":11,"name":"New idea",
+            "owner_id":"7","newly_created":true});
+        let notice = forum_post_notice(&stores, &post).expect("a notice");
+        assert_eq!(notice.channel, 61);
+        assert_eq!(notice.message, 61);
+        assert_eq!(notice.title, "Test Server (#ideas)");
+        // The account's name without a server nickname, the nickname with one.
+        assert_eq!(notice.body, "New idea - Posted by Alt Account");
+        stores.dispatch(
+            "GUILD_MEMBER_UPDATE",
+            &json!({"guild_id":"100","user":{"id":"7","username":"alt"},"nick":"Nick","roles":[]}),
+        );
+        let notice = forum_post_notice(&stores, &post).expect("a notice");
+        assert_eq!(notice.body, "New idea - Posted by Nick");
+        // A poster the client does not know has no notice (`tY` finds no user).
+        let mut stranger = post.clone();
+        stranger["owner_id"] = json!("8");
+        assert!(forum_post_notice(&stores, &stranger).is_none());
     }
     #[test]
     fn notification_fallbacks_use_the_pinned_strings() {

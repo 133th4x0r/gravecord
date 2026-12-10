@@ -4208,6 +4208,18 @@ impl Stores {
         settings::notification_quiet_mode(&self.settings_raw)
     }
 
+    /// `getNewForumThreadsCreated(channel)` (module 543465), with the server's `default_message_notifications` as the
+    /// level when nothing is saved for the server.
+    pub fn new_forum_threads_created(&self, guild: Id, channel: Id, category: Option<Id>) -> bool {
+        let default = self
+            .guild(guild)
+            .map_or(guild_settings::ALL_MESSAGES, |known| {
+                known.default_message_notifications
+            });
+        self.guild_settings
+            .new_forum_threads_created_or(guild, channel, category, default)
+    }
+
     /// Takes the client preferences out of a settings payload. A full one without a preference clears it (the account
     /// reset it); a partial one carries only what changed.
     fn read_prefs(&mut self, proto: &str, partial: bool) {

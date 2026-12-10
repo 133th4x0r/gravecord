@@ -9518,7 +9518,6 @@ impl Root {
                 {
                     let enabled = self
                         .stores
-                        .guild_settings
                         .new_forum_threads_created(guild, id, parent);
                     rows.push(SubRow {
                         label: dc_intl::t("Rkgjph").to_owned(),
@@ -10066,7 +10065,6 @@ impl Root {
                     {
                         let enabled = self
                             .stores
-                            .guild_settings
                             .new_forum_threads_created(guild, id, parent);
                         let flags = dc_state::guild_settings::GuildSettingsStore::set_new_forum_threads_flags(
                             self.stores.guild_settings.channel(guild, id).flags,
