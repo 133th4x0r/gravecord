@@ -579,6 +579,17 @@ impl Root {
         cx.notify();
     }
 
+    /// Opens or closes the Listen Along bar's device list, refreshing every connected account's devices on open.
+    pub(super) fn toggle_listen_along_device_picker(&mut self, cx: &mut Context<Self>) {
+        self.spotify_actions.device_picker_open = !self.spotify_actions.device_picker_open;
+        if self.spotify_actions.device_picker_open {
+            for account in self.stores.spotify.connected_account_ids() {
+                self.spotify_perform(0, Operation::RefreshDevices(account));
+            }
+        }
+        cx.notify();
+    }
+
     /// Triggers an immediate precision Re-sync (bypassing drift cooldown and seek budget).
     pub(super) fn resync_listen_along(&mut self, cx: &mut Context<Self>) {
         if let Some(step) = self
@@ -1550,8 +1561,32 @@ impl Root {
                 )),
                 cx,
             );
-
+            let resync_btn = self.with_tip(
+                "listen-along-resync-tip",
+                tooltip::Tip::text("Re-sync playback", tooltip::Side::Top),
+                panel_btn("listen-along-resync", "overlay_refresh")
+                    .when(is_drifted, |button| {
+                        button.bg(color("--control-secondary-background-hover"))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.resync_listen_along(cx);
+                    })),
+                cx,
+            );
             let picker_open = self.spotify_actions.device_picker_open;
+            let device_btn = self.with_tip(
+                "listen-along-device-tip",
+                tooltip::Tip::text("Switch Spotify device", tooltip::Side::Top),
+                panel_btn("listen-along-device", "golive_tab_devices")
+                    .when(picker_open, |button| {
+                        button.bg(color("--control-secondary-background-hover"))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_listen_along_device_picker(cx);
+                    })),
+                cx,
+            );
+
             let device_picker = picker_open.then(|| {
                 let devices: Vec<(String, String, String, String, bool)> = self
                     .stores
@@ -1692,14 +1727,7 @@ impl Root {
                     .on_mouse_up(
                         gpui::MouseButton::Right,
                         cx.listener(|this, _, _, cx| {
-                            this.spotify_actions.device_picker_open =
-                                !this.spotify_actions.device_picker_open;
-                            if this.spotify_actions.device_picker_open {
-                                for account in this.stores.spotify.connected_account_ids() {
-                                    this.spotify_perform(0, Operation::RefreshDevices(account));
-                                }
-                            }
-                            cx.notify();
+                            this.toggle_listen_along_device_picker(cx);
                             cx.stop_propagation();
                         }),
                     )
@@ -1756,6 +1784,8 @@ impl Root {
                                     .ml(px(4.))
                                     .flex()
                                     .items_center()
+                                    .child(resync_btn)
+                                    .child(device_btn)
                                     .child(stop_btn),
                             ),
                     )
