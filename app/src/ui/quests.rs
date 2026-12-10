@@ -709,6 +709,7 @@ impl Root {
                         self.quests.pending_enrolls.remove(qid);
                         if self.apply_quest_rest_status(qid, &body).is_some() {
                             self.sync_quest_heartbeats(cx);
+                            self.push_activity_quest_enrollment(qid, cx);
                         }
                     } else if let Some((challenge, invalid_retry)) =
                         super::rest_captcha::parse_captcha_response(&body)
@@ -772,6 +773,13 @@ impl Root {
                         self.put_app_toast(msg, false, cx);
                     }
                 } else if let Some(qid) = key.strip_prefix("quests:heartbeat:") {
+                    if !failed && body["ok"].as_bool() == Some(true) {
+                        // `QUESTS_SEND_HEARTBEAT_SUCCESS` (module 859703) marks the quest before merging its status.
+                        self.quests
+                            .store
+                            .progressing_on_desktop
+                            .insert(qid.to_owned());
+                    }
                     if !failed
                         && let Some((resolved_id, completed)) =
                             self.apply_quest_rest_status(qid, &body)
@@ -1074,23 +1082,19 @@ impl Root {
         Some((qid, completed))
     }
 
+    /// `calculateHeartbeatDurationMs` of module 378187: a minute, or the time left plus a second once less than a
+    /// minute is left.
     fn heartbeat_delay_for(&self, quest_id: &str) -> std::time::Duration {
-        let remaining_ms = self
-            .quests
-            .store
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let store = &self.quests.store;
+        let delay = store
             .quests
             .iter()
-            .find(|q| q.id == quest_id)
-            .map(|q| {
-                let d = q.task_details();
-                ((d.target_seconds - d.progress_seconds).max(0.0) * 1000.0) as u64
-            })
-            .unwrap_or(60_000);
-        let delay = if remaining_ms <= 60_000 {
-            (remaining_ms + 1_000).clamp(5_000, 61_000)
-        } else {
-            60_000
-        };
+            .find(|q| q.id == quest_id && q.user_status.is_some())
+            .map_or(60_000, |q| {
+                let d = q.task_details_at(now_ms, store.is_progressing_on_desktop(quest_id));
+                heartbeat_delay_ms(d.target_seconds, d.progress_seconds)
+            });
         std::time::Duration::from_millis(delay)
     }
 
@@ -3762,6 +3766,17 @@ fn find_matching_app(
         }
     }
     None
+}
+
+/// The arithmetic of `calculateHeartbeatDurationMs` (module 378187): `MINUTE` is 60000 and `SECOND` 1000 ms
+/// (module 927813).
+pub(super) fn heartbeat_delay_ms(target_seconds: f64, progress_seconds: f64) -> u64 {
+    let remaining = ((target_seconds - progress_seconds) * 1000.).max(0.);
+    if remaining <= 60_000. {
+        remaining as u64 + 1_000
+    } else {
+        60_000
+    }
 }
 
 /// Matches running non-launcher games against actively enrolled desktop Play Quests (`378187`).
