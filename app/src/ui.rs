@@ -1019,6 +1019,8 @@ pub struct Root {
     combobox: Option<ds::combobox::Focused>,
     onboarding_prompts: onboarding_prompts::Store,
     hovered_nameplate: Option<Id>,
+    /// The group DM member list row under the pointer.
+    hovered_group_member: Option<Id>,
     /// The pointer is over the bottom-left user panel row (renders animated nameplate + username roll).
     account_panel_hovered: bool,
     /// The pointer is on a DM's welcome block (891522 animates the styled name then).
@@ -1989,6 +1991,7 @@ impl Root {
             combobox: None,
             onboarding_prompts: Default::default(),
             hovered_nameplate: None,
+            hovered_group_member: None,
             account_panel_hovered: false,
             hovered_welcome: false,
             group_header_hover: false,
@@ -5325,6 +5328,7 @@ impl Root {
         self.hovered_dm = None;
         self.hovered_rail_dm = None;
         self.hovered_nameplate = None;
+        self.hovered_group_member = None;
         self.account_panel_hovered = false;
         self.group_header_hover = false;
         self.hovered_welcome = false;
@@ -6805,7 +6809,7 @@ impl Root {
                     let member_row_group =
                         SharedString::from(format!("member-row-grp-{member_user}"));
                     let custom_member_color = self.guild_author_color_opt(user.id, true);
-                    let offline = status == "offline";
+                    let dimmed = member_avatars::member_row_dimmed(status, member_selected);
                     let item = plugin_hooks::dragify::wrap_user_drag(
                         div().id(SharedString::from(format!("member-item-{member_user}"))),
                         member_user,
@@ -6823,7 +6827,9 @@ impl Root {
                         .rounded(px(8.))
                         .flex()
                         .items_center()
-                        .when(offline && !member_selected, |this| this.opacity(0.3))
+                        .when(dimmed, |this| {
+                            this.opacity(member_avatars::OFFLINE_MEMBER_OPACITY)
+                        })
                         .hover(|style| {
                             style.opacity(1.0).bg(color("--interactive-background-hover"))
                         })
@@ -6837,9 +6843,12 @@ impl Root {
                         .children(nameplate)
                         .child(self.member_avatar(
                             user,
-                            status,
+                            member_avatars::member_row_avatar_status(status),
                             first_decoration == Some(user.id),
-                            self.hovered_nameplate == Some(user.id) || member_selected,
+                            member_avatars::member_row_decoration_hovered(
+                                self.hovered_nameplate == Some(user.id),
+                                member_selected,
+                            ),
                             cx,
                         ))
                         .child(
