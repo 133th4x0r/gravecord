@@ -726,7 +726,7 @@ impl Root {
                 let window = window.window_handle().window_id();
                 if let Some(timing) = tip.hold {
                     this.hover_held_tip(hovered.clone(), &tip, timing, *inside, window, cx);
-                    cx.notify();
+                    super::regions::wake_layer(window.as_u64(), cx);
                     return;
                 }
                 let menu_open = this.menu_open_for_tips();
@@ -752,7 +752,7 @@ impl Root {
                             this.tip = anchor.map(|anchor| {
                                 Active::new(key.clone(), tip.clone(), anchor).in_window(window)
                             });
-                            cx.notify();
+                            super::regions::wake_layer(window.as_u64(), cx);
                         });
                     })
                     .detach();
@@ -773,7 +773,8 @@ impl Root {
                         this.tip = None;
                     }
                 }
-                cx.notify();
+                // Only the tooltip layer, which the main view draws, shows the change: the regions keep their frames.
+                super::regions::wake_layer(window.as_u64(), cx);
             }))
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
                 if held {
@@ -1647,8 +1648,19 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::{Side, caret_origin, drawn_in, place};
+    use super::{Body, Side, Tip, caret_origin, drawn_in, place};
     use gpui::{Bounds, WindowId, point, px, size};
+
+    #[test]
+    fn a_server_rail_tooltip_opens_on_the_hover_itself() {
+        // Module 396655 passes no `delay` to the rail's Tooltip, and module 402883 starts its timer with `r ?? 0`;
+        // the box sits 12px from the icon (`spacing: 12`, `position: "right"`).
+        let tip = Tip::rail(Body::Heading("Add a Server".into()));
+        assert_eq!(tip.delay, 0);
+        assert_eq!(tip.spacing, 12.);
+        assert!(matches!(tip.side, Side::Right));
+        assert!(tip.hold.is_none());
+    }
 
     #[test]
     fn a_tooltip_shows_in_the_window_that_was_hovered_and_nowhere_else() {

@@ -264,6 +264,33 @@ pub(crate) fn wake_shop(cx: &mut App) {
     }
 }
 
+/// Whether the capture build was told to notify the main view (every region) on a hover change, as before the
+/// hover wakes named their views (`GRAVECORD_PERF_LEGACY=hover-wake`).
+pub(crate) fn hover_wake_legacy() -> bool {
+    #[cfg(feature = "capture")]
+    {
+        crate::perf::legacy("hover-wake")
+    }
+    #[cfg(not(feature = "capture"))]
+    false
+}
+
+/// Whether the window with this id hosts the main view's cached regions.
+pub(crate) fn is_main_window(window_id: u64) -> bool {
+    MAIN_WINDOW.get() == Some(window_id)
+}
+
+/// A change only the main view draws (a tooltip, a menu, a popout), in the window `window_id`: the main view alone
+/// is redrawn when that is the main window; another window (a popped-out call) observes the main view, so it is
+/// notified there.
+pub(crate) fn wake_layer(window_id: u64, cx: &mut App) {
+    if is_main_window(window_id) && !hover_wake_legacy() {
+        wake_main(cx);
+    } else {
+        notify_root(cx);
+    }
+}
+
 /// Notifies every region (the main view's observers do the same on its own notify).
 pub(crate) fn notify_all(cx: &mut App) {
     let ids = IDS.with(|ids| ids.borrow().1.clone());
