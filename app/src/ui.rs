@@ -3351,7 +3351,7 @@ impl Root {
                     self.refresh_start_members();
                     self.guild_subscriptions_connection_open();
                     if let Some((prev_guild, prev_channel)) = ready_prev_place {
-                        self.reconcile_after_ready(prev_guild, prev_channel);
+                        self.reconcile_after_ready(prev_guild, prev_channel, cx);
                     } else {
                         self.after_ready(cx);
                     }
@@ -4988,7 +4988,11 @@ impl Root {
                 None => self.select_home(None),
             }
         }
-        last_channel::start_recording();
+        // A start drawn from the start cache waits for READY: its DM list may miss a conversation opened just before
+        // the app was closed, and the Friends it fell back to must not replace the saved page.
+        if !self.hydrated_from_cache {
+            last_channel::start_recording();
+        }
         // Opening on the last place is not a step back can return from.
         self.history = history::History::default();
         self.request_images();
@@ -5009,8 +5013,13 @@ impl Root {
         self.maybe_open_frames_announcement();
     }
 
-    fn reconcile_after_ready(&mut self, prev_guild: Option<Id>, prev_channel: Option<Id>) {
-        last_channel::start_recording();
+    fn reconcile_after_ready(
+        &mut self,
+        prev_guild: Option<Id>,
+        prev_channel: Option<Id>,
+        cx: &mut Context<Self>,
+    ) {
+        let first_ready = !last_channel::recording();
         match prev_guild {
             Some(guild_id) => {
                 if let Some(guild) = self.stores.guild(guild_id) {
@@ -5048,9 +5057,22 @@ impl Root {
                     self.guild = None;
                     self.channel = None;
                     self.rebuild_rows();
+                    // The start from the cache fell back to Friends for a DM it did not know yet: READY has it now.
+                    if first_ready && last_channel::last() == Some(None) {
+                        let page = last_channel::home_target(|channel| {
+                            self.stores
+                                .private_channels
+                                .iter()
+                                .any(|dm| dm.id == channel)
+                        });
+                        if last_channel::HomePage::of_route(&self.route()) != Some(page) {
+                            self.open_home_page(page, cx);
+                        }
+                    }
                 }
             }
         }
+        last_channel::start_recording();
         self.request_images();
         self.request_emoji_button();
         self.request_frecency();

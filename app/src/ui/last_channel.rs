@@ -301,6 +301,10 @@ pub(super) fn record_route(route: &Route) {
     });
 }
 
+pub(super) fn recording() -> bool {
+    RECORDING.get()
+}
+
 /// The start has opened its place; from here on the Home page shown is recorded.
 pub(super) fn start_recording() {
     RECORDING.set(true);
