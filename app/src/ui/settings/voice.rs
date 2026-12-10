@@ -2363,12 +2363,8 @@ impl Root {
             self.setting_choices
                 .insert(key, Choice::Number(spec.value_at(fraction)));
         }
-        // `asValueChanges`: the volumes follow the drag.
-        store_slider_volume(key, fraction);
-        if key == SOUNDBOARD_VOLUME {
-            self.soundboard_volume_moved();
-        } else if key == SOUNDMOJI_VOLUME {
-            self.soundmoji_volume_moved();
+        if follows_drag(key) {
+            store_slider_volume(key, fraction);
         }
         self.show_slider_bubble(key);
         cx.notify();
@@ -2391,11 +2387,8 @@ impl Root {
         let steps = slider_steps(key);
         let current = (self.slider_fraction(key) * steps).round();
         let fraction = ((current + direction as f32).clamp(0., steps)) / steps;
-        store_slider_volume(key, fraction);
-        if key == SOUNDBOARD_VOLUME {
-            self.soundboard_volume_moved();
-        } else if key == SOUNDMOJI_VOLUME {
-            self.soundmoji_volume_moved();
+        if follows_drag(key) {
+            store_slider_volume(key, fraction);
         }
         self.commit_slider(key, fraction);
         cx.notify();
@@ -2424,6 +2417,15 @@ impl Root {
                 self.commit_stream_attenuation(fraction);
                 self.apply_stream_attenuation();
             }
+            // 158935 `aU`/`ak` have no `asValueChanges`: `setValue` runs on `onChangeEnd`.
+            SOUNDBOARD_VOLUME => {
+                store_slider_volume(key, fraction);
+                self.soundboard_volume_moved();
+            }
+            SOUNDMOJI_VOLUME => {
+                store_slider_volume(key, fraction);
+                self.soundmoji_volume_moved();
+            }
             _ => {
                 if let Some(spec) = super::controls::spec(key) {
                     self.slider_committed(key, spec.value_at(fraction));
@@ -2433,7 +2435,8 @@ impl Root {
         }
     }
 
-    /// `onChangeEnd` / `onValueChange`: the delay and the sensitivity are written once, on release.
+    /// `onChangeEnd` / `onValueChange`: the delay, the sensitivity and the soundboard and soundmoji volumes are
+    /// written once, on release.
     fn end_slider_drag(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.voice.drag.take() else {
             return;
@@ -3091,7 +3094,13 @@ fn volume_bubble(fraction: f32) -> String {
     format!("{}%", to_fixed((fraction * 100.).round(), 0))
 }
 
-/// The volume sliders write as they move; the others on release.
+/// Whether a slider writes while it is dragged (`asValueChanges` in 158935: the input and output volumes); the
+/// others write once, when the drag ends.
+fn follows_drag(key: &str) -> bool {
+    matches!(key, INPUT_VOLUME | OUTPUT_VOLUME)
+}
+
+/// What a volume slider writes at a position.
 fn store_slider_volume(key: &str, fraction: f32) {
     match key {
         INPUT_VOLUME => {
@@ -3143,6 +3152,22 @@ mod tests {
         assert_eq!(soundboard_volume_at(0.), 0.);
         assert_eq!(soundboard_volume_at(1.), 100.);
         assert!((soundboard_volume_at(0.5) - 0.5f32.powf(2.8) * 100.).abs() < 1e-4);
+    }
+
+    /// Only the input and output volumes follow the drag (158935 `on`/`oi` `asValueChanges`); Soundboard and
+    /// Soundmoji Volume write once the grabber is let go (`aU`/`ak`: `setValue` on `onChangeEnd`).
+    #[test]
+    fn soundboard_and_soundmoji_volume_write_when_the_drag_ends() {
+        assert!(follows_drag(INPUT_VOLUME));
+        assert!(follows_drag(OUTPUT_VOLUME));
+        for key in [
+            SOUNDBOARD_VOLUME,
+            SOUNDMOJI_VOLUME,
+            RELEASE_DELAY,
+            SENSITIVITY,
+        ] {
+            assert!(!follows_drag(key), "{key}");
+        }
     }
 
     /// 792251 `w` as the bundle runs it, in doubles: what 158935 `aU`/`ak` persist for a slider position.
