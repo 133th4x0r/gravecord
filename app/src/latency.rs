@@ -13,6 +13,7 @@
 //! an opaque sequence number, its kind and its source, so the file can be shared as it is.
 
 use std::collections::HashMap;
+use std::panic::Location;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -251,6 +252,8 @@ pub enum Completion {
     ClipThumb,
     /// The clip player decoded a video frame.
     ClipFrame,
+    /// A background thread's result redrew the main view (the harness's `pulse`, a stream's frames).
+    Pulse,
 }
 
 impl Completion {
@@ -263,10 +266,11 @@ impl Completion {
             Self::Decode => "decode",
             Self::ClipThumb => "clip_thumb",
             Self::ClipFrame => "clip_frame",
+            Self::Pulse => "pulse",
         }
     }
 
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Messages,
         Self::Image,
         Self::Update,
@@ -274,6 +278,7 @@ impl Completion {
         Self::Decode,
         Self::ClipThumb,
         Self::ClipFrame,
+        Self::Pulse,
     ];
 }
 
@@ -428,6 +433,9 @@ pub struct FrameRecord {
     pub regions: u32,
     /// The input events (presses, keys, scrolls, pointer moves) dispatched since the frame before.
     pub inputs: u32,
+    /// The caller of the notify or refresh that turned the window dirty for the frame (`None`: not known, or no
+    /// change).
+    pub by: Option<&'static Location<'static>>,
 }
 
 /// An asynchronous result and the frame that first showed it.
@@ -466,6 +474,9 @@ pub struct Recorder {
     frame_start: Option<Instant>,
     frame_dirty: Option<Instant>,
     frame_from: Option<(Instant, Trigger)>,
+    /// Who turned the window dirty, as gpui says before the frame begins, and for the frame being drawn.
+    next_by: Option<&'static Location<'static>>,
+    frame_by: Option<&'static Location<'static>>,
     last_dirty: Option<Instant>,
     frames: Vec<FrameRecord>,
     pending: Vec<(Instant, Completion)>,
@@ -513,6 +524,8 @@ impl Recorder {
             frame_start: None,
             frame_dirty: None,
             frame_from: None,
+            next_by: None,
+            frame_by: None,
             last_dirty: None,
             frames: Vec::new(),
             pending: Vec::new(),
@@ -937,6 +950,8 @@ impl Recorder {
             self.last_dirty = dirty;
         }
         self.frame_dirty = dirty;
+        let by = self.next_by.take();
+        self.frame_by = dirty.and(by);
         // The trigger is the latest one at or just before the change: what was being handled when the window
         // turned dirty. Without a change, or with none just before it, the frame counts from its change or its start.
         let cut = dirty.unwrap_or(now);
@@ -995,6 +1010,7 @@ impl Recorder {
                 present_ms: None,
                 regions: REGIONS_RENDERED.swap(0, Ordering::Relaxed),
                 inputs: std::mem::take(&mut self.inputs),
+                by: self.frame_by.take(),
             });
         }
         let interval_ms = self.interval_ms;
@@ -1056,6 +1072,38 @@ impl Recorder {
             self.last_prune = now;
             self.prune(now);
         }
+    }
+
+    /// The frames of the input-less triggers by what turned the window dirty for them, most frequent first: the
+    /// caller of the notify or refresh (a source file and line), `untracked` for a change that came another way,
+    /// `unchanged` for a frame drawn without a change.
+    fn frames_by_caller(&self) -> Vec<String> {
+        let mut by: HashMap<(Trigger, String), (u32, u64)> = HashMap::new();
+        for frame in &self.frames {
+            if matches!(frame.trigger, Trigger::Input | Trigger::Hover) {
+                continue;
+            }
+            let caller = match (frame.dirty_to_start_ms, frame.by) {
+                (None, _) => "unchanged".to_owned(),
+                (Some(_), None) => "untracked".to_owned(),
+                (Some(_), Some(at)) => caller_label(at),
+            };
+            let slot = by.entry((frame.trigger, caller)).or_default();
+            slot.0 += 1;
+            slot.1 += u64::from(frame.regions);
+        }
+        let mut by: Vec<_> = by.into_iter().collect();
+        by.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.1.cmp(&b.0.1)));
+        by.into_iter()
+            .take(BY_CALLER_LINES)
+            .map(|((trigger, caller), (count, regions))| {
+                format!(
+                    "latency frame.by {} {caller}: n={count} regions_mean={:.2}",
+                    trigger.name(),
+                    regions as f64 / f64::from(count),
+                )
+            })
+            .collect()
     }
 
     /// Closes the opening and the clip editor span still open, with the stages they reached.
@@ -1437,6 +1485,7 @@ impl Recorder {
                 .map(|(gap, _)| *gap)
                 .collect(),
         );
+        lines.extend(self.frames_by_caller());
         for completion in Completion::ALL {
             let picked: Vec<&WaitRecord> = self
                 .waits
@@ -1791,6 +1840,13 @@ pub fn update_applied(messages: bool, image: bool) {
     });
 }
 
+/// A background thread's result is about to redraw the main view.
+#[cfg(feature = "capture")]
+pub fn pulse() {
+    let now = Instant::now();
+    with(|recorder| recorder.completion(Completion::Pulse, now));
+}
+
 /// A region view was rebuilt (`regions.rs`).
 #[inline]
 pub fn region_rendered() {
@@ -1799,13 +1855,34 @@ pub fn region_rendered() {
     }
 }
 
-pub fn frame_begin(has_messages: bool, dirty: Option<Instant>) {
+pub fn frame_begin(
+    has_messages: bool,
+    dirty: Option<Instant>,
+    by: Option<&'static Location<'static>>,
+) {
     if !enabled() {
         return;
     }
     REGIONS_RENDERED.store(0, Ordering::Relaxed);
     let now = Instant::now();
-    with(|recorder| recorder.frame_begin(has_messages, dirty, now));
+    with(|recorder| {
+        recorder.next_by = by;
+        recorder.frame_begin(has_messages, dirty, now);
+    });
+}
+
+/// How many callers the report names per window.
+const BY_CALLER_LINES: usize = 16;
+
+/// A caller as `<crate>/src/<path>:<line>`, with `/` separators and without the directories above the crate.
+fn caller_label(at: &Location<'_>) -> String {
+    let file = at.file().replace('\\', "/");
+    let parts: Vec<&str> = file.split('/').collect();
+    let start = parts
+        .iter()
+        .rposition(|part| *part == "src")
+        .map_or(0, |src| src.saturating_sub(1));
+    format!("{}:{}", parts[start..].join("/"), at.line())
 }
 
 /// The main window finished painting a frame: `active`, it is the active window; `low_power`, the system saves power.
@@ -1892,7 +1969,7 @@ mod tests {
         clip_open();
         trigger(Trigger::Input);
         update_applied(true, false);
-        frame_begin(true, None);
+        frame_begin(true, None, None);
         frame_end(0, None, true, false);
         flush();
         assert!(RECORDER.lock().unwrap().is_none());
@@ -2018,6 +2095,44 @@ mod tests {
         // The result that came while the second frame drew is what asked for the third.
         assert_eq!(recorder.frames[2].trigger, Trigger::Async);
         assert_eq!(recorder.frames[2].to_start_ms, 8.);
+    }
+
+    #[test]
+    fn frames_are_counted_by_the_caller_that_dirtied_the_window() {
+        let origin = Instant::now();
+        let mut recorder = Recorder::new(origin);
+        let caller = Location::caller();
+        for frame in 0..3u64 {
+            recorder.next_by = Some(caller);
+            recorder.frame_begin(
+                false,
+                Some(at(origin, frame * 20)),
+                at(origin, frame * 20 + 1),
+            );
+            recorder.frame_end(7, None, at(origin, frame * 20 + 5));
+        }
+        // A frame without a new change, and one changed with no caller known.
+        recorder.frame_begin(false, None, at(origin, 70));
+        recorder.frame_end(7, None, at(origin, 72));
+        recorder.frame_begin(false, Some(at(origin, 80)), at(origin, 81));
+        recorder.frame_end(7, None, at(origin, 85));
+        let report = recorder.report().join("\n");
+        let label = caller_label(caller);
+        assert!(label.starts_with("app/src/latency.rs:"), "{label}");
+        assert!(
+            report.contains(&format!(
+                "latency frame.by other {label}: n=3 regions_mean="
+            )),
+            "{report}"
+        );
+        assert!(
+            report.contains("latency frame.by other unchanged: n=1"),
+            "{report}"
+        );
+        assert!(
+            report.contains("latency frame.by other untracked: n=1"),
+            "{report}"
+        );
     }
 
     #[test]

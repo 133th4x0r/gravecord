@@ -185,6 +185,7 @@ fn id_of(kind: Kind) -> Option<EntityId> {
 
 /// Redraws only the listed region kinds when all of them are cached and created; returns `false` if the caller
 /// should fall back to notifying the main view.
+#[track_caller]
 pub(crate) fn wake_kinds(cx: &mut App, kinds: &[Kind]) -> bool {
     if kinds.is_empty() {
         return false;
@@ -218,6 +219,7 @@ pub(crate) fn view_named(name: &str) -> Option<EntityId> {
 
 /// Redraws these views on the next frame and nothing else (the main view renders every frame anyway, as their
 /// parent). The main view itself is woken through its pulse, so what it alone draws does not redraw every region.
+#[track_caller]
 pub(crate) fn wake_views(cx: &mut App, views: &[EntityId]) {
     let root = IDS.with(|ids| ids.borrow().0);
     let pulse = PULSE.get();
@@ -238,6 +240,7 @@ fn wake_target(view: EntityId, root: Option<EntityId>, pulse: Option<EntityId>) 
 /// composer, the typing line, the layers above the regions). A notify of the main view itself redraws every region
 /// (they observe it); the pulse is a child view of it, and gpui renders a notified view's ancestors again without
 /// telling their observers.
+#[track_caller]
 pub(crate) fn wake_main(cx: &mut App) {
     match PULSE.get() {
         Some(pulse) => cx.notify(pulse),
@@ -247,6 +250,7 @@ pub(crate) fn wake_main(cx: &mut App) {
 
 /// Redraws the Shop's scroller and the main view's own drawing (the Shop's header, its dialogs and menus), and none
 /// of the other regions: for a Shop picture that arrived.
+#[track_caller]
 pub(crate) fn wake_shop(cx: &mut App) {
     if wake_kinds(cx, &[Kind::Shop]) {
         wake_main(cx);
@@ -256,6 +260,7 @@ pub(crate) fn wake_shop(cx: &mut App) {
 }
 
 /// Notifies every region (the main view's observers do the same on its own notify).
+#[track_caller]
 pub(crate) fn notify_all(cx: &mut App) {
     let ids = IDS.with(|ids| ids.borrow().1.clone());
     for id in ids {
@@ -264,6 +269,7 @@ pub(crate) fn notify_all(cx: &mut App) {
 }
 
 /// Notifies the main view (`Root`) so all observed regions render on the next frame (producing a full paint).
+#[track_caller]
 pub(crate) fn notify_root(cx: &mut App) {
     if let Some(root) = IDS.with(|ids| ids.borrow().0) {
         cx.notify(root);
@@ -272,6 +278,7 @@ pub(crate) fn notify_root(cx: &mut App) {
 
 /// Redraws the main view, and with it every region, on the next frame: for a measure taken while painting that
 /// changes what the regions build.
+#[track_caller]
 pub(crate) fn notify_root_next_frame(window: &mut Window) {
     if let Some(root) = IDS.with(|ids| ids.borrow().0) {
         window.on_next_frame(move |_, cx| cx.notify(root));
@@ -287,6 +294,7 @@ pub(crate) fn note_drawn() {
 
 /// A frame timer of an animated thing fired: redraws the views it was drawn in and nothing else. When it was drawn
 /// where no view was known, or nowhere, the whole window is redrawn.
+#[track_caller]
 pub(crate) fn wake(cx: &mut App) {
     let drawn: Vec<Option<EntityId>> = DRAWN.with(|drawn| drawn.borrow_mut().drain().collect());
     let root = IDS.with(|ids| ids.borrow().0);

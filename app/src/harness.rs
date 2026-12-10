@@ -213,6 +213,34 @@ pub async fn run(
                     let _ = writeln!(output, "native flood: {result}");
                 }
             }
+            // `pulse <hz> <ms>`: for `ms` milliseconds a background thread finishes a piece of work `hz` times a second
+            // and each result redraws the main view, as a stream's decoded frames do; each is timed as `wait.pulse`.
+            ["pulse", hz, ms] => {
+                if let (Ok(hz), Ok(ms)) = (hz.parse::<u32>(), ms.parse::<u64>()) {
+                    let period = Duration::from_secs_f64(1. / f64::from(hz.clamp(1, 240)));
+                    let started = std::time::Instant::now();
+                    let end = started + Duration::from_millis(ms.min(30_000));
+                    let mut due = started + period;
+                    let mut pulses = 0u32;
+                    while due < end {
+                        cx.background_executor()
+                            .spawn(async move {
+                                let now = std::time::Instant::now();
+                                if due > now {
+                                    std::thread::sleep(due - now);
+                                }
+                            })
+                            .await;
+                        due += period;
+                        cx.update(|cx| {
+                            crate::latency::pulse();
+                            crate::ui::regions::wake_main(cx);
+                        });
+                        pulses += 1;
+                    }
+                    let _ = writeln!(output, "pulse: {pulses}");
+                }
+            }
             ["native", "leave"] => {
                 let result = native::leave(window, cx).await;
                 let _ = writeln!(output, "native leave: {result}");
