@@ -328,7 +328,6 @@ impl Root {
         let forum_posts_section: Vec<AnyElement> = if is_forum_like {
             let enabled = self
                 .stores
-                .guild_settings
                 .new_forum_threads_created(guild, channel, category);
             let checkbox = div()
                 .size(px(20.))
@@ -367,7 +366,6 @@ impl Root {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let current = this
                         .stores
-                        .guild_settings
                         .new_forum_threads_created(guild, channel, category);
                     let flags =
                         dc_state::guild_settings::GuildSettingsStore::set_new_forum_threads_flags(

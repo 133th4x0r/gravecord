@@ -3259,6 +3259,9 @@ impl Root {
                 if name == "MESSAGE_CREATE" {
                     self.notify_message(&data, cx);
                 }
+                if name == "THREAD_CREATE" {
+                    self.notify_forum_post(&data, cx);
+                }
                 if name == "CHANNEL_UPDATE"
                     && let Some(channel) = data["id"].as_str().and_then(|id| id.parse().ok())
                     && let Some((rate, bypass)) = self.slowmode_channel(channel)
