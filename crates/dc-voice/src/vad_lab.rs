@@ -267,6 +267,11 @@ fn report(name: &str, trace: &Trace) {
         &trace.clean_db,
         &official_gate(&union, 0.5),
     );
+    line(
+        "rnn opens, either holds",
+        &trace.clean_db,
+        &held_by_either(rnn, gmm, 0.5),
+    );
 }
 
 /// The last 600 ms of a few runs, 10 ms per column: clean level under the loudest (tens of dB), the RNN's
@@ -410,6 +415,16 @@ fn matrix() {
                     "rnn opens, either holds",
                     &t.clean_db,
                     &held_by_either(rnn, gmm, 0.5),
+                );
+                let deep = suppression == Suppression::DeepFilterNet;
+                line(
+                    "shipping now",
+                    &t.clean_db,
+                    &if deep {
+                        official_gate(&union, 0.5)
+                    } else {
+                        held_by_either(rnn, gmm, 0.5)
+                    },
                 );
             }
         }

@@ -1227,7 +1227,8 @@ pub(crate) async fn run(
                     send_pacer.tick(&capture, enabled && !muted, now.into_std(), &mut send_steps)
                 };
                 local_activity = if (enabled || waiting) && !muted {
-                    activity::local_hold(latest.as_ref(), prefs().processing.push_to_talk(), local_activity)
+                    let bridge_jitter = waiting && !prefs().processing.push_to_talk();
+                    activity::local_hold(latest.as_ref(), bridge_jitter, local_activity)
                 } else {
                     0
                 };

@@ -14,10 +14,11 @@
 //! The detector behind automatic sensitivity is WebRTC's (`webrtc_vad.rs`, mode `VERY_AGGRESSIVE`) when Advanced Voice
 //! Activity is off, as in the official engine. With it on, the official engine asks Krisp's voice model, opens over
 //! `vadKrispActivationThreshold`, and falls back to WebRTC's detector when the model is missing or overloaded. Krisp's
-//! model is not available here. In its place, WebRTC's RNN voice detector (`sonora-agc2`, BSD-3-Clause) runs next to
-//! the official fallback, and a block is speech when either calls it speech. This half is a calibration, not a port:
-//! the RNN alone, held against 0.5, lost the quiet end of a phrase more often than WebRTC's detector on recorded
-//! speech trailing off (`vad_lab`), so the pair never closes where the official engine's fallback would stay open.
+//! model is not available here. In its place WebRTC's RNN voice detector (`sonora-agc2`, BSD-3-Clause) opens the gate
+//! (a calibration, not a port), and WebRTC's detector keeps it open: once open, a block either detector calls speech
+//! holds it for another 250 ms. Behind DeepFilterNet (Krisp's noise suppression in the official client) WebRTC's
+//! detector may open it too, for the quiet last words the RNN misses after a pause; behind standard suppression or
+//! none it may not, as it takes fans and key clicks for speech there and Krisp's model would not (`vad_lab`).
 //!
 //! A manual threshold is decided before processing, not after as in the official engine (`audio::process_frame`): it is
 //! calibrated against the microphone, and after noise suppression a change of filters could close it on a quiet
@@ -35,7 +36,7 @@ use realfft::{RealFftPlanner, RealToComplex};
 use sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper;
 
 use crate::Frame;
-use crate::process::ProcessingPrefs;
+use crate::process::{ProcessingPrefs, Suppression};
 use crate::webrtc_vad::WebRtcVad;
 
 /// No periodic reset for the RNN. Gain control resets its copy every 1.5 s (`VAD_RESET_PERIOD_MS`) to
@@ -57,12 +58,12 @@ const BLOCK: usize = crate::webrtc_vad::BLOCK_48K;
 /// (`vadTrailing * 10000000` ns, 0x1800904c0 and 0x180090600).
 const TRAILING: u32 = 25;
 
-/// The RNN's speech probability over which a block is speech: Krisp's default `vadKrispActivationThreshold` (754712
+/// The RNN's speech probability from which a block is speech: Krisp's default `vadKrispActivationThreshold` (754712
 /// `t3`). The official engine raises it to 0.8 while gain control is on, on Krisp's scale; this detector reads 0.7 to
 /// 0.9 on most clear speech, so 0.8 closed the gate inside sentences.
 const ACTIVATION: f32 = 0.5;
 
-/// How the gate decides: the RNN's speech probability over which a block is speech, and the 10 ms decisions it
+/// How the gate decides: the RNN's speech probability from which a block is speech, and the 10 ms decisions it
 /// stays open after the last one that was speech.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tuning {
@@ -85,9 +86,10 @@ pub(crate) struct Gate {
     scratch: Vec<f32>,
     spectrum: Vec<Complex32>,
     smoothed: [f32; BINS],
-    /// Next to `webrtc` while Advanced Voice Activity is on.
+    /// Opens the gate while Advanced Voice Activity is on.
     rnn: VoiceActivityDetectorWrapper,
-    /// The official engine's own detector: alone with Advanced Voice Activity off, its fallback with it on.
+    /// The official engine's own detector: alone with Advanced Voice Activity off; with it on, it holds the gate open,
+    /// and opens it only behind DeepFilterNet.
     webrtc: WebRtcVad,
     tuning: Tuning,
     /// The RNN's last probability, for the bench.
@@ -194,6 +196,7 @@ impl Gate {
         }
         let auto = prefs.auto_threshold();
         let advanced = prefs.advanced_voice_activity();
+        let webrtc_opens = prefs.suppression() == Suppression::DeepFilterNet;
         let mut speaking = false;
         for block in frame.as_chunks::<BLOCK>().0 {
             let speech = if !auto {
@@ -203,9 +206,10 @@ impl Gate {
                 // 0x180197470: `WebRtcVad_Process` returning 1.
                 let webrtc = self.webrtc.process(&crate::webrtc_vad::to_i16(block));
                 if advanced {
-                    // Krisp's probability is held over the activation strictly; so is the RNN's.
                     self.last_probability = self.rnn_probability(block);
-                    webrtc || self.last_probability > self.tuning.activation
+                    let open = self.since_speech < self.tuning.trailing;
+                    self.last_probability >= self.tuning.activation
+                        || (webrtc && (open || webrtc_opens))
                 } else {
                     webrtc
                 }
@@ -350,10 +354,53 @@ mod tests {
     }
 
     #[test]
-    fn advanced_voice_activity_never_closes_where_the_official_fallback_stays_open() {
+    fn behind_standard_suppression_the_rnn_opens_and_either_detector_holds() {
         let prefs = ProcessingPrefs::new();
         prefs.set_auto_threshold(true);
         prefs.set_advanced_voice_activity(true);
+        prefs.set_suppression(Suppression::Standard);
+        let frames = trailing_phrase();
+        let mut gate = Gate::new();
+        let open: Vec<bool> = frames
+            .iter()
+            .map(|frame| gate.update(frame, &prefs).1)
+            .collect();
+        // The same detectors on their own, through the rule: the RNN opens, either holds.
+        let webrtc = detector_flags(&frames);
+        let mut rnn = Gate::new();
+        let mut since = TRAILING;
+        let mut by_rnn = false;
+        let mut held_by_webrtc = false;
+        let blocks: Vec<bool> = frames
+            .iter()
+            .flat_map(|frame| frame.as_chunks::<BLOCK>().0.to_vec())
+            .zip(&webrtc)
+            .map(|(block, webrtc)| {
+                let was_open = since < TRAILING;
+                let rnn_speech = rnn.rnn_probability(&block) >= ACTIVATION;
+                by_rnn |= rnn_speech;
+                held_by_webrtc |= was_open && *webrtc && !rnn_speech;
+                since = if rnn_speech || (was_open && *webrtc) {
+                    0
+                } else {
+                    since.saturating_add(1)
+                };
+                since < TRAILING
+            })
+            .collect();
+        let expected: Vec<bool> = blocks.chunks(2).map(|pair| pair[0] || pair[1]).collect();
+        assert_eq!(open, expected);
+        assert!(by_rnn && held_by_webrtc, "both halves of the rule ran");
+        assert!(!open[..100].iter().any(|open| *open));
+        assert!(!open[200..].iter().any(|open| *open));
+    }
+
+    #[test]
+    fn behind_deepfilternet_either_detector_opens() {
+        let prefs = ProcessingPrefs::new();
+        prefs.set_auto_threshold(true);
+        prefs.set_advanced_voice_activity(true);
+        prefs.set_suppression(Suppression::DeepFilterNet);
         let frames = trailing_phrase();
         let mut gate = Gate::new();
         let open: Vec<bool> = frames
