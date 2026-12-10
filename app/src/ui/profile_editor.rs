@@ -282,6 +282,19 @@ pub(super) fn bio_too_long(bio: &str, max_length: usize) -> bool {
     bio.encode_utf16().count() > max_length
 }
 
+/// 836602 `canSubmit`: the pending bio of the profile open and of the main profile (kept aside while a server
+/// profile is open) are within the cap.
+pub(super) fn bios_fit(
+    pending: &Pending,
+    stashed: &std::collections::HashMap<Option<Id>, Pending>,
+    max_length: usize,
+) -> bool {
+    std::iter::once(pending)
+        .chain(stashed.get(&None))
+        .filter_map(|pending| pending.bio.as_deref())
+        .all(|bio| !bio_too_long(bio, max_length))
+}
+
 /// The bio field's error (927071 `tb`): "Must be {maxLength} characters or fewer in length." over the typed text
 /// while editing, else over the committed bio. The text is never cut.
 pub(super) fn bio_length_error(bio: &str, max_length: usize) -> Option<String> {
@@ -1077,11 +1090,11 @@ impl Root {
         let Some(open) = self.profile_editor.as_ref() else {
             return false;
         };
-        let max_length = self.profile_editor_bio_max_length();
-        std::iter::once(&open.pending)
-            .chain(open.stashed.get(&None))
-            .filter_map(|pending| pending.bio.as_deref())
-            .all(|bio| !bio_too_long(bio, max_length))
+        bios_fit(
+            &open.pending,
+            &open.stashed,
+            self.profile_editor_bio_max_length(),
+        )
     }
 
     /// The bio field's error row, if the bio is over the cap: the typed text while the field is being edited, the
@@ -2407,8 +2420,8 @@ fn banner_popout_origin(
 #[cfg(test)]
 mod tests {
     use super::{
-        BioEdit, banner_popout_origin, bio_length_error, bio_max_length, bio_too_long,
-        committed_bio, pending_bio, profile_route, profile_save_error_message,
+        BioEdit, Pending, banner_popout_origin, bio_length_error, bio_max_length, bio_too_long,
+        bios_fit, committed_bio, pending_bio, profile_route, profile_save_error_message,
     };
 
     /// 290386 caps the bio at 190 (300 in variation 1), counted in UTF-16 units as JavaScript's `length`, and
@@ -2430,6 +2443,29 @@ mod tests {
             bio_length_error(&"a".repeat(301), 300).as_deref(),
             Some("Must be 300 characters or fewer in length.")
         );
+    }
+
+    /// 836602 `canSubmit` looks at the open profile's pending bio and the main profile's, stashed while a server
+    /// profile is open; another server's stashed bio does not block the save.
+    #[test]
+    fn save_is_blocked_while_the_open_or_main_bio_is_over_the_cap() {
+        let guild: u64 = 7;
+        let with_bio = |guild, bio: Option<String>| {
+            let mut pending = Pending::new(guild);
+            pending.bio = bio;
+            pending
+        };
+        let long = Some("a".repeat(191));
+        let mut stashed = std::collections::HashMap::new();
+        assert!(bios_fit(&with_bio(None, None), &stashed, 190));
+        let full = Some("a".repeat(190));
+        assert!(bios_fit(&with_bio(None, full), &stashed, 190));
+        assert!(!bios_fit(&with_bio(None, long.clone()), &stashed, 190));
+        assert!(bios_fit(&with_bio(None, long.clone()), &stashed, 300));
+        stashed.insert(Some(8), with_bio(Some(8), long.clone()));
+        assert!(bios_fit(&with_bio(Some(guild), None), &stashed, 190));
+        stashed.insert(None, with_bio(None, long));
+        assert!(!bios_fit(&with_bio(Some(guild), None), &stashed, 190));
     }
 
     /// 927071's in-place edit: Escape puts back the bio the edit began with, Enter or a blur keeps what was typed,
