@@ -963,6 +963,36 @@ fn a_layer_drawn_here_moves_its_own_view_only() {
 }
 
 #[test]
+fn a_hover_transition_painted_in_a_region_redraws_that_region_only() {
+    reset_for_tests();
+    let region = gpui::EntityId::from(52u64);
+    let elsewhere = gpui::EntityId::from(53u64);
+    let row = key("rail-row");
+    let spec = css(150., Ease::EaseOut);
+    // The region renders, then paints the row's background at rest; the pointer comes in at 10 ms.
+    for (at, target) in [(0., 0.), (10., 1.), (85., 1.)] {
+        freeze(Some(at));
+        begin_frame(false);
+        begin_view(region);
+        leave_view();
+        painted_in(region, || value(row, target, spec));
+    }
+    with(|motion| {
+        assert!(
+            !motion.active,
+            "a transition in a region does not redraw every view"
+        );
+        assert!(motion.local_views.contains(&region));
+        assert!(motion.painted.contains(&region));
+        assert_eq!(motion.view, None);
+        assert!(!motion.local_only);
+    });
+    // Painted where no followed view is (another window), a moving transition still redraws every view.
+    painted_in(elsewhere, || value(row, 1., spec));
+    with(|motion| assert!(motion.active));
+}
+
+#[test]
 fn a_popout_entrance_always_drives_the_frame_that_draws_it_at_rest() {
     reset_for_tests();
     let region = gpui::EntityId::from(7);

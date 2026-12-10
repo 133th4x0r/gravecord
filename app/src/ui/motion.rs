@@ -652,6 +652,11 @@ struct Motion {
     requested: u64,
     /// Set while a layer no region reads is built (`drawn_here`): what moves there is the view's alone.
     local_only: bool,
+    /// The views whose style transitions still moved when they were painted (`painted_in`), for the main view's driver
+    /// to ask for their next frame: a transition painted after its region's driver ran is not seen by that driver.
+    painted: std::collections::HashSet<gpui::EntityId>,
+    /// The regions whose driver asked for their next frame in the frame being drawn.
+    driven: std::collections::HashSet<gpui::EntityId>,
 }
 
 thread_local! {
@@ -1621,6 +1626,37 @@ pub fn drawn_here<R>(build: impl FnOnce() -> R) -> R {
     built
 }
 
+/// Runs the reads of a style transition while `view` paints it. When `view` is one this module follows (the main
+/// view or a region), what still moves asks for the next frame of that view alone: only the element itself reads a
+/// transition. Elsewhere (another window) the reads belong to no view, and a moving one redraws every view.
+fn painted_in<R>(view: gpui::EntityId, read: impl FnOnce() -> R) -> R {
+    let known =
+        !super::regions::hover_wake_legacy() && with(|motion| motion.views.contains_key(&view));
+    if !known {
+        return read();
+    }
+    let was = with(|motion| {
+        let was = (
+            motion.view.replace(view),
+            std::mem::replace(&mut motion.local_only, true),
+            motion.local_views.contains(&view),
+        );
+        motion.local_views.remove(&view);
+        was
+    });
+    let out = read();
+    with(|motion| {
+        if motion.local_views.contains(&view) {
+            motion.painted.insert(view);
+        } else if was.2 {
+            motion.local_views.insert(view);
+        }
+        motion.view = was.0;
+        motion.local_only = was.1;
+    });
+    out
+}
+
 /// As [`keep_animating`], for a looping animation that the view being built draws by itself and that changes
 /// nothing another view reads (the typing dots). In the main view this redraws the main view alone, not every region.
 pub fn keep_animating_here() {
@@ -1923,39 +1959,54 @@ pub trait Transitions: gpui::InteractiveElement + Sized {
     /// A transition that differs by direction, as the stylesheets write it: the `:hover` rule carries the
     /// duration used while the pointer enters (`hovering`), the base rule the one used while it leaves (`resting`).
     fn transition_pair(self, props: Props, hovering: Css, resting: Css) -> Self {
-        self.style_transition(move |style, id, hovered, _| {
-            let css = if hovered { hovering } else { resting };
-            if props.background {
-                let target = match style.background.as_ref().and_then(|fill| fill.color()) {
-                    Some(fill) => fill.as_solid().map(to_rgba),
-                    None => None,
-                };
-                let wanted = target.unwrap_or(Rgba {
-                    r: 0.,
-                    g: 0.,
-                    b: 0.,
-                    a: 0.,
-                });
-                let shown = color(id ^ 0x01, wanted, css);
-                if target.is_some() || shown.a > 0.001 {
-                    style.background = Some(gpui::Fill::Color(shown.into()));
-                }
-            }
-            if props.color
-                && let Some(text) = style.text.color
-            {
-                style.text.color = Some(color(id ^ 0x02, to_rgba(text), css).into());
-            }
-            if props.border_color
-                && let Some(border) = style.border_color
-            {
-                style.border_color = Some(color(id ^ 0x03, to_rgba(border), css).into());
-            }
-            if props.opacity {
-                let shown = value(id ^ 0x04, style.opacity.unwrap_or(1.), css);
-                style.opacity = Some(shown);
-            }
+        self.style_transition(move |style, id, hovered, window| {
+            painted_in(window.current_view(), || {
+                transition_style(style, id, hovered, props, hovering, resting)
+            })
         })
+    }
+}
+
+/// The style of an element with a `transition_pair` at paint time: each property moves toward the value its style
+/// has now, over the duration of the state the pointer moved into.
+fn transition_style(
+    style: &mut gpui::Style,
+    id: u64,
+    hovered: bool,
+    props: Props,
+    hovering: Css,
+    resting: Css,
+) {
+    let css = if hovered { hovering } else { resting };
+    if props.background {
+        let target = match style.background.as_ref().and_then(|fill| fill.color()) {
+            Some(fill) => fill.as_solid().map(to_rgba),
+            None => None,
+        };
+        let wanted = target.unwrap_or(Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 0.,
+        });
+        let shown = color(id ^ 0x01, wanted, css);
+        if target.is_some() || shown.a > 0.001 {
+            style.background = Some(gpui::Fill::Color(shown.into()));
+        }
+    }
+    if props.color
+        && let Some(text) = style.text.color
+    {
+        style.text.color = Some(color(id ^ 0x02, to_rgba(text), css).into());
+    }
+    if props.border_color
+        && let Some(border) = style.border_color
+    {
+        style.border_color = Some(color(id ^ 0x03, to_rgba(border), css).into());
+    }
+    if props.opacity {
+        let shown = value(id ^ 0x04, style.opacity.unwrap_or(1.), css);
+        style.opacity = Some(shown);
     }
 }
 
@@ -2222,7 +2273,7 @@ pub fn driver() -> AnyElement {
             |_, _, window, cx| {
                 ghosts_step(window);
                 let root = window.current_view();
-                let wake = with(|motion| {
+                let (wake, painted) = with(|motion| {
                     let wake = root_wake(
                         motion.frozen.is_none(),
                         motion.active,
@@ -2232,8 +2283,25 @@ pub fn driver() -> AnyElement {
                     if wake != RootWake::None {
                         motion.requested += 1;
                     }
-                    wake
+                    let driven = std::mem::take(&mut motion.driven);
+                    let painted: Vec<gpui::EntityId> = motion
+                        .painted
+                        .drain()
+                        .filter(|view| {
+                            *view != root && !driven.contains(view) && motion.frozen.is_none()
+                        })
+                        .collect();
+                    (wake, painted)
                 });
+                // A region whose transition still moved when it was painted after its driver ran: its next frame,
+                // without the others. One its driver already asked for is not asked for twice.
+                if !painted.is_empty() {
+                    paced(window, cx, move |cx| {
+                        for view in painted {
+                            cx.notify(view);
+                        }
+                    });
+                }
                 match wake {
                     RootWake::None => {}
                     // Only the main view's own drawing moves: its regions keep their frames.
@@ -2374,6 +2442,7 @@ pub fn region_driver() -> AnyElement {
                 let want = motion.wants_frame(view) && motion.frozen.is_none();
                 if want {
                     motion.requested += 1;
+                    motion.driven.insert(view);
                 }
                 want
             });
