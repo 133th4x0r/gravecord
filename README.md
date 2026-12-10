@@ -9,6 +9,7 @@ No Electron and no browser engine behind the interface. It looks and behaves lik
 
 <a href="https://github.com/LoreanXavier/gravecord/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20Windows-5865F2?style=for-the-badge&logo=windows&logoColor=white" alt="Download gravecord for Windows"></a>
 <a href="https://www.patreon.com/loreanxavier"><img src="https://img.shields.io/badge/Support%20gravecord%20on%20Patreon-F96854?style=for-the-badge&logo=patreon&logoColor=white" alt="Support gravecord on Patreon"></a>
+<a href="https://discord.gg/8UV9SQTtAB"><img src="https://img.shields.io/badge/Join%20the%20Discord%20server-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the official gravecord Discord server"></a>
 
 ![Release](https://img.shields.io/github/v/release/LoreanXavier/gravecord?style=flat-square&label=release&color=5865F2)
 ![Downloads](https://img.shields.io/github/downloads/LoreanXavier/gravecord/total?style=flat-square&color=2b2b2b)
@@ -18,7 +19,7 @@ No Electron and no browser engine behind the interface. It looks and behaves lik
 
 <img src="docs/media/demo.gif" alt="gravecord running: switching servers, opening a chat, a profile and the plugin list" width="100%">
 
-**[Why](#why-gravecord) · [Screenshots](#screenshots) · [Install](#install) · [Features](#features) · [Plugins](#built-in-plugins) · [Your data](#your-account-and-your-data) · [Status](#status) · [Building](#building-from-source) · [Support](#support)**
+**[Why](#why-gravecord) · [Screenshots](#screenshots) · [Install](#install) · [Features](#features) · [Plugins](#built-in-plugins) · [Your data](#your-account-and-your-data) · [Status](#status) · [Building](#building-from-source) · [Community](#community) · [Support](#support)**
 
 </div>
 
@@ -892,6 +893,15 @@ More about the project:
 
 - [PLUGINS.md](PLUGINS.md): the built-in plugins.
 - [PRIVACY.md](PRIVACY.md): what is sent where, and what stays on your PC.
+
+## Community
+
+The official gravecord Discord server is the place to ask for help, talk about plugins, try nightly builds and follow
+releases: **[discord.gg/8UV9SQTtAB](https://discord.gg/8UV9SQTtAB)**.
+
+Bug reports and feature requests still go to [GitHub issues](https://github.com/LoreanXavier/gravecord/issues), so
+they are tracked in one place. I will never ask you to run a command or download a file from a chat message or an
+issue comment: the only downloads are on the [releases page](https://github.com/LoreanXavier/gravecord/releases).
 
 ## Contributing
 
