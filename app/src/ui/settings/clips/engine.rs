@@ -587,6 +587,15 @@ impl Root {
         self.clips_reload_directory(cx);
     }
 
+    /// Loads the clips of `dir` into the library as the folder scan does, without saving it as the location.
+    #[cfg(feature = "capture")]
+    pub(super) fn clips_load_library(&mut self, dir: &Path) -> usize {
+        let clips = dc_clips::load_directory(dir);
+        let count = clips.len();
+        self.clips.engine.directory_loaded(clips);
+        count
+    }
+
     /// `loadClipsDirectory(storageLocation)` and `CLIPS_LOAD_DIRECTORY_SUCCESS`. Does nothing while the location is
     /// still the unresolved default.
     pub(super) fn clips_reload_directory(&mut self, cx: &mut Context<Self>) {

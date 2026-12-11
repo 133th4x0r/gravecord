@@ -2776,6 +2776,9 @@ impl Root {
                 | Update::EmojiSheetReady
                 | Update::EmojiSheetStale
         );
+        if crate::latency::enabled() {
+            crate::latency::update_applied(stage == Some("msgs_applied"), is_image);
+        }
         let applying = std::time::Instant::now();
         self.apply_update(update, cx);
         if let Some(stage) = stage {
@@ -2873,6 +2876,13 @@ impl Root {
             Update::Updater => cx.notify(),
             Update::SpotifySocket { account, connected } => {
                 self.spotify_socket_changed(&account, connected, cx);
+            }
+            Update::SpotifySyncConfirmed {
+                generation,
+                drift_ms,
+            } => self.spotify_sync_confirmed(generation, drift_ms, cx),
+            Update::SpotifySyncFailed { generation, reason } => {
+                self.spotify_sync_failed(generation, reason, cx);
             }
             Update::SpotifyReply { request, reply } => self.spotify_reply(request, reply, cx),
             Update::Slowmode {
@@ -4625,6 +4635,13 @@ impl Root {
                     body
                 };
                 self.fetched.insert(key.clone(), body);
+                // A profile's `/games` answer names the icons of its collection breadcrumb: ask for them while a
+                // surface showing that profile is open (the popouts draw it without asking again on render).
+                if let Some(user) = dm_profile::profile_games_user(&key)
+                    && self.profile_surface_open_for(user)
+                {
+                    self.request_profile_cards(user);
+                }
                 if key.starts_with(onboarding_prompts::FETCH_PREFIX) {
                     self.onboarding_prompts_fetched(&key);
                     self.onboarding_cover_wait(cx);
@@ -4868,6 +4885,7 @@ impl Root {
             }
             Update::Image { key, bytes } => {
                 if let Some(existing) = self.images.existing_if_identical(&key, &bytes) {
+                    crate::latency::image_arrived(&key, existing.id);
                     let network_back = self.image_arrived(&key);
                     self.start_picture_arrived(&key, &existing);
                     if network_back {
@@ -4879,6 +4897,7 @@ impl Root {
                 let format = image_format(&key, &bytes);
                 let network_back = self.image_arrived(&key);
                 let image = Arc::new(Image::from_bytes(format, bytes));
+                crate::latency::image_arrived(&key, image.id);
                 // A picture kept without its bytes gets them back: a refill that waited for them is decoded.
                 image_cache::adopt_bytes(&image, cx);
                 if let Some(old_id) = previous_thin_id {
@@ -4918,8 +4937,9 @@ impl Root {
                     } else {
                         ImageFormat::Png
                     };
-                    self.images
-                        .insert(key, Arc::new(Image::from_bytes(format, bytes)));
+                    let image = Arc::new(Image::from_bytes(format, bytes));
+                    crate::latency::image_arrived(&key, image.id);
+                    self.images.insert(key, image);
                 }
             }
             Update::EmojiSheetReady => {
@@ -5225,6 +5245,10 @@ impl Root {
             || self.discover_active()
             || self.quests_active()
             || self.nitro_open;
+        let timed = crate::latency::enabled() && route_changed && channel.is_some();
+        if timed && let Some(channel) = channel {
+            crate::latency::nav_begin(channel, false);
+        }
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         self.better_backreading_save_current();
         if !same_channel {
@@ -5269,6 +5293,7 @@ impl Root {
         }
         self.guild = Some(guild);
         self.channel = channel;
+        let cached = timed && self.open_channel_has_messages();
         if route_changed {
             self.trim_offscreen_encoded_on_route_change();
         }
@@ -5314,6 +5339,16 @@ impl Root {
         }
         self.stop_lurking_elsewhere();
         self.rebuild_rows();
+        if timed {
+            crate::latency::nav_routed(cached);
+        }
+    }
+
+    /// Whether the open channel has messages in memory to list.
+    pub(in crate::ui) fn open_channel_has_messages(&self) -> bool {
+        self.channel
+            .and_then(|channel| self.stores.messages.get(&channel))
+            .is_some_and(|messages| !messages.is_empty())
     }
 
     pub(in crate::ui) fn clear_navigation_overlays(&mut self) {
@@ -18062,6 +18097,12 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if crate::latency::enabled() {
+            crate::latency::frame_begin(
+                self.open_channel_has_messages(),
+                window.became_dirty_at(),
+            );
+        }
         self.dismiss_layers_on_navigation(cx);
         window.set_ui_zoom(self.zoom_factor(), cx);
         // Before anything this frame asks for a picture, so each is sized for the pixels it will cover. Media proxy
@@ -18359,7 +18400,7 @@ impl Render for Root {
         let feed = (self.data_revision, self.guild, self.ready);
         let feed_changed = changed(&mut self.prepared.inventory, feed);
         self.prepare_inventory_feed(feed_changed, cx);
-        self.prepare_inventory_popout();
+        self.prepare_inventory_popout(cx);
         self.search_field(window, cx);
         // The chat column less the message's 72px gutter and its 24 + 16px right padding.
         // The member list in a guild or group DM, the profile beside a 1:1 DM.
@@ -18804,9 +18845,9 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if keys.key == "escape" && this.incoming_escape(cx) {
-                    cx.stop_propagation();
-                    return;
+                // 760571: the incoming cards' window listener stops their rings and leaves Escape to the rest.
+                if keys.key == "escape" {
+                    this.incoming_escape(cx);
                 }
                 if keys.key == "escape" && alt_text::close() {
                     cx.notify();
@@ -18837,10 +18878,11 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                // The activity popout takes Escape, and closes on it only when it showed in keyboard mode (289287).
                 if keys.key == "escape"
                     && this.picker.is_none()
                     && this.profile.is_none()
-                    && this.close_inventory_popout()
+                    && this.request_close_inventory_popout(cx)
                 {
                     cx.notify();
                     cx.stop_propagation();

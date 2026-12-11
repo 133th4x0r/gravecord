@@ -238,12 +238,19 @@ struct CachedFrame {
 
 type PaintedFrame = (Arc<RenderImage>, Option<Arc<RenderImage>>);
 
+/// A composed frame's slot: the person, the size, the surface that draws it (`AvatarOptions::tile_scope`), whether the
+/// status is shown, and the hover dim. Two surfaces on screen at once can draw one person at one size from different
+/// inputs: the account panel draws the account avatar with the speaking ring, a server's member list the server avatar
+/// without one. Sharing a slot, each paint would recompose over the other's frame and hand back as retired a texture
+/// the other surface had already drawn this frame, and the next upload could take over its atlas tile.
+type FrameKey = (Id, Size, &'static str, bool, bool);
+
 #[derive(Default)]
 pub(super) struct Cache {
     decoded: HashMap<u64, Option<Arc<RgbaImage>>>,
-    frames: HashMap<(Id, Size, bool, bool), CachedFrame>,
+    frames: HashMap<FrameKey, CachedFrame>,
     /// When each cached frame was last painted.
-    touched: HashMap<(Id, Size, bool, bool), Instant>,
+    touched: HashMap<FrameKey, Instant>,
     expiry: Option<f64>,
     generation: u64,
 }
@@ -273,7 +280,7 @@ impl Cache {
     fn retain_at(&mut self, users: &HashSet<(Id, Size)>, now: Instant) -> Vec<Arc<RenderImage>> {
         let mut retired = Vec::new();
         let idle: HashSet<_> = idle_keys(&self.touched, now).into_iter().collect();
-        self.frames.retain(|key @ (user, size, _, _), frame| {
+        self.frames.retain(|key @ (user, size, ..), frame| {
             if users.contains(&(*user, *size)) && !idle.contains(key) {
                 true
             } else {
@@ -295,13 +302,14 @@ impl Cache {
     fn frame(
         &mut self,
         user: Id,
+        scope: &'static str,
         avatar: &Image,
         decoration: Option<&Image>,
         spec: Spec,
         hover_dim: bool,
     ) -> Option<PaintedFrame> {
         let decoration_id = decoration.map(Image::id);
-        let key = (user, spec.size, spec.status != Status::Hidden, hover_dim);
+        let key = (user, spec.size, scope, spec.status != Status::Hidden, hover_dim);
         self.touched.insert(key, Instant::now());
         if let Some(frame) = self.frames.get(&key)
             && frame.avatar == avatar.id()
@@ -779,18 +787,16 @@ impl Root {
         guild: Option<Id>,
         side: u32,
     ) -> (String, String) {
-        let member_hash = guild.and_then(|guild| {
-            let hash = self.stores.members.get(guild, user.id)?.avatar.clone()?;
-            Some((guild, hash))
-        });
-        match member_hash {
-            Some((guild, hash)) if side > super::MEMBER_ROW_SIDE => {
-                let url = super::cdn::member_avatar(guild, user.id, &hash, side, false);
-                (url.clone(), url)
+        let member =
+            guild.and_then(|guild| Some((guild, self.stores.members.get(guild, user.id)?)));
+        let server_avatar = member.is_some_and(|(_, member)| member.avatar.is_some());
+        if server_avatar && side <= super::MEMBER_ROW_SIDE {
+            // Not in the pinned client: UserPFP's `overrideServerAvatars` (`plugin_hooks/userpfp.rs`).
+            if let Some(source) = super::plugin_hooks::userpfp_server_avatar(user, true) {
+                return source;
             }
-            Some(_) => self.guild_avatar_source_in(user, guild),
-            None => super::avatar_source_at(user, side),
         }
+        avatar_source_for(user, member, side)
     }
 
     fn live_image_in(
@@ -1423,6 +1429,7 @@ impl Root {
         };
         let cache = self.member_avatars.clone();
         let user_id = user.id;
+        let scope = opts.tile_scope;
         let mut status = Status::parse(opts.status, self.stores.presence.is_mobile_online(user_id));
         if status != Status::Offline
             && status != Status::Hidden
@@ -1577,6 +1584,7 @@ impl Root {
                         let spec = Spec::from_grid(size, paint_grid, status, tint, speaking_ring);
                         if let Some((image, retired)) = cache.borrow_mut().frame(
                             user_id,
+                            scope,
                             avatar,
                             base_decoration.as_deref(),
                             spec,
@@ -1585,6 +1593,7 @@ impl Root {
                             if let Some(retired) = retired {
                                 cx.drop_image(retired, Some(window));
                             }
+                            crate::latency::image_painted_here(avatar.id());
                             let _ = window.paint_image(
                                 bounds,
                                 bounds,
@@ -1635,6 +1644,7 @@ impl Root {
                                     Spec::from_grid(size, paint_grid, status, tint, speaking_ring);
                                 if let Some((image, retired)) = cache.borrow_mut().frame(
                                     user_id,
+                                    scope,
                                     avatar,
                                     base_decoration.as_deref(),
                                     spec,
@@ -1643,6 +1653,7 @@ impl Root {
                                     if let Some(retired) = retired {
                                         cx.drop_image(retired, Some(window));
                                     }
+                                    crate::latency::image_painted_here(avatar.id());
                                     let _ = window.paint_image(
                                         bounds,
                                         bounds,
@@ -1663,6 +1674,30 @@ impl Root {
     }
 }
 
+/// Module 468450 `_`, the `avatarSrc` of a member list item (110574 through 854627 and 62199): the member's server
+/// avatar whenever `GuildMemberStore.getMember(guildId, userId)` has one (`user.getAvatarURL(member.guildId, ...)`),
+/// else the account's. The current user resolves like anyone else. A file of `side` pixels: the rows' file up to
+/// its side (128 for a server avatar, 80 for an account's), a file of its own above it.
+pub(super) fn avatar_source_for(
+    user: &User,
+    member: Option<(Id, &dc_state::members::Member)>,
+    side: u32,
+) -> (String, String) {
+    let Some((guild, member, hash)) =
+        member.and_then(|(guild, member)| Some((guild, member, member.avatar.as_deref()?)))
+    else {
+        return super::avatar_source_at(user, side);
+    };
+    let url = if side > super::MEMBER_ROW_SIDE {
+        super::cdn::member_avatar(guild, user.id, hash, side, false)
+    } else {
+        member.avatar_url(guild).unwrap_or_else(|| {
+            super::cdn::member_avatar(guild, user.id, hash, super::MEMBER_ROW_SIDE, false)
+        })
+    };
+    (url.clone(), url)
+}
+
 pub(super) struct AvatarOptions<'a> {
     pub guild: Option<Id>,
     pub status: &'a str,
@@ -1674,7 +1709,7 @@ pub(super) struct AvatarOptions<'a> {
     pub avatar_override: Option<Arc<Image>>,
     pub decoration_override: Option<Option<&'a AvatarDecoration>>,
     pub speaking_ring: Option<SpeakingRing>,
-    pub tile_scope: &'a str,
+    pub tile_scope: &'static str,
 }
 
 impl Cache {
@@ -1718,7 +1753,7 @@ impl Cache {
         size: Size,
         now: Instant,
     ) -> bool {
-        let key = (user, size, true, false);
+        let key = (user, size, "member", true, false);
         let spec = Spec {
             size,
             pixels: 8,
@@ -1827,16 +1862,16 @@ mod tests {
         let mut touched = HashMap::new();
         // 100 rows painted one second apart; at t=200s the newest KEEP_RECENT survive however old they are.
         for row in 0..100u64 {
-            touched.insert((row, Size::Member, true, false), start + Duration::from_secs(row));
+            touched.insert((row, Size::Member, "member", true, false), start + Duration::from_secs(row));
         }
         let now = start + Duration::from_secs(200);
         let gone: HashSet<_> = idle_keys(&touched, now).into_iter().collect();
         assert_eq!(gone.len(), 100 - KEEP_RECENT);
-        assert!(gone.contains(&(0, Size::Member, true, false)));
-        assert!(!gone.contains(&(99, Size::Member, true, false)));
+        assert!(gone.contains(&(0, Size::Member, "member", true, false)));
+        assert!(!gone.contains(&(99, Size::Member, "member", true, false)));
         // Just painted rows are never idle, even past the keep count.
         let recent: HashMap<_, _> = (0..100u64)
-            .map(|row| ((row, Size::Member, true, false), start))
+            .map(|row| ((row, Size::Member, "member", true, false), start))
             .collect();
         assert!(idle_keys(&recent, start + Duration::from_secs(1)).is_empty());
         // The cache hands the evicted textures back for release and keeps the rest.
@@ -1856,7 +1891,7 @@ mod tests {
         };
         for row in 0..100u64 {
             cache.frames.insert(
-                (row, Size::Member, true, false),
+                (row, Size::Member, "member", true, false),
                 CachedFrame {
                     avatar: row,
                     decoration: None,
@@ -1985,6 +2020,7 @@ mod tests {
         let (no_status, r1) = cache
             .frame(
                 7,
+                "member",
                 &source,
                 None,
                 Spec {
@@ -2001,6 +2037,7 @@ mod tests {
         let (with_status, r2) = cache
             .frame(
                 7,
+                "member",
                 &source,
                 None,
                 Spec {
@@ -2186,15 +2223,16 @@ mod tests {
             tint: [1, 2, 3, 255],
             ring: None,
         };
-        let (first, retired) = cache.frame(1, &source, None, spec, false).unwrap();
+        let (first, retired) = cache.frame(1, "member", &source, None, spec, false).unwrap();
         assert!(retired.is_none());
         assert!(Arc::ptr_eq(
             &first,
-            &cache.frame(1, &source, None, spec, false).unwrap().0
+            &cache.frame(1, "member", &source, None, spec, false).unwrap().0
         ));
         let (next, retired) = cache
             .frame(
                 1,
+                "member",
                 &source,
                 None,
                 Spec {
@@ -2208,6 +2246,7 @@ mod tests {
         let (large, retired) = cache
             .frame(
                 1,
+                "member",
                 &source,
                 None,
                 Spec {
@@ -2392,5 +2431,153 @@ mod tests {
         }
         // Status dot center at (27, 27) in avatar coords -> (31, 31) in canvas coords.
         assert_eq!(rendered.get_pixel(31, 31).0, [69, 163, 102, 255]);
+    }
+    fn account(id: Id, avatar: Option<&str>) -> User {
+        User {
+            id,
+            username: format!("user{id}"),
+            avatar: avatar.map(str::to_owned),
+            ..User::default()
+        }
+    }
+
+    fn server_member(id: Id, avatar: Option<&str>) -> dc_state::members::Member {
+        dc_state::members::Member::from_value(
+            &serde_json::json!({
+                "user": {"id": id.to_string(), "username": format!("user{id}")},
+                "avatar": avatar,
+                "roles": [],
+            }),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_server_avatar_wins_over_the_account_avatar_in_its_own_server() {
+        let user = account(3, Some("global"));
+        let member = server_member(3, Some("server"));
+        let row = "https://cdn.discordapp.com/guilds/9/users/3/avatars/server.webp?size=128";
+        for side in [32, 64, 80, 128] {
+            let (key, url) = avatar_source_for(&user, Some((9, &member)), side);
+            assert_eq!((key.as_str(), url.as_str()), (row, row), "side {side}");
+        }
+        let (key, url) = avatar_source_for(&user, Some((9, &member)), 256);
+        assert_eq!(key, url);
+        assert!(url.starts_with(
+            "https://cdn.discordapp.com/guilds/9/users/3/avatars/server.webp?size=256"
+        ));
+        // No server avatar, or no member at all: the account's.
+        let plain = server_member(3, None);
+        let account_row = super::super::avatar_source(&user);
+        assert_eq!(avatar_source_for(&user, Some((9, &plain)), 64), account_row);
+        assert_eq!(avatar_source_for(&user, None, 64), account_row);
+        assert!(account_row.0.starts_with("avatar:3:global"));
+    }
+
+    #[test]
+    fn presence_and_account_updates_without_member_data_keep_the_server_avatar() {
+        let mut stores = dc_state::Stores::default();
+        let me = serde_json::json!({"id": "3", "username": "cy", "avatar": "global"});
+        stores.dispatch(
+            "GUILD_MEMBER_LIST_UPDATE",
+            &serde_json::json!({"guild_id": "9", "id": "everyone", "ops": [{"op": "SYNC", "range": [0, 99], "items": [
+                {"group": {"id": "online", "count": 1}},
+                {"member": {"user": me, "avatar": "server", "roles": [],
+                    "presence": {"user": {"id": "3"}, "status": "online", "activities": [], "client_status": {"desktop": "online"}}}},
+            ]}]}),
+        );
+        let resolve = |stores: &dc_state::Stores| {
+            let user = account(3, Some("global"));
+            let member = stores.members.get(9, 3).map(|member| (9, member));
+            avatar_source_for(&user, member, 64).0
+        };
+        let server = "https://cdn.discordapp.com/guilds/9/users/3/avatars/server.webp?size=128";
+        assert_eq!(resolve(&stores), server);
+        // A presence carries the user's id only, never a member.
+        stores.dispatch(
+            "PRESENCE_UPDATE",
+            &serde_json::json!({"guild_id": "9", "user": {"id": "3"}, "status": "dnd", "activities": [],
+                "client_status": {"desktop": "dnd"}}),
+        );
+        assert_eq!(resolve(&stores), server);
+        // The account's own update changes the account avatar, not the member's.
+        stores.dispatch(
+            "USER_UPDATE",
+            &serde_json::json!({"id": "3", "username": "cy", "avatar": "global2"}),
+        );
+        assert_eq!(resolve(&stores), server);
+        // A member object that leaves the avatar out keeps it; only an explicit null removes it.
+        stores.dispatch(
+            "GUILD_MEMBER_UPDATE",
+            &serde_json::json!({"guild_id": "9", "user": me, "roles": []}),
+        );
+        assert_eq!(resolve(&stores), server);
+        stores.dispatch(
+            "GUILD_MEMBER_UPDATE",
+            &serde_json::json!({"guild_id": "9", "user": me, "roles": [], "avatar": null}),
+        );
+        assert!(resolve(&stores).starts_with("avatar:3:global"));
+    }
+
+    #[test]
+    fn the_account_panel_and_the_member_list_keep_their_own_frames_of_the_current_user() {
+        let png = |shade: u8| {
+            let pixels = RgbaImage::from_pixel(32, 32, Rgba([shade, shade, shade, 255]));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            pixels
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner())
+        };
+        let (server, global, other) = (png(200), png(40), png(120));
+        let spec = Spec {
+            size: Size::Member,
+            pixels: 48,
+            pad_pixels: Some(8),
+            status: Status::Online,
+            tint: [69, 163, 102, 255],
+            ring: None,
+        };
+        let speaking = Spec {
+            ring: Some(SpeakingRing {
+                color: [35, 165, 90, 255],
+                backing: [0, 0, 0, 255],
+            }),
+            ..spec
+        };
+        let mut cache = Cache::default();
+        // Every frame paints the current user twice at 32px: the member list with the server avatar and no ring, the
+        // account panel with the account avatar and the speaking ring; another member only in the list.
+        let (member_row, retired) = cache
+            .frame(1, "member", &server, None, spec, false)
+            .unwrap();
+        assert!(retired.is_none());
+        let (panel, retired) = cache
+            .frame(1, "user-panel", &global, None, speaking, false)
+            .unwrap();
+        assert!(retired.is_none());
+        let (other_row, _) = cache.frame(2, "member", &other, None, spec, false).unwrap();
+        for _ in 0..5 {
+            let (again, retired) = cache
+                .frame(1, "member", &server, None, spec, false)
+                .unwrap();
+            assert!(retired.is_none() && Arc::ptr_eq(&again, &member_row));
+            let (again, retired) = cache
+                .frame(1, "user-panel", &global, None, speaking, false)
+                .unwrap();
+            assert!(retired.is_none() && Arc::ptr_eq(&again, &panel));
+            let (again, retired) = cache.frame(2, "member", &other, None, spec, false).unwrap();
+            assert!(retired.is_none() && Arc::ptr_eq(&again, &other_row));
+        }
+        assert_eq!(cache.frames.len(), 3);
+        let row = &cache.frames[&(1, Size::Member, "member", true, false)];
+        assert_eq!((row.avatar, row.spec.ring), (server.id(), None));
+        let account_panel = &cache.frames[&(1, Size::Member, "user-panel", true, false)];
+        assert_eq!(account_panel.avatar, global.id());
+        assert!(account_panel.spec.ring.is_some());
+        // Both slots belong to (user, size) and leave together.
+        assert_eq!(cache.retain(&HashSet::from([(2, Size::Member)])).len(), 2);
+        assert_eq!(cache.frames.len(), 1);
     }
 }

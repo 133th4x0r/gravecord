@@ -1187,8 +1187,14 @@ impl Root {
                         )
                     })
                     .children(
-                        self.game_collection("status-popout", user.id, &palette, cx)
-                            .map(|row| div().mt(px(12.)).child(row)),
+                        self.game_collection(
+                            "status-popout",
+                            super::dm_profile::BreadcrumbSurface::Popout,
+                            user.id,
+                            &palette,
+                            cx,
+                        )
+                        .map(|row| div().mt(px(12.)).child(row)),
                     )
                     // Module 646986 (`ni` in 993382's body, after the bio): the account's own activity cards, the
                     // Spotify track among them, as the user popout draws them.

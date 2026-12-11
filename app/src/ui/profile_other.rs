@@ -740,7 +740,13 @@ impl Root {
                     cx,
                 ))
             })
-            .children(self.game_collection("popout", id, &palette, cx))
+            .children(self.game_collection(
+                "popout",
+                super::dm_profile::BreadcrumbSurface::Popout,
+                id,
+                &palette,
+                cx,
+            ))
             .children(self.live_activity_cards(
                 id,
                 super::live_activity::Surface::Popout,
@@ -1013,6 +1019,10 @@ impl Root {
             point(popout.anchor.right() + px(popout.gap), popout.anchor.top())
         };
         let card = card.child(self.popout_card_probe(super::keyboard::Layer::Profile));
+        // A user popout opened from the activity popout's header is one of its portals.
+        let card = card.when(self.inventory_profile_child(), |card| {
+            card.child(self.inventory_child_probe(cx))
+        });
         let card = super::keyboard::outside(card, super::keyboard::Layer::Profile, cx);
         Some(
             deferred(

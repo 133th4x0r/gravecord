@@ -336,6 +336,7 @@ impl Render for Region {
         };
         let cached = enabled(self.kind);
         let entity_id = cx.entity_id();
+        crate::latency::region_rendered();
         RENDERED.with(|rendered| rendered.borrow_mut().insert(entity_id));
         SWEPT_RENDERED.with(|rendered| rendered.borrow_mut().insert(entity_id));
         if cached {
@@ -562,6 +563,7 @@ impl Root {
                         if enabled(Kind::Messages) {
                             motion::enter_view(window.current_view());
                         }
+                        let _rows = crate::latency::MessageRows::enter();
                         let row = this.row(index, cx);
                         let row = this.arrival_row(index, row);
                         let row = this.departure_row(index, row, cx);

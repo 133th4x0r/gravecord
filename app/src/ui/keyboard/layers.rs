@@ -392,8 +392,10 @@ impl Root {
             Layer::ForumMenu => {
                 self.close_forum_menu();
             }
+            // Escape and presses that close a chain reach the activity popout as its `onRequestClose`, which only a
+            // popout shown in keyboard mode obeys (289287).
             Layer::InventoryPopout => {
-                self.close_inventory_popout();
+                self.request_close_inventory_popout(cx);
             }
             Layer::AddGame => self.close_add_popout(cx),
             Layer::SettingsSelect => self.close_settings_selects(),

@@ -253,6 +253,8 @@ pub(super) enum Act {
     MoveTo,
     CopyLink,
     CopyId,
+    /// The activity popout's "..." menu: Copy Application ID (`FfCL+6`, module 315246).
+    CopyApplicationId,
     /// Module 165747 / 292024 (`arFPfJ` "View Server As Role"): impersonates a role from command permissions.
     ViewAsRole,
     EditChannel,
@@ -642,8 +644,9 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 262] = [
+    pub(super) const ALL: [Act; 263] = [
         Act::InventoryAbout,
+        Act::CopyApplicationId,
         Act::InventoryHide,
         Act::ReportApp,
         Act::MarkRead,
@@ -1172,6 +1175,7 @@ impl Act {
             Act::OpenChannelFullView => 259,
             Act::RemoveFromGroup => 260,
             Act::MakeGroupOwner => 261,
+            Act::CopyApplicationId => 262,
         }
     }
 }
@@ -1321,6 +1325,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginFileUpload => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
+        | Act::CopyApplicationId
         | Act::ViewAllActivity
         | Act::ManageSpotifyPrivacy
         | Act::ReportGameIssue
@@ -1913,6 +1918,30 @@ pub(super) fn profile_widget_items() -> Vec<Entry> {
             .icon("menu_flag")
             .danger(),
     )]
+}
+
+/// The activity popout's "..." menu (`content-inventory-context`, module 315246): Profile and, for a game with a
+/// profile, Game Profile; then in developer mode Copy User ID and, for an entry of an application, Copy Application ID.
+pub(super) fn inventory_author_items(
+    developer: bool,
+    game_profile: bool,
+    application: bool,
+) -> Vec<Entry> {
+    let mut out = vec![Entry::Row(Row::new(Act::Profile, dc_intl::t("LYju5J")))];
+    if game_profile {
+        out.push(Entry::Row(Row::new(
+            Act::ViewGameProfile,
+            dc_intl::t("f7aVGn"),
+        )));
+    }
+    if developer {
+        let mut copies = vec![Row::new(Act::CopyId, dc_intl::t("/AXYnE")).icon("menu_id")];
+        if application {
+            copies.push(Row::new(Act::CopyApplicationId, dc_intl::t("FfCL+6")).icon("menu_id"));
+        }
+        group(&mut out, copies);
+    }
+    out
 }
 
 pub(super) fn app_directory_items(developer: bool) -> Vec<Entry> {
@@ -5456,16 +5485,11 @@ impl Root {
                     .is_some_and(|app| self.game_profile_available(app)),
             ),
             Target::RecentActivity { user } => self.recent_activity_menu_items(user),
-            Target::InventoryAuthor { .. } => {
-                let mut items = vec![Entry::Row(Row::new(Act::Profile, dc_intl::tr("Profile")))];
-                if developer {
-                    items.push(Entry::Separator);
-                    items.push(Entry::Row(
-                        Row::new(Act::CopyId, dc_intl::tr("Copy User ID")).icon("menu_id"),
-                    ));
-                }
-                items
-            }
+            Target::InventoryAuthor { .. } => inventory_author_items(
+                developer,
+                self.inventory_menu_game_profile().is_some(),
+                self.inventory_menu_application().is_some(),
+            ),
             Target::InventoryFeed | Target::InventoryFeedAtPointer => vec![
                 Entry::Row(
                     Row::new(Act::InventoryAbout, dc_intl::tr("About Recent Activity"))
@@ -8532,8 +8556,26 @@ impl Root {
                 | Target::OverlayUser { user, .. }
                 | Target::InventoryAuthor { user },
             ) => {
-                self.close_inventory_popout();
+                // 243949: the activity popout's Profile row lets the card go (`onAction`, 315246 `k = O`), then
+                // `POPOUT_CLOSE` reaches the popout as its close request.
+                if matches!(target, Target::InventoryAuthor { .. }) {
+                    self.release_inventory_popout(cx);
+                    self.request_close_inventory_popout(cx);
+                } else {
+                    self.close_inventory_popout();
+                }
                 self.open_full_profile(user, window, cx)
+            }
+            (Act::ViewGameProfile, Target::InventoryAuthor { .. }) => {
+                // `J(t), k?.()`: the game profile opens and the activity popout lets go.
+                if let Some(app) = self.inventory_menu_game_profile() {
+                    self.open_inventory_game_profile(app, cx);
+                }
+            }
+            (Act::CopyApplicationId, Target::InventoryAuthor { .. }) => {
+                if let Some(app) = self.inventory_menu_application() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(app));
+                }
             }
             (Act::Profile | Act::Message, Target::Dm(channel)) => {
                 let user = self
@@ -10184,7 +10226,12 @@ impl Root {
                     .flex_col()
                     .children(rows.into_iter().map(|row| div().flex_none().child(row))),
             )
-            .child(super::menu::menu_scrollbar(self.menu_scroll.clone()));
+            .child(super::menu::menu_scrollbar(self.menu_scroll.clone()))
+            // The activity popout's "..." menu is a portal of the popout: the pointer over it stays on the card. Last,
+            // so no part of the menu hides it from the pointer.
+            .when(matches!(target, Target::InventoryAuthor { .. }), |d| {
+                d.child(self.inventory_child_probe(cx))
+            });
         let menu_body = if let Some(owner) = open.hover_owner.clone() {
             self.hover_popout_region(owner, super::hover_popout::Region::Submenu, menu_card, cx)
                 .into_any_element()

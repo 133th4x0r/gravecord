@@ -22,6 +22,15 @@ pub enum Update {
         request: u64,
         reply: crate::spotify::Reply,
     },
+    SpotifySyncConfirmed {
+        generation: u64,
+        drift_ms: Option<i64>,
+    },
+    /// A background Listen Along play or seek of `generation` failed.
+    SpotifySyncFailed {
+        generation: u64,
+        reason: crate::spotify::FailureReason,
+    },
     GatewayConnected(bool),
     /// Gateway dropped or could not connect and will retry after `delay_ms` (from `Event::Reconnecting`).
     GatewayReconnecting {
@@ -1488,6 +1497,15 @@ pub fn request_channel() -> (Requests, RequestQueue) {
 impl Requests {
     pub fn send(&self, request: Request) -> Result<(), Closed> {
         use std::sync::atomic::Ordering;
+        if crate::latency::enabled() {
+            match &request {
+                Request::Image { key, .. } => crate::latency::image_requested(key),
+                Request::EmojiCells(keys) => keys
+                    .iter()
+                    .for_each(|key| crate::latency::image_requested(key)),
+                _ => {}
+            }
+        }
         let counted = is_settings_write(&request);
         if counted {
             self.settings_writes.fetch_add(1, Ordering::SeqCst);
@@ -5344,6 +5362,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _flight = flight;
                     // A `data:` picture (UserPFP's uploaded avatars) is decoded here, never fetched.
                     if let Some(bytes) = data_url_bytes(&url) {
+                        crate::latency::image_bytes(&key, crate::latency::Source::Inline);
                         let _ = updates.send(Update::Image { key, bytes });
                         return;
                     }
@@ -5351,6 +5370,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     if let Some(bytes) =
                         crate::plugins::message_logger_enhanced::saved_image_bytes(&url)
                     {
+                        crate::latency::image_bytes(&key, crate::latency::Source::Inline);
                         let _ = updates.send(Update::Image { key, bytes });
                         return;
                     }
@@ -5369,6 +5389,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             let flattened_anim = is_shop_animated_url(&url)
                                 && !crate::ui::gif_tiles::animated(&cached.bytes);
                             if !flattened_anim {
+                                crate::latency::image_bytes(&key, crate::latency::Source::Disk);
                                 let _ = updates.send(Update::Image {
                                     key: key.clone(),
                                     bytes: cached.bytes,
@@ -5390,6 +5411,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .await
                             .flatten();
                             if let Some(still) = still {
+                                crate::latency::image_bytes(&key, crate::latency::Source::Disk);
                                 let _ = updates.send(Update::Image {
                                     key: key.clone(),
                                     bytes: still.bytes,
@@ -5438,6 +5460,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                         );
                                     });
                                 }
+                                crate::latency::image_bytes(&key, crate::latency::Source::Disk);
                                 let _ = updates.send(Update::Image {
                                     key: key.clone(),
                                     bytes,
@@ -5514,6 +5537,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             checked
                         }
                     };
+                    if fetched.is_ok() {
+                        crate::latency::image_bytes(&key, crate::latency::Source::Network);
+                    }
                     match fetched {
                         // (`nitro-art:gift-box` is the Gift Inventory's PNG, a different picture.)
                         Ok(bytes)
