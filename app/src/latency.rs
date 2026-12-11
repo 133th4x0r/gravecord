@@ -501,6 +501,8 @@ pub struct Recorder {
     unpainted_wanted: u32,
     /// Keys a view drew in the place of before they were asked for.
     wanted: std::collections::HashSet<String>,
+    /// How often each named branch of the app ran (`mark`).
+    marks: std::collections::BTreeMap<&'static str, u32>,
 }
 
 impl Recorder {
@@ -542,6 +544,7 @@ impl Recorder {
             frames_low_power: 0,
             unpainted_wanted: 0,
             wanted: std::collections::HashSet::new(),
+            marks: std::collections::BTreeMap::new(),
         }
     }
 
@@ -565,6 +568,12 @@ impl Recorder {
         self.frames_low_power = 0;
         self.unpainted_wanted = 0;
         self.awaiting_present = None;
+        self.marks.clear();
+    }
+
+    /// The branch `name` of the app ran once.
+    pub fn mark(&mut self, name: &'static str) {
+        *self.marks.entry(name).or_default() += 1;
     }
 
     // Pictures.
@@ -1536,6 +1545,14 @@ impl Recorder {
             self.waits.len(),
             self.interval_ms,
         ));
+        if !self.marks.is_empty() {
+            let marks: Vec<String> = self
+                .marks
+                .iter()
+                .map(|(name, count)| format!("{name}={count}"))
+                .collect();
+            lines.push(format!("latency marks: {}", marks.join(" ")));
+        }
         let mut unpainted: Vec<_> = self.unpainted.iter().collect();
         unpainted.sort();
         for ((source, kind, arrived), count) in unpainted {
@@ -1791,6 +1808,11 @@ pub fn clip_thumbs_asked(count: usize) {
 pub fn clip_polled(thumbs: usize, total: usize, frame: bool) {
     let now = Instant::now();
     with(|recorder| recorder.clip_polled(thumbs, total, frame, now));
+}
+
+/// The branch `name` of the app ran once: the report counts each name.
+pub fn mark(name: &'static str) {
+    with(|recorder| recorder.mark(name));
 }
 
 pub fn trigger(kind: Trigger) {
@@ -2095,6 +2117,33 @@ mod tests {
         // The result that came while the second frame drew is what asked for the third.
         assert_eq!(recorder.frames[2].trigger, Trigger::Async);
         assert_eq!(recorder.frames[2].to_start_ms, 8.);
+    }
+
+    #[test]
+    fn marks_are_counted_by_name_until_a_reset() {
+        let mut recorder = Recorder::new(Instant::now());
+        assert!(
+            !recorder
+                .report()
+                .iter()
+                .any(|line| line.starts_with("latency marks:"))
+        );
+        recorder.mark("b");
+        recorder.mark("a");
+        recorder.mark("b");
+        assert!(
+            recorder
+                .report()
+                .iter()
+                .any(|line| line == "latency marks: a=1 b=2")
+        );
+        recorder.reset();
+        assert!(
+            !recorder
+                .report()
+                .iter()
+                .any(|line| line.starts_with("latency marks:"))
+        );
     }
 
     #[test]
