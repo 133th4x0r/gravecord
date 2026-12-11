@@ -8192,12 +8192,25 @@ impl Root {
                 }
                 // Saving or cancelling an edit hands focus back to the composer (module 699344).
                 EditorEvent::Submit(content) => {
+                    // Built-in plugins that rewrite outgoing text (ClearURLs), then FakeNitro's tokens.
+                    let (content, faked) =
+                        this.fake_nitro_outgoing(&crate::plugins::outgoing(content));
+                    // FakeNitro's `preEdit`: a rewritten edit of a channel without the embed permission asks first,
+                    // and the box keeps the text until the answer (`plugin_hooks/fake_nitro.rs`).
+                    if faked && this.fake_nitro_embed_blocked() && this.destructive.is_none() {
+                        if let Some(channel) = target {
+                            this.destructive = Some(destructive::Pending::fake_nitro_edit(
+                                channel, message, content,
+                            ));
+                            cx.notify();
+                        }
+                        return;
+                    }
                     if let Some(channel) = target {
                         let _ = this.requests.send(Request::Edit {
                             channel,
                             message,
-                            // Built-in plugins that rewrite outgoing text (ClearURLs).
-                            content: crate::plugins::outgoing(content),
+                            content,
                         });
                     }
                     this.end_edit(window, cx);
@@ -8406,6 +8419,22 @@ impl Root {
             }
             None => content,
         };
+        // FakeNitro's "Hold on!": a fake emoji or sticker sent without the embed permission of the channel asks
+        // first (`plugin_hooks/fake_nitro.rs`). The typed text goes back to the box until the answer.
+        if let Some(channel) = self.channel
+            && self.fake_nitro_embed_blocked()
+            && (self.fake_nitro_outgoing(&content).1 || self.fake_nitro_sticker_would_fake())
+        {
+            let held = content.clone();
+            self.destructive = Some(destructive::Pending::fake_nitro_embed(channel, content));
+            self.composer.update(cx, |editor, _| {
+                if editor.text().is_empty() && !held.is_empty() {
+                    editor.set_text(&held);
+                }
+            });
+            cx.notify();
+            return;
+        }
         if !self.translate_intercept_outgoing(&content, cx) {
             self.send(content);
             if let Some(popout) = self.content_warning.as_ref() {
@@ -8431,6 +8460,9 @@ impl Root {
         // Built-in plugins that rewrite outgoing text (ClearURLs, TextReplace, WriteUpperCase, AtSomeone).
         let content = crate::plugins::outgoing_send(&content, self.channel);
         let content = self.at_someone_rewrite(&content);
+        // FakeNitro's `preSend` and `preEdit`: an emoji the account may not use goes out as its CDN link
+        // (`plugin_hooks/fake_nitro.rs`).
+        let content = self.fake_nitro_outgoing(&content).0;
         if self.intercept_content_warning(&content) {
             return;
         }
@@ -8439,13 +8471,16 @@ impl Root {
 
     pub(super) fn send_bypass_warning(&mut self, content: String) {
         self.sync_channel_attachments();
-        let staged = self.sticker_ui.take_staged();
+        let mut staged = self.sticker_ui.take_staged();
         if content.is_empty() && self.pending_files.is_empty() && staged.is_none() {
             return;
         }
         // Not in the pinned client: SilentMessageToggle's pre-send listener, for a message that goes out
         // (`plugin_hooks/silent_message_toggle.rs`).
-        let content = self.silent_message_presend(content);
+        let mut content = self.silent_message_presend(content);
+        // FakeNitro's `preSend`: a sticker the account may not send becomes its CDN link, and leaves the composer
+        // (`plugin_hooks/fake_nitro.rs`).
+        staged = self.fake_nitro_append_sticker(&mut content, staged);
         if let Some(channel) = self.channel
             && self.scheduled_timestamp(channel).is_none()
             && self.try_message_burst(
@@ -14396,7 +14431,11 @@ impl Root {
         let pictures: Vec<&dc_state::Attachment> = message
             .attachments
             .iter()
-            .filter(|attachment| inline && (attachment.is_image() || attachment.is_video()))
+            .filter(|attachment| {
+                inline
+                    && (attachment.is_image() || attachment.is_video())
+                    && !plugin_hooks::fake_nitro::hides_attachment(attachment, &self.stores)
+            })
             .collect();
         if pictures.len() > 1 && !plugin_hooks::no_mosaic::disables_mosaic() {
             return Some(self.mosaic(message, &pictures, cx));
@@ -14705,10 +14744,16 @@ impl Root {
         .flatten()
         .collect();
         parts.extend(self.message_link_embeds_accessories(message, cx));
+        // FakeNitro's `patchFakeNitroStickers`: the sticker links a message holds are drawn as stickers too.
+        let mut sticker_items = message.sticker_items.clone();
+        sticker_items.extend(plugin_hooks::fake_nitro::fake_sticker_items(
+            message,
+            &self.stores,
+        ));
         parts.extend(
             [
                 self.activity_invite_embed(message, cx),
-                self.message_stickers(message.id, &message.sticker_items, cx),
+                self.message_stickers(message.id, &sticker_items, cx),
                 self.message_components(message, cx),
                 // `renderSafetySystemNotification` (module 679636): last of the accessories.
                 self.safety_system_notice(message, cx),
@@ -14793,7 +14838,11 @@ impl Root {
         for (seg_idx, seg) in segments.into_iter().enumerate() {
             match seg {
                 crate::plugins::markdown_tables::Segment::Markdown(md) => {
-                    let blocks = parse_with(&md, fix_gap);
+                    let blocks = plugin_hooks::fake_nitro::transform_blocks(
+                        parse_with(&md, fix_gap),
+                        message,
+                        &self.stores,
+                    );
                     let is_last_md = Some(seg_idx) == last_md && !ends_with_table;
                     let seg_marks = if is_last_md { &marks[..] } else { &[] };
                     let (mut els, seg_trailing, seg_reverted) = self.content_blocks_children(
@@ -14928,12 +14977,16 @@ impl Root {
         } else {
             self.text_replace_incoming(message)
         };
-        let blocks = parse_with(
-            translated
-                .as_deref()
-                .or(replaced.as_deref())
-                .unwrap_or(&message.content),
-            plugin_hooks::fix_codeblock_gap_on(),
+        let blocks = plugin_hooks::fake_nitro::transform_blocks(
+            parse_with(
+                translated
+                    .as_deref()
+                    .or(replaced.as_deref())
+                    .unwrap_or(&message.content),
+                plugin_hooks::fix_codeblock_gap_on(),
+            ),
+            message,
+            &self.stores,
         );
         let _sounds = soundmoji::enter(message);
         let (marks, reverted) = self.content_marks(message);

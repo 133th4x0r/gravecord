@@ -832,61 +832,6 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
         "the server Members list does not draw active-Quest icons beside members in the main app yet",
     ),
     (
-        "FakeNitro",
-        "enableEmojiBypass",
-        "only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet",
-    ),
-    (
-        "FakeNitro",
-        "emojiSize",
-        "only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet",
-    ),
-    (
-        "FakeNitro",
-        "transformEmojis",
-        "only the stream quality part of FakeNitro is built; emoji links in messages are not drawn as emojis yet",
-    ),
-    (
-        "FakeNitro",
-        "enableStickerBypass",
-        "only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet",
-    ),
-    (
-        "FakeNitro",
-        "stickerSize",
-        "only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet",
-    ),
-    (
-        "FakeNitro",
-        "transformStickers",
-        "only the stream quality part of FakeNitro is built; sticker links in messages are not drawn as stickers yet",
-    ),
-    (
-        "FakeNitro",
-        "transformCompoundSentence",
-        "only the stream quality part of FakeNitro is built; emoji and sticker links in messages are not drawn as emojis or stickers yet",
-    ),
-    (
-        "FakeNitro",
-        "useStickerHyperLinks",
-        "only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet",
-    ),
-    (
-        "FakeNitro",
-        "useEmojiHyperLinks",
-        "only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet",
-    ),
-    (
-        "FakeNitro",
-        "hyperLinkText",
-        "only the stream quality part of FakeNitro is built; fake emojis and stickers are not sent as links yet",
-    ),
-    (
-        "FakeNitro",
-        "disableEmbedPermissionCheck",
-        "only the stream quality part of FakeNitro is built; nothing sends fake emojis or stickers, so there is no embed permission to check",
-    ),
-    (
         "StreamingCodecDisabler",
         "disableVP8Codec",
         "this client offers AV1, H265, and H264 in a voice connection's codec list, so there is no VP8 entry to take out",
