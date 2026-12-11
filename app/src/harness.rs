@@ -616,6 +616,18 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_view_as_role(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // Capture only: `friend-request <answer json>` presses Add Friend's Send and answers it locally;
+            // `friend-add <user id> <answer json>` does the same for a context menu's Add Friend. Nothing is sent.
+            ["friend-request", json @ ..] => {
+                let text = json.join(" ");
+                let line = root.update(cx, |root, cx| root.script_friend_request(&text, cx));
+                let _ = writeln!(output, "friend-request: {line}");
+            }
+            ["friend-add", user, json @ ..] => {
+                let text = json.join(" ");
+                let line = root.update(cx, |root, cx| root.script_friend_add(user, &text, cx));
+                let _ = writeln!(output, "friend-add: {line}");
+            }
             // `limited-access`: a request refused for limited access, as `net` reports it (module 218642).
             ["limited-access"] => {
                 cx.update(|cx| {

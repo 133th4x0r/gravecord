@@ -8848,12 +8848,15 @@ impl Root {
                 }
             }
             (Act::Message, Target::User { user, .. }) => self.open_dm_with(user, cx),
+            // Module 803664: `addRelationship` with the menu's location, an accept included (no stranger check).
             (Act::AddFriend, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {
-                self.set_relationship(user, Some(4), cx)
+                self.put_relationship(user, super::relationship_write::location::CONTEXT_MENU);
+                cx.notify();
             }
             (Act::AddFriend, Target::Dm(channel) | Target::OverlayDm(channel)) => {
                 if let Some(user) = self.dm_user(channel) {
-                    self.set_relationship(user, Some(4), cx);
+                    self.put_relationship(user, super::relationship_write::location::CONTEXT_MENU);
+                    cx.notify();
                 }
             }
             (Act::RemoveFriend, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {

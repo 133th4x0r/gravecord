@@ -477,7 +477,7 @@ impl Root {
                     super::modal::Tone::Primary,
                     move |this, _, cx| {
                         this.dmc.not_friend = None;
-                        this.set_relationship(user, Some(1), cx);
+                        this.add_friend(user, super::relationship_write::location::CALL, cx);
                     },
                 ),
             ],
