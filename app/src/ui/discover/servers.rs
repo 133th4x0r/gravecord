@@ -320,6 +320,12 @@ impl Root {
         self.servers_lurk_failed(id, body["body"]["code"].as_u64());
     }
 
+    /// The lurk [`Self::servers_join`] would send for `id`.
+    #[cfg(feature = "capture")]
+    pub(in crate::ui) fn servers_lurk_write(&self, id: u64) -> (String, PendingJoin) {
+        lurk_write(id, self.stores.session_id.as_deref())
+    }
+
     /// A lurk that failed, by its error code (none for a captcha closed unsolved).
     pub(in crate::ui) fn servers_lurk_failed(&mut self, id: u64, code: Option<u64>) {
         self.discover

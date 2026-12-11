@@ -347,12 +347,12 @@ impl Root {
 
 #[cfg(feature = "capture")]
 impl Root {
-    /// `invite-join <card|dialog|join-guild|lurker> <code or guild id> <answer>`: the join of that place sent as it
+    /// `invite-join <card|dialog|join-guild|lurker|lurk> <code or guild id> <answer>`: the join of that place sent as it
     /// would be, answered with `<answer>` (an envelope as `net` reports one: `{"ok", "status", "body"}`) instead of the
     /// network. The join itself is never sent (the dialog still resolves its invite with a `GET`).
     pub(crate) fn script_invite_join(&mut self, args: &[&str], cx: &mut Context<Self>) -> String {
         let [place, target, answer @ ..] = args else {
-            return "usage: invite-join <card|dialog|join-guild|lurker> <code|guild> <answer json>"
+            return "usage: invite-join <card|dialog|join-guild|lurker|lurk> <code|guild> <answer json>"
                 .into();
         };
         let Ok(report) = serde_json::from_str::<Value>(&answer.join(" ")) else {
@@ -402,6 +402,12 @@ impl Root {
                 };
                 lurker_join_write(guild, source::CHAT_INPUT_BLOCKER)
             }
+            "lurk" => {
+                let Ok(guild) = target.parse::<u64>() else {
+                    return "not a guild id".into();
+                };
+                self.servers_lurk_write(guild)
+            }
             _ => return format!("unknown place {place}"),
         };
         self.chat_extra.guild_joins.insert(key.clone(), pending);
@@ -413,8 +419,9 @@ impl Root {
             cx,
         );
         format!(
-            "{key} answered (captcha open: {}, alert: {:?})",
+            "{key} answered (captcha open: {}, join kept: {}, alert: {:?})",
             self.rest_captcha.is_some(),
+            self.chat_extra.guild_joins.contains_key(&key),
             self.chat_extra.alert.as_ref().map(|alert| alert.id)
         )
     }
@@ -597,6 +604,25 @@ mod tests {
             request("discover:lurk:1", &lurk),
             Request::Rest { .. }
         ));
+    }
+
+    #[test]
+    fn a_captcha_closed_unsolved_fails_like_an_answer_without_a_code() {
+        use crate::ui::invite_embed::{InviteAcceptError, card_error_lines};
+        let cancelled = InviteAcceptError::from_answer(&cancelled_answer());
+        assert_eq!(cancelled.code, None);
+        assert_eq!(cancelled.message, None);
+        // The card: "Invalid Invite" with no description.
+        let (_, title, detail) = card_error_lines(false, &cancelled, false);
+        assert_eq!(title, dc_intl::t("Jhx/ud"));
+        assert_eq!(detail, "");
+        // The dialogs: `s` of module 4274's default.
+        assert_eq!(
+            crate::ui::accept_invite::accept_error_message(None),
+            dc_intl::t("dDZRdy")
+        );
+        // The lurker join: no alert, only the reset.
+        assert!(join_refusal_alert(None, false).is_none());
     }
 
     #[test]

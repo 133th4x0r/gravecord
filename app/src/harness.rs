@@ -717,7 +717,7 @@ pub async fn run(
                 root.update(cx, |root, cx| root.script_frames_announcement(cx));
                 let _ = writeln!(output, "frames-announcement: shown");
             }
-            // Capture only: `invite-join <card|dialog|join-guild|lurker> <code|guild id> <answer json>`: that place's
+            // Capture only: `invite-join <card|dialog|join-guild|lurker|lurk> <code|guild id> <answer json>`: that place's
             // join answered locally with the answer (a captcha opens the captcha modal). The join is never sent.
             ["invite-join", rest @ ..] => {
                 let line = root.update(cx, |root, cx| root.script_invite_join(rest, cx));
