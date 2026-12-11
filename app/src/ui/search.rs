@@ -391,6 +391,8 @@ impl Root {
             field.set_ellipsis_placeholder(true);
             field.set_reports_all_edits(true);
             field.set_single_line(true);
+            // Enter leaves the query as typed, trailing space included (module 586944 `K` never edits it).
+            field.set_keeps_text(true);
             field.set_token_fallback(tokens::lenient);
             field
         });
@@ -398,9 +400,9 @@ impl Root {
             match event {
                 // Module 586944 `K`: the search runs and `B` closes the filters popout, but the field keeps the
                 // focus, so the query can be edited and searched again.
-                EditorEvent::Submit(text) => {
-                    editor.update(cx, |editor, _| editor.set_text(text));
-                    this.run_search(text.clone(), cx);
+                EditorEvent::Submit(_) => {
+                    let query = editor.read(cx).text().trim().to_owned();
+                    this.run_search(query, cx);
                 }
                 EditorEvent::Cancel => this.clear_search(cx),
                 EditorEvent::Edited => {
@@ -1834,6 +1836,13 @@ mod focus_tests {
         let second = searched(&mut queue);
         assert_eq!(second.len(), 1, "{second:?}");
         assert!(second[0].contains("content=hello%20world&"), "{second:?}");
+
+        // A trailing space stays in the field, so the next word starts after it; the search trims it.
+        type_and_enter(&root, " ", cx);
+        assert_field_kept(&root, "hello world ", cx);
+        let third = searched(&mut queue);
+        assert_eq!(third.len(), 1, "{third:?}");
+        assert!(third[0].contains("content=hello%20world&"), "{third:?}");
     }
 
     #[gpui::test]
