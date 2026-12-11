@@ -198,6 +198,7 @@ mod message_tips;
 mod platform_presence;
 mod premium_announcement_modal;
 mod premium_upsell;
+mod elsewhere;
 mod presence;
 mod provider_player;
 mod role_dot;
@@ -207,6 +208,7 @@ mod safety_flows;
 mod schedule_message;
 mod sent_attachment;
 mod sidebar_scroll;
+mod sidebar_window;
 mod small_dialogs;
 mod spoiler_gate;
 mod spotify_activity;
@@ -1009,6 +1011,8 @@ pub struct Root {
     /// local read marks. `Prepared` remembers the count each step last ran at, so a render that follows no change
     /// does not walk the member list or the feed again.
     data_revision: u64,
+    /// How many of those revisions left every unread count as it was (someone's presence or typing).
+    count_free_revisions: u64,
     /// Gateway events held while the client is in the background, applied together (ackground_updates).
     held_updates: Vec<Update>,
     held_flush_armed: bool,
@@ -1018,6 +1022,8 @@ pub struct Root {
     guild_guide_scroll: gpui::ScrollHandle,
     rail_scroll: gpui::ScrollHandle,
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
+    /// Which rows of the channel list the last frames built (`sidebar_window`).
+    sidebar_window: std::cell::Cell<sidebar_window::State>,
     /// Channel id to scroll into view in the left channel list on the next sidebar render (e.g. clicking the active
     /// voice channel name in the bottom-left Voice Connected panel).
     pending_sidebar_scroll_channel: std::cell::Cell<Option<Id>>,
@@ -2004,6 +2010,7 @@ impl Root {
             batch_seq: 0,
             live_fetch_rev: 0,
             data_revision: 0,
+            count_free_revisions: 0,
             held_updates: Vec::new(),
             held_flush_armed: false,
             prepared: Prepared::default(),
@@ -2012,6 +2019,7 @@ impl Root {
             guild_guide_scroll: gpui::ScrollHandle::new(),
             rail_scroll: gpui::ScrollHandle::new(),
             sidebar_scroll: Default::default(),
+            sidebar_window: Default::default(),
             pending_sidebar_scroll_channel: std::cell::Cell::new(None),
             dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
             boost_page: None,
@@ -2821,6 +2829,13 @@ impl Root {
         if crate::latency::enabled() {
             crate::latency::update_applied(stage == Some("msgs_applied"), is_image);
         }
+        // Someone's presence or typing changes no unread count: the badge and the tray stay as they are.
+        let counts_kept = matches!(
+            &update,
+            Update::Dispatch { name, .. } if notifications::event_keeps_counts(name)
+        );
+        #[cfg(feature = "capture")]
+        let counts_kept = counts_kept && !crate::perf::legacy("count_free");
         let applying = std::time::Instant::now();
         self.apply_update(update, cx);
         if let Some(stage) = stage {
@@ -2834,7 +2849,11 @@ impl Root {
         if !is_image {
             self.data_revision += 1;
             // Native indicators must update even while the window is hidden and not rendering.
-            self.refresh_notification_badge_soon(cx);
+            if counts_kept {
+                self.count_free_revisions += 1;
+            } else {
+                self.refresh_notification_badge_soon(cx);
+            }
         }
         self.splash_check();
     }
@@ -2957,6 +2976,7 @@ impl Root {
                 total,
             } => self.send_progress(&nonce, index, sent, total, cx),
             Update::Dispatch { name, data } => {
+                let plugins_acted = crate::plugins::acted();
                 // Not in the pinned client: KeywordNotify's interceptor (`plugin_hooks/keyword_notify.rs`).
                 let data = self.keyword_notify_dispatch(&name, data);
                 // Not in the pinned client: ReplyPingControl's `modifyMentions` (`plugin_hooks/reply_ping_control.rs`).
@@ -3052,6 +3072,13 @@ impl Root {
                 }
                 // Nothing on screen reads what this event changes: the stores take it without a redraw.
                 let unseen = self.dispatch_unseen(&name, &data);
+                // A message of a server that is not open shows in that server's mark in the rail, if anywhere.
+                let elsewhere = self.message_elsewhere(&name, &data, plugins_acted);
+                let mut announced = false;
+                // A presence that only some regions show redraws those.
+                let presence_readers = self.presence_readers(&name, &data);
+                // The member list of a server that is not open is not on screen.
+                let list_elsewhere = self.member_list_elsewhere(&name, &data);
                 self.stores.dispatch(&name, &data);
                 plugin_hooks::unread_count_badge::dispatch_event(&name, &data, &self.stores);
                 self.incoming_arrival_after(incoming_arrival);
@@ -3184,8 +3211,18 @@ impl Root {
                 if name == "ACTIVITY_USER_ACTION" {
                     self.overlay_user_action(&data, cx);
                 }
-                self.calls_after_dispatch(&name, !unseen, cx);
-                self.interaction_dispatched(&name, &data, cx);
+                self.calls_after_dispatch(
+                    &name,
+                    !unseen
+                        && elsewhere.is_none()
+                        && presence_readers.is_none()
+                        && list_elsewhere.is_none(),
+                    cx,
+                );
+                // A message elsewhere is no reply to a command of this client (`message_elsewhere`).
+                if elsewhere.is_none() {
+                    self.interaction_dispatched(&name, &data, cx);
+                }
                 if name == "READY" {
                     self.voice_after_dispatch(&name, cx);
                     self.voice_rejoin_on_ready(cx);
@@ -3312,7 +3349,7 @@ impl Root {
                     self.listen_along_recheck(cx);
                 }
                 if name == "MESSAGE_CREATE" {
-                    self.notify_message(&data, cx);
+                    announced = self.notify_message(&data, cx);
                 }
                 if name == "THREAD_CREATE" {
                     self.notify_forum_post(&data, cx);
@@ -3577,6 +3614,30 @@ impl Root {
                 // Nothing on screen read what changed: no redraw at the end of the update either.
                 if unseen {
                     return;
+                }
+                if let Some(kinds) = &presence_readers
+                    && regions::wake_kinds(cx, kinds)
+                {
+                    return;
+                }
+                let redraw = match (&elsewhere, &list_elsewhere) {
+                    (Some(elsewhere), _) => self.message_elsewhere_redraw(elsewhere, announced),
+                    (_, Some(list)) => self.member_list_elsewhere_redraw(list),
+                    _ => elsewhere::Redraw::All,
+                };
+                match redraw {
+                    elsewhere::Redraw::All => {}
+                    // The main view alone: its own drawing over the regions' kept frames.
+                    elsewhere::Redraw::Regions(kinds) if kinds.is_empty() => {
+                        regions::wake_main(cx);
+                        return;
+                    }
+                    elsewhere::Redraw::Regions(kinds) => {
+                        if regions::wake_kinds(cx, &kinds) {
+                            return;
+                        }
+                    }
+                    elsewhere::Redraw::Nothing => return,
                 }
             }
             Update::Messages {
@@ -9386,10 +9447,12 @@ impl Root {
                 .children(self.unread_dm_rail(cx))
                 .child(
                     div()
+                        .relative()
                         .flex_none()
                         .w(px(32.))
                         .h(px(1.))
-                        .bg(color("--background-mod-subtle")),
+                        .bg(color("--background-mod-subtle"))
+                        .child(self.rail_entries_probe()),
                 )
                 .on_drag_move::<rail_folders::RailDrag>(cx.listener(
                     |this, event: &gpui::DragMoveEvent<rail_folders::RailDrag>, _, cx| {
@@ -10231,6 +10294,34 @@ impl Root {
         let pending_scroll = self.pending_sidebar_scroll_channel.get();
         let mut pending_scroll_span: Option<(f32, f32)> = None;
         self.tutorial_sidebar_begin();
+        let view_h = f32::from(self.sidebar_scroll.handle.bounds().size.height);
+        let max_scroll = f32::from(self.sidebar_scroll.handle.max_offset().y);
+        // The rows far from view are left out (`sidebar_window`), unless something needs every row: a drag over
+        // the list, the keyboard moving through it, a tutorial tip looking for its row, a channel about to be
+        // scrolled into view (the list moves after its rows are built).
+        let mut window = self.sidebar_window.get();
+        #[cfg(feature = "capture")]
+        let was_off = window.is_off();
+        let near = guild
+            .filter(|guild| {
+                window.begin(guild.id, (max_scroll > 0.5).then_some(max_scroll + view_h))
+            })
+            .filter(|_| {
+                view_h > 1.
+                    && pending_scroll.is_none()
+                    && self.channel_drag.drag.is_none()
+                    && self.voice_drag.active.is_none()
+                    && !self.keyboard_mode()
+                    && !self.tutorial_tips.should_show_any()
+            })
+            .map(|_| sidebar_window::near_span(raw_scroll_y, view_h));
+        #[cfg(feature = "capture")]
+        let near = near.filter(|_| !crate::perf::legacy("sidebar"));
+        #[cfg(feature = "capture")]
+        if window.is_off() && !was_off {
+            crate::perf::tally("sidebar_off");
+        }
+        let mut rows_height = 0.;
         let rows: Vec<AnyElement> = guild
             .map(|guild| {
                 let collapsed = |category: Option<Id>| {
@@ -10261,6 +10352,8 @@ impl Root {
                 let now = chrono::Utc::now();
                 let mut y = top_content_height + rows_pt;
                 let mut rows = Vec::new();
+                // The height of the rows left out since the last one built.
+                let mut far_height = 0.;
                 for row in ordered
                     .into_iter()
                     .filter(|row| self.sidebar_can_view(guild, row))
@@ -10295,20 +10388,41 @@ impl Root {
                             )
                     })
                 {
-                    let line = self.channel_row(row, cx);
-                    let mut wrapped_header = Some(self.channel_drag_wrap(row, line, cx));
                     let is_vocal = voice_drag::is_vocal_channel(row.kind);
+                    let threaded = matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
+                        || row.is_forum();
+                    let h = if row.kind == ChannelKind::Category {
+                        self.category_space_before() + 24.
+                    } else if self.voice_row_has_line(row) {
+                        50.
+                    } else {
+                        34. + self.name_line_extra()
+                    };
+                    let thread_meta = if threaded {
+                        self.sidebar_threads(row.id)
+                    } else {
+                        Vec::new()
+                    };
+                    // A voice or stage channel lists who is in it: it is always built.
+                    let unit = h + 34. * thread_meta.len() as f32;
+                    let far = !is_vocal && sidebar_window::is_far(near, y, unit);
+                    let mut wrapped_header = None;
+                    if far {
+                        far_height += unit;
+                    } else {
+                        if far_height > 0. {
+                            rows.push(div().flex_none().h(px(far_height)).into_any_element());
+                            far_height = 0.;
+                        }
+                        let line = self.channel_row(row, cx);
+                        wrapped_header = Some(self.channel_drag_wrap(row, line, cx));
+                    }
                     if !is_vocal && let Some(header) = wrapped_header.take() {
                         rows.push(header);
                     }
                     if row.kind == ChannelKind::Category {
-                        y += self.category_space_before() + 24.;
+                        y += h;
                     } else {
-                        let h = if self.voice_row_has_line(row) {
-                            50.
-                        } else {
-                            34. + self.name_line_extra()
-                        };
                         let muted = self
                             .stores
                             .guild_settings
@@ -10323,22 +10437,48 @@ impl Root {
                         if pending_scroll == Some(row.id) {
                             pending_scroll_span = Some((y, y + h));
                         }
+                        if far {
+                            // The mention badge keeps its place in its transition while the row is not built.
+                            motion::badges::frame(
+                                motion::key(&("channel-badge", row.id)),
+                                mentions,
+                            );
+                            // Capture only: where the row would be, for `channel click` to scroll to it.
+                            #[cfg(feature = "capture")]
+                            {
+                                let list = self.sidebar_scroll.handle.bounds();
+                                self.tip_anchors.borrow_mut().insert(
+                                    format!("capture-channel-{}", row.id).into(),
+                                    gpui::Bounds::new(
+                                        gpui::point(
+                                            list.left() + px(8.),
+                                            list.top() + px(y - raw_scroll_y),
+                                        ),
+                                        gpui::size(list.size.width - px(16.), px(h)),
+                                    ),
+                                );
+                            }
+                        }
                         y += h;
                     }
-                    if matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
-                        || row.is_forum()
-                    {
-                        let thread_meta = self.sidebar_threads(row.id);
-                        let rendered_threads = self.thread_rows(row.id, cx);
-                        for thread in thread_meta {
+                    if threaded {
+                        for thread in &thread_meta {
                             let mentions = self.stores.read_states.mentions(thread.id);
                             let unread = !thread.is_muted(now) && self.stores.is_unread(thread.id);
                             if unread || mentions > 0 {
                                 sidebar_items.push((y, y + 34., unread, mentions > 0));
                             }
+                            if far {
+                                motion::badges::frame(
+                                    motion::key(&("thread-badge", thread.id)),
+                                    mentions,
+                                );
+                            }
                             y += 34.;
                         }
-                        rows.extend(rendered_threads);
+                        if !far {
+                            rows.extend(self.thread_rows(row.id, cx));
+                        }
                     }
                     if is_vocal {
                         let mut children = Vec::new();
@@ -10383,11 +10523,23 @@ impl Root {
                         }
                     }
                 }
+                if far_height > 0. {
+                    rows.push(div().flex_none().h(px(far_height)).into_any_element());
+                }
+                rows_height = y;
                 rows
             })
             .unwrap_or_default();
-        let view_h = f32::from(self.sidebar_scroll.handle.bounds().size.height);
-        let max_scroll = f32::from(self.sidebar_scroll.handle.max_offset().y);
+        if guild.is_some() {
+            window.end(rows_height, near.is_some());
+            self.sidebar_window.set(window);
+            #[cfg(feature = "capture")]
+            crate::perf::tally(if near.is_some() {
+                "sidebar_near_rows"
+            } else {
+                "sidebar_all_rows"
+            });
+        }
         if view_h > 1. {
             if let Some((row_top, row_bottom)) = pending_scroll_span {
                 self.pending_sidebar_scroll_channel.set(None);
@@ -18385,7 +18537,10 @@ impl Render for Root {
         self.global_badges_prepare();
         // Not in the pinned client: SteamStatusSync (`plugin_hooks/steam_status_sync.rs`).
         self.steam_status_sync(cx);
-        if changed(&mut self.prepared.badge, self.data_revision) {
+        if changed(
+            &mut self.prepared.badge,
+            self.data_revision.wrapping_sub(self.count_free_revisions),
+        ) {
             self.refresh_notification_badge_soon(cx);
         }
         self.tray_runtime.attach(window);
