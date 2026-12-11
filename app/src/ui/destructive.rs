@@ -296,13 +296,14 @@ impl Root {
                                 }
                                 Then::MarkRead(reads) => this.mark_read_bulk(&reads, cx),
                                 Then::SendText { channel, content } => {
-                                    // The held text leaves the box, as Content Warning's confirm does: the next Enter
-                                    // must not send it a second time.
-                                    this.composer.update(cx, |editor, _| editor.set_text(""));
                                     if this.channel == Some(channel) {
+                                        // The held text leaves the box, as Content Warning's confirm does: the next
+                                        // Enter must not send it a second time.
+                                        this.composer.update(cx, |editor, _| editor.set_text(""));
                                         this.send(content);
                                     } else {
-                                        // The question outlived the view: the text still goes where it was typed.
+                                        // The question outlived the view: the text still goes where it was typed, and
+                                        // the box that is open now holds another channel's draft, so it stays.
                                         let content = this.fake_nitro_outgoing(&content).0;
                                         this.start_local_send(
                                             channel,
