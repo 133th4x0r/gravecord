@@ -717,6 +717,11 @@ pub async fn run(
                 });
                 let _ = writeln!(output, "{note:?}");
             }
+            // `inbox state`: the open tab, the account's `inbox.current_tab`, the Mentions list and the page's scroll.
+            ["inbox", "state"] => {
+                let note = cx.update(|cx| root.read(cx).script_inbox_state());
+                let _ = writeln!(output, "{note}");
+            }
             // Positive `dy` scrolls the content up, as a wheel turned toward the user does.
             ["scroll", x, y, dy] => {
                 if let (Some(position), Ok(dy)) = (at(x, y), dy.parse::<f32>()) {
