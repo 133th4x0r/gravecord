@@ -116,7 +116,7 @@ pub enum Update {
     /// still reports its end, and that must not reach the call that replaced it.
     Voice(u64, dc_voice::Event),
     /// The system-wide push to talk keybind went down or up (the held state is already set).
-    PushToTalk,
+    PushToTalk(bool),
     /// A global raw mouse button transition observed for active keybind recording.
     RawMouseButton {
         code: u32,

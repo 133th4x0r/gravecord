@@ -694,6 +694,16 @@ pub(super) fn shortcut_down(shortcut: &[[u32; 3]], held: &[u32]) -> bool {
         })
 }
 
+/// The system-wide hook saw the shortcut let go: its keys other than the modifiers leave the keys the window holds, so
+/// a key that went up where the window did not see it (another window of the client had the keys) does not keep
+/// holding the shortcut there. The modifiers stay, as gpui reports them as the set held.
+pub(super) fn forget_shortcut_keys(shortcut: &[[u32; 3]], held: &mut Vec<u32>) {
+    held.retain(|code| {
+        matches!(*code, 16..=18 | 91 | 92 | 160..=165)
+            || !shortcut.iter().any(|[_, part, _]| part == code)
+    });
+}
+
 /// The modifier keys down, as the codes of `ctrl`, `shift`, `alt` and `meta`.
 pub(super) fn modifier_codes(modifiers: &Modifiers) -> Vec<u32> {
     [
@@ -1788,6 +1798,16 @@ impl Root {
         false
     }
 
+    /// The system-wide hook reported the shortcut down or up (the held state is already set). Its up also ends the
+    /// window's hold of the shortcut ([`forget_shortcut_keys`]).
+    pub(in crate::ui) fn ptt_hook_changed(&mut self, held: bool) {
+        if !held {
+            forget_shortcut_keys(&self.voice.stored.shortcut, &mut self.voice.held);
+            set_push_to_talk_held(Talk::Window, false);
+        }
+        self.ptt_held_changed();
+    }
+
     /// A source of push to talk changed (the window's keys, the hook or a keybind): the sound of the state all of
     /// them make, inside a call.
     pub(in crate::ui) fn ptt_held_changed(&mut self) {
@@ -1841,7 +1861,7 @@ impl Root {
                     let label = dc_intl::tr("Push to Talk");
                     match dc_hotkey::start_named("push-to-talk", label, shortcut, move |held| {
                         set_push_to_talk_held(Talk::Hook, held);
-                        let _ = updates.send(crate::net::Update::PushToTalk);
+                        let _ = updates.send(crate::net::Update::PushToTalk(held));
                     }) {
                         Ok(hook) => {
                             hook.set_hide_mouse_button(hide);
@@ -3239,10 +3259,29 @@ mod tests {
             "a window edge without the shortcut down keeps the hook's press"
         );
         assert!(talk(&sources, &mut engine, Talk::Window, true));
-        assert!(talk(&sources, &mut engine, Talk::Hook, false));
-        assert!(engine, "the window still holds V");
-        assert!(!talk(&sources, &mut engine, Talk::Window, false));
+        assert!(talk(&sources, &mut engine, Talk::Window, false));
+        assert!(
+            engine,
+            "the window's up alone does not end the hook's press"
+        );
+        assert!(!talk(&sources, &mut engine, Talk::Hook, false));
         assert!(!engine);
+    }
+
+    /// The hook's up takes the shortcut's keys out of what the window holds, so a V that went up out of the window's
+    /// sight cannot hold push to talk again at the next key the window sees; held modifiers and other keys stay.
+    #[test]
+    fn the_hook_letting_go_ends_the_window_hold_of_the_shortcut() {
+        const V: u32 = 86;
+        let shortcut = [[KEYBOARD_KEY, V, WINDOWS]];
+        let mut held = vec![V, 65];
+        forget_shortcut_keys(&shortcut, &mut held);
+        assert_eq!(held, vec![65]);
+        assert!(!shortcut_down(&shortcut, &held));
+        let ctrl_v = [[KEYBOARD_KEY, 162, WINDOWS], [KEYBOARD_KEY, V, WINDOWS]];
+        let mut held = vec![162, V];
+        forget_shortcut_keys(&ctrl_v, &mut held);
+        assert_eq!(held, vec![162]);
     }
 
     /// A hook that never reports the key in the focused window: the window's keys alone hold and release.
