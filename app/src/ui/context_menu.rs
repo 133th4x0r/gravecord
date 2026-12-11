@@ -223,6 +223,8 @@ pub(super) enum Target {
     /// Overflow menu for docked Voice, Stage, and `GUILD_APP` side chat panels (`app-channel-chat-panel-overflow`,
     /// module 108926).
     ChannelChatPanelOverflow(Id),
+    /// More under the version line of the User Settings sidebar (`settings-footer-more-menu`, module 276530).
+    SettingsFooterMore,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -638,13 +640,17 @@ pub(super) enum Act {
     RemoveFromGroup,
     /// Group DM user menu (`GroupDMUserContextMenu`, module 183245 `make-dm-owner`): "Make Group Owner" (`6t3CyN`).
     MakeGroupOwner,
+    /// `settings-footer-more-menu` (module 276530): `changelog` "What's New", `acknowledgements`, `support`.
+    FooterChangelog,
+    FooterAcknowledgements,
+    FooterSupport,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 263] = [
+    pub(super) const ALL: [Act; 266] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -908,6 +914,9 @@ impl Act {
         Act::OpenChannelFullView,
         Act::RemoveFromGroup,
         Act::MakeGroupOwner,
+        Act::FooterChangelog,
+        Act::FooterAcknowledgements,
+        Act::FooterSupport,
     ];
 
     #[cfg(test)]
@@ -1176,6 +1185,9 @@ impl Act {
             Act::RemoveFromGroup => 260,
             Act::MakeGroupOwner => 261,
             Act::CopyApplicationId => 262,
+            Act::FooterChangelog => 263,
+            Act::FooterAcknowledgements => 264,
+            Act::FooterSupport => 265,
         }
     }
 }
@@ -1209,6 +1221,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::ShowAllChannels => Wired,
         Act::EditMainProfile | Act::EditGuildProfile => Wired,
         Act::CleanUpGdms | Act::GdmSortNewest | Act::GdmSortOldest => Wired,
+        Act::FooterChangelog | Act::FooterAcknowledgements | Act::FooterSupport => Wired,
         Act::EditTags | Act::CopyGifLink => Wired,
         Act::MarkAlertCompleted
         | Act::TransferOwnership
@@ -2624,6 +2637,7 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         Target::EditProfileMenu(_) => Some(dc_intl::t("AXIHpV")),
         Target::DmListMore => Some(dc_intl::t("/QQnjy")),
         Target::GdmCleanupSort => Some(dc_intl::t("yySzqH")),
+        Target::SettingsFooterMore => Some(dc_intl::t("6Ic4Ev")),
         Target::OverlayModReportChannel(_) | Target::ModReportChannel(_) => {
             Some(dc_intl::t("zp+z/E"))
         }
@@ -5616,6 +5630,7 @@ impl Root {
             Target::DmListMore => {
                 vec![Entry::Row(Row::new(Act::CleanUpGdms, dc_intl::t("RQbtb8")))]
             }
+            Target::SettingsFooterMore => super::settings::footer::more_menu_items(),
             Target::GdmCleanupSort => {
                 let newest = self
                     .gdm_cleanup
@@ -6719,7 +6734,12 @@ impl Root {
             let _ = self.hover_popout.set_pinned(owner, true);
         }
         self.menu_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        let at = flip_above(at, menu_height(&items), self.viewport.1);
+        // The settings footer's More menu is anchored by its bottom already (`position: "top"`).
+        let at = if target == Target::SettingsFooterMore {
+            at
+        } else {
+            flip_above(at, menu_height(&items), self.viewport.1)
+        };
         self.context.open = Some(Open {
             target,
             at,
@@ -8218,6 +8238,7 @@ impl Root {
                     | Target::PickerSound
                     | Target::DmListMore
                     | Target::GdmCleanupSort
+                    | Target::SettingsFooterMore
                     | Target::BadgeCustomization { .. }
                     | Target::GameShopSku
                     | Target::Image
@@ -8518,6 +8539,10 @@ impl Root {
                 }
             }
             (Act::CleanUpGdms, Target::DmListMore) => self.open_gdm_cleanup(cx),
+            (
+                Act::FooterChangelog | Act::FooterAcknowledgements | Act::FooterSupport,
+                Target::SettingsFooterMore,
+            ) => self.run_footer_more(act, cx),
             (Act::GdmSortNewest | Act::GdmSortOldest, Target::GdmCleanupSort) => {
                 if let Some(open) = self.gdm_cleanup.as_mut() {
                     open.newest_first = act == Act::GdmSortNewest;
@@ -10243,13 +10268,12 @@ impl Root {
         };
         let menu = deferred(
             anchored()
-                .anchor(
-                    if matches!(target, Target::InventoryFeed | Target::AppDirectory(_)) {
-                        gpui::Anchor::TopRight
-                    } else {
-                        gpui::Anchor::TopLeft
-                    },
-                )
+                .anchor(match target {
+                    Target::InventoryFeed | Target::AppDirectory(_) => gpui::Anchor::TopRight,
+                    // `position: "top", align: "center"`: the menu's bottom centre sits on the point.
+                    Target::SettingsFooterMore => gpui::Anchor::BottomCenter,
+                    _ => gpui::Anchor::TopLeft,
+                })
                 .position(open.at)
                 // member-menu/user-guild, self-guild: a menu that would pass the right edge opens to the left of the
                 // pointer (right edge at the pointer); vertically it keeps 8px from the window.
