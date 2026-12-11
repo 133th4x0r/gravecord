@@ -471,6 +471,8 @@ mod settings;
 mod soundboard;
 mod soundboard_nux;
 mod stream_menus;
+#[cfg(feature = "capture")]
+pub(crate) mod stream_probe;
 mod stream_volume;
 mod subscription_pause;
 mod suspended_safety_hub;

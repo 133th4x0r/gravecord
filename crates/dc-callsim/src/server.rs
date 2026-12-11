@@ -1109,7 +1109,7 @@ fn media(shared: &Shared, from: SocketAddr, bytes: &[u8]) {
             sender.twcc.receive(opened.ssrc, sequence, now);
         }
         let clock = if video { 90_000 } else { 48_000 };
-        if opened.payload_type != wire::H264_RTX {
+        if !wire::is_rtx(opened.payload_type) {
             sender
                 .sources
                 .entry(opened.ssrc)

@@ -511,7 +511,11 @@ impl Root {
         let empty = std::collections::HashSet::new();
         self.trim_memory_with(false, &empty, cx);
         self.release_idle_paused_videos(false, cx);
-        trim_gpui_buffers_if_idle(Instant::now(), self.idle_route(), cx);
+        let now = Instant::now();
+        // A shown call or stream picture is not idle: trimming the frame buffers under it costs its next frames.
+        if !self.video_showing(now) {
+            trim_gpui_buffers_if_idle(now, self.idle_route(), cx);
+        }
         self.update_power_mode(cx);
     }
 

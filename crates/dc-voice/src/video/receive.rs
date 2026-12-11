@@ -181,7 +181,7 @@ impl Source {
         {
             self.last_resync = Some(now);
             self.resyncs += 1;
-            self.window = Window::default();
+            self.window.restart();
             self.assembler = Assembler::new(self.assembler.codec());
             // Ask again at once rather than at the next interval.
             self.last_pli = None;
@@ -1035,7 +1035,9 @@ pub(crate) struct Decoders {
     hub: VideoHub,
     kind: fn(u64) -> VideoSource,
     slots: HashMap<u64, Slot>,
-    failed: HashMap<u64, Instant>,
+    /// When a user's decoder last failed, and for which codec: a sender that switches codec after the failure (as
+    /// it does once the failed codec leaves Op 14) gets a decoder for the new codec at once.
+    failed: HashMap<u64, (VideoCodec, Instant)>,
     /// Non-H.264 codecs whose live decoder could not start; drained by the connection to update Op 14.
     unsupported: Vec<VideoCodec>,
 }
@@ -1075,10 +1077,9 @@ impl Decoders {
         }
         if !self.slots.contains_key(&user) {
             if self.slots.len() >= MAX_DECODERS
-                || self
-                    .failed
-                    .get(&user)
-                    .is_some_and(|at| now.saturating_duration_since(*at) < DECODER_RETRY)
+                || self.failed.get(&user).is_some_and(|(failed, at)| {
+                    *failed == codec && now.saturating_duration_since(*at) < DECODER_RETRY
+                })
             {
                 return Offer::Dropped;
             }
@@ -1087,7 +1088,7 @@ impl Decoders {
                     self.slots.insert(user, slot);
                 }
                 None => {
-                    self.failed.insert(user, now);
+                    self.failed.insert(user, (codec, now));
                     if codec != VideoCodec::H264 && !self.unsupported.contains(&codec) {
                         self.unsupported.push(codec);
                     }
@@ -1105,7 +1106,7 @@ impl Decoders {
             Err(mpsc::TrySendError::Full(_)) => Offer::Dropped,
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 self.slots.remove(&user);
-                self.failed.insert(user, now);
+                self.failed.insert(user, (codec, now));
                 Offer::Dropped
             }
         }
@@ -1728,6 +1729,35 @@ mod tests {
         let mut out = Vec::new();
         receivers.drain(now, &mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_failed_codec_does_not_hold_back_the_decoder_for_the_codec_the_sender_switches_to() {
+        use dc_media::synthetic::Generator;
+        let hub = VideoHub::new();
+        hub.set_sink(Some(Arc::new(|_| {})));
+        let mut decoders = Decoders::new(hub, VideoSource::Stream);
+        let now = Instant::now();
+        // The H.265 decoder could not open; the sender then switches to H.264 within a few hundred milliseconds.
+        decoders.failed.insert(1, (VideoCodec::H265, now));
+        let mut generator = Generator::new(160, 120, 15, 300_000).unwrap();
+        let frame = generator.next(false).unwrap().unwrap();
+        assert_eq!(
+            decoders.offer(1, VideoCodec::H265, frame.data.clone(), 0, now),
+            Offer::Dropped,
+            "the failed codec waits out its retry"
+        );
+        assert_eq!(
+            decoders.offer(
+                1,
+                VideoCodec::H264,
+                frame.data,
+                0,
+                now + Duration::from_millis(150)
+            ),
+            Offer::Queued,
+            "the new codec starts at once"
+        );
     }
 
     #[test]
