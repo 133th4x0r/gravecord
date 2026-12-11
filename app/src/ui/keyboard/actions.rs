@@ -457,8 +457,9 @@ impl Root {
         }
     }
 
-    /// The text channels the sidebar shows, in its order: collapsed categories hide theirs unless the channel is open,
-    /// has a mention or holds the call (`forEachShownChannel` with `withCurrentVoiceChannel`, module 310953).
+    /// The text channels the sidebar shows, in its order: collapsed categories keep only their open, mentioned,
+    /// unread or thread-listing channels and the call (`forEachShownChannel` with `withCurrentVoiceChannel`, module
+    /// 310953).
     fn navigable_channels(&self, guild: Id) -> Vec<Id> {
         let Some(known) = self.stores.guild(guild) else {
             return Vec::new();
@@ -473,18 +474,12 @@ impl Root {
             .filter(|row| self.followed_sidebar_row(known, row))
             .filter(|row| {
                 !self.hide_muted(guild)
+                    || self.sidebar_pinned(guild, row.id)
                     || self.sidebar_channel_attention(known, row)
                     || !self.stores.guild_settings.channel_muted(guild, row.id, now)
+                    || !self.sidebar_threads_in(known, row.id).is_empty()
             })
-            .filter(|row| {
-                let collapsed = row.parent_id.is_some_and(|category| {
-                    self.stores
-                        .guild_settings
-                        .channel(guild, category)
-                        .collapsed
-                });
-                !collapsed || self.sidebar_channel_attention(known, row)
-            })
+            .filter(|row| !self.sidebar_collapse_hides(known, row))
             .filter(|row| {
                 row.kind == ChannelKind::Text
                     || row.is_forum()
