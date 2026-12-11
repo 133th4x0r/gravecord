@@ -110,6 +110,9 @@ impl Render for Popout {
             .children(body)
             .children(modal)
             .children(tips)
+            // Its own driver, as every view that reads its animations under `begin_view`: one moving here (a menu
+            // fading in) asks for this window's next frame, which the main window's draws no longer bring.
+            .child(super::motion::region_driver())
     }
 }
 
