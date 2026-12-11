@@ -335,22 +335,65 @@ mod native {
         // SAFETY: balanced with CoUninitialize below.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
         let mut started = Some(started);
-        let result = (|| {
-            while !stop.load(Ordering::Acquire) {
-                capture(stop, callback, &mut started, mode)?;
-            }
-            Ok(())
-        })();
+        let result = keep_capturing(
+            stop,
+            &mut started,
+            mode,
+            RESTART_DELAY,
+            |started, broken| capture(stop, callback, started, mode, broken),
+        );
         // SAFETY: matches the CoInitializeEx above, after every COM object of `capture` was dropped.
         unsafe { CoUninitialize() };
         result
     }
 
+    /// Runs `capture` until `stop`. A capture that never started is refused to the caller (`started` still holds
+    /// its answer); one that ran and broke (the output device changed or went away, a packet out of bounds) opens
+    /// again after `delay`, as the native engine retries a soundshare that failed (`willRetry` of
+    /// `handleSoundshareFailed`, module 31595). `capture` gets the count of failures in a row before it.
+    fn keep_capturing<T>(
+        stop: &AtomicBool,
+        started: &mut Option<T>,
+        mode: Mode,
+        delay: Duration,
+        mut capture: impl FnMut(&mut Option<T>, &mut u32) -> windows::core::Result<()>,
+    ) -> windows::core::Result<()> {
+        let mut broken = 0u32;
+        while !stop.load(Ordering::Acquire) {
+            match capture(started, &mut broken) {
+                Ok(()) => {}
+                Err(error) if started.is_some() => return Err(error),
+                Err(_) if stop.load(Ordering::Acquire) => break,
+                Err(error) => {
+                    broken += 1;
+                    if broken == 1 {
+                        tracing::warn!(%error, ?mode, "system audio capture broke; opening it again");
+                    }
+                    wait_unless_stopped(stop, delay);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How long a broken capture waits before it opens again.
+    const RESTART_DELAY: Duration = Duration::from_millis(500);
+
+    fn wait_unless_stopped(stop: &AtomicBool, delay: Duration) {
+        let until = Instant::now() + delay;
+        while !stop.load(Ordering::Acquire) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// One capture from activation to its end. `broken` counts the failures in a row before it, and is cleared
+    /// once it runs again.
     fn capture(
         stop: &AtomicBool,
         callback: &mut Callback,
         started: &mut Option<SyncSender<()>>,
         mode: Mode,
+        broken: &mut u32,
     ) -> windows::core::Result<()> {
         if stop.load(Ordering::Acquire) {
             return Err(E_FAIL.into());
@@ -443,6 +486,10 @@ mod native {
         if let Some(started) = started.take() {
             let _ = started.try_send(());
         }
+        if *broken > 0 {
+            tracing::info!(attempts = *broken, ?mode, "system audio capture runs again");
+            *broken = 0;
+        }
         let result = packets(stop, callback, &capture, &event);
         // Always stop before releasing the capture client and event, including after packet errors.
         // SAFETY: the stream was started above.
@@ -500,6 +547,60 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// A capture that ran and then broke opens again, and keeps the sound coming; one that never started is
+        /// refused at once.
+        #[test]
+        fn a_capture_that_breaks_opens_again() {
+            let stop = AtomicBool::new(false);
+            let mut started = Some(());
+            let mut opened = 0;
+            let mut seen_broken = Vec::new();
+            let result = keep_capturing(
+                &stop,
+                &mut started,
+                Mode::ExcludeOwnTree,
+                Duration::ZERO,
+                |started, broken| {
+                    opened += 1;
+                    seen_broken.push(*broken);
+                    match opened {
+                        // Starts, then the device goes away.
+                        1 => {
+                            started.take();
+                            Err(E_FAIL.into())
+                        }
+                        // Opening again fails once while the new device settles.
+                        2 => Err(E_FAIL.into()),
+                        // Runs until stopped.
+                        _ => {
+                            *broken = 0;
+                            stop.store(true, Ordering::Release);
+                            Ok(())
+                        }
+                    }
+                },
+            );
+            assert!(result.is_ok());
+            assert_eq!(opened, 3);
+            assert_eq!(seen_broken, [0, 1, 2]);
+
+            let stop = AtomicBool::new(false);
+            let mut never = Some(());
+            let mut tries = 0;
+            let refused = keep_capturing(
+                &stop,
+                &mut never,
+                Mode::OnlyProcessTree(4242),
+                Duration::ZERO,
+                |_, _| {
+                    tries += 1;
+                    Err(E_FAIL.into())
+                },
+            );
+            assert!(refused.is_err());
+            assert_eq!(tries, 1);
+        }
 
         #[test]
         fn the_stream_capture_excludes_our_entire_process_tree() {
