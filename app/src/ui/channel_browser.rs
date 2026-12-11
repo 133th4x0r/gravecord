@@ -1,5 +1,5 @@
 //! Member channel browser: 624186, 406997, 543465 and 816662.
-mod customize;
+pub(super) mod customize;
 mod preview;
 use super::{Root, color, editor_style, icon};
 use crate::ui::motion::Transitions as _;

@@ -20,6 +20,7 @@ pub mod emoji_packs;
 pub mod entitlements;
 pub mod experiments;
 pub mod folders;
+pub mod forum_counts;
 pub mod frecency;
 pub mod game_relationships;
 mod gateway_extra;
@@ -3366,6 +3367,14 @@ impl Stores {
                     (id(&data["guild_id"]), Thread::from_value(data))
                 {
                     self.note_thread_latest(&thread);
+                    if name == "THREAD_CREATE" {
+                        let me = self.current_user.as_ref().map(|user| user.id);
+                        self.read_states.thread_created(
+                            thread.parent_id,
+                            thread.id,
+                            me.is_some() && thread.owner_id == me,
+                        );
+                    }
                     if let Some(guild) = self.guilds.iter_mut().find(|known| known.id == guild) {
                         if let Some(prev) =
                             guild.threads.iter().find(|known| known.id == thread.id)
@@ -3405,6 +3414,18 @@ impl Stores {
                         .collect();
                     for thread in &synced {
                         self.note_thread_latest(thread);
+                    }
+                    // A forum post is its forum's newest entry when nothing newer is known.
+                    if let Some(known) = self.guilds.iter().find(|known| known.id == guild) {
+                        for thread in &synced {
+                            if known.channels.iter().any(|channel| {
+                                channel.id == thread.parent_id && channel.kind.is_forum_like()
+                            }) {
+                                let latest =
+                                    self.read_states.latest.entry(thread.parent_id).or_insert(0);
+                                *latest = (*latest).max(thread.id);
+                            }
+                        }
                     }
                     if let Some(guild) = self.guilds.iter_mut().find(|known| known.id == guild) {
                         for thread in synced {
