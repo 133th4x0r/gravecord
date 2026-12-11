@@ -11,7 +11,7 @@
 //! - Escape runs `y()` of module 92960: the top overlay, then the pending edit, reply, scheduled draft or sticker
 //!   preview, then it marks the channel read and scrolls to the newest message.
 
-use super::{Facts, Route, route};
+use super::{Facts, Route, route_where};
 use crate::editor::is_field;
 use crate::ui::Root;
 use dc_state::Id;
@@ -1156,7 +1156,12 @@ impl Root {
         if self.quick_reply_key(keystroke, facts.layers || facts.modal, window, cx) {
             return true;
         }
-        match route(keystroke, facts) {
+        // Read only for a key that matches a bind.
+        let bound = |entry: &super::Entry, combo: &super::Combo| {
+            self.kb_layout_binds()
+                .bound(entry.source, combo.ctrl, combo.alt, combo.shift, &combo.key)
+        };
+        match route_where(keystroke, facts, bound) {
             Route::Global(hit) => {
                 // Plain Escape reaches the chain after the overlays have had it (the end of the root handler).
                 if hit.bind == "esc" {
