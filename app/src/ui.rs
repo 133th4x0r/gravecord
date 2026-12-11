@@ -9391,10 +9391,12 @@ impl Root {
                 .children(self.unread_dm_rail(cx))
                 .child(
                     div()
+                        .relative()
                         .flex_none()
                         .w(px(32.))
                         .h(px(1.))
-                        .bg(color("--background-mod-subtle")),
+                        .bg(color("--background-mod-subtle"))
+                        .child(self.rail_entries_probe()),
                 )
                 .on_drag_move::<rail_folders::RailDrag>(cx.listener(
                     |this, event: &gpui::DragMoveEvent<rail_folders::RailDrag>, _, cx| {
