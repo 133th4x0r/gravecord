@@ -669,8 +669,9 @@ impl Root {
                         .min_w(px(0.))
                         .mb(px(2.))
                         .text_center()
-                        .text_size(px(16.))
-                        .line_height(px(20.))
+                        // `title_dcNks8` at the pinned build: 20px at 24px, weight 600.
+                        .text_size(px(20.))
+                        .line_height(px(24.))
                         .font_weight(gpui::FontWeight(600.))
                         .text_color(color("--text-strong"))
                         .child(card.name.clone()),
@@ -680,8 +681,9 @@ impl Root {
                         .max_w_full()
                         .mb(px(24.))
                         .text_center()
-                        .text_size(px(14.))
-                        .line_height(px(18.))
+                        // `subtitle_dcNks8` at the pinned build: 16px at 20px.
+                        .text_size(px(16.))
+                        .line_height(px(20.))
                         .text_color(color("--text-default"))
                         .child(card.subtitle),
                 )
