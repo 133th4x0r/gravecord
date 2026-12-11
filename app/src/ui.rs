@@ -315,6 +315,7 @@ mod overlay_video;
 mod overlay_wheel;
 mod overlay_widgets;
 mod page_shelf;
+mod page_tail;
 mod paste;
 #[cfg(feature = "capture")]
 mod perf;
@@ -1118,6 +1119,8 @@ pub struct Root {
     chat_extra: chat_notices::State,
     /// The channel the pointer rests on, before it opens (`open_intent`).
     open_intent: open_intent::OpenIntent,
+    /// What the gateway brought the channels with a kept page since READY (`page_tail`).
+    page_tails: page_tail::PageTails,
     focus: FocusHandle,
     /// Focus bookkeeping and keyboard modality (`keyboard`).
     keys: keyboard::State,
@@ -2086,6 +2089,7 @@ impl Root {
             too_long: None,
             chat_extra: chat_notices::State::default(),
             open_intent: open_intent::OpenIntent::default(),
+            page_tails: page_tail::PageTails::default(),
             focus: cx.focus_handle(),
             keys: Default::default(),
             images: image_retry::Images::default(),
@@ -3079,7 +3083,18 @@ impl Root {
                 let presence_readers = self.presence_readers(&name, &data);
                 // The member list of a server that is not open is not on screen.
                 let list_elsewhere = self.member_list_elsewhere(&name, &data);
+                if let page_tail::Noted::Remove(channel) =
+                    self.page_tails.note(&self.stores, &name, &data)
+                {
+                    page_shelf::remove(channel);
+                }
                 self.stores.dispatch(&name, &data);
+                if name == "READY" {
+                    let account = self.stores.current_user.as_ref().map(|me| me.id);
+                    for channel in self.page_tails.ready(page_shelf::kept_channels(account)) {
+                        page_shelf::remove(channel);
+                    }
+                }
                 plugin_hooks::unread_count_badge::dispatch_event(&name, &data, &self.stores);
                 self.incoming_arrival_after(incoming_arrival);
                 self.persist_drafts();
@@ -3672,11 +3687,15 @@ impl Root {
                 }
                 self.request_images();
                 if Some(channel) == self.channel {
-                    page_shelf::save(
-                        self.stores.current_user.as_ref().map(|me| me.id),
-                        channel,
-                        &page,
-                    );
+                    if self.page_tails.kept(&self.stores, channel, &page) {
+                        page_shelf::save(
+                            self.stores.current_user.as_ref().map(|me| me.id),
+                            channel,
+                            &page,
+                        );
+                    } else {
+                        page_shelf::remove(channel);
+                    }
                     let pictures = self.start_pictures();
                     self.keep_start_pictures(&pictures);
                     start_cache::save_messages(
