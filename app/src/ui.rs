@@ -468,6 +468,7 @@ mod server_roles;
 mod server_safety;
 mod server_safety_community;
 mod server_settings;
+mod server_settings_nav;
 mod server_settings_pages;
 mod server_sounds;
 mod server_stickers;
