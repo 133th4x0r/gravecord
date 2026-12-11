@@ -236,16 +236,21 @@ pub(super) fn redraw_undrawn_composer<T: PartialEq>(redrawn: Option<&T>, focused
 
 /// Whether the composer is still focused on an undrawn frame during a transient channel switch and
 /// should refresh for one frame rather than losing focus or overriding a deliberate focus change.
+/// A read-only composer (`canFocus: false`) never comes back: its text area is drawn as a placeholder without the
+/// field, so the focus it kept from the channel before would hold every key until a click. It falls back like any
+/// other undrawn field, and the window takes the keys.
 pub(super) fn keep_undrawn_composer_focus(
     still_focused: bool,
     drawn_in_window: bool,
     is_composer: bool,
     composer_reachable: bool,
+    composer_disabled: bool,
     layer_count: usize,
 ) -> bool {
     field_is_undrawn(still_focused, drawn_in_window)
         && is_composer
         && composer_reachable
+        && !composer_disabled
         && layer_count == 0
 }
 
@@ -912,51 +917,61 @@ impl Root {
         {
             return;
         }
-        cx.on_next_frame(window, move |this, window, cx| {
-            let still = window.focused(cx).as_ref() == Some(&focused);
-            let drawn = this.focus.contains_focused(window, cx);
-            if !field_is_undrawn(still, drawn) {
-                this.keys.undrawn_composer_redrawn = None;
-                return;
+        cx.on_next_frame(window, move |this, window, cx| this.settle_undrawn_focus(focused, window, cx));
+    }
+
+    /// The frame after `focused` took focus: a field no longer drawn gives the keys back to the window (or, for the
+    /// composer during a channel switch, gets one more frame).
+    pub(in crate::ui) fn settle_undrawn_focus(
+        &mut self,
+        focused: gpui::FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let still = window.focused(cx).as_ref() == Some(&focused);
+        let drawn = self.focus.contains_focused(window, cx);
+        if !field_is_undrawn(still, drawn) {
+            self.keys.undrawn_composer_redrawn = None;
+            return;
+        }
+        if keep_undrawn_composer_focus(
+            still,
+            drawn,
+            focused == self.composer.read(cx).focus_handle(cx),
+            self.composer_drawn(),
+            self.composer_disabled(),
+            self.layer_count(),
+        ) {
+            // One redraw for a channel switch that draws the new chat a frame later. Redrawing again each frame
+            // would never stop while the composer stays out of the tree; it keeps focus and the next frame that
+            // draws for another reason checks again.
+            if redraw_undrawn_composer(self.keys.undrawn_composer_redrawn.as_ref(), &focused) {
+                crate::latency::mark("focus.undrawn_composer.redraw");
+                self.keys.undrawn_composer_redrawn = Some(focused);
+                window.refresh();
+            } else {
+                crate::latency::mark("focus.undrawn_composer.kept");
             }
-            if keep_undrawn_composer_focus(
-                still,
-                drawn,
-                focused == this.composer.read(cx).focus_handle(cx),
-                this.composer_drawn(),
-                this.layer_count(),
-            ) {
-                // One redraw for a channel switch that draws the new chat a frame later. Redrawing again each frame
-                // would never stop while the composer stays out of the tree; it keeps focus and the next frame that
-                // draws for another reason checks again.
-                if redraw_undrawn_composer(this.keys.undrawn_composer_redrawn.as_ref(), &focused) {
-                    crate::latency::mark("focus.undrawn_composer.redraw");
-                    this.keys.undrawn_composer_redrawn = Some(focused);
-                    window.refresh();
-                } else {
-                    crate::latency::mark("focus.undrawn_composer.kept");
-                }
-                return;
-            }
-            crate::latency::mark("focus.undrawn_field.moved");
-            this.keys.undrawn_composer_redrawn = None;
-            let back = this
-                .keys
-                .field_return
-                .take()
-                .filter(|(field, _)| *field == focused)
-                .map(|(_, anchor)| anchor);
-            if let Some(anchor) = back {
-                this.restore_anchor(&anchor, window, cx);
-            }
-            // `isConnected`: what had focus must still be drawn, or the window takes it.
-            let gone = window.focused(cx).as_ref() == Some(&focused)
-                || !this.focus.contains_focused(window, cx);
-            if gone {
-                window.focus(&this.focus, cx);
-            }
-            cx.notify();
-        });
+            return;
+        }
+        crate::latency::mark("focus.undrawn_field.moved");
+        self.keys.undrawn_composer_redrawn = None;
+        let back = self
+            .keys
+            .field_return
+            .take()
+            .filter(|(field, _)| *field == focused)
+            .map(|(_, anchor)| anchor);
+        if let Some(anchor) = back {
+            self.restore_anchor(&anchor, window, cx);
+        }
+        // `isConnected`: what had focus must still be drawn, or the window takes it.
+        let gone = window.focused(cx).as_ref() == Some(&focused)
+            || !self.focus.contains_focused(window, cx);
+        if gone {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
     }
 
     /// Ends the inline edit without saving and gives the composer focus (Escape in the edit box, module 91624 and
@@ -1600,23 +1615,33 @@ mod tests {
     #[test]
     fn undrawn_composer_focus_does_not_steal_intentional_focus_or_loop_when_drawn() {
         // Focus moved deliberately to another control (e.g. top-right search bar): never steal back.
-        assert!(!keep_undrawn_composer_focus(false, false, true, true, 0));
+        assert!(!keep_undrawn_composer_focus(false, false, true, true, false, 0));
         assert!(!field_is_undrawn(false, false));
 
         // Composer is focused and drawn in the window: no refresh loop.
-        assert!(!keep_undrawn_composer_focus(true, true, true, true, 0));
+        assert!(!keep_undrawn_composer_focus(true, true, true, true, false, 0));
         assert!(!field_is_undrawn(true, true));
 
         // Composer is still focused across a transient channel-switch undrawn frame: keep it.
-        assert!(keep_undrawn_composer_focus(true, false, true, true, 0));
+        assert!(keep_undrawn_composer_focus(true, false, true, true, false, 0));
         // It is redrawn once for that focus, not on every frame after.
         assert!(redraw_undrawn_composer(None, &1));
         assert!(!redraw_undrawn_composer(Some(&1), &1));
         assert!(redraw_undrawn_composer(Some(&1), &2));
 
         // Overlay open or composer unreachable (e.g. forum view): let normal fallback run.
-        assert!(!keep_undrawn_composer_focus(true, false, true, true, 1));
-        assert!(!keep_undrawn_composer_focus(true, false, true, false, 0));
+        assert!(!keep_undrawn_composer_focus(true, false, true, true, false, 1));
+        assert!(!keep_undrawn_composer_focus(true, false, true, false, false, 0));
+    }
+
+    /// A switch (Ctrl+1..9, Ctrl+Tab, a click) into a channel the account may not send in leaves the composer focused
+    /// from the channel before, but the read-only text area draws no field. Kept, that focus is on nothing drawn and
+    /// the next Ctrl switch, typing and every shortcut reach no handler until a click; it must fall back instead.
+    #[test]
+    fn a_read_only_composer_does_not_keep_the_focus_it_had_before_the_switch() {
+        assert!(!keep_undrawn_composer_focus(true, false, true, true, true, 0));
+        // Writable again on the next switch: the transient undrawn frame keeps it as before.
+        assert!(keep_undrawn_composer_focus(true, false, true, true, false, 0));
     }
 
     #[test]
@@ -1629,7 +1654,7 @@ mod tests {
         // While fullscreen makes composer_reachable() == false, focus blurs back to Root so Escape works
         // and watch_undrawn_focus does not spin window.refresh().
         assert!(blurs_composer(&Anchor::Composer, false, false));
-        assert!(!keep_undrawn_composer_focus(true, false, true, false, 0));
+        assert!(!keep_undrawn_composer_focus(true, false, true, false, false, 0));
     }
 
     #[test]
