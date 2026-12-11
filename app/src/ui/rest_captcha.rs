@@ -32,6 +32,10 @@ pub(super) enum CaptchaContext {
     Relationship {
         key: String,
     },
+    /// An invite accepted or a server joined, by its request key (`guild_join.rs`).
+    GuildJoin {
+        key: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -731,6 +735,7 @@ impl Root {
                 }
             }
             CaptchaContext::Relationship { key } => self.relationship_write_cancelled(key),
+            CaptchaContext::GuildJoin { key } => self.guild_join_cancelled(key),
         }
         true
     }

@@ -164,6 +164,7 @@ mod group_dm;
 mod group_manage;
 mod guild_cap;
 mod guild_friends;
+mod guild_join;
 mod guild_menu;
 mod guild_notifications;
 mod guild_space;
@@ -3963,6 +3964,9 @@ impl Root {
                 if self.relationship_write_answered(&key, &body, cx) {
                     return;
                 }
+                if self.guild_join_answered(&key, &body, cx) {
+                    return;
+                }
                 if key.starts_with(message_requests::KEY_PREFIX) {
                     self.message_requests_fetched(&key, &body, cx);
                     return;
@@ -4436,18 +4440,20 @@ impl Root {
                 if self.friends_fetched(&key, &body, cx) || self.slash_fetched(&key, &body, cx) {
                     return;
                 }
-                if let Some(id_str) = key.strip_prefix("lurker:join:") {
+                if let Some(id_str) = key.strip_prefix(guild_join::LURKER_JOIN_KEY) {
                     if let Ok(guild_id) = id_str.parse::<Id>() {
-                        self.discover.servers.lurked.retain(|id| *id != guild_id);
                         if body["ok"] == true && body["fetch_failed"] != true {
+                            self.discover.servers.lurked.retain(|id| *id != guild_id);
                             self.stores.mark_guild_joined(guild_id);
                             self.lurker_popout = None;
+                        } else if let Some(alert) = guild_join::join_refusal_alert(
+                            body["body"]["code"].as_u64(),
+                            self.increased_guild_cap(),
+                        ) {
+                            self.lurker_join_reset(guild_id);
+                            self.chat_extra.alert = Some(alert);
                         } else {
-                            if let Some(pop) = self.lurker_popout.as_mut()
-                                && pop.guild_id == guild_id
-                            {
-                                pop.submitting = false;
-                            }
+                            self.lurker_join_reset(guild_id);
                             let msg = body["body"]["message"]
                                 .as_str()
                                 .filter(|s| !s.is_empty())
