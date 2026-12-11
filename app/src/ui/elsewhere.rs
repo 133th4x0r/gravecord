@@ -432,7 +432,8 @@ mod tests {
     fn a_message_elsewhere_draws_the_rail_once_and_then_nothing() {
         let mut stores = stores();
         let first = 1u64 << 60;
-        // The first message from a new author adds the author: everything is drawn.
+        // The first message from an author something showed as unknown adds the author: everything is drawn.
+        assert!(stores.users.get(&7).is_none());
         let before = shown(&stores, 100);
         stores.dispatch("MESSAGE_CREATE", &message(first, "101", "100", "7"));
         let after = shown(&stores, 100);

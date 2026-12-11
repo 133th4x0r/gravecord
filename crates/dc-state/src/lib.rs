@@ -36,6 +36,7 @@ pub mod local_activity;
 pub mod location_metadata;
 pub mod member_list;
 pub mod members;
+pub mod users;
 pub mod message_kinds;
 pub mod message_requests;
 pub mod message_window;
@@ -2762,8 +2763,8 @@ pub struct Stores {
     /// `appearance.theme` from the settings proto: 0 unset, 1 dark, 2 light, 3 darker, 4 midnight.
     pub theme: u64,
     pub account: Account,
-    pub users: HashMap<Id, User>,
-    /// Counts the users an event's own user objects added or changed (`users_revision`).
+    pub users: users::Users,
+    /// Counts the users an event's own user objects changed, or added where something looked (`users_revision`).
     users_revision: u64,
     /// Channel to who is typing and when that notice ends.
     pub typing: HashMap<Id, Vec<(Id, Instant)>>,
@@ -4961,8 +4962,8 @@ impl Stores {
             return self.users.get(&user_id);
         }
         let user = User::from_value(value)?;
+        self.users_revision += u64::from(self.users.arrival_shows(user_id));
         self.users.insert(user_id, user);
-        self.users_revision += 1;
         self.users.get(&user_id)
     }
 
@@ -4977,8 +4978,8 @@ impl Stores {
                 self.users_revision += 1;
             }
         } else if let Some(user) = User::from_value(value) {
+            self.users_revision += u64::from(self.users.arrival_shows(user_id));
             self.users.insert(user_id, user);
-            self.users_revision += 1;
         }
     }
 
@@ -5090,8 +5091,11 @@ impl Stores {
                     .or_else(|| id(&data["user_id"]))
                     .is_some_and(|user| Some(user) != me && !self.presence.was_asked(user))
             }
+            // The notice brings its member's user along: one that something showed as unknown draws again.
             "TYPING_START" => {
                 id(&data["channel_id"]).is_some_and(|channel| !self.typing_was_asked(channel))
+                    && !id(&data["member"]["user"]["id"])
+                        .is_some_and(|user| self.users.awaits(user))
             }
             _ => false,
         }
@@ -5625,7 +5629,7 @@ impl Stores {
         shrink_map_if_sparse(&mut self.windows);
         shrink_map_if_sparse(&mut self.channel_access);
         shrink_map_if_sparse(&mut self.presences);
-        shrink_map_if_sparse(&mut self.users);
+        self.users.shrink_if_sparse();
 
         report
     }
@@ -7393,6 +7397,11 @@ mod tests {
         // Typing: unseen until a view asks who types in that channel.
         let typing = json!({"channel_id": "23", "user_id": "11"});
         assert!(stores.unseen_by_views("TYPING_START", &typing));
+        // A notice that brings a user something showed as unknown is seen; any other new user is not.
+        let brings = |user: &str| json!({"channel_id": "24", "user_id": user, "member": {"user": {"id": user, "username": "new"}}});
+        assert!(stores.unseen_by_views("TYPING_START", &brings("31")));
+        assert!(stores.users.get(&32).is_none());
+        assert!(!stores.unseen_by_views("TYPING_START", &brings("32")));
         stores.dispatch("TYPING_START", &typing);
         assert!(!stores.typing_was_asked(23));
         assert_eq!(stores.typing_users(23, Instant::now()), [11]);
