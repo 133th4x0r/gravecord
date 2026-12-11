@@ -1593,6 +1593,7 @@ impl Root {
                             if let Some(retired) = retired {
                                 cx.drop_image(retired, Some(window));
                             }
+                            crate::latency::image_painted_here(avatar.id());
                             let _ = window.paint_image(
                                 bounds,
                                 bounds,
@@ -1652,6 +1653,7 @@ impl Root {
                                     if let Some(retired) = retired {
                                         cx.drop_image(retired, Some(window));
                                     }
+                                    crate::latency::image_painted_here(avatar.id());
                                     let _ = window.paint_image(
                                         bounds,
                                         bounds,
