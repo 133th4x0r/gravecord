@@ -114,6 +114,12 @@ fn optimistic(previous: Option<u64>) -> u64 {
     }
 }
 
+/// What a failed `PUT` puts back: what the store held before it, unless the store has moved on from what the write
+/// showed (a gateway event came in between).
+fn put_back(previous: Option<u64>, now: Option<u64>) -> Option<Option<u64>> {
+    (now == Some(optimistic(previous))).then_some(previous)
+}
+
 /// `PUT /users/@me/relationships/{user}` with `body`.
 pub(super) fn put_write(
     user: Id,
@@ -453,7 +459,7 @@ impl Root {
         failure: &Failure,
     ) -> bool {
         if let (Some(user), Some(previous)) = (pending.user, pending.previous)
-            && self.stores.relationships.get(&user) == Some(&optimistic(previous))
+            && let Some(previous) = put_back(previous, self.stores.relationships.get(&user).copied())
         {
             match previous {
                 Some(kind) => self.stores.relationships.insert(user, kind),
@@ -664,6 +670,26 @@ mod tests {
         assert_eq!(route, "/users/@me/relationships/41");
         assert_eq!(body, json!({"confirm_stranger_request": false}));
         assert_eq!(context, json!({"location": "Friends"}));
+    }
+
+    #[test]
+    fn a_failed_request_puts_the_store_back() {
+        // A request to a stranger showed an outgoing request; an accept showed a friend.
+        assert_eq!(put_back(None, Some(RELATIONSHIP_OUTGOING)), Some(None));
+        assert_eq!(
+            put_back(Some(RELATIONSHIP_INCOMING), Some(RELATIONSHIP_FRIEND)),
+            Some(Some(RELATIONSHIP_INCOMING))
+        );
+        // The gateway said otherwise in between: its word stays.
+        assert_eq!(put_back(None, Some(RELATIONSHIP_FRIEND)), None);
+        assert_eq!(put_back(Some(RELATIONSHIP_INCOMING), None), None);
+    }
+
+    #[test]
+    fn a_profile_button_sends_its_surface() {
+        assert_eq!(location::profile("full-profile-friend"), "user profile modal v2");
+        assert_eq!(location::profile("popout-friend"), "user profile popout");
+        assert_eq!(location::profile("dm-profile-friend"), "user profile sidebar");
     }
 
     #[test]

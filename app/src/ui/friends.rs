@@ -396,26 +396,16 @@ impl Root {
     }
 
     /// Ignore, cancel and remove are `DELETE` on the relationship (accept is `accept_friend_request`).
-    fn relationship_action(&mut self, user: Id, accept: bool) {
+    fn remove_relationship(&mut self, user: Id) {
         let _ = self.requests.send(Request::Rest {
             key: None,
-            method: if accept {
-                reqwest::Method::PUT
-            } else {
-                reqwest::Method::DELETE
-            },
+            method: reqwest::Method::DELETE,
             route: format!("/users/@me/relationships/{user}"),
-            body: accept.then(|| json!({})),
+            body: None,
         });
         // Not in the pinned client: RelationshipNotifier keeps quiet about a removal of your own.
-        if !accept {
-            super::plugin_hooks::relationship_removed_by_you(Some(user), None, None);
-        }
-        if accept {
-            self.stores.relationships.insert(user, RELATIONSHIP_FRIEND);
-        } else {
-            self.stores.relationships.remove(&user);
-        }
+        super::plugin_hooks::relationship_removed_by_you(Some(user), None, None);
+        self.stores.relationships.remove(&user);
         self.stores.clear_relationship_request_flags(user);
     }
 
@@ -577,7 +567,7 @@ impl Root {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.relationship_action(id, false);
+                    this.remove_relationship(id);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -590,7 +580,7 @@ impl Root {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.relationship_action(id, false);
+                    this.remove_relationship(id);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -1587,7 +1577,7 @@ impl Root {
                     super::modal::Tone::Critical,
                     move |this, _, _| {
                         this.confirm_remove_friend = None;
-                        this.relationship_action(user, false);
+                        this.remove_relationship(user);
                     },
                 ),
             ],

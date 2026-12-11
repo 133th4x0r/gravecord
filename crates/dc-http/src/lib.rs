@@ -141,15 +141,23 @@ fn single_shot(method: &Method, route: &str) -> bool {
         return false;
     }
     let path = route.split('?').next().unwrap_or(route);
-    (path.starts_with("/quests/") && (path.ends_with("/claim-reward") || path.ends_with("/enroll")))
-        || relationship_write(method, path)
+    path.starts_with("/quests/") && (path.ends_with("/claim-reward") || path.ends_with("/enroll"))
 }
 
-/// A friend request or an accept (`sendRequest` / `addRelationship` of module 49229): the pinned client sends it once
-/// and answers a 429 with its "too quickly" alert instead of sending it again.
-fn relationship_write(method: &Method, path: &str) -> bool {
-    (*method == Method::POST && path == "/users/@me/relationships")
-        || (*method == Method::PUT && path.starts_with("/users/@me/relationships/"))
+/// A friend request or an accept (`sendRequest` / `addRelationship` of module 49229): the pinned client answers a 429
+/// with its "too quickly" alert instead of sending it again.
+fn relationship_write(method: &Method, route: &str) -> bool {
+    let path = route.split('?').next().unwrap_or(route);
+    match path.strip_prefix("/users/@me/relationships") {
+        Some("") => *method == Method::POST,
+        Some(rest) => {
+            *method == Method::PUT
+                && rest
+                    .strip_prefix('/')
+                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        }
+        None => false,
+    }
 }
 
 /// A route as the debug log writes it: the path only. Queries can carry what the user typed (a search) or a
@@ -1910,8 +1918,9 @@ impl Client {
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
                 let body: Value = response.json().await.unwrap_or(Value::Null);
-                if single_shot(&method, route) || captcha.is_some() {
-                    // A purchase, quest claim/enroll, or solved CAPTCHA token is never sent a second time.
+                if single_shot(&method, route) || captcha.is_some() || relationship_write(&method, route) {
+                    // A purchase, quest claim/enroll, solved CAPTCHA token or friend request is never sent a second
+                    // time.
                     return Err(Error::RateLimited {
                         route: diagnostic.to_owned(),
                         retry_after: body["retry_after"].as_f64(),
@@ -3960,12 +3969,15 @@ mod tests {
     }
 
     #[test]
-    fn friend_requests_go_out_once() {
-        assert!(single_shot(&Method::POST, "/users/@me/relationships"));
-        assert!(single_shot(&Method::PUT, "/users/@me/relationships/41"));
-        assert!(!single_shot(&Method::GET, "/users/@me/relationships"));
-        assert!(!single_shot(&Method::DELETE, "/users/@me/relationships/41"));
-        assert!(!single_shot(&Method::PATCH, "/users/@me/relationships/41"));
+    fn a_rate_limited_friend_request_is_not_sent_again() {
+        assert!(relationship_write(&Method::POST, "/users/@me/relationships"));
+        assert!(relationship_write(&Method::PUT, "/users/@me/relationships/41"));
+        assert!(!relationship_write(&Method::GET, "/users/@me/relationships"));
+        assert!(!relationship_write(&Method::DELETE, "/users/@me/relationships/41"));
+        assert!(!relationship_write(&Method::PATCH, "/users/@me/relationships/41"));
+        assert!(!relationship_write(&Method::PUT, "/users/@me/relationships/41/ignore"));
+        // Only the 429 retry changes: the request keeps the ordinary pool and its connection recovery.
+        assert!(!single_shot(&Method::POST, "/users/@me/relationships"));
     }
 
     #[test]
