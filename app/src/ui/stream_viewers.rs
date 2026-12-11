@@ -10,7 +10,9 @@
 //!   `--background-surface-high`, 4px corners, 8px by 16px inside): "Spectators - N" (`memberListHeader_Xa_Vtp`: 14px
 //!   medium in `--text-default` on `body-xs`'s 1.333 line, 8px over it and 12px under it), then one row per viewer
 //!   (module 538451 `userListItem_p5BLox`: 4px by 8px inside, 8px apart, a 24px avatar 8px before the name in
-//!   `body-sm`, the name semibold). It closes 150ms after the pointer left both.
+//!   `body-sm`, the name semibold; under the pointer `--background-base-lowest`, as stylesheet 516949 comes after
+//!   201074). It closes 150ms after the pointer left both. The header's 14px medium is `memberListHeader_Xa_Vtp` over
+//!   `body-xs/semibold` (stylesheet 516949 after 773047).
 //!
 //! Nothing shows while nobody watches.
 
@@ -68,15 +70,18 @@ impl Root {
         };
         info.viewer_ids
             .iter()
-            .filter_map(|id| {
-                self.stores.users.get(id).cloned().or_else(|| {
-                    self.stores
-                        .current_user
-                        .clone()
-                        .filter(|user| user.id == *id)
-                })
-            })
+            .filter_map(|id| self.stream_viewer(*id))
             .collect()
+    }
+
+    /// `getUser(id)`: a viewer the client knows, this account included.
+    fn stream_viewer(&self, id: Id) -> Option<User> {
+        self.stores.users.get(&id).cloned().or_else(|| {
+            self.stores
+                .current_user
+                .clone()
+                .filter(|user| user.id == id)
+        })
     }
 
     /// The compact control of `owner`'s stream (`M` of module 525788), or nothing while nobody watches.
@@ -135,7 +140,7 @@ impl Root {
     ) -> Option<AnyElement> {
         let users: Vec<User> = viewers
             .iter()
-            .filter_map(|id| self.stores.users.get(id).cloned())
+            .filter_map(|id| self.stream_viewer(*id))
             .collect();
         if users.is_empty() {
             return None;
