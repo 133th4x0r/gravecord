@@ -18603,6 +18603,15 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                // Module 586944 `X` takes Up and Down in the search field for the popout's options, even with no
+                // popout shown: they never move the caret.
+                if matches!(keys.key.as_str(), "up" | "down")
+                    && !keys.modifiers.modified()
+                    && this.search_field_focused(window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.recent_dm_key_down(keys, cx)
                     || this.command_palette_key_down(keys, window, cx)
                     || this.keyboard_navigation_key_down(keys, window, cx)
@@ -18832,22 +18841,11 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                // Escape in the message search field (module 586944): an empty query takes the focus off the field,
-                // which closes its filters popout; a typed one is cleared and the field keeps the focus.
                 if keys.key == "escape"
                     && !this.any_layer_open()
-                    && let Some(field) = this.search.as_ref().map(|search| search.field.clone())
-                    && gpui::Focusable::focus_handle(field.read(cx), cx).is_focused(window)
+                    && this.search_field_focused(window, cx)
                 {
-                    if field.read(cx).text().is_empty() {
-                        window.focus(&this.focus, cx);
-                    } else {
-                        field.update(cx, |field, cx| {
-                            field.set_text("");
-                            cx.notify();
-                        });
-                    }
-                    cx.notify();
+                    this.search_escape(window, cx);
                     cx.stop_propagation();
                     return;
                 }

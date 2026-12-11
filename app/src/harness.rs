@@ -2363,7 +2363,7 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| {
                     let line = match rest {
                         ["page", page] => root.script_search_page(page.parse().unwrap_or(1), cx),
-                        _ => root.script_search(rest),
+                        _ => root.script_search(rest, cx),
                     };
                     cx.notify();
                     line
