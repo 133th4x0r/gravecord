@@ -453,8 +453,25 @@ impl Root {
     }
 
     pub(super) fn search_placeholder(&self) -> String {
-        if self.current_dm().is_some() {
-            dc_intl::t!("m7OrlR").to_owned()
+        // Module 586944: "Search <name>" for the channel searched, a DM by its person's tag (`E3` of module 822382,
+        // `getUserTag`) and a group DM by its name; "Search in DMs" is the search of all DMs.
+        if let Some(channel) = self.current_dm() {
+            let name = if channel.kind == 1 {
+                channel
+                    .recipients
+                    .first()
+                    .and_then(|id| self.stores.users.get(id))
+                    .map(|user| match user.discriminator.as_str() {
+                        "" | "0" => user.username.clone(),
+                        legacy => format!("{}#{legacy}", user.username),
+                    })
+            } else {
+                Some(self.private_channel_name(channel))
+            };
+            match name {
+                Some(name) => dc_intl::t!("LDZtFO", name = name.as_str()).to_owned(),
+                None => dc_intl::t!("m7OrlR").to_owned(),
+            }
         } else {
             dc_intl::t!(
                 "LDZtFO",
