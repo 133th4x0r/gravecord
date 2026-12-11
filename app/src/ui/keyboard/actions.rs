@@ -477,6 +477,7 @@ impl Root {
                     || self.sidebar_pinned(guild, row.id)
                     || self.sidebar_channel_attention(known, row)
                     || !self.stores.guild_settings.channel_muted(guild, row.id, now)
+                    || !self.sidebar_threads_in(known, row.id).is_empty()
             })
             .filter(|row| !self.sidebar_collapse_hides(known, row))
             .filter(|row| {

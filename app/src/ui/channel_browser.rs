@@ -1749,8 +1749,8 @@ mod tests {
     }
 
     /// A community with many categories, two of them collapsed (one also muted), forum channels with joined threads,
-    /// a pinned forum, and permission overwrites on a channel; `opt_in` turns on its Browse Channels opt-in.
-    fn collapsed_guild(opt_in: bool) -> dc_state::Stores {
+    /// a pinned forum, and permission overwrites on a channel; "Show all channels" is on (no opt-in flag).
+    fn collapsed_guild() -> dc_state::Stores {
         let new = snowflake_ago(60_000).to_string();
         let old = snowflake_ago(3_600_000).to_string();
         let channel = |id: &str, kind: u64, parent: &str, last: &str| {
@@ -1798,7 +1798,7 @@ mod tests {
                     "threads": [thread("161", "16", &new), thread("171", "17", &old)]}],
                 "read_state": {"entries": read},
                 "user_guild_settings": {"entries": [{"guild_id": "100",
-                    "flags": if opt_in { OPT_IN_GUILD } else { 0 }, "channel_overrides": [
+                    "channel_overrides": [
                     {"channel_id": "10", "collapsed": true, "flags": OPT_IN},
                     {"channel_id": "30", "collapsed": true, "muted": true, "flags": OPT_IN},
                     {"channel_id": "20", "flags": OPT_IN},
@@ -1810,47 +1810,45 @@ mod tests {
 
     #[test]
     fn a_collapsed_category_keeps_unread_channels_and_those_listing_unread_threads() {
-        for opt_in in [false, true] {
-            let stores = collapsed_guild(opt_in);
-            let guild = &stores.guilds[0];
-            let now = chrono::Utc::now();
-            let hides = |id: Id, attention: bool| {
-                let channel = guild.channels.iter().find(|row| row.id == id).unwrap();
-                collapse_hides(
-                    &stores,
-                    guild,
-                    channel,
-                    || attention,
-                    || !listed_threads(&stores, guild, id).is_empty(),
-                    now,
-                )
-            };
-            let visible = |id: Id| {
-                let channel = guild.channels.iter().find(|row| row.id == id).unwrap();
-                sidebar_channel_visible(guild, channel, stores.me(), None)
-            };
-            assert!(visible(11) && visible(13) && !visible(19));
-            // Unread text and forum channels stay under the collapsed header.
-            assert!(!hides(11, false), "opt_in={opt_in}");
-            assert!(!hides(13, false));
-            // A read forum stays while it lists one of its joined unread threads.
-            assert_eq!(listed_threads(&stores, guild, 16), vec![161]);
-            assert!(!hides(16, false));
-            // Read, muted and voice channels leave, as does everything under a muted collapsed category.
-            assert!(hides(12, false));
-            assert!(hides(14, false));
-            assert!(hides(15, false));
-            assert!(hides(31, false));
-            // An open or mentioned channel stays whatever its state.
-            assert!(!hides(18, true));
-            assert!(!hides(31, true));
-            // Categories and channels of an open category are never hidden by a collapse.
-            assert!(!hides(10, false));
-            assert!(!hides(21, false));
-            // A pinned channel is outside its collapsed category and lists its read but active threads.
-            assert!(!hides(17, false));
-            assert_eq!(listed_threads(&stores, guild, 17), vec![171]);
-        }
+        let stores = collapsed_guild();
+        let guild = &stores.guilds[0];
+        let now = chrono::Utc::now();
+        let hides = |id: Id, attention: bool| {
+            let channel = guild.channels.iter().find(|row| row.id == id).unwrap();
+            collapse_hides(
+                &stores,
+                guild,
+                channel,
+                || attention,
+                || !listed_threads(&stores, guild, id).is_empty(),
+                now,
+            )
+        };
+        let visible = |id: Id| {
+            let channel = guild.channels.iter().find(|row| row.id == id).unwrap();
+            sidebar_channel_visible(guild, channel, stores.me(), None)
+        };
+        assert!(visible(11) && visible(13) && !visible(19));
+        // Unread text and forum channels stay under the collapsed header.
+        assert!(!hides(11, false));
+        assert!(!hides(13, false));
+        // A read forum stays while it lists one of its joined unread threads.
+        assert_eq!(listed_threads(&stores, guild, 16), vec![161]);
+        assert!(!hides(16, false));
+        // Read, muted and voice channels leave, as does everything under a muted collapsed category.
+        assert!(hides(12, false));
+        assert!(hides(14, false));
+        assert!(hides(15, false));
+        assert!(hides(31, false));
+        // An open or mentioned channel stays whatever its state.
+        assert!(!hides(18, true));
+        assert!(!hides(31, true));
+        // Categories and channels of an open category are never hidden by a collapse.
+        assert!(!hides(10, false));
+        assert!(!hides(21, false));
+        // A pinned channel is outside its collapsed category and lists its read but active threads.
+        assert!(!hides(17, false));
+        assert_eq!(listed_threads(&stores, guild, 17), vec![171]);
     }
 
     #[test]

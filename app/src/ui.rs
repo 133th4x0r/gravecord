@@ -10265,8 +10265,8 @@ impl Root {
                     .filter(|row| self.sidebar_can_view(guild, row))
                     .filter(|row| self.followed_sidebar_row(guild, row))
                     .filter(|row| self.view_as_role_shows(guild, row))
-                    // Selected channels and mentions precede mute/collapse filtering (791513.eA); pinned channels
-                    // are listed whatever their mute (`ef`).
+                    // Selected channels, mentions and listed threads precede mute/collapse filtering (791513.eA);
+                    // pinned channels are listed whatever their mute (`ef`).
                     .filter(|row| {
                         !self.hide_muted(guild.id)
                             || row.kind == ChannelKind::Category
@@ -10276,6 +10276,7 @@ impl Root {
                                 .stores
                                 .guild_settings
                                 .channel_muted(guild.id, row.id, now)
+                            || !self.sidebar_threads_in(guild, row.id).is_empty()
                     })
                     // A collapsed category keeps its unread, open and mentioned channels and those listing
                     // threads (791513.eA).
