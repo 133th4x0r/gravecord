@@ -921,6 +921,200 @@ pub fn read_first_keyframe(file: &mut (impl Read + Seek)) -> io::Result<Vec<u8>>
     Err(bad("no moov box"))
 }
 
+// ----- the video index: moov only -----
+
+/// Where one video sample lies in the file and when it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexedSample {
+    pub offset: u64,
+    pub size: u32,
+    pub start_ms: u64,
+    pub sync: bool,
+}
+
+/// The video track as `moov` describes it, without reading any sample: enough to seek to a keyframe and read just the
+/// samples a picture needs.
+#[derive(Clone, Debug)]
+pub struct VideoIndex {
+    pub sps: Vec<u8>,
+    pub pps: Vec<u8>,
+    /// From the SPS, as [`read_clip`] reports them.
+    pub width: u32,
+    pub height: u32,
+    pub samples: Vec<IndexedSample>,
+    /// The sum of the sample durations, as [`crate::preview::units`] counts it.
+    pub duration_ms: u64,
+}
+
+/// Reads `moov` only and indexes the video track.
+pub fn read_video_index(file: &mut (impl Read + Seek)) -> io::Result<VideoIndex> {
+    let size = file.seek(SeekFrom::End(0))?;
+    let mut at = 0u64;
+    while at < size {
+        file.seek(SeekFrom::Start(at))?;
+        let mut header = [0u8; 8];
+        file.read_exact(&mut header)?;
+        let mut length = u64::from(u32::from_be_bytes(header[..4].try_into().unwrap()));
+        let kind: [u8; 4] = header[4..8].try_into().unwrap();
+        let mut head = 8u64;
+        if length == 1 {
+            let mut big = [0u8; 8];
+            file.read_exact(&mut big)?;
+            length = u64::from_be_bytes(big);
+            head = 16;
+        } else if length == 0 {
+            length = size - at;
+        }
+        if length < head || at + length > size {
+            return Err(bad("top-level box size out of range"));
+        }
+        if &kind == b"moov" {
+            let mut body = vec![0u8; (length - head) as usize];
+            file.read_exact(&mut body)?;
+            return index_from_moov(&body, size);
+        }
+        at += length;
+    }
+    Err(bad("no moov box"))
+}
+
+fn index_from_moov(body: &[u8], file_size: u64) -> io::Result<VideoIndex> {
+    for (kind, track) in children(body)? {
+        if &kind != b"trak" {
+            continue;
+        }
+        let trak = children(track)?;
+        let mdia = children(find(&trak, b"mdia").ok_or_else(|| bad("no mdia"))?)?;
+        let hdlr = find(&mdia, b"hdlr").ok_or_else(|| bad("no hdlr"))?;
+        if hdlr.get(8..12) != Some(b"vide") {
+            continue;
+        }
+        let minf = children(find(&mdia, b"minf").ok_or_else(|| bad("no minf"))?)?;
+        let stbl = children(find(&minf, b"stbl").ok_or_else(|| bad("no stbl"))?)?;
+        let stsd = find(&stbl, b"stsd").ok_or_else(|| bad("no stsd"))?;
+        let entries = children(stsd.get(8..).ok_or_else(|| bad("short stsd"))?)?;
+        let entry = entries.first().ok_or_else(|| bad("no sample entry"))?.1;
+        let inner = children(entry.get(78..).ok_or_else(|| bad("short avc1"))?)?;
+        let avcc = find(&inner, b"avcC").ok_or_else(|| bad("no avcC"))?;
+        let sps_len = avcc
+            .get(6..8)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+            .ok_or_else(|| bad("short avcC"))?;
+        let sps = avcc
+            .get(8..8 + sps_len)
+            .ok_or_else(|| bad("truncated sps in avcC"))?
+            .to_vec();
+        let pps_len = avcc
+            .get(9 + sps_len..11 + sps_len)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+            .ok_or_else(|| bad("short avcC pps"))?;
+        let pps = avcc
+            .get(11 + sps_len..11 + sps_len + pps_len)
+            .ok_or_else(|| bad("truncated pps in avcC"))?
+            .to_vec();
+        let info = crate::sps::parse(&sps).ok_or_else(|| bad("unreadable SPS"))?;
+        let places = sample_locations(&stbl)?;
+        let deltas = stts_deltas(&stbl, places.len())?;
+        let sync: Option<Vec<u32>> = match find(&stbl, b"stss") {
+            Some(stss) => {
+                let count = be32(stss, 4)? as usize;
+                let mut list: Vec<u32> = (0..count)
+                    .map(|i| be32(stss, 8 + i * 4))
+                    .collect::<io::Result<_>>()?;
+                list.sort_unstable();
+                Some(list)
+            }
+            None => None,
+        };
+        let mut ticks = 0u64;
+        let mut samples = Vec::with_capacity(places.len());
+        for (index, ((offset, size), delta)) in places.into_iter().zip(deltas).enumerate() {
+            if offset
+                .checked_add(u64::from(size))
+                .is_none_or(|end| end > file_size)
+            {
+                return Err(bad("sample offset out of range"));
+            }
+            samples.push(IndexedSample {
+                offset,
+                size,
+                start_ms: ticks * 1000 / u64::from(VIDEO_TIMESCALE),
+                sync: sync
+                    .as_ref()
+                    .is_none_or(|list| list.binary_search(&(index as u32 + 1)).is_ok()),
+            });
+            ticks += u64::from(delta);
+        }
+        return Ok(VideoIndex {
+            sps,
+            pps,
+            width: info.width,
+            height: info.height,
+            samples,
+            duration_ms: ticks * 1000 / u64::from(VIDEO_TIMESCALE),
+        });
+    }
+    Err(bad("no video track"))
+}
+
+impl VideoIndex {
+    /// The index of the last sample starting at or before `at_ms` (`crate::preview::unit_at`).
+    pub fn sample_at(&self, at_ms: u64) -> usize {
+        self.samples
+            .partition_point(|sample| sample.start_ms <= at_ms)
+            .saturating_sub(1)
+    }
+
+    /// The keyframe a picture at `at_ms` decodes from: the last one starting at or before it, else the first one
+    /// (`crate::preview::keyframe_for`).
+    pub fn keyframe_for(&self, at_ms: u64) -> usize {
+        let end = self
+            .samples
+            .partition_point(|sample| sample.start_ms <= at_ms);
+        self.samples[..end]
+            .iter()
+            .rposition(|sample| sample.sync)
+            .or_else(|| self.samples.iter().position(|sample| sample.sync))
+            .unwrap_or(0)
+    }
+
+    /// The keyframe whose start is closest to `at_ms`; the earlier one on a tie.
+    pub fn nearest_keyframe(&self, at_ms: u64) -> usize {
+        let before = self.keyframe_for(at_ms);
+        let after = self.samples[before + 1..]
+            .iter()
+            .position(|sample| sample.sync)
+            .map(|offset| before + 1 + offset);
+        match after {
+            Some(after)
+                if self.samples[after].start_ms.abs_diff(at_ms)
+                    < self.samples[before].start_ms.abs_diff(at_ms) =>
+            {
+                after
+            }
+            _ => before,
+        }
+    }
+
+    /// Reads sample `index` as an Annex B access unit, the keyframes with SPS and PPS in front, exactly as
+    /// [`crate::preview::units`] builds it.
+    pub fn read_unit(&self, file: &mut (impl Read + Seek), index: usize) -> io::Result<Vec<u8>> {
+        let sample = self
+            .samples
+            .get(index)
+            .ok_or_else(|| bad("sample out of range"))?;
+        file.seek(SeekFrom::Start(sample.offset))?;
+        let mut data = vec![0u8; sample.size as usize];
+        file.read_exact(&mut data)?;
+        Ok(crate::preview::annex_b(
+            &self.sps,
+            &self.pps,
+            sample.sync,
+            &data,
+        ))
+    }
+}
+
 // ----- reading a clip back whole -----
 
 /// A clip file read back: its video and audio as the writer takes them, and its metadata document. What the editor
@@ -1501,6 +1695,75 @@ mod tests {
         let all_units = read_video_units(&mut Cursor::new(&raw)).unwrap();
         let first_kf = read_first_keyframe(&mut Cursor::new(&raw)).unwrap();
         assert_eq!(first_kf, all_units[1]);
+    }
+
+    #[test]
+    fn the_video_index_reads_moov_alone_and_matches_the_whole_read() {
+        let mut generator = dc_media::synthetic::Generator::new(128, 96, 30, 500_000).unwrap();
+        let mut sps = Vec::new();
+        let mut pps = Vec::new();
+        let mut samples = Vec::new();
+        for index in 0..20 {
+            let frame = generator.next(index % 6 == 0).unwrap().expect("frame");
+            if index == 0 {
+                sps = dc_media::h264::nals(&frame.data)
+                    .find(|n| n[0] & 31 == 7)
+                    .expect("sps")
+                    .to_vec();
+                pps = dc_media::h264::nals(&frame.data)
+                    .find(|n| n[0] & 31 == 8)
+                    .expect("pps")
+                    .to_vec();
+            }
+            samples.push(VideoSample {
+                data: to_length_prefixed(&frame.data),
+                // Uneven durations, as a variable frame rate capture writes them.
+                duration: 3_000 + (index as u32 % 3) * 750,
+                sync: frame.keyframe,
+            });
+        }
+        let info = crate::sps::parse(&sps).unwrap();
+        let video = VideoInput {
+            sps,
+            pps,
+            info,
+            samples,
+        };
+        let mut raw = Vec::new();
+        write(&mut raw, &video, &[], b"{}").unwrap();
+
+        let index = read_video_index(&mut Cursor::new(&raw)).unwrap();
+        let clip = read_clip(&mut Cursor::new(&raw)).unwrap();
+        let (units, duration_ms) = crate::preview::units(&clip);
+        assert_eq!(index.duration_ms, duration_ms);
+        assert_eq!(
+            (index.width, index.height),
+            (clip.video.info.width, clip.video.info.height)
+        );
+        assert_eq!(index.samples.len(), units.len());
+        let mut file = Cursor::new(&raw);
+        for (at, unit) in units.iter().enumerate() {
+            assert_eq!(index.samples[at].start_ms, unit.start_ms);
+            assert_eq!(index.samples[at].sync, unit.sync);
+            assert_eq!(index.read_unit(&mut file, at).unwrap(), unit.data);
+        }
+        for ms in (0..duration_ms + 200).step_by(17) {
+            assert_eq!(index.sample_at(ms), crate::preview::unit_at(&units, ms));
+            assert_eq!(
+                index.keyframe_for(ms),
+                crate::preview::keyframe_for(&units, ms)
+            );
+            let nearest = index.nearest_keyframe(ms);
+            assert!(units[nearest].sync);
+            let best = units
+                .iter()
+                .filter(|unit| unit.sync)
+                .map(|unit| unit.start_ms.abs_diff(ms))
+                .min()
+                .unwrap();
+            assert_eq!(units[nearest].start_ms.abs_diff(ms), best);
+        }
+        assert!(index.read_unit(&mut file, units.len()).is_err());
     }
 
     #[test]

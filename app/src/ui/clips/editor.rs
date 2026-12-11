@@ -90,6 +90,8 @@ pub(in crate::ui) struct Editor {
     pub frame: Option<Arc<RenderImage>>,
     pub thumbs: Vec<Option<Arc<RenderImage>>>,
     thumbs_asked: Option<(u32, usize, u32)>,
+    /// The newest strip request: cells answering an older one are not shown.
+    thumbs_request: u64,
     sent_size: (u32, u32),
     pub strip: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub scale: Cell<f32>,
@@ -186,6 +188,7 @@ impl Editor {
             frame: None,
             thumbs: Vec::new(),
             thumbs_asked: None,
+            thumbs_request: 0,
             sent_size: (0, 0),
             strip: Rc::new(Cell::new(None)),
             scale: Cell::new(1.),
@@ -227,10 +230,24 @@ impl Editor {
     }
 
     pub(super) fn aspect(&self) -> f32 {
-        match self.player.shared.loaded.get() {
-            Some(loaded) if loaded.height > 0 => loaded.width as f32 / loaded.height as f32,
+        match self.player.shared.probe.get() {
+            Some(probe) if probe.height > 0 => probe.width as f32 / probe.height as f32,
             _ => 16. / 9.,
         }
+    }
+
+    /// The picture a strip cell shows: its own thumbnail, else the nearest one already cut, else the video frame.
+    pub(super) fn cell_picture(&self, slot: usize) -> Option<Arc<RenderImage>> {
+        if let Some(Some(own)) = self.thumbs.get(slot) {
+            return Some(own.clone());
+        }
+        self.thumbs
+            .iter()
+            .enumerate()
+            .filter_map(|(at, thumb)| Some((at.abs_diff(slot), thumb.as_ref()?)))
+            .min_by_key(|(distance, _)| *distance)
+            .map(|(_, thumb)| thumb.clone())
+            .or_else(|| self.frame.clone())
     }
 
     /// Whether an incoming decoded frame should be accepted into `Editor::frame`.
@@ -385,9 +402,9 @@ impl Editor {
         let mut changed = false;
         let shared = self.player.shared.clone();
         if !self.loaded {
-            if let Some(loaded) = shared.loaded.get() {
+            if let Some(probe) = shared.probe.get() {
                 self.loaded = true;
-                let duration = loaded.duration_ms as f64 / 1000.;
+                let duration = probe.duration_ms as f64 / 1000.;
                 if (duration - self.duration()).abs() > 0.001 {
                     let (edit, position) = Edit::of(&self.clip.meta, duration);
                     self.edit.crop = edit.crop;
@@ -443,7 +460,8 @@ impl Editor {
             .map(|mut thumbs| std::mem::take(&mut *thumbs))
             .unwrap_or_default();
         for thumb in thumbs {
-            if thumb.slot < self.thumbs.len()
+            if thumb.request == self.thumbs_request
+                && thumb.slot < self.thumbs.len()
                 && let Some(buffer) =
                     image::RgbaImage::from_raw(thumb.width, thumb.height, thumb.bgra)
             {
@@ -474,7 +492,7 @@ impl Editor {
     }
 
     /// Tells the player the size pictures are drawn at and asks for the strip's cells once both are known.
-    fn sizes(&mut self, modal: (f32, f32)) -> bool {
+    fn sizes(&mut self, modal: (f32, f32), cx: &mut Context<Root>) -> bool {
         if !self.loaded {
             return false;
         }
@@ -501,6 +519,11 @@ impl Editor {
         let height = (STRIP_HEIGHT * scale).ceil() as u32;
         if self.thumbs_asked != Some((width, count, height)) {
             self.thumbs_asked = Some((width, count, height));
+            self.thumbs_request += 1;
+            // Cells of the old layout stand in until the new ones arrive.
+            for old in self.thumbs.drain(count.min(self.thumbs.len())..).flatten() {
+                cx.drop_image(old, None);
+            }
             self.thumbs.resize(count, None);
             let duration_ms = self.duration() * 1000.;
             let times = (0..count)
@@ -511,7 +534,12 @@ impl Editor {
                 })
                 .collect();
             crate::latency::clip_thumbs_asked(count);
-            self.player.send(Command::Thumbs { times, height });
+            self.player.send(Command::Thumbs {
+                times,
+                height,
+                focus_ms: (self.position * 1000.).round() as u64,
+                request: self.thumbs_request,
+            });
         }
         // The waveform is computed once audio tracks finish decoding (or when the row width changes).
         let row = layout.strip.floor() as u32;
@@ -601,7 +629,7 @@ impl Root {
                             return false;
                         }
                         let changed = editor.poll(cx);
-                        let resized = editor.sizes(modal);
+                        let resized = editor.sizes(modal, cx);
                         if changed || resized {
                             cx.notify();
                         }
@@ -719,7 +747,17 @@ impl Root {
                 .background_executor()
                 .spawn(async move {
                     let meta = build();
-                    dc_clips::mp4::replace_metadata(&path, meta.to_json().as_bytes()).map(|()| meta)
+                    let strips = super::strip_cache::folder();
+                    let before = strips.as_ref().and_then(|_| super::strip_cache::key(&path));
+                    let written = dc_clips::mp4::replace_metadata(&path, meta.to_json().as_bytes());
+                    // The pictures did not change: the strip cut for the old file stays valid.
+                    if written.is_ok()
+                        && let (Some(folder), Some(before), Some(after)) =
+                            (strips, before, super::strip_cache::key(&path))
+                    {
+                        super::strip_cache::rekey(&folder, &before, &after);
+                    }
+                    written.map(|()| meta)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match result {

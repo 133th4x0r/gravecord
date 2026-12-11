@@ -10,6 +10,8 @@ mod model;
 mod panels;
 mod player;
 mod reminder;
+mod strip;
+mod strip_cache;
 mod waveform;
 mod widgets;
 
