@@ -198,7 +198,7 @@ impl Source {
 
 /// What the receiving side did so far, summed over its video sources, for the tally line of the log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReceiveTally {
+pub struct ReceiveTally {
     pub video_bytes: u64,
     pub nacks: u64,
     pub plis: u64,
@@ -212,6 +212,10 @@ pub(crate) struct ReceiveTally {
     pub rtx_unknown_ssrc: u64,
     pub rtx_outside_window: u64,
     pub unknown_payload_type: u64,
+    /// Retransmissions of a hole the window had already given up on (counted in `rtx_outside_window` too), and
+    /// original video packets on an SSRC no source announced.
+    pub rtx_late: u64,
+    pub video_unknown_ssrc: u64,
     pub window_resets: u64,
     /// Transport-wide feedback messages built, and packets reported again after a message called them missing.
     pub feedback_reports: u64,
@@ -254,6 +258,10 @@ impl ReceiveTally {
             unknown_payload_type: self
                 .unknown_payload_type
                 .saturating_sub(earlier.unknown_payload_type),
+            rtx_late: self.rtx_late.saturating_sub(earlier.rtx_late),
+            video_unknown_ssrc: self
+                .video_unknown_ssrc
+                .saturating_sub(earlier.video_unknown_ssrc),
             window_resets: self.window_resets.saturating_sub(earlier.window_resets),
             feedback_reports: self
                 .feedback_reports
@@ -597,9 +605,13 @@ impl Receivers {
                     .map_or(rtp::H264_PAYLOAD_TYPE, |e| e.payload_type);
                 (false, codec, media_pt, source.ssrc, sequence)
             } else {
+                self.handed.unknown_payload_type += 1;
                 return;
             };
         let Some(source) = self.sources.iter_mut().find(|s| s.ssrc == ssrc) else {
+            if original {
+                self.handed.video_unknown_ssrc += 1;
+            }
             return;
         };
         if source.codec != Some(codec) {
@@ -626,12 +638,15 @@ impl Receivers {
             source.stats.observe(sequence, rtp.timestamp, now);
         }
         source.bytes_received += rtp.payload.len() as u64;
-        let stale = source.window.stale_packets;
+        let (stale, late) = (source.window.stale_packets, source.window.late_packets);
         let reset = source
             .window
             .push(sequence, rtp.timestamp, rtp.marker, &rtp.payload, now);
         if !original && source.window.stale_packets > stale {
             self.handed.rtx_outside_window += 1;
+        }
+        if !original && source.window.late_packets > late {
+            self.handed.rtx_late += 1;
         }
         if reset {
             // A bound or sequence restart forced the window to give up on the chain.
@@ -896,6 +911,8 @@ impl Receivers {
             rtx_unknown_ssrc: self.handed.rtx_unknown_ssrc,
             rtx_outside_window: self.handed.rtx_outside_window,
             unknown_payload_type: self.handed.unknown_payload_type,
+            video_unknown_ssrc: self.handed.video_unknown_ssrc,
+            rtx_late: self.handed.rtx_late,
             ..ReceiveTally::default()
         };
         if let Some(transport) = &self.transport {
@@ -1813,22 +1830,37 @@ mod tests {
         );
         receivers.push(rtp(102, 105, 1, false, &[0, 2, 0x7c, 0x05, 2]), at(50));
         receivers.push(rtp(102, 105, 2, false, &[0, 2, 0x7c, 0x05, 2]), at(60));
-        receivers.push(rtp(96, 100, 4, true, &[0x41, 1]), at(60));
+        // A payload type the gate refused, one that reached the receiver without a table entry, and media on an SSRC
+        // no op 12 named.
         receivers.refuse_payload_type();
+        receivers.push(rtp(96, 100, 4, true, &[0x41, 1]), at(60));
+        receivers.push(rtp(101, 300, 1, true, &[0x41, 1]), at(60));
         let tally = receivers.tally();
         assert_eq!(
             (
                 tally.repaired,
                 tally.rtx_received,
                 tally.rtx_outside_window,
-                tally.unknown_payload_type
+                tally.unknown_payload_type,
+                tally.video_unknown_ssrc,
+                tally.rtx_late
             ),
-            (1, 2, 1, 1),
+            (1, 2, 1, 2, 1, 0),
             "the repair on the new RTX SSRC fills the hole; its duplicate is outside the window"
         );
         let mut out = Vec::new();
         receivers.drain(at(60), &mut out);
         assert_eq!(out.len(), 1, "the repaired picture is whole");
+        // Packet 4 never comes: the window gives up on it, and its retransmission then arrives late.
+        receivers.push(rtp(101, 100, 5, true, &[0x41, 5]), at(100));
+        receivers.drain(at(700), &mut out);
+        receivers.push(rtp(102, 105, 3, false, &[0, 4, 0x41, 4]), at(710));
+        let tally = receivers.tally();
+        assert_eq!(
+            (tally.rtx_received, tally.rtx_outside_window, tally.rtx_late),
+            (3, 2, 1),
+            "a retransmission of a hole given up on is late"
+        );
     }
 
     #[test]

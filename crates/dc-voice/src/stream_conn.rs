@@ -1577,7 +1577,9 @@ pub(crate) async fn run(
                         rtx_received = received.rtx_received,
                         rtx_unknown_ssrc = received.rtx_unknown_ssrc,
                         rtx_outside_window = received.rtx_outside_window,
+                        rtx_late = received.rtx_late,
                         unknown_payload_type = received.unknown_payload_type,
+                        video_unknown_ssrc = received.video_unknown_ssrc,
                         holes_expired = received.expired,
                         window_resets = received.window_resets,
                         transport_feedback_sent = received.feedback_reports,
@@ -1666,6 +1668,10 @@ pub(crate) async fn run(
                     tally_at = now + Duration::from_secs(5);
                 }
                 if now >= stats_at {
+                    #[cfg(feature = "sim")]
+                    if !sending && crate::sim::active() {
+                        crate::sim::publish_stream_received(&join.session_id, owner, receivers.tally());
+                    }
                     let sf_version = if dave.ready || dave.unencrypted() {
                         u32::from(dave.protocol())
                     } else {
