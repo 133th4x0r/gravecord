@@ -1547,6 +1547,20 @@ pub struct Root {
     pending_thread_message: Option<String>,
     inbox: Option<inbox::InboxTab>,
     inbox_scroll: gpui::ScrollHandle,
+    /// The Inbox tab last chosen in this run (the account's settings keep it too, see `inbox::opening_tab`).
+    inbox_last_tab: Option<inbox::InboxTab>,
+    /// The Inbox tab's settings write is waiting (`inbox::TAB_SAVE_DELAY`).
+    inbox_tab_save_scheduled: bool,
+    /// The page's scroll offset when it was last checked for loading more (`NaN` checks on the next frame).
+    inbox_scroll_seen: std::cell::Cell<f32>,
+    /// The Mentions page's rows as last laid out, for leaving out those far from the view.
+    inbox_window: std::cell::RefCell<inbox::PageWindow>,
+    /// How many unread channels' messages the Unreads page has asked for.
+    inbox_unreads_requested: usize,
+    /// RecentMentionsStore's `hasMore`: the last page of mentions was full.
+    mentions_has_more: bool,
+    /// The key of the mentions page on its way (RecentMentionsStore's `loading`).
+    mentions_pending: Option<String>,
     /// App Title Bar Friends List Popout (module 824042).
     friends_popout: friends_popout::FriendsPopoutState,
     inbox_read: HashSet<Id>,
@@ -2334,6 +2348,13 @@ impl Root {
             pending_thread_message: None,
             inbox: None,
             inbox_scroll: gpui::ScrollHandle::new(),
+            inbox_last_tab: None,
+            inbox_tab_save_scheduled: false,
+            inbox_scroll_seen: std::cell::Cell::new(f32::NAN),
+            inbox_window: std::cell::RefCell::default(),
+            inbox_unreads_requested: 0,
+            mentions_has_more: true,
+            mentions_pending: None,
             friends_popout: friends_popout::FriendsPopoutState::default(),
             inbox_read: HashSet::new(),
             inbox_collapsed: HashSet::new(),
@@ -4759,6 +4780,9 @@ impl Root {
                         let (image, url) = avatar_source(&user);
                         self.request_image(image, url);
                     }
+                }
+                if key == inbox::MENTIONS_KEY || key.starts_with(inbox::MENTIONS_MORE_PREFIX) {
+                    self.mentions_fetched(&key, cx);
                 }
                 if key == "affinities" {
                     let users: Vec<User> = group_dm::affinities(&self.fetched[&key])
