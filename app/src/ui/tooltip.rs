@@ -103,6 +103,13 @@ pub(super) enum Body {
     },
     /// Green confirmation tooltip (`tooltipGreen_3_v8qp`, modules 664343 & 206845): `--green-360` background and white text.
     Green(SharedString),
+    /// The popout over a stream's viewer pile (`P` of module 525788, `stream_viewers.rs`): who watches, as users in
+    /// `channel`. It has no caret; `interactive` rows open the viewer's profile.
+    StreamViewers {
+        channel: Id,
+        viewers: Vec<Id>,
+        interactive: bool,
+    },
 }
 
 /// The line under a super reaction's popout (`burstReactionTooltipPrompt` and `burstReactionTooltipSpacer` of
@@ -1207,6 +1214,11 @@ impl Root {
                         .child(name.clone()),
                 )
                 .into_any_element(),
+            Body::StreamViewers {
+                channel,
+                viewers,
+                interactive,
+            } => self.stream_viewers_popout(*channel, viewers, *interactive)?,
             Body::Reaction {
                 emoji,
                 fetch_key,
@@ -1539,7 +1551,10 @@ impl Root {
                 } else {
                     body.into_any_element()
                 };
-                let has_caret = !matches!(active.tip.body, Body::Reaction { .. });
+                let has_caret = !matches!(
+                    active.tip.body,
+                    Body::Reaction { .. } | Body::StreamViewers { .. }
+                );
                 let is_green = matches!(active.tip.body, Body::Green(_));
                 let caret = div()
                     .when(has_caret, |this| {
@@ -1564,7 +1579,10 @@ impl Root {
                             0.95 + 0.05 * progress
                         },
                         shake: active.tip.shake,
-                        inverted: None,
+                        // The viewers popout turns to the other side where its own has no room (module 265872
+                        // `autoInvert`); it has no caret to turn with it.
+                        inverted: matches!(active.tip.body, Body::StreamViewers { .. })
+                            .then(|| div().into_any_element()),
                         flipped: false,
                     })
                     .with_priority(230)
