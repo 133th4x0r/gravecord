@@ -1293,6 +1293,11 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_overlay(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // The Voice & Video camera preview: `camera-test synthetic|stop|state`.
+            ["camera-test", arg] => {
+                let line = root.update(cx, |root, cx| root.script_camera_test(arg, cx));
+                let _ = writeln!(output, "camera-test: {line}");
+            }
             // Opens a settings page by its label in lower case with dashes, as the captures are named.
             ["settings", page] => {
                 let page = (*page).to_owned();

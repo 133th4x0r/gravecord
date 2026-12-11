@@ -862,7 +862,7 @@ pub(in crate::ui) struct VoiceState {
     device_scroll: gpui::ScrollHandle,
     devices: Devices,
     /// The Camera section: its select and Test Video.
-    pub(super) camera: super::voice_camera::CameraPage,
+    pub(in crate::ui) camera: super::voice_camera::CameraPage,
     page_shown: bool,
     /// The switches, slider and buttons that act on a call or the machine (`extra.rs`).
     extra: extra::Extra,
